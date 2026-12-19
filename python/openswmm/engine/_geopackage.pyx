@@ -1,10 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Copyright 2026 Caleb Buahin
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """
 GeoPackage Access
 =================
 
 :author: Caleb Buahin
 :copyright: Copyright (c) 2026 Caleb Buahin
-:license: MIT
+:license: Apache-2.0
 
 The :class:`GeoPackage` class provides read/write access to SWMM GeoPackage
 databases for querying multi-run simulation results, importing observed data,
@@ -23,6 +39,25 @@ and performing spatial analysis.
 
 import numpy as np
 cimport numpy as np
+
+from ._common cimport _TextBufs, _tb_open, _tb_retry, _tb_str, _tb_close
+from openswmm.engine._enums import ErrorCode
+from openswmm.engine._exceptions import GeoPackageError, LifecycleError
+
+# Messages the C layer gives for transaction calls made in the wrong state.
+_TRANSACTION_STATE = ("No active transaction", "Transaction already active")
+
+
+def _gpkg_error(str what, str detail):
+    """Typed error for a failed GeoPackage call.
+
+    Transaction misuse (commit without begin, a second begin) is a
+    L{LifecycleError}; anything else is a L{GeoPackageError}. Both are also
+    C{RuntimeError}s.
+    """
+    if detail in _TRANSACTION_STATE:
+        return LifecycleError(ErrorCode.LIFECYCLE, f"{what}: {detail}")
+    return GeoPackageError(ErrorCode.IO, f"{what}: {detail}" if detail else what)
 
 cdef extern from "openswmm_geopackage.h":
     ctypedef void* SWMM_Gpkg
@@ -103,6 +138,7 @@ cdef class GeoPackage:
         underlying GeoPackage library.
     """
 
+    cdef object _lock
     cdef SWMM_Gpkg _handle
 
     def __cinit__(self, str path):
@@ -110,12 +146,14 @@ cdef class GeoPackage:
 
         @param path: Path to the C{.gpkg} file.
         @type path: str
-        @raise RuntimeError: If the file cannot be opened.
+        @raise GeoPackageError: If the file cannot be opened.
         """
+        from threading import RLock
+        self._lock = RLock()
         cdef bytes b = path.encode('utf-8')
         self._handle = swmm_gpkg_open(b)
         if self._handle is NULL:
-            raise RuntimeError(f"Failed to open GeoPackage: {path}")
+            raise _gpkg_error(f"Failed to open GeoPackage {path}", "")
 
     def __dealloc__(self):
         """Release the underlying C{SWMM_Gpkg} handle when garbage-collected."""
@@ -127,11 +165,27 @@ cdef class GeoPackage:
     # File lifecycle (open/close)
     # ====================================================================
 
+    cdef void _check_access(self) except *:
+        if not self._lock.acquire(blocking=False):
+            from ._exceptions import LifecycleError
+            from ._enums import ErrorCode
+            raise LifecycleError(ErrorCode.LIFECYCLE, "GeoPackage is in use by another thread")
+        self._lock.release()
+
+    cdef SWMM_Gpkg _h(self) except NULL:
+        self._check_access()
+        if self._handle == NULL:
+            from ._exceptions import BadHandleError
+            from ._enums import ErrorCode
+            raise BadHandleError(ErrorCode.BADHANDLE, "GeoPackage is closed")
+        return self._handle
+
     def close(self):
         """Close the database connection.
 
         Calling C{close} more than once is harmless.
         """
+        self._check_access()
         if self._handle is not NULL:
             swmm_gpkg_close(self._handle)
             self._handle = NULL
@@ -162,7 +216,7 @@ cdef class GeoPackage:
             reported.
         @rtype: str
         """
-        cdef const char* msg = swmm_gpkg_last_error(self._handle)
+        cdef const char* msg = swmm_gpkg_last_error(self._h())
         return msg.decode('utf-8') if msg else ""
 
     # ====================================================================
@@ -172,26 +226,28 @@ cdef class GeoPackage:
     def begin(self):
         """Begin a transaction for bulk operations.
 
-        @raise RuntimeError: If the transaction cannot be started.
+        @raise LifecycleError: If a transaction is already active.
+        @raise GeoPackageError: If the transaction cannot be started.
         """
-        if swmm_gpkg_begin(self._handle) != 0:
-            raise RuntimeError(f"Transaction begin failed: {self.last_error}")
+        if swmm_gpkg_begin(self._h()) != 0:
+            raise _gpkg_error("Transaction begin failed", self.last_error)
 
     def commit(self):
         """Commit the current transaction.
 
-        @raise RuntimeError: If the commit fails.
+        @raise LifecycleError: If no transaction is active.
+        @raise GeoPackageError: If the commit fails.
         """
-        if swmm_gpkg_commit(self._handle) != 0:
-            raise RuntimeError(f"Transaction commit failed: {self.last_error}")
+        if swmm_gpkg_commit(self._h()) != 0:
+            raise _gpkg_error("Transaction commit failed", self.last_error)
 
     def rollback(self):
         """Roll back the current transaction.
 
-        @raise RuntimeError: If the rollback fails.
+        @raise GeoPackageError: If the rollback fails.
         """
-        if swmm_gpkg_rollback(self._handle) != 0:
-            raise RuntimeError(f"Transaction rollback failed: {self.last_error}")
+        if swmm_gpkg_rollback(self._h()) != 0:
+            raise _gpkg_error("Transaction rollback failed", self.last_error)
 
     # ====================================================================
     # Read operations - simulation metadata
@@ -203,7 +259,7 @@ cdef class GeoPackage:
         @return: Simulation count.
         @rtype: int
         """
-        return swmm_gpkg_simulation_count(self._handle)
+        return swmm_gpkg_simulation_count(self._h())
 
     def simulation_ids(self) -> list:
         """Return all simulation IDs as a list of strings.
@@ -211,12 +267,18 @@ cdef class GeoPackage:
         @return: List of simulation identifier strings.
         @rtype: list
         """
-        cdef int n = swmm_gpkg_simulation_count(self._handle)
-        cdef char buf[256]
+        cdef int n = swmm_gpkg_simulation_count(self._h())
+        cdef _TextBufs t
         result = []
-        for i in range(n):
-            if swmm_gpkg_simulation_id(self._handle, i, buf, 256) == 0:
-                result.append(buf.decode('utf-8'))
+        _tb_open(&t, 1)
+        try:
+            for i in range(n):
+                while swmm_gpkg_simulation_id(self._h(), i, t.p[0], t.size) == 0:
+                    if not _tb_retry(&t):
+                        result.append(_tb_str(&t, 0))
+                        break
+        finally:
+            _tb_close(&t)
         return result
 
     def object_counts(self, str sim_id) -> dict:
@@ -230,10 +292,10 @@ cdef class GeoPackage:
         """
         cdef bytes b = sim_id.encode('utf-8')
         return {
-            "nodes": swmm_gpkg_node_count(self._handle, b),
-            "links": swmm_gpkg_link_count(self._handle, b),
-            "subcatchments": swmm_gpkg_subcatch_count(self._handle, b),
-            "gages": swmm_gpkg_gage_count(self._handle, b),
+            "nodes": swmm_gpkg_node_count(self._h(), b),
+            "links": swmm_gpkg_link_count(self._h(), b),
+            "subcatchments": swmm_gpkg_subcatch_count(self._h(), b),
+            "gages": swmm_gpkg_gage_count(self._h(), b),
         }
 
     def variable_count(self) -> int:
@@ -242,7 +304,7 @@ cdef class GeoPackage:
         @return: Variable count.
         @rtype: int
         """
-        return swmm_gpkg_variable_count(self._handle)
+        return swmm_gpkg_variable_count(self._h())
 
     def topology_edge_count(self, str sim_id) -> int:
         """Return the number of topology edges for a simulation.
@@ -253,7 +315,7 @@ cdef class GeoPackage:
         @rtype: int
         """
         cdef bytes b = sim_id.encode('utf-8')
-        return swmm_gpkg_topology_edge_count(self._handle, b)
+        return swmm_gpkg_topology_edge_count(self._h(), b)
 
     # ====================================================================
     # Read operations - result timeseries (zero-copy numpy)
@@ -276,7 +338,7 @@ cdef class GeoPackage:
         @rtype: int
         """
         return swmm_gpkg_result_ts_count(
-            self._handle, sim_id.encode('utf-8'),
+            self._h(), sim_id.encode('utf-8'),
             obj_type.encode('utf-8'), obj_id.encode('utf-8'),
             variable.encode('utf-8'))
 
@@ -298,7 +360,7 @@ cdef class GeoPackage:
         @see: L{result_ts_count}
         """
         cdef int n = swmm_gpkg_result_ts_count(
-            self._handle, sim_id.encode('utf-8'),
+            self._h(), sim_id.encode('utf-8'),
             obj_type.encode('utf-8'), obj_id.encode('utf-8'),
             variable.encode('utf-8'))
         if n <= 0:
@@ -312,7 +374,7 @@ cdef class GeoPackage:
         cdef bytes b_otype = obj_type.encode('utf-8')
         cdef bytes b_oid = obj_id.encode('utf-8')
         cdef bytes b_var = variable.encode('utf-8')
-        cdef SWMM_Gpkg gpkg = self._handle
+        cdef SWMM_Gpkg gpkg = self._h()
         cdef const char* p_sim = b_sim
         cdef const char* p_otype = b_otype
         cdef const char* p_oid = b_oid
@@ -322,10 +384,11 @@ cdef class GeoPackage:
         cdef int read
         # SQL execution can take many milliseconds for large series — worth
         # releasing the GIL so another thread can do useful work meanwhile.
-        with nogil:
-            read = swmm_gpkg_read_result_ts(
-                gpkg, p_sim, p_otype, p_oid, p_var,
-                p_times, p_values, n)
+        with self._lock:
+            with nogil:
+                read = swmm_gpkg_read_result_ts(
+                    gpkg, p_sim, p_otype, p_oid, p_var,
+                    p_times, p_values, n)
         return times[:read], values[:read]
 
     # ====================================================================
@@ -350,7 +413,7 @@ cdef class GeoPackage:
         """
         cdef double v = 0.0
         cdef int rc = swmm_gpkg_read_summary(
-            self._handle, sim_id.encode('utf-8'),
+            self._h(), sim_id.encode('utf-8'),
             obj_type.encode('utf-8'), obj_id.encode('utf-8'),
             variable.encode('utf-8'), &v)
         if rc != 0:
@@ -381,7 +444,7 @@ cdef class GeoPackage:
         @type units: str
         @return: Series ID (M{>= 0}).
         @rtype: int
-        @raise RuntimeError: If the series cannot be created.
+        @raise GeoPackageError: If the series cannot be created.
         """
         # NOTE: keep the encoded bytes alive in locals before extracting the
         # raw `const char*` — under Cython >= 3.0.12 the conditional
@@ -398,11 +461,11 @@ cdef class GeoPackage:
         cdef const char* p_src = <const char*>b_src if source else NULL
         cdef const char* p_units = <const char*>b_units if units else NULL
         cdef int sid = swmm_gpkg_create_observed_series(
-            self._handle,
+            self._h(),
             b_name, b_var,
             p_otype, p_oid, p_src, p_units)
         if sid < 0:
-            raise RuntimeError(f"Failed to create series: {self.last_error}")
+            raise _gpkg_error("Failed to create series", self.last_error)
         return sid
 
     def write_observed_value(self, int series_id, str timestamp,
@@ -419,7 +482,7 @@ cdef class GeoPackage:
         @param flag: Quality flag (e.g. C{"A"}, C{"P"}), or C{""} for
             none.
         @type flag: str
-        @raise RuntimeError: If the write fails.
+        @raise GeoPackageError: If the write fails.
         """
         # See create_observed_series above for the encode/NULL pattern
         # rationale.
@@ -427,10 +490,10 @@ cdef class GeoPackage:
         cdef bytes b_flag = flag.encode('utf-8') if flag else b""
         cdef const char* p_flag = <const char*>b_flag if flag else NULL
         cdef int rc = swmm_gpkg_write_observed_value(
-            self._handle, series_id,
+            self._h(), series_id,
             b_ts, value, p_flag)
         if rc != 0:
-            raise RuntimeError(f"Write failed: {self.last_error}")
+            raise _gpkg_error("Write failed", self.last_error)
 
     def write_observed_values(self, int series_id, timestamps, values,
                                flags=None):
@@ -451,12 +514,20 @@ cdef class GeoPackage:
         @param flags: Optional list of quality-flag strings, one per
             timestamp.
         @type flags: list
-        @raise RuntimeError: If the bulk write fails.
+        @raise GeoPackageError: If the bulk write fails.
         @raise MemoryError: If the C string-pointer arrays cannot be
             allocated.
         """
         cdef int n = len(timestamps)
-        cdef np.ndarray[double, ndim=1] vals = np.asarray(values, dtype=np.float64)
+        cdef np.ndarray[double, ndim=1] vals = np.ascontiguousarray(values, dtype=np.float64)
+
+        self._h()
+        if len(vals) != n:
+            raise ValueError("timestamps and values must have the same length")
+        if flags is not None and len(flags) not in (0, n):
+            raise ValueError("flags must be empty or match the timestamp count")
+        if n == 0:
+            return
 
         # Build C string arrays
         cdef list ts_bytes = [t.encode('utf-8') for t in timestamps]
@@ -470,7 +541,7 @@ cdef class GeoPackage:
             if c_fl: free(c_fl)
             raise MemoryError()
 
-        cdef SWMM_Gpkg gpkg = self._handle
+        cdef SWMM_Gpkg gpkg = self._h()
         cdef const double* p_vals = <const double*>vals.data
         cdef const char** c_fl_arg
         cdef int rc_c
@@ -481,11 +552,12 @@ cdef class GeoPackage:
             c_fl_arg = c_fl if flags else NULL
             # Bulk SQL inserts can take a long time for large series;
             # release the GIL so peer threads continue.
-            with nogil:
-                rc_c = swmm_gpkg_write_observed_values(
-                    gpkg, series_id, c_ts, p_vals, c_fl_arg, n)
+            with self._lock:
+                with nogil:
+                    rc_c = swmm_gpkg_write_observed_values(
+                        gpkg, series_id, c_ts, p_vals, c_fl_arg, n)
             if rc_c != 0:
-                raise RuntimeError(f"Bulk write failed: {self.last_error}")
+                raise _gpkg_error("Bulk write failed", self.last_error)
         finally:
             free(c_ts)
             free(c_fl)
@@ -500,7 +572,7 @@ cdef class GeoPackage:
         @return: Observed-series count.
         @rtype: int
         """
-        return swmm_gpkg_observed_series_count(self._handle)
+        return swmm_gpkg_observed_series_count(self._h())
 
     def observed_value_count(self, int series_id) -> int:
         """Return the number of values in an observed series.
@@ -510,7 +582,7 @@ cdef class GeoPackage:
         @return: Value count.
         @rtype: int
         """
-        return swmm_gpkg_observed_value_count(self._handle, series_id)
+        return swmm_gpkg_observed_value_count(self._h(), series_id)
 
     def read_observed_values(self, int series_id):
         """Read observed-timeseries values.
@@ -522,20 +594,21 @@ cdef class GeoPackage:
             C{float64} array.
         @rtype: tuple
         """
-        cdef int n = swmm_gpkg_observed_value_count(self._handle, series_id)
+        cdef int n = swmm_gpkg_observed_value_count(self._h(), series_id)
         if n <= 0:
             return [], np.empty(0, dtype=np.float64)
 
         cdef int ts_len = 32
         cdef bytearray ts_buf = bytearray(n * ts_len)
         cdef np.ndarray[double, ndim=1] values = np.empty(n, dtype=np.float64)
-        cdef SWMM_Gpkg gpkg = self._handle
+        cdef SWMM_Gpkg gpkg = self._h()
         cdef char* p_ts = <char*>ts_buf
         cdef double* p_v = <double*>values.data
         cdef int read
-        with nogil:
-            read = swmm_gpkg_read_observed_values(
-                gpkg, series_id, p_ts, ts_len, p_v, n)
+        with self._lock:
+            with nogil:
+                read = swmm_gpkg_read_observed_values(
+                    gpkg, series_id, p_ts, ts_len, p_v, n)
 
         timestamps = []
         for i in range(read):
@@ -557,7 +630,7 @@ cdef class GeoPackage:
         @return: Integer result of the query.
         @rtype: int
         """
-        return swmm_gpkg_query_int(self._handle, sql.encode('utf-8'))
+        return swmm_gpkg_query_int(self._h(), sql.encode('utf-8'))
 
     def query_double(self, str sql) -> float:
         """Execute a read-only SQL query and return the first double result.
@@ -566,13 +639,13 @@ cdef class GeoPackage:
         @type sql: str
         @return: Double-precision result of the query.
         @rtype: float
-        @raise RuntimeError: If the query fails.
+        @raise GeoPackageError: If the query fails.
         """
         cdef double v = 0.0
-        cdef int rc = swmm_gpkg_query_double(self._handle,
+        cdef int rc = swmm_gpkg_query_double(self._h(),
                                               sql.encode('utf-8'), &v)
         if rc != 0:
-            raise RuntimeError(f"Query failed: {self.last_error}")
+            raise _gpkg_error("Query failed", self.last_error)
         return v
 
 
@@ -613,6 +686,593 @@ def is_registered() -> bool:
     @rtype: bool
     """
     return swmm_gpkg_is_registered() != 0
+
+
+
+# ====================================================================
+# Scenario and revision history (openswmm_scenario.h)
+# ====================================================================
+
+cdef extern from "openswmm_scenario.h":
+    ctypedef struct SWMM_ScnActor:
+        const char* author
+        const char* agent_session
+        const char* app
+    ctypedef struct SWMM_ScnStatus:
+        char scenario[256]
+        char base_revision_id[65]
+        char base_model_hash[65]
+        char model_hash[65]
+        int has_working_copy
+        int dirty
+        int objects
+        int added
+        int removed
+        int modified
+        int moved
+        int renamed
+    ctypedef void* SWMM_ScnChanges
+    ctypedef struct SWMM_ScnChange:
+        const char* object_kind
+        const char* object_id
+        const char* change
+        const char* table_name
+        const char* column_name
+        const char* old_value
+        const char* new_value
+        const char* renamed_from
+        int has_extent
+        double min_x
+        double min_y
+        double max_x
+        double max_y
+        int display_units
+    ctypedef void* SWMM_ScnLog
+    ctypedef struct SWMM_ScnRevision:
+        const char* revision_id
+        const char* snapshot_id
+        const char* model_hash
+        const char* kind
+        const char* message
+        const char* author
+        const char* agent_session
+        const char* app
+        const char* created_at
+        const char* rebased_from
+        int parent_count
+        int scenario_count
+        int milestone_count
+        int run_count
+    ctypedef void* SWMM_ScnRefs
+    ctypedef struct SWMM_ScnRef:
+        const char* name
+        const char* kind
+        const char* revision_id
+        const char* description
+        const char* created_at
+        const char* updated_at
+    ctypedef struct SWMM_ScnPatchFilter:
+        const char* kinds
+        const char* const* ids
+        int id_count
+        const char* title
+        const SWMM_ScnActor* who
+    ctypedef struct SWMM_ScnPatchInfo:
+        char patch_id[65]
+        int verified
+        char title[256]
+        char author[256]
+        char agent[256]
+        char created[32]
+        char source[256]
+        char from_revision[65]
+        char from_model[65]
+        char to_revision[65]
+        char to_model[65]
+        char schema[16]
+        int hash_version
+        char units[8]
+        char crs[64]
+        char omitted[64]
+        int changes
+        int added
+        int removed
+        int modified
+        int renamed
+        int moved
+        int replaced
+        char error[256]
+
+    int swmm_scn_enable(SWMM_Gpkg g) nogil
+    int swmm_scn_adopt_history(SWMM_Gpkg g) nogil
+    int swmm_scn_status(SWMM_Gpkg g, SWMM_ScnStatus* out) nogil
+    int swmm_scn_commit(SWMM_Gpkg g, const char* message, const SWMM_ScnActor* who,
+                        char* revision_id, int bufsz) nogil
+    int swmm_scn_switch(SWMM_Gpkg g, const char* ref, int on_dirty) nogil
+    int swmm_scn_create(SWMM_Gpkg g, const char* name, const char* from_ref) nogil
+    int swmm_scn_tag(SWMM_Gpkg g, const char* name, const char* ref, const char* note) nogil
+    int swmm_scn_refs(SWMM_Gpkg g, SWMM_ScnRefs* out) nogil
+    int swmm_scn_refs_count(SWMM_ScnRefs refs)
+    int swmm_scn_refs_get(SWMM_ScnRefs refs, int index, SWMM_ScnRef* out)
+    void swmm_scn_refs_free(SWMM_ScnRefs refs)
+    int swmm_scn_compare(SWMM_Gpkg g, const char* from_ref, const char* to_ref,
+                         SWMM_ScnChanges* out) nogil
+    int swmm_scn_changes_count(SWMM_ScnChanges changes)
+    int swmm_scn_changes_get(SWMM_ScnChanges changes, int index, SWMM_ScnChange* out)
+    void swmm_scn_changes_free(SWMM_ScnChanges changes)
+    int swmm_scn_log(SWMM_Gpkg g, const char* ref, SWMM_ScnLog* out) nogil
+    int swmm_scn_log_count(SWMM_ScnLog log)
+    int swmm_scn_log_get(SWMM_ScnLog log, int index, SWMM_ScnRevision* out)
+    const char* swmm_scn_log_parent(SWMM_ScnLog log, int index, int k)
+    const char* swmm_scn_log_scenario(SWMM_ScnLog log, int index, int k)
+    const char* swmm_scn_log_milestone(SWMM_ScnLog log, int index, int k)
+    const char* swmm_scn_log_run(SWMM_ScnLog log, int index, int k)
+    void swmm_scn_log_free(SWMM_ScnLog log)
+    int swmm_scn_run_revision(SWMM_Gpkg g, const char* simulation_id,
+                              char* revision_id, int bufsz) nogil
+    int swmm_scn_journal_append(SWMM_Gpkg g, const char* session, const char* description,
+                                const char* object_refs_json, const SWMM_ScnActor* who) nogil
+    int swmm_scn_journal_undo(SWMM_Gpkg g, const char* session) nogil
+    int swmm_scn_journal_redo(SWMM_Gpkg g, const char* session) nogil
+    int swmm_scn_journal_draft(SWMM_Gpkg g, char* buf, int bufsz) nogil
+    int swmm_scn_patch_create(SWMM_Gpkg g, const char* from_ref, const char* to_ref,
+                              const SWMM_ScnPatchFilter* filter, const char* path) nogil
+    int swmm_scn_patch_text(SWMM_Gpkg g, const char* from_ref, const char* to_ref,
+                            const SWMM_ScnPatchFilter* filter, char* buf, int bufsz) nogil
+    int swmm_scn_patch_inspect(const char* path, SWMM_ScnPatchInfo* out) nogil
+    int swmm_scn_export_prov(SWMM_Gpkg g, const char* simulation_id, const char* path) nogil
+
+
+# Return codes of openswmm_scenario.h, by name.
+_SCN_REASONS = {-1: "error", -2: "not_found", -3: "ambiguous", -4: "dirty",
+                -5: "no_working_copy", -6: "exists", -7: "invalid", -8: "corrupt"}
+_ON_DIRTY = {"refuse": 0, "park": 1, "discard": 2}
+
+
+class HistoryError(GeoPackageError):
+    """A history call failed.
+
+    @ivar reason: Why, as one word: C{not_found} (a ref names nothing),
+        C{ambiguous} (a revision prefix matches several), C{dirty}
+        (uncommitted changes and C{on_dirty="refuse"}), C{no_working_copy},
+        C{exists} (a scenario or milestone of that name), C{invalid} (an
+        argument), C{corrupt} (a snapshot lost its hash) or C{error}.
+    """
+
+    def __init__(self, reason, message):
+        super().__init__(ErrorCode.IO, message)
+        self.reason = reason
+
+
+cdef inline bytes _enc(object s):
+    return None if s is None else (<str>s).encode('utf-8')
+
+
+cdef inline const char* _ptr(bytes b):
+    # An if, not a conditional expression: Cython cannot unify NULL and const char*.
+    if b is None:
+        return NULL
+    return <const char*>b
+
+
+cdef inline object _dec(const char* s):
+    return None if s is NULL else s.decode('utf-8')
+
+
+cdef class History:
+    """Scenarios, revisions and the edit journal of one GeoPackage project.
+
+    A thin layer over the C{swmm_scn_*} calls of C{openswmm_scenario.h}, so a
+    revision made from Python shows up in SWMMVis and the CLI like one made
+    by hand. Every C{ref} argument takes a scenario or milestone name, a
+    revision ID or a unique prefix of one (four characters or more), or a
+    run ID, which means the revision that run used::
+
+        with GeoPackage("project.gpkg") as gpkg:
+            history = History(gpkg)
+            history.commit("Upsized the trunk", author="Ada Modeler")
+            for change in history.compare("Baseline", "Alt A"):
+                print(change["object_id"], change["change"])
+    """
+
+    cdef GeoPackage _gpkg
+
+    def __init__(self, GeoPackage gpkg not None):
+        """Use the history of an open project.
+
+        @param gpkg: The open project.
+        @type gpkg: GeoPackage
+        """
+        self._gpkg = gpkg
+
+    cdef int _check(self, int rc, str what) except? -100:
+        if rc < 0:
+            detail = self._gpkg.last_error
+            raise HistoryError(_SCN_REASONS.get(rc, "error"),
+                               f"{what}: {detail}" if detail else what)
+        return rc
+
+    def enable(self):
+        """Create the history tables; harmless when they exist."""
+        self._check(swmm_scn_enable(self._gpkg._h()), "Enabling history failed")
+
+    def adopt(self) -> int:
+        """Turn the saved model and the runs of an older file into revisions.
+
+        @return: Revisions made; 0 when there was nothing to adopt.
+        @rtype: int
+        """
+        return self._check(swmm_scn_adopt_history(self._gpkg._h()), "Adopting history failed")
+
+    def status(self) -> dict:
+        """The working copy against the revision it started from.
+
+        @return: C{scenario} (C{""} when on none), C{base_revision_id},
+            C{base_model_hash}, C{model_hash}, C{has_working_copy},
+            C{dirty}, C{objects}, and the object counts C{added},
+            C{removed}, C{modified}, C{moved} and C{renamed}.
+        @rtype: dict
+        """
+        cdef SWMM_ScnStatus s
+        self._check(swmm_scn_status(self._gpkg._h(), &s), "Status failed")
+        return {
+            "scenario": s.scenario.decode('utf-8'),
+            "base_revision_id": s.base_revision_id.decode('utf-8'),
+            "base_model_hash": s.base_model_hash.decode('utf-8'),
+            "model_hash": s.model_hash.decode('utf-8'),
+            "has_working_copy": bool(s.has_working_copy),
+            "dirty": bool(s.dirty),
+            "objects": s.objects,
+            "added": s.added,
+            "removed": s.removed,
+            "modified": s.modified,
+            "moved": s.moved,
+            "renamed": s.renamed,
+        }
+
+    def commit(self, message, str author, agent_session=None, app=None) -> str:
+        """Record the working copy as a revision of the current scenario.
+
+        @param message: What changed and why, or C{None}.
+        @param author: Person responsible.
+        @param agent_session: Script or AI agent acting for them, or C{None}.
+        @param app: Application name and version, or C{None}.
+        @return: The new revision's ID; when nothing changed, the ID of the
+            revision the working copy already equals.
+        @rtype: str
+        """
+        cdef bytes b_msg = _enc(message), b_author = _enc(author)
+        cdef bytes b_session = _enc(agent_session), b_app = _enc(app)
+        cdef SWMM_ScnActor who
+        who.author = _ptr(b_author)
+        who.agent_session = _ptr(b_session)
+        who.app = _ptr(b_app)
+        cdef char buf[65]
+        buf[0] = 0
+        self._check(swmm_scn_commit(self._gpkg._h(), _ptr(b_msg), &who, buf, 65), "Commit failed")
+        return buf.decode('utf-8')
+
+    def switch(self, str ref, str on_dirty="refuse"):
+        """Make a revision the working copy, and its scenario current.
+
+        @param ref: Scenario, milestone, revision or run.
+        @param on_dirty: What to do with uncommitted changes: C{"refuse"}
+            raises L{HistoryError} with reason C{dirty}; C{"park"} keeps them
+            as a revision no scenario points at; C{"discard"} drops them.
+        """
+        if on_dirty not in _ON_DIRTY:
+            raise ValueError(f"on_dirty must be one of {sorted(_ON_DIRTY)}, not {on_dirty!r}")
+        cdef bytes b_ref = _enc(ref)
+        self._check(swmm_scn_switch(self._gpkg._h(), _ptr(b_ref), _ON_DIRTY[on_dirty]),
+                    f"Switch to {ref} failed")
+
+    def create(self, str name, from_ref=None):
+        """Start a scenario.
+
+        @param name: Its name.
+        @param from_ref: Where it starts; C{None} for the working copy's base.
+        """
+        cdef bytes b_name = _enc(name), b_from = _enc(from_ref)
+        self._check(swmm_scn_create(self._gpkg._h(), _ptr(b_name), _ptr(b_from)),
+                    f"Creating scenario {name} failed")
+
+    def tag(self, str name, ref=None, note=None):
+        """Name a revision with a milestone that never moves.
+
+        @param name: The milestone's name.
+        @param ref: The revision; C{None} for the working copy's base.
+        @param note: Note, or C{None}.
+        """
+        cdef bytes b_name = _enc(name), b_ref = _enc(ref), b_note = _enc(note)
+        self._check(swmm_scn_tag(self._gpkg._h(), _ptr(b_name), _ptr(b_ref), _ptr(b_note)),
+                    f"Tagging {name} failed")
+
+    def refs(self) -> list:
+        """Scenarios and milestones, by name.
+
+        @return: One dict per ref: C{name}, C{kind} (C{scenario} or
+            C{milestone}), C{revision_id}, C{description}, C{created_at},
+            C{updated_at}.
+        @rtype: list
+        """
+        cdef SWMM_ScnRefs refs = NULL
+        cdef SWMM_ScnRef r
+        self._check(swmm_scn_refs(self._gpkg._h(), &refs), "Listing refs failed")
+        out = []
+        try:
+            for i in range(swmm_scn_refs_count(refs)):
+                swmm_scn_refs_get(refs, i, &r)
+                out.append({"name": _dec(r.name), "kind": _dec(r.kind),
+                            "revision_id": _dec(r.revision_id),
+                            "description": _dec(r.description),
+                            "created_at": _dec(r.created_at),
+                            "updated_at": _dec(r.updated_at)})
+        finally:
+            swmm_scn_refs_free(refs)
+        return out
+
+    def compare(self, from_ref=None, to_ref=None) -> list:
+        """What changed between two refs.
+
+        @param from_ref: The older side; C{None} for the working copy's base.
+        @param to_ref: The newer side; C{None} for the working copy.
+        @return: One dict per change: C{object_kind}, C{object_id},
+            C{change} (added, removed, modified, moved or renamed),
+            C{table_name}, C{column_name}, C{old_value}, C{new_value},
+            C{renamed_from}, C{extent} (C{(min_x, min_y, max_x, max_y)} or
+            C{None}) and C{display_units}.
+        @rtype: list
+        """
+        cdef bytes b_from = _enc(from_ref), b_to = _enc(to_ref)
+        cdef SWMM_ScnChanges changes = NULL
+        cdef SWMM_ScnChange c
+        self._check(swmm_scn_compare(self._gpkg._h(), _ptr(b_from), _ptr(b_to), &changes),
+                    "Compare failed")
+        out = []
+        try:
+            for i in range(swmm_scn_changes_count(changes)):
+                swmm_scn_changes_get(changes, i, &c)
+                out.append({"object_kind": _dec(c.object_kind), "object_id": _dec(c.object_id),
+                            "change": _dec(c.change), "table_name": _dec(c.table_name),
+                            "column_name": _dec(c.column_name),
+                            "old_value": _dec(c.old_value), "new_value": _dec(c.new_value),
+                            "renamed_from": _dec(c.renamed_from),
+                            "extent": ((c.min_x, c.min_y, c.max_x, c.max_y)
+                                       if c.has_extent else None),
+                            "display_units": bool(c.display_units)})
+        finally:
+            swmm_scn_changes_free(changes)
+        return out
+
+    def log(self, ref=None) -> list:
+        """A revision and its ancestors, newest first.
+
+        @param ref: Where to start; C{None} for the working copy's base.
+        @return: One dict per revision: C{revision_id}, C{snapshot_id},
+            C{model_hash}, C{kind}, C{message}, C{author},
+            C{agent_session}, C{app}, C{created_at}, C{rebased_from}, and
+            the lists C{parents}, C{scenarios}, C{milestones} and C{runs}.
+        @rtype: list
+        """
+        cdef bytes b_ref = _enc(ref)
+        cdef SWMM_ScnLog log = NULL
+        cdef SWMM_ScnRevision r
+        self._check(swmm_scn_log(self._gpkg._h(), _ptr(b_ref), &log), "Log failed")
+        out = []
+        try:
+            for i in range(swmm_scn_log_count(log)):
+                swmm_scn_log_get(log, i, &r)
+                out.append({
+                    "revision_id": _dec(r.revision_id), "snapshot_id": _dec(r.snapshot_id),
+                    "model_hash": _dec(r.model_hash), "kind": _dec(r.kind),
+                    "message": _dec(r.message), "author": _dec(r.author),
+                    "agent_session": _dec(r.agent_session), "app": _dec(r.app),
+                    "created_at": _dec(r.created_at), "rebased_from": _dec(r.rebased_from),
+                    "parents": [_dec(swmm_scn_log_parent(log, i, k))
+                                for k in range(r.parent_count)],
+                    "scenarios": [_dec(swmm_scn_log_scenario(log, i, k))
+                                  for k in range(r.scenario_count)],
+                    "milestones": [_dec(swmm_scn_log_milestone(log, i, k))
+                                   for k in range(r.milestone_count)],
+                    "runs": [_dec(swmm_scn_log_run(log, i, k)) for k in range(r.run_count)],
+                })
+        finally:
+            swmm_scn_log_free(log)
+        return out
+
+    def run_revision(self, str simulation_id):
+        """The revision a run used.
+
+        @param simulation_id: The run.
+        @return: Its revision ID, or C{None} for a run of a file without history.
+        @rtype: str or None
+        """
+        cdef bytes b_id = _enc(simulation_id)
+        cdef char buf[65]
+        buf[0] = 0
+        self._check(swmm_scn_run_revision(self._gpkg._h(), _ptr(b_id), buf, 65),
+                    f"Run {simulation_id}")
+        return buf.decode('utf-8') or None
+
+    def journal_append(self, str session, str description, str author,
+                       object_refs=None, agent_session=None, app=None):
+        """Record one edit in the journal of uncommitted changes.
+
+        @param session: Editing session (an undo stack).
+        @param description: What the edit did, in words.
+        @param author: Person responsible.
+        @param object_refs: Objects touched, as a list of flat dicts such as
+            C{{"kind": "node", "id": "J1"}}; C{"renamed_from"} pairs a rename.
+            C{None} for none.
+        @param agent_session: Script or AI agent acting for them, or C{None}.
+        @param app: Application, or C{None}.
+        """
+        import json
+        cdef bytes b_session = _enc(session), b_desc = _enc(description)
+        cdef bytes b_refs = None if object_refs is None else json.dumps(object_refs).encode('utf-8')
+        cdef bytes b_author = _enc(author), b_agent = _enc(agent_session), b_app = _enc(app)
+        cdef SWMM_ScnActor who
+        who.author = _ptr(b_author)
+        who.agent_session = _ptr(b_agent)
+        who.app = _ptr(b_app)
+        self._check(swmm_scn_journal_append(self._gpkg._h(), _ptr(b_session), _ptr(b_desc),
+                                            _ptr(b_refs), &who), "Journal append failed")
+
+    def journal_undo(self, str session) -> int:
+        """Flag the newest standing entry of a session as undone.
+
+        @return: Its sequence number, or 0 when there is none.
+        @rtype: int
+        """
+        cdef bytes b = _enc(session)
+        return self._check(swmm_scn_journal_undo(self._gpkg._h(), _ptr(b)), "Journal undo failed")
+
+    def journal_redo(self, str session) -> int:
+        """Clear the undone flag of the oldest undone entry of a session.
+
+        @return: Its sequence number, or 0 when there is none.
+        @rtype: int
+        """
+        cdef bytes b = _enc(session)
+        return self._check(swmm_scn_journal_redo(self._gpkg._h(), _ptr(b)), "Journal redo failed")
+
+    def journal_draft(self) -> str:
+        """A commit message drafted from the standing uncommitted entries.
+
+        @return: Their descriptions joined with C{"; "}; C{""} when none.
+        @rtype: str
+        """
+        cdef SWMM_Gpkg g = self._gpkg._h()
+        cdef int n = self._check(swmm_scn_journal_draft(g, NULL, 0), "Journal draft failed")
+        cdef bytearray buf = bytearray(n + 1)
+        self._check(swmm_scn_journal_draft(g, <char*>buf, n + 1), "Journal draft failed")
+        return bytes(buf[:n]).decode('utf-8')
+
+    def patch_text(self, from_ref=None, to_ref=None, kinds=None, ids=None, title=None,
+                   author=None, agent_session=None, app=None) -> str:
+        """The patch from one state of the project to another, as text.
+
+        @param from_ref: Older state; C{None} for the working copy's base.
+        @param to_ref: Newer state; C{None} for the working copy.
+        @param kinds: Object kinds to keep, such as C{["node", "link"]};
+            C{None} for all.
+        @param ids: Object IDs to keep, old or new for a rename; C{None} for
+            all.
+        @param title: C{None}: the newest revision's message.
+        @param author: C{None}: the newest revision's author.
+        @param agent_session: Script or AI agent acting for C{author}.
+        @param app: Application name and version.
+        @return: The text C{patch_create} writes.
+        @rtype: str
+        """
+        return self._patch(None, from_ref, to_ref, kinds, ids, title, author, agent_session, app)
+
+    def patch_create(self, str path, from_ref=None, to_ref=None, kinds=None, ids=None,
+                     title=None, author=None, agent_session=None, app=None):
+        """Write the patch from one state of the project to another.
+
+        @param path: File to write; it is replaced.
+        @param from_ref: Older state; C{None} for the working copy's base.
+        @param to_ref: Newer state; C{None} for the working copy.
+        @param kinds: Object kinds to keep; C{None} for all.
+        @param ids: Object IDs to keep; C{None} for all.
+        @param title: C{None}: the newest revision's message.
+        @param author: C{None}: the newest revision's author.
+        @param agent_session: Script or AI agent acting for C{author}.
+        @param app: Application name and version.
+        """
+        self._patch(path, from_ref, to_ref, kinds, ids, title, author, agent_session, app)
+
+    def _patch(self, path, from_ref, to_ref, kinds, ids, title, author, agent_session, app):
+        cdef bytes b_path = _enc(path), b_from = _enc(from_ref), b_to = _enc(to_ref)
+        cdef bytes b_kinds = _enc(",".join(kinds) if kinds else None)
+        cdef bytes b_title = _enc(title), b_author = _enc(author)
+        cdef bytes b_session = _enc(agent_session), b_app = _enc(app)
+        cdef list b_ids = [_enc(i) for i in ids] if ids else []
+        cdef SWMM_ScnActor who
+        who.author = _ptr(b_author)
+        who.agent_session = _ptr(b_session)
+        who.app = _ptr(b_app)
+        cdef SWMM_ScnPatchFilter f
+        f.kinds = _ptr(b_kinds)
+        f.id_count = len(b_ids)
+        f.title = _ptr(b_title)
+        f.who = &who if author is not None else NULL
+        cdef const char** id_ptrs = <const char**>malloc(max(1, len(b_ids)) * sizeof(char*))
+        if id_ptrs == NULL:
+            raise MemoryError()
+        cdef SWMM_Gpkg g = self._gpkg._h()
+        cdef int n
+        cdef bytearray buf
+        try:
+            for k in range(len(b_ids)):
+                id_ptrs[k] = _ptr(b_ids[k])
+            f.ids = id_ptrs if b_ids else NULL
+            if path is not None:
+                self._check(swmm_scn_patch_create(g, _ptr(b_from), _ptr(b_to), &f, _ptr(b_path)),
+                            f"Writing patch {path} failed")
+                return None
+            buf = bytearray(64 * 1024)
+            n = self._check(swmm_scn_patch_text(g, _ptr(b_from), _ptr(b_to), &f, <char*>buf,
+                                                len(buf)), "Patch failed")
+            if n >= len(buf):
+                buf = bytearray(n + 1)
+                n = self._check(swmm_scn_patch_text(g, _ptr(b_from), _ptr(b_to), &f, <char*>buf,
+                                                    n + 1), "Patch failed")
+            return bytes(buf[:n]).decode('utf-8')
+        finally:
+            free(id_ptrs)
+
+    def export_prov(self, str path, simulation_id=None):
+        """Write a W3C PROV-JSON document: a run's, or the head revision's lineage.
+
+        A run's document has the shape of hydrocouple.platform's
+        C{Provenance.to_prov()}; it is associated with the author of the
+        revision the run used. The head revision's document is the one kept
+        in C{gpkg_metadata}.
+
+        @param path: File to write; it is replaced.
+        @param simulation_id: The run; C{None} for the head revision.
+        @raise HistoryError: Reason C{not_found} for no such run, a run that
+            names no revision (call L{adopt} first) or no revision yet.
+        """
+        cdef bytes b_path = _enc(path), b_run = _enc(simulation_id)
+        self._check(swmm_scn_export_prov(self._gpkg._h(), _ptr(b_run), _ptr(b_path)),
+                    f"Writing provenance {path} failed")
+
+
+def inspect_patch(str path) -> dict:
+    """Read a patch file without a model.
+
+    @param path: The patch file.
+    @return: Its header (C{patch_id}, C{title}, C{author}, C{agent},
+        C{created}, C{source}, C{from_revision}, C{from_model},
+        C{to_revision}, C{to_model}, C{schema}, C{hash_version}, C{units},
+        C{crs}, C{omitted}); C{verified}, true when the patch-id is the
+        SHA-256 of the body; C{changes}, the number of blocks; and blocks by
+        change: C{added}, C{removed}, C{modified}, C{renamed}, C{moved},
+        C{replaced}. Absent text is C{""}.
+    @rtype: dict
+    @raise HistoryError: Reason C{invalid} when the file is not a patch (the
+        message names the line), C{error} when it cannot be read.
+    """
+    cdef bytes b_path = _enc(path)
+    cdef SWMM_ScnPatchInfo info
+    cdef int rc = swmm_scn_patch_inspect(_ptr(b_path), &info)
+    if rc != 0:
+        raise HistoryError(_SCN_REASONS.get(rc, "error"), info.error.decode('utf-8', 'replace'))
+    text = {name: value.decode('utf-8') for name, value in (
+        ("patch_id", info.patch_id), ("title", info.title), ("author", info.author),
+        ("agent", info.agent), ("created", info.created), ("source", info.source),
+        ("from_revision", info.from_revision), ("from_model", info.from_model),
+        ("to_revision", info.to_revision), ("to_model", info.to_model),
+        ("schema", info.schema), ("units", info.units), ("crs", info.crs),
+        ("omitted", info.omitted))}
+    text.update(verified=bool(info.verified), hash_version=info.hash_version,
+                changes=info.changes, added=info.added, removed=info.removed,
+                modified=info.modified, renamed=info.renamed, moved=info.moved,
+                replaced=info.replaced)
+    return text
 
 
 # C memory management (for bulk write)

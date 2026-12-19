@@ -1,0 +1,94 @@
+[TITLE]
+;;RDII chunk cursor parity after 8192 elapsed days (issue #220).
+;;Starts 05/01/1948 like corpus/z1000years/1000yearsimulation-case1; the only
+;;storm is that case's 3-4 Oct 1970 rain, so the RDII recession runs across the
+;;8192nd elapsed day (05 Oct 1970 00:00), where legacy createRdiiFile() starts
+;;processing two rain chunks on every third 15-min tick and none on the next.
+
+[OPTIONS]
+;;Option             Value
+FLOW_UNITS           CFS
+INFILTRATION         HORTON
+FLOW_ROUTING         STEADY
+LINK_OFFSETS         DEPTH
+MIN_SLOPE            0
+ALLOW_PONDING        NO
+SKIP_STEADY_STATE    NO
+
+START_DATE           05/01/1948
+START_TIME           00:00:00
+REPORT_START_DATE    10/04/1970
+REPORT_START_TIME    00:00:00
+END_DATE             10/06/1970
+END_TIME             00:00:00
+SWEEP_START          01/01
+SWEEP_END            01/30
+DRY_DAYS             0
+REPORT_STEP          00:15:00
+WET_STEP             00:15:00
+DRY_STEP             06:00:00
+ROUTING_STEP         0:15:00
+RULE_STEP            00:00:00
+THREADS              1
+
+[EVAPORATION]
+;;Data Source    Parameters
+;;-------------- ----------------
+CONSTANT         0.0
+DRY_ONLY         NO
+
+[RAINGAGES]
+;;Name           Format    Interval SCF      Source
+;;-------------- --------- ------ ------ ----------
+Rain             VOLUME    1:00     1.0      TIMESERIES Storm
+
+[JUNCTIONS]
+;;Name           Elevation  MaxDepth   InitDepth  SurDepth   Aponded
+;;-------------- ---------- ---------- ---------- ---------- ----------
+Sewer            0          10         0          0          0
+
+[OUTFALLS]
+;;Name           Elevation  Type       Stage Data       Gated    Route To
+;;-------------- ---------- ---------- ---------------- -------- ----------------
+Out              0          FREE                        NO
+
+[CONDUITS]
+;;Name           From Node        To Node          Length     Roughness  InOffset   OutOffset  InitFlow   MaxFlow
+;;-------------- ---------------- ---------------- ---------- ---------- ---------- ---------- ---------- ----------
+Link             Sewer            Out              400        0.01       0          0          0          0
+
+[XSECTIONS]
+;;Link           Shape        Geom1            Geom2      Geom3      Geom4      Barrels    Culvert
+;;-------------- ------------ ---------------- ---------- ---------- ---------- ---------- ----------
+Link             DUMMY        0                0          0          0          1
+
+[HYDROGRAPHS]
+;;Hydrograph     Rain Gage/Month  Response R        T        K        Dmax     Drecov   Dinit
+;;-------------- ---------------- -------- -------- -------- -------- -------- -------- --------
+USA_RDII         Rain
+USA_RDII         All              Short    .05      1        1        0        0        0
+USA_RDII         All              Medium   .01      3        3        0        0        0
+USA_RDII         All              Long     .04      7        7        0        0        0
+
+[RDII]
+;;Node           Unit Hydrograph  Sewer Area
+;;-------------- ---------------- ----------
+Sewer            USA_RDII         5
+
+[TIMESERIES]
+;;Name           Date       Time       Value
+;;-------------- ---------- ---------- ----------
+Storm            10/03/1970 20:00      0.086
+Storm            10/03/1970 22:00      0.208
+Storm            10/03/1970 23:00      0.156
+Storm            10/04/1970 00:00      0.036
+Storm            10/04/1970 01:00      0.115
+Storm            10/04/1970 02:00      0.015
+
+[REPORT]
+;;Reporting Options
+INPUT      NO
+CONTROLS   NO
+SUBCATCHMENTS NONE
+NODES ALL
+LINKS NONE

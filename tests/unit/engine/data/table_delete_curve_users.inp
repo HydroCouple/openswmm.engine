@@ -1,0 +1,79 @@
+; #325: one user of each curve kind. Tables in order: TS1 (unused time series), PB (XPOLYGON, C1),
+; SH1 (SHAPE, C2), PC1 (pump curve, P1), DC1 (diversion, D1), SC1 (storage, SU1), OC1 (rating, OL1).
+; C3 (IRREGULAR, transect slot 0) and C2 (CUSTOM, section-table slot 1) hold xsect_curve values
+; equal to TS1's and PB's table indices, which the old index comparison mistook for users.
+[OPTIONS]
+FLOW_UNITS           CFS
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+END_DATE             01/01/2020
+END_TIME             00:30:00
+REPORT_STEP          00:05:00
+ROUTING_STEP         0:00:05
+
+[JUNCTIONS]
+J1      14         6         0          0         0
+J2      13         6         0          0         0
+
+[OUTFALLS]
+O1      12         FREE        NO
+
+[DIVIDERS]
+D1      13         C5        TABULAR    DC1      4         0         0         0
+
+[STORAGE]
+SU1     12.5       5         0          TABULAR    SC1      0         0
+
+[CONDUITS]
+C1      J1    O1  100     0.013      0         0
+C2      J1    O1  100     0.013      0         0
+C3      J1    O1  100     0.03       0         0
+C4      D1    O1  100     0.013      0         0
+C5      D1    SU1 100     0.013      0         0
+
+[PUMPS]
+P1      J2    J1  PC1     ON      0     0
+
+[OUTLETS]
+OL1     SU1   O1  0       TABULAR/DEPTH  OC1  NO
+
+[XSECTIONS]
+C1      POLYGON    1      0      0      0      1      PB
+C2      CUSTOM     2.0    SH1    0      0      1
+C3      IRREGULAR  TR1
+C4      CIRCULAR   1      0      0      0      1
+C5      CIRCULAR   1      0      0      0      1
+
+[TIMESERIES]
+TS1                0:00   1
+TS1                1:00   2
+
+[TRANSECTS]
+NC 0.03 0.03 0.03
+X1 TR1 4 0 10 0 0 0 0 0
+GR 5 0 0 0 0 10 5 10
+
+[CURVES]
+PB      XPOLYGON   -1     2      0
+PB                 -1     0      0
+PB                  1     0      0
+PB                  1     2      0
+SH1     SHAPE      0      1.0
+SH1                0.5    0.6
+SH1                1.0    0.2
+PC1     PUMP2      0      1
+PC1                5      2
+DC1     DIVERSION  0      0
+DC1                10     5
+SC1     STORAGE    0      100
+SC1                5      200
+OC1     RATING     0      0
+OC1                5      10
+
+[COORDINATES]
+J1      0     0
+J2      -50   0
+O1      100   0
+D1      0     50
+SU1     50    50

@@ -1,0 +1,115 @@
+[TITLE]
+Units change 2D fixture: CMS, inline mesh with no units declaration (engine plan E7)
+
+[OPTIONS]
+FLOW_UNITS           CMS
+FLOW_ROUTING         DYNWAVE
+START_DATE           10/05/2026
+END_DATE             10/05/2026
+END_TIME             00:05:00
+WET_STEP             00:01:00
+ROUTING_STEP         1
+REPORT_STEP          00:01:00
+
+[JUNCTIONS]
+J1               0      3
+
+[OUTFALLS]
+O1               -1     FREE   NO
+
+[CONDUITS]
+C1               J1     O1     30     .013   0   0
+
+[XSECTIONS]
+C1               CIRCULAR  .5  0  0  0  1
+
+[POLLUTANTS]
+TSS              MG/L   0  0  0  0  NO  *  0  0  0
+
+[LANDUSES]
+Res
+
+[BUILDUP]
+Res              TSS    POW  10  0.5  2  AREA
+
+[WASHOFF]
+Res              TSS    EXP  0.1  1  0  0
+
+[CURVES]
+BCR              RATING  0   0
+BCR                      1   0.5
+
+[TIMESERIES]
+STG              0:00   1.0
+STG              1:00   1.5
+QBC              0:00   0.1
+QBC              1:00   0.2
+GWH              0:00   2
+GWH              1:00   2.5
+
+[COORDINATES]
+J1               2      2
+O1               12     2
+
+[2D_OPTIONS]
+INTEGRATOR EXPLICIT
+MAX_TIMESTEP 1
+
+[2D_VERTICES]
+0 0 0
+10 0 0
+0 10 0
+10 10 0
+20 0 0
+
+[2D_TRIANGLES]
+0 1 2 .03 0.1
+1 3 2 .03 0.1
+1 4 3 .03 0.1
+
+[2D_BOUNDARY_CONDITIONS]
+0 0 SPECIFIED_FLOW 0.05
+0 2 SPECIFIED_STAGE 1.2
+1 1 TS_STAGE STG
+2 0 TS_FLOW QBC
+2 1 RATING_CURVE BCR
+
+[2D_NODE_COUPLING]
+J1               MANHOLE  D=1.2 PERIMETER=3 AREA=0.5 CHAMBER_AREA=2 H_EPS=0.01
+O1               OUTFALL  SPREAD=5
+
+[2D_INFILTRATION_DEFAULTS]
+*                HORTON   75  6  4  7  10
+
+[2D_INFILTRATION]
+2                GREEN_AMPT  100  12  0.3
+3                CONSTANT    5
+
+[2D_COVERAGES]
+*                Res  100
+
+[2D_LOADINGS]
+*                TSS  2.5
+
+[2D_CURB_LENGTH]
+*                12
+
+[2D_AQUIFER_OPTIONS]
+CLOSURE CLOSED_FORM
+FORCE_CLOSED_FORM YES
+NODE_ENROLMENT ROWS
+WILTING_SUCTION 50
+
+[2D_AQUIFER]
+* 36 2 .45 .1 2 HG0 1 PSI_B 0.2 C_LOSS 0.5
+
+[2D_AQUIFER_NODE]
+J1               1  KC 0.36 DC 0.5 AREA 2
+
+[2D_AQUIFER_LINKS]
+C1               KC 0.2 DC 0.3
+
+[2D_AQUIFER_BOUNDARIES]
+CELL 1 EDGE 0 HEAD CONST 1.5
+CELL 3 EDGE 1 HEAD SERIES "GWH"
+CELL 1 EDGE 2 FLOW CONST 0.001

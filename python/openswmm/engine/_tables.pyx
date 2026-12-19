@@ -1,10 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Copyright 2026 Caleb Buahin
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """
 Tables, curves, patterns (Pythonic v1 surface)
 ==============================================
 
 :author: Caleb Buahin
 :copyright: Copyright (c) 2026 Caleb Buahin
-:license: MIT
+:license: Apache-2.0
 
 Three collections live on the engine — time series, curves, and
 patterns — and the C side stores time series and curves in a single
@@ -32,7 +48,7 @@ cimport numpy as np
 
 from ._common cimport *
 from ._dates import oadate_to_datetime, datetime_to_oadate
-from ._enums import PatternType, TableType
+from ._enums import PatternType, SeriesQuantity, TableType
 
 
 cdef inline SWMM_Engine _h(solver):
@@ -114,6 +130,45 @@ cdef class _PointTable:
         """Remove all points."""
         _check(swmm_table_clear(_h(self._solver), self._index))
 
+    def validate_points(self, points, *, int relative_count=0, double anchor=0):
+        """Preflight raw (x, y) rows; x and anchor use native OADate days for series."""
+        self._replace_points(points, relative_count, anchor, None, False)
+
+    def replace_points(self, points, *, int relative_count=0, double anchor=0, file_token=None):
+        """Atomically replace raw rows and relative metadata; None preserves FILE, '' detaches."""
+        self._replace_points(points, relative_count, anchor, file_token, True)
+
+    def _replace_points(self, points, int relative_count, double anchor, file_token, bint publish):
+        cdef np.ndarray[double, ndim=2] rows
+        cdef np.ndarray[double, ndim=1] x, y
+        cdef bytes token
+        cdef const char* raw_token = NULL
+        cdef int count
+        with self._solver._operation():
+            values = list(points)
+            rows = np.array(values, dtype=np.float64, order='C') if values else np.empty((0, 2))
+            if rows.shape[1] != 2:
+                raise ValueError("points must contain (x, y) rows")
+            x = np.ascontiguousarray(rows[:, 0])
+            y = np.ascontiguousarray(rows[:, 1])
+            count = len(values)
+            if file_token is not None:
+                token = str(file_token).encode('utf-8')
+                if b'\0' in token:
+                    raise ValueError("file_token must not contain NUL")
+                raw_token = token
+            if self.id != self._captured_id:
+                from ._exceptions import StaleObjectError
+                raise StaleObjectError("Table changed; reacquire it before replacing points")
+            if publish:
+                _check(swmm_table_replace_points(_h(self._solver), self._index,
+                    &x[0] if count else NULL, &y[0] if count else NULL,
+                    count, relative_count, anchor, raw_token))
+            else:
+                _check(swmm_table_validate_points(_h(self._solver), self._index,
+                    &x[0] if count else NULL, &y[0] if count else NULL,
+                    count, relative_count, anchor))
+
     def lookup(self, double x) -> float:
         """Interpolate y at x using the underlying SWMM lookup."""
         cdef double v = 0.0
@@ -153,6 +208,37 @@ cdef class TimeSeries(_PointTable):
     ``datetime64[s]``."""
 
     @property
+    def relative_info(self):
+        """(number of leading relative rows, OADate anchor in days).
+
+        Stored x values are absolute. Subtract the anchor to recover authored
+        elapsed days. This metadata controls time-only INP serialization.
+        """
+        cdef int count = 0
+        cdef double anchor = 0
+        _check(swmm_timeseries_get_relative_info(_h(self._solver), self._index, &count, &anchor))
+        return (count, anchor)
+
+    def set_relative_info(self, int count, double anchor):
+        """Mark leading rows as relative without changing stored x values.
+
+        Call after rebuilding points. Count zero marks all rows explicitly dated.
+        """
+        _check(swmm_timeseries_set_relative_info(_h(self._solver), self._index, count, anchor))
+
+    @property
+    def quantity(self) -> SeriesQuantity:
+        """What the values are, as the inputs that use the series read them.
+
+        A series that is unused, or used as different quantities, reads
+        L{SeriesQuantity.UNUSED} or L{SeriesQuantity.MIXED}; a flow-units
+        change leaves such a series unchanged.
+        """
+        cdef int q = 0
+        _check(swmm_timeseries_get_quantity(_h(self._solver), self._index, &q))
+        return SeriesQuantity(q)
+
+    @property
     def points(self):
         """Structured numpy array with columns ``time: datetime64[s]`` and
         ``value: float64``."""
@@ -185,6 +271,65 @@ cdef class Curve(_PointTable):
     def points(self):
         """``float64`` ``(n_points, 2)`` numpy array."""
         return self._raw_points()
+
+    @property
+    def vertices(self):
+        """``float64`` ``(n_points, 3)`` numpy array of ``(x, y, bulge)`` rows.
+
+        The bulge column carries an ``XPOLYGON`` boundary's arcs
+        (``tan(sweep / 4)`` per vertex, for the element leaving it); every
+        other curve type reads back zeros there.
+        """
+        cdef int n = 0
+        _check(swmm_table_get_point_count(_h(self._solver), self._index, &n))
+        cdef np.ndarray[double, ndim=2] buf = np.empty((n, 3), dtype=np.float64)
+        cdef double x = 0.0, y = 0.0, b = 0.0
+        for i in range(n):
+            _check(swmm_curve_get_vertex(_h(self._solver), self._index, i, &x, &y, &b))
+            buf[i, 0] = x
+            buf[i, 1] = y
+            buf[i, 2] = b
+        return buf
+
+    def add_vertex(self, double x, double y, double bulge=0.0) -> None:
+        """Append an ``(x, y, bulge)`` vertex to an ``XPOLYGON`` curve.
+
+        @raise BadParamError: The curve is not an ``XPOLYGON``, a value is not
+            finite, or the bulge lies outside [-1, 1].
+        """
+        _check(swmm_curve_add_vertex(_h(self._solver), self._index, x, y, bulge))
+
+    def set_vertices(self, vertices) -> None:
+        """Replace an ``XPOLYGON`` curve's chain with ``(x, y[, bulge])`` rows.
+
+        The engine runs the boundary builder on the chain first: a chain that
+        cannot form a section is refused and the curve keeps its vertices.
+
+        @param vertices: Rows of ``(x, y)`` or ``(x, y, bulge)``.
+        @raise ValueError: The rows are not all 2 or all 3 values wide.
+        @raise GeometryError: The chain is not a valid simple boundary.
+        @raise BadParamError: The curve is not an ``XPOLYGON``.
+        """
+        cdef np.ndarray[double, ndim=2] rows
+        cdef np.ndarray[double, ndim=1] x, y, b
+        cdef const double* bp = NULL
+        cdef int count
+        with self._solver._operation():
+            values = list(vertices)
+            rows = np.array(values, dtype=np.float64, order='C') if values else np.empty((0, 2))
+            if rows.shape[1] != 2 and rows.shape[1] != 3:
+                raise ValueError("vertices must contain (x, y) or (x, y, bulge) rows")
+            x = np.ascontiguousarray(rows[:, 0])
+            y = np.ascontiguousarray(rows[:, 1])
+            count = rows.shape[0]
+            if rows.shape[1] == 3 and count:
+                b = np.ascontiguousarray(rows[:, 2])
+                bp = &b[0]
+            if self.id != self._captured_id:
+                from ._exceptions import StaleObjectError
+                raise StaleObjectError("Table changed; reacquire it before replacing vertices")
+            _check(swmm_curve_set_vertices(_h(self._solver), self._index,
+                &x[0] if count else NULL, &y[0] if count else NULL, bp, count))
 
 
 # =============================================================================
@@ -259,6 +404,29 @@ cdef class Tables:
         cdef int v = 0
         _check(swmm_table_get_type(_h(self._solver), i, &v))
         return TableType(v)
+
+    def rename(self, key, str new_id) -> None:
+        """Rename a table before initialization, preserving its references.
+
+        IDs must be unique within their curve or timeseries namespace.
+        Other generation-checked structural views must be reacquired after editing.
+        """
+        if '\0' in new_id:
+            raise ValueError("new_id must not contain NUL")
+        cdef int index = _resolve_table(self._solver, key)
+        cdef bytes encoded = new_id.encode('utf-8')
+        _check(swmm_table_rename(_h(self._solver), index, encoded))
+        self._solver._bump_generation()
+
+    def set_type(self, key, kind) -> None:
+        """Change a curve's TableType, preserving points and references.
+
+        Conversion to or from TIMESERIES is refused. Edit before initialization.
+        """
+        cdef int index = _resolve_table(self._solver, key)
+        cdef int value = TableType(kind)
+        _check(swmm_table_set_type(_h(self._solver), index, value))
+        self._solver._bump_generation()
 
     # ---- Creation -----------------------------------------------
 
@@ -501,3 +669,9 @@ cdef class Patterns:
             return f"<Patterns n={len(self)}>"
         except Exception:
             return "<Patterns (engine closed)>"
+
+
+cdef extern from "openswmm/engine/openswmm_tables.h":
+    int swmm_timeseries_get_relative_info(SWMM_Engine, int, int*, double*)
+    int swmm_timeseries_set_relative_info(SWMM_Engine, int, int, double)
+    int swmm_timeseries_get_quantity(SWMM_Engine, int, int*)

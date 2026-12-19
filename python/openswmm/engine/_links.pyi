@@ -1,10 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Copyright 2026 Caleb Buahin
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """
 Link access (Pythonic v1 surface)
 =================================
 
 :author: Caleb Buahin
 :copyright: Copyright (c) 2026 Caleb Buahin
-:license: MIT
+:license: Apache-2.0
 
 Type stubs for :mod:`openswmm.engine._links`.
 """
@@ -15,8 +31,11 @@ from typing import Any, Tuple, Union
 import numpy as np
 from numpy.typing import NDArray
 
-from ._enums import LinkType, OrificeType, OutletRatingType, WeirType, XSectShape
-from ._geometry import CrossSection
+from ._enums import (
+    GeomChangePolicy, LinkType, OrificeType, OutletRatingType, WeirType,
+    XSectShape,
+)
+from ._geometry import CrossSection, SectionBoundary
 from ._nodes import Node
 from ._solver import Solver
 from ._xsect import XSectionGeometry
@@ -31,6 +50,8 @@ class LinkStatsView:
     max_filling: float
     vol_flow: float
     surcharge_time: float
+    peak_slot_share: float
+    slot_share: float
     pump_cycles: int
     pump_on_time: float
     pump_volume: float
@@ -45,6 +66,12 @@ class XSection:
     def as_tuple(self) -> Tuple[XSectShape, float, float, float, float]: ...
     def info(self) -> CrossSection: ...
     def geometry(self) -> XSectionGeometry: ...
+    def polygon(self) -> Tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+    def set_polygon(self, x: Any, y: Any,
+                    policy: GeomChangePolicy) -> float: ...
+    def boundary(self) -> SectionBoundary: ...
+    def set_boundary(self, x: Any, y: Any, policy: GeomChangePolicy, *,
+                     bulge: Any | None = ..., is_open: bool = ...) -> float: ...
     def __iter__(self) -> Iterator[Any]: ...
 
 
@@ -107,6 +134,7 @@ class Link:
     velocity: float
     capacity: float
     volume: float
+    slot_volume: float
     hyd_power: float
 
     # Control
@@ -139,6 +167,8 @@ class Link:
 
 class Links:
     """Indexable, iterable collection of :class:`Link` wrappers."""
+    def restore_authored_orientation(self) -> int: ...
+
 
     def __init__(self, solver: Solver) -> None: ...
 

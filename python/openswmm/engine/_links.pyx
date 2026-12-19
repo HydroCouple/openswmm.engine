@@ -1,10 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Copyright 2026 Caleb Buahin
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """
 Link access (Pythonic v1 surface)
 =================================
 
 :author: Caleb Buahin
 :copyright: Copyright (c) 2026 Caleb Buahin
-:license: MIT
+:license: Apache-2.0
 
 The :class:`Links` collection and :class:`Link` wrapper expose the
 network's conveyance elements — conduits, pumps, orifices, weirs, and
@@ -39,8 +55,11 @@ import numpy as np
 cimport numpy as np
 
 from ._common cimport *
-from ._enums import LinkType, OrificeType, OutletRatingType, WeirType, XSectShape
+from ._enums import (
+    GeomChangePolicy, LinkType, OrificeType, OutletRatingType, WeirType, XSectShape,
+)
 from ._exceptions import ElementNotFoundError, StaleObjectError
+from ._geometry import SectionBoundary
 from ._geometry import CrossSection
 
 
@@ -126,6 +145,34 @@ cdef class LinkStatsView:
         _check_fresh(self._link)
         cdef double v = 0.0
         _check(swmm_link_get_stat_surcharge_time(_h(self._link._solver), self._link._index, &v))
+        return v
+
+    @property
+    def peak_slot_share(self) -> float:
+        """Peak instantaneous ``slot_volume / volume`` over the run (0..1).
+
+        Finite-volume routing only: reads ``0.0`` under the dynamic-wave
+        router, which is indistinguishable from "no slot flow occurred".
+        """
+        _check_fresh(self._link)
+        cdef double v = 0.0
+        _check(swmm_link_get_stat_peak_slot_share(
+            _h(self._link._solver), self._link._index, &v))
+        return v
+
+    @property
+    def slot_share(self) -> float:
+        """Run-level slot share ``(∫ slot_volume dt) / (∫ volume dt)`` (0..1).
+
+        A ratio of time integrals — never an average of instantaneous
+        ratios. Finite-volume routing only: reads ``0.0`` under the
+        dynamic-wave router, which is indistinguishable from "no slot flow
+        occurred".
+        """
+        _check_fresh(self._link)
+        cdef double v = 0.0
+        _check(swmm_link_get_stat_slot_share(
+            _h(self._link._solver), self._link._index, &v))
         return v
 
     @property
@@ -225,6 +272,167 @@ cdef class XSection:
         _check_fresh(self._link)
         from ._xsect import XSectionGeometry
         return XSectionGeometry.from_link(self._link)
+
+    def polygon(self):
+        """Return this link's polygon boundary as ``(x, y)`` float64 arrays.
+
+        The vertices are in project length units, in boundary order; the chain
+        closes implicitly, so the first vertex is not repeated.
+
+        Arc segments read back by their endpoints only; :meth:`boundary`
+        returns the bulges and the open flag as well.
+
+        A boundary installed through :meth:`set_polygon` reads back vertex for
+        vertex only when it was already in the engine's normal form: traced
+        counter-clockwise, with its lowest point at the conduit invert. The
+        compiler reverses a clockwise chain and shifts the whole chain so its
+        minimum y sits at 0 (depth is measured from the section's own invert),
+        so a chain given clockwise, or one sitting on a raised bed, reads back
+        reversed or shifted. The section it describes is the same either way.
+
+        @return: ``(x, y)`` as two ``numpy.ndarray`` of dtype float64.
+        @raise GeometryError: The link carries no polygon boundary.
+        """
+        _check_fresh(self._link)
+        cdef SWMM_Engine e = _h(self._link._solver)
+        cdef int idx = self._link._index
+        cdef int n = 0
+        # First pass: NULL buffers query the vertex count.
+        _check(swmm_link_get_polygon(e, idx, NULL, NULL, &n))
+        cdef np.ndarray[double, ndim=1] xs = np.empty(n, dtype=np.float64)
+        cdef np.ndarray[double, ndim=1] ys = np.empty(n, dtype=np.float64)
+        if n == 0:
+            return xs, ys
+        _check(swmm_link_get_polygon(e, idx, &xs[0], &ys[0], &n))
+        return xs, ys
+
+    def boundary(self):
+        """Return this link's POLYGON boundary with its arcs and open flag.
+
+        Vertex *i* joins vertex *(i+1) mod n*: by a straight segment when the
+        bulge is 0, by a circular arc of sweep ``4*atan(bulge)`` otherwise.
+        Coordinates are project length units in the engine's normal form (see
+        :meth:`polygon`).
+
+        @return: A :class:`~openswmm.engine.SectionBoundary`.
+        @raise GeometryError: The link carries no compiled POLYGON section.
+        """
+        _check_fresh(self._link)
+        cdef SWMM_Engine e = _h(self._link._solver)
+        cdef int idx = self._link._index
+        cdef int n = 0
+        cdef int is_open = 0
+        # First pass: NULL buffers query the vertex count.
+        _check(swmm_link_get_section_boundary(e, idx, NULL, NULL, NULL, &n, &is_open))
+        cdef np.ndarray[double, ndim=1] xs = np.empty(n, dtype=np.float64)
+        cdef np.ndarray[double, ndim=1] ys = np.empty(n, dtype=np.float64)
+        cdef np.ndarray[double, ndim=1] bs = np.empty(n, dtype=np.float64)
+        if n > 0:
+            _check(swmm_link_get_section_boundary(e, idx, &xs[0], &ys[0], &bs[0], &n, &is_open))
+        return SectionBoundary(xs, ys, bs, bool(is_open))
+
+    def set_boundary(self, x, y, policy, *, bulge=None, is_open=False) -> float:
+        """Replace this conduit's cross-section with a boundary of lines and arcs.
+
+        The general form of :meth:`set_polygon`: vertex *i* joins vertex
+        *(i+1) mod n* by a straight segment when ``bulge[i]`` is 0 and by a
+        circular arc of sweep ``4*atan(bulge[i])`` otherwise (a positive bulge
+        turns counter-clockwise, as in DXF). The section is compiled and
+        installed the same way, and the same rules on timing, hot starts and
+        the returned volume apply.
+
+        @param x: Boundary x-coordinates, project length units; at least 3.
+        @param y: Boundary y-coordinates, same length as *x*.
+        @param policy: A :class:`GeomChangePolicy`.
+        @keyword bulge: Bulge per vertex, each in [-1, 1]; ``None`` for an
+            all-straight boundary.
+        @keyword is_open: ``True`` for an open channel, ``False`` for a closed
+            conduit with a crown.
+        @return: Water volume removed from the conduit, in project volume
+            units (positive = removed; always 0 for ``CONSERVE_VOLUME``).
+        @raise ValueError: The arrays disagree in length, fewer than 3 vertices
+            were given, or *policy* is not a GeomChangePolicy member.
+        @raise GeometryError: The boundary is not a simple chain, a bulge lies
+            outside [-1, 1], it does not compile, or the run has started under a
+            routing model other than FV.
+        @raise BadParamError: The link is not a conduit.
+        """
+        _check_fresh(self._link)
+        cdef np.ndarray[double, ndim=1] xs = np.ascontiguousarray(x, dtype=np.float64)
+        cdef np.ndarray[double, ndim=1] ys = np.ascontiguousarray(y, dtype=np.float64)
+        cdef np.ndarray[double, ndim=1] bs
+        cdef const double* bp = NULL
+        if xs.shape[0] != ys.shape[0]:
+            raise ValueError(
+                f"x and y must be the same length (got {xs.shape[0]} and {ys.shape[0]})"
+            )
+        cdef int n = xs.shape[0]
+        if n < 3:
+            raise ValueError(f"a boundary needs at least 3 vertices (got {n})")
+        if bulge is not None:
+            bs = np.ascontiguousarray(bulge, dtype=np.float64)
+            if bs.shape[0] != n:
+                raise ValueError(
+                    f"bulge must have one value per vertex (got {bs.shape[0]} for {n})"
+                )
+            bp = &bs[0]
+        cdef int pol = int(GeomChangePolicy(policy))
+        cdef double displaced = 0.0
+        _check(swmm_link_set_section_boundary(
+            _h(self._link._solver), self._link._index,
+            &xs[0], &ys[0], bp, n, 1 if is_open else 0, pol, &displaced))
+        return displaced
+
+    def set_polygon(self, x, y, policy) -> float:
+        """Replace this conduit's cross-section with a closed polygon boundary.
+
+        The boundary is compiled to a piecewise-Chebyshev closure and installed
+        on the link, replacing whatever shape it carried. Legal both before the
+        run and between routing steps.
+
+        @param x: Boundary x-coordinates, project length units. At least 3
+            vertices; point *i* joins point *(i+1) mod n*, so do not repeat the
+            first vertex. Either winding is accepted.
+        @param y: Boundary y-coordinates, same length as *x*.
+        @param policy: A :class:`GeomChangePolicy`. Required — the two members
+            describe opposite physical events and picking wrongly is silent.
+        @return: Water volume removed from the conduit, in project volume
+            units (positive = removed; always 0 for ``CONSERVE_VOLUME``).
+            **Book this into your own mass balance** — an unbooked change is
+            indistinguishable from a continuity error in the report.
+        @raise ValueError: *x* and *y* differ in length, fewer than 3 vertices
+            were given, or *policy* is not a GeomChangePolicy member. These are
+            caught here, before the engine is called.
+        @raise GeometryError: The boundary reached the engine but is not a
+            simple closed chain (self-intersecting, zero area, non-finite
+            coordinate), it does not compile to a usable closure, or the run
+            has already started under a routing model other than FV.
+        @raise BadParamError: The link is not a conduit.
+
+        @note Changing geometry mid-run is FV-only. ``DYNWAVE``/``KINWAVE``
+            hold per-link state derived from the section at init with no
+            defined way to re-seed it mid-Picard, so a mid-run call under
+            either raises rather than producing state that half describes each
+            section. Before the run starts every routing model accepts it.
+        @note Not carried in hot starts: a hotstart file records depths and
+            flows, not geometry. Re-apply the polygons after loading.
+        """
+        _check_fresh(self._link)
+        cdef np.ndarray[double, ndim=1] xs = np.ascontiguousarray(x, dtype=np.float64)
+        cdef np.ndarray[double, ndim=1] ys = np.ascontiguousarray(y, dtype=np.float64)
+        if xs.shape[0] != ys.shape[0]:
+            raise ValueError(
+                f"x and y must be the same length (got {xs.shape[0]} and {ys.shape[0]})"
+            )
+        cdef int n = xs.shape[0]
+        if n < 3:
+            raise ValueError(f"a polygon boundary needs at least 3 vertices (got {n})")
+        cdef int pol = int(GeomChangePolicy(policy))
+        cdef double displaced = 0.0
+        _check(swmm_link_set_polygon(
+            _h(self._link._solver), self._link._index,
+            &xs[0], &ys[0], n, pol, &displaced))
+        return displaced
 
     def __iter__(self):
         return iter(self.as_tuple())
@@ -477,9 +685,8 @@ cdef class Link:
         @rtype: str
         """
         _check_fresh(self)
-        cdef char buf[256]
-        _check(swmm_link_get_tag(_h(self._solver), self._index, buf, 256))
-        return buf.decode('utf-8')
+        return _read_engine_index_string(_h(self._solver), self._index,
+                                         swmm_link_get_tag)
 
     @tag.setter
     def tag(self, value) -> None:
@@ -686,6 +893,19 @@ cdef class Link:
         return v
 
     @property
+    def slot_volume(self) -> float:
+        """Water held in the Preissmann slot, in project volume units.
+
+        The part of :attr:`volume` standing above the pipe crown. Finite-volume
+        routing only: reads ``0.0`` under the dynamic-wave router, which is
+        indistinguishable from "no slot storage".
+        """
+        _check_fresh(self)
+        cdef double v = 0.0
+        _check(swmm_link_get_slot_volume(_h(self._solver), self._index, &v))
+        return v
+
+    @property
     def hyd_power(self) -> float:
         _check_fresh(self)
         cdef double v = 0.0
@@ -881,6 +1101,18 @@ cdef class Links:
 
     cdef object _solver
 
+    def restore_authored_orientation(self):
+        """Restore reversed conduits after open; return the number restored.
+
+        Intended for editing hosts. The INP writer already restores orientation
+        when writing. Reacquire retained object views after this structural edit.
+        """
+        cdef int count = 0
+        _check(swmm_links_restore_authored_orientation(_h(self._solver), &count))
+        if count:
+            self._solver._bump_generation()
+        return count
+
     def __init__(self, solver):
         self._solver = solver
 
@@ -968,9 +1200,11 @@ cdef class Links:
         cdef SWMM_Engine h = _h(self._solver)
         cdef int n = swmm_link_count(h)
         cdef np.ndarray[double, ndim=1] buf = np.empty(n, dtype=np.float64)
-        cdef int err
-        with nogil:
-            err = swmm_link_get_flows_bulk(h, <double*>buf.data, n)
+        cdef int err = 0
+        if n > 0:  # the C bulk calls refuse a zero count
+            with self._solver._operation(<size_t>h):
+                with nogil:
+                    err = swmm_link_get_flows_bulk(h, <double*>buf.data, n)
         _check(err)
         return buf
 
@@ -982,9 +1216,11 @@ cdef class Links:
         if arr.shape[0] != n:
             raise ValueError(f"flows array length {arr.shape[0]} != link count {n}")
         cdef const double* p = <const double*>arr.data
-        cdef int err
-        with nogil:
-            err = swmm_link_set_flows_bulk(h, p, n)
+        cdef int err = 0
+        if n > 0:  # the C bulk calls refuse a zero count
+            with self._solver._operation(<size_t>h):
+                with nogil:
+                    err = swmm_link_set_flows_bulk(h, p, n)
         _check(err)
 
     @property
@@ -992,9 +1228,11 @@ cdef class Links:
         cdef SWMM_Engine h = _h(self._solver)
         cdef int n = swmm_link_count(h)
         cdef np.ndarray[double, ndim=1] buf = np.empty(n, dtype=np.float64)
-        cdef int err
-        with nogil:
-            err = swmm_link_get_depths_bulk(h, <double*>buf.data, n)
+        cdef int err = 0
+        if n > 0:  # the C bulk calls refuse a zero count
+            with self._solver._operation(<size_t>h):
+                with nogil:
+                    err = swmm_link_get_depths_bulk(h, <double*>buf.data, n)
         _check(err)
         return buf
 
@@ -1003,9 +1241,11 @@ cdef class Links:
         cdef SWMM_Engine h = _h(self._solver)
         cdef int n = swmm_link_count(h)
         cdef np.ndarray[double, ndim=1] buf = np.empty(n, dtype=np.float64)
-        cdef int err
-        with nogil:
-            err = swmm_link_get_velocities_bulk(h, <double*>buf.data, n)
+        cdef int err = 0
+        if n > 0:  # the C bulk calls refuse a zero count
+            with self._solver._operation(<size_t>h):
+                with nogil:
+                    err = swmm_link_get_velocities_bulk(h, <double*>buf.data, n)
         _check(err)
         return buf
 
@@ -1014,9 +1254,11 @@ cdef class Links:
         cdef SWMM_Engine h = _h(self._solver)
         cdef int n = swmm_link_count(h)
         cdef np.ndarray[double, ndim=1] buf = np.empty(n, dtype=np.float64)
-        cdef int err
-        with nogil:
-            err = swmm_link_get_capacities_bulk(h, <double*>buf.data, n)
+        cdef int err = 0
+        if n > 0:  # the C bulk calls refuse a zero count
+            with self._solver._operation(<size_t>h):
+                with nogil:
+                    err = swmm_link_get_capacities_bulk(h, <double*>buf.data, n)
         _check(err)
         return buf
 
@@ -1025,9 +1267,11 @@ cdef class Links:
         cdef SWMM_Engine h = _h(self._solver)
         cdef int n = swmm_link_count(h)
         cdef np.ndarray[double, ndim=1] buf = np.empty(n, dtype=np.float64)
-        cdef int err
-        with nogil:
-            err = swmm_link_get_volumes_bulk(h, <double*>buf.data, n)
+        cdef int err = 0
+        if n > 0:  # the C bulk calls refuse a zero count
+            with self._solver._operation(<size_t>h):
+                with nogil:
+                    err = swmm_link_get_volumes_bulk(h, <double*>buf.data, n)
         _check(err)
         return buf
 
@@ -1036,9 +1280,11 @@ cdef class Links:
         cdef SWMM_Engine h = _h(self._solver)
         cdef int n = swmm_link_count(h)
         cdef np.ndarray[double, ndim=1] buf = np.empty(n, dtype=np.float64)
-        cdef int err
-        with nogil:
-            err = swmm_link_get_control_settings_bulk(h, <double*>buf.data, n)
+        cdef int err = 0
+        if n > 0:  # the C bulk calls refuse a zero count
+            with self._solver._operation(<size_t>h):
+                with nogil:
+                    err = swmm_link_get_control_settings_bulk(h, <double*>buf.data, n)
         _check(err)
         return buf
 
@@ -1047,9 +1293,11 @@ cdef class Links:
         cdef SWMM_Engine h = _h(self._solver)
         cdef int n = swmm_link_count(h)
         cdef np.ndarray[double, ndim=1] buf = np.empty(n, dtype=np.float64)
-        cdef int err
-        with nogil:
-            err = swmm_link_get_target_settings_bulk(h, <double*>buf.data, n)
+        cdef int err = 0
+        if n > 0:  # the C bulk calls refuse a zero count
+            with self._solver._operation(<size_t>h):
+                with nogil:
+                    err = swmm_link_get_target_settings_bulk(h, <double*>buf.data, n)
         _check(err)
         return buf
 
@@ -1058,9 +1306,11 @@ cdef class Links:
         cdef SWMM_Engine h = _h(self._solver)
         cdef int n = swmm_link_count(h)
         cdef np.ndarray[double, ndim=1] buf = np.empty(n, dtype=np.float64)
-        cdef int err
-        with nogil:
-            err = swmm_link_get_hyd_powers_bulk(h, <double*>buf.data, n)
+        cdef int err = 0
+        if n > 0:  # the C bulk calls refuse a zero count
+            with self._solver._operation(<size_t>h):
+                with nogil:
+                    err = swmm_link_get_hyd_powers_bulk(h, <double*>buf.data, n)
         _check(err)
         return buf
 
@@ -1070,9 +1320,11 @@ cdef class Links:
         cdef int n = swmm_link_count(h)
         cdef int p_idx = _resolve_pollutant(self._solver, pollutant)
         cdef np.ndarray[double, ndim=1] buf = np.empty(n, dtype=np.float64)
-        cdef int err
-        with nogil:
-            err = swmm_link_get_quality_bulk(h, p_idx, <double*>buf.data, n)
+        cdef int err = 0
+        if n > 0:  # the C bulk calls refuse a zero count
+            with self._solver._operation(<size_t>h):
+                with nogil:
+                    err = swmm_link_get_quality_bulk(h, p_idx, <double*>buf.data, n)
         _check(err)
         return buf
 
@@ -1084,10 +1336,12 @@ cdef class Links:
         cdef np.ndarray[int, ndim=1] cyc = np.zeros(n, dtype=np.int32)
         cdef np.ndarray[double, ndim=1] ont = np.zeros(n, dtype=np.float64)
         cdef np.ndarray[double, ndim=1] vol = np.zeros(n, dtype=np.float64)
-        cdef int err
-        with nogil:
-            err = swmm_link_get_pump_stats_bulk(
-                h, <int*>cyc.data, <double*>ont.data, <double*>vol.data, n)
+        cdef int err = 0
+        if n > 0:  # the C bulk calls refuse a zero count
+            with self._solver._operation(<size_t>h):
+                with nogil:
+                    err = swmm_link_get_pump_stats_bulk(
+                        h, <int*>cyc.data, <double*>ont.data, <double*>vol.data, n)
         _check(err)
         return (cyc, ont, vol)
 
@@ -1100,9 +1354,11 @@ cdef class Links:
         cdef int n = swmm_link_count(h)
         cdef np.ndarray[char, ndim=1, mode="c"] buf = np.zeros(
             n * stride, dtype=np.int8)
-        cdef int err
-        with nogil:
-            err = swmm_link_get_ids_bulk(h, <char*>buf.data, stride, n)
+        cdef int err = 0
+        if n > 0:  # the C bulk calls refuse a zero count
+            with self._solver._operation(<size_t>h):
+                with nogil:
+                    err = swmm_link_get_ids_bulk(h, <char*>buf.data, stride, n)
         _check(err)
         raw = bytes(buf)
         out = []
@@ -1119,3 +1375,7 @@ cdef class Links:
             return f"<Links n={len(self)}>"
         except Exception:
             return "<Links (engine closed)>"
+
+
+cdef extern from "openswmm/engine/openswmm_links.h":
+    int swmm_links_restore_authored_orientation(SWMM_Engine, int*)

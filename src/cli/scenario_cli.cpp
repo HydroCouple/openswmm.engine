@@ -1,0 +1,510 @@
+/**
+ * @file      scenario_cli.cpp
+ * @brief     The `openswmm scenario <verb>`, `openswmm diff` and `openswmm patch <verb>`
+ *            subcommands over the C API in openswmm_scenario.h.
+ *
+ * @details Scenario verbs: status, commit, create, switch, tag, list, log and adopt; patch verbs:
+ *          create and show. Every verb but `patch show` takes the project first. Output is plain
+ *          text, one fact per line, so scripts can read it.
+ *
+ * @author    Caleb Buahin <caleb.buahin@gmail.com>
+ * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
+ * @license   Apache-2.0
+ */
+
+#include "scenario_cli.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <map>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "version.h"
+
+#ifdef OPENSWMM_HAS_GEOPACKAGE
+#include "openswmm_scenario.h"
+#endif
+
+bool is_scenario_subcommand(const char* arg) {
+    std::error_code ec;
+    for (const char* word : {"scenario", "diff", "patch"})
+        if (std::strcmp(arg, word) == 0)
+            return !std::filesystem::exists(arg, ec);
+    return false;
+}
+
+std::string default_author() {
+    for (const char* var : {"OPENSWMM_AUTHOR", "USER", "USERNAME"})
+        if (const char* v = std::getenv(var); v && *v)
+            return v;
+    return {};
+}
+
+void print_scenario_usage() {
+    std::printf("  openswmm scenario status <project.gpkg>\n");
+    std::printf("  openswmm scenario commit <project.gpkg> [-m MESSAGE] [--author NAME]\n");
+    std::printf("  openswmm scenario create <project.gpkg> NAME [--from REF]\n");
+    std::printf("  openswmm scenario switch <project.gpkg> REF [--park | --discard]\n");
+    std::printf("  openswmm scenario tag    <project.gpkg> NAME [REF] [--note TEXT]\n");
+    std::printf("  openswmm scenario list   <project.gpkg>\n");
+    std::printf("  openswmm scenario log    <project.gpkg> [REF]\n");
+    std::printf("  openswmm scenario adopt  <project.gpkg>\n");
+    std::printf("  openswmm diff            <project.gpkg> [FROM [TO]]\n");
+    std::printf("  openswmm patch create    <project.gpkg> -o FILE [--from REF] [--to REF]\n");
+    std::printf("                           [--kinds KIND,...] [--ids ID,...] [--title TEXT]\n");
+    std::printf("                           [--author NAME]\n");
+    std::printf("  openswmm patch show      FILE\n");
+    std::printf("\n  REF is a scenario, a milestone, a revision ID or its first 4+ characters,\n");
+    std::printf("  or a run ID. A commit's author, and the author a GeoPackage results file\n");
+    std::printf("  records for a run, default to $OPENSWMM_AUTHOR, then $USER; a patch's to the\n");
+    std::printf("  author of its newest revision. FROM defaults to the working copy's base, and\n");
+    std::printf("  TO to the working copy.\n\n");
+}
+
+#ifndef OPENSWMM_HAS_GEOPACKAGE
+
+int run_scenario_cli(int, char*[]) {
+    std::fprintf(stderr, "Error: this engine was built without GeoPackage support.\n");
+    return 1;
+}
+
+#else
+
+namespace {
+
+/// Arguments after the verb and the project: positionals and --name value options.
+struct Args {
+    std::vector<std::string> positional;
+    std::vector<std::pair<std::string, std::string>> options; ///< name, value ("" for a flag)
+    std::string bad;                                          ///< first unknown option
+
+    const std::string* get(const char* name) const {
+        for (const auto& [n, v] : options)
+            if (n == name)
+                return &v;
+        return nullptr;
+    }
+};
+
+/// Parse; @p valued lists options that take a value, @p flags those that do not.
+Args parse(int argc, char* argv[], std::vector<std::string> valued,
+           std::vector<std::string> flags) {
+    Args a;
+    for (int i = 0; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg.size() > 1 && arg[0] == '-') {
+            bool known = false;
+            for (const auto& v : valued)
+                if (arg == v && i + 1 < argc) {
+                    a.options.emplace_back(arg, argv[++i]);
+                    known = true;
+                }
+            for (const auto& f : flags)
+                if (arg == f) {
+                    a.options.emplace_back(arg, "");
+                    known = true;
+                }
+            if (!known && a.bad.empty())
+                a.bad = arg;
+        } else
+            a.positional.push_back(arg);
+    }
+    return a;
+}
+
+std::string shortId(const char* id) {
+    return std::string(id ? id : "").substr(0, 12);
+}
+
+int fail(SWMM_Gpkg g, const char* what) {
+    const char* msg = g ? swmm_gpkg_last_error(g) : "";
+    std::fprintf(stderr, "Error: %s%s%s\n", what, msg && *msg ? ": " : "", msg ? msg : "");
+    return 1;
+}
+
+/// Objects by change: added, removed, modified, moved, renamed, replaced.
+struct Counts {
+    int added = 0, removed = 0, modified = 0, moved = 0, renamed = 0, replaced = 0;
+};
+
+std::string summary(const Counts& c) {
+    const int total = c.added + c.removed + c.modified + c.moved + c.renamed + c.replaced;
+    std::string out = std::to_string(total) + (total == 1 ? " object" : " objects");
+    const char* sep = ": ";
+    const std::pair<int, const char*> parts[] = {
+        {c.added, "added"}, {c.removed, "removed"}, {c.modified, "modified"},
+        {c.moved, "moved"}, {c.renamed, "renamed"}, {c.replaced, "replaced"}};
+    for (const auto& [n, word] : parts)
+        if (n > 0) {
+            out += sep + std::to_string(n) + " " + word;
+            sep = ", ";
+        }
+    return out;
+}
+
+std::string summary(const SWMM_ScnStatus& s) {
+    return summary(Counts{s.added, s.removed, s.modified, s.moved, s.renamed, 0});
+}
+
+int status(SWMM_Gpkg g) {
+    SWMM_ScnStatus s;
+    if (swmm_scn_status(g, &s) != SWMM_SCN_OK)
+        return fail(g, "status");
+    if (!s.has_working_copy) {
+        std::printf("No saved model in this project.\n");
+        return 0;
+    }
+    std::printf("scenario: %s\n", s.scenario[0] ? s.scenario : "(none)");
+    std::printf("revision: %s\n", s.base_revision_id[0] ? s.base_revision_id : "(none yet)");
+    std::printf("model hash: %s\n", s.model_hash);
+    if (!s.base_revision_id[0])
+        std::printf("changes: %d objects not yet committed\n", s.objects);
+    else if (!s.dirty)
+        std::printf("changes: none\n");
+    else
+        std::printf("changes: %s\n", summary(s).c_str());
+    return 0;
+}
+
+int commit(SWMM_Gpkg g, const Args& a) {
+    const std::string author = a.get("--author") ? *a.get("--author") : default_author();
+    if (author.empty()) {
+        std::fprintf(stderr, "Error: no author: pass --author or set OPENSWMM_AUTHOR.\n");
+        return 2;
+    }
+    std::string message;
+    if (const auto* m = a.get("-m"))
+        message = *m;
+    else {
+        const int n = swmm_scn_journal_draft(g, nullptr, 0);
+        if (n > 0) {
+            message.assign(static_cast<size_t>(n) + 1, '\0');
+            swmm_scn_journal_draft(g, message.data(), n + 1);
+            message.resize(static_cast<size_t>(n));
+        }
+    }
+    const std::string app = std::string("openswmm ") + OPENSWMM_VERSION_FULL;
+    const SWMM_ScnActor who = {author.c_str(), nullptr, app.c_str()};
+    char id[SWMM_SCN_ID_SIZE] = "";
+    const int rc =
+        swmm_scn_commit(g, message.empty() ? nullptr : message.c_str(), &who, id, sizeof(id));
+    if (rc == SWMM_SCN_NOTHING_TO_COMMIT) {
+        std::printf("Nothing to commit: the working copy is revision %s.\n", shortId(id).c_str());
+        return 0;
+    }
+    if (rc != SWMM_SCN_OK)
+        return fail(g, "commit");
+    SWMM_ScnStatus s;
+    swmm_scn_status(g, &s);
+    std::printf("Committed %s to %s.\n", shortId(id).c_str(),
+                s.scenario[0] ? s.scenario : "no scenario");
+    return 0;
+}
+
+int create(SWMM_Gpkg g, const Args& a) {
+    const auto* from = a.get("--from");
+    if (swmm_scn_create(g, a.positional[0].c_str(), from ? from->c_str() : nullptr) != SWMM_SCN_OK)
+        return fail(g, "create");
+    std::printf("Created scenario %s.\n", a.positional[0].c_str());
+    return 0;
+}
+
+int switchTo(SWMM_Gpkg g, const Args& a) {
+    const int on_dirty = a.get("--park")      ? SWMM_SCN_PARK
+                         : a.get("--discard") ? SWMM_SCN_DISCARD
+                                              : SWMM_SCN_REFUSE;
+    const int rc = swmm_scn_switch(g, a.positional[0].c_str(), on_dirty);
+    if (rc == SWMM_SCN_ERR_DIRTY) {
+        std::fprintf(stderr, "Error: the working copy has uncommitted changes: commit them, or "
+                             "pass --park to keep them or --discard to drop them.\n");
+        return 1;
+    }
+    if (rc != SWMM_SCN_OK)
+        return fail(g, "switch");
+    SWMM_ScnStatus s;
+    swmm_scn_status(g, &s);
+    std::printf("Switched to %s at revision %s.\n", s.scenario[0] ? s.scenario : "no scenario",
+                shortId(s.base_revision_id).c_str());
+    return 0;
+}
+
+int tag(SWMM_Gpkg g, const Args& a) {
+    const char* ref = a.positional.size() > 1 ? a.positional[1].c_str() : nullptr;
+    const auto* note = a.get("--note");
+    if (swmm_scn_tag(g, a.positional[0].c_str(), ref, note ? note->c_str() : nullptr) !=
+        SWMM_SCN_OK)
+        return fail(g, "tag");
+    std::printf("Tagged milestone %s.\n", a.positional[0].c_str());
+    return 0;
+}
+
+int printRefs(SWMM_Gpkg g) {
+    SWMM_ScnStatus s;
+    SWMM_ScnRefs refs = nullptr;
+    if (swmm_scn_status(g, &s) != SWMM_SCN_OK || swmm_scn_refs(g, &refs) != SWMM_SCN_OK)
+        return fail(g, "list");
+    for (int i = 0; i < swmm_scn_refs_count(refs); ++i) {
+        SWMM_ScnRef r;
+        swmm_scn_refs_get(refs, i, &r);
+        const bool current =
+            std::strcmp(r.kind, "scenario") == 0 && s.scenario == std::string(r.name);
+        std::printf("%c %-9s %s  %s%s%s\n", current ? '*' : ' ', r.kind,
+                    shortId(r.revision_id).c_str(), r.name, r.description ? "  " : "",
+                    r.description ? r.description : "");
+    }
+    swmm_scn_refs_free(refs);
+    return 0;
+}
+
+int printLog(SWMM_Gpkg g, const Args& a) {
+    SWMM_ScnLog log = nullptr;
+    const char* ref = a.positional.empty() ? nullptr : a.positional[0].c_str();
+    if (swmm_scn_log(g, ref, &log) != SWMM_SCN_OK)
+        return fail(g, "log");
+    for (int i = 0; i < swmm_scn_log_count(log); ++i) {
+        SWMM_ScnRevision r;
+        swmm_scn_log_get(log, i, &r);
+        std::printf("revision %s\n", r.revision_id);
+        std::string refs;
+        for (int k = 0; k < r.scenario_count; ++k)
+            refs += std::string(refs.empty() ? "" : ", ") + swmm_scn_log_scenario(log, i, k);
+        for (int k = 0; k < r.milestone_count; ++k)
+            refs += std::string(refs.empty() ? "" : ", ") + "milestone " +
+                    swmm_scn_log_milestone(log, i, k);
+        if (!refs.empty())
+            std::printf("refs: %s\n", refs.c_str());
+        for (int k = 0; k < r.parent_count; ++k)
+            std::printf("parent: %s\n", shortId(swmm_scn_log_parent(log, i, k)).c_str());
+        std::printf("author: %s", r.author);
+        if (r.agent_session)
+            std::printf(" (agent %s)", r.agent_session);
+        if (r.app)
+            std::printf(" with %s", r.app);
+        std::printf("\ndate: %s\nkind: %s\n", r.created_at, r.kind);
+        for (int k = 0; k < r.run_count; ++k)
+            std::printf("run: %s\n", swmm_scn_log_run(log, i, k));
+        std::printf("\n    %s\n\n", r.message ? r.message : "(no message)");
+    }
+    swmm_scn_log_free(log);
+    return 0;
+}
+
+/// Comma-separated items, blanks trimmed.
+std::vector<std::string> splitList(const std::string& text) {
+    std::vector<std::string> out;
+    std::stringstream in(text);
+    for (std::string item; std::getline(in, item, ',');) {
+        item.erase(0, item.find_first_not_of(' '));
+        item.erase(item.find_last_not_of(' ') + 1);
+        if (!item.empty())
+            out.push_back(item);
+    }
+    return out;
+}
+
+/// Blocks by change, read from the "@ kind id change [new-id]" lines; the ID may be quoted.
+Counts blockCounts(const std::string& text) {
+    std::map<std::string, int> n;
+    std::istringstream in(text);
+    for (std::string line; std::getline(in, line);) {
+        if (line.rfind("@ ", 0) != 0)
+            continue;
+        std::size_t at = line.find(' ', 2); // after the kind
+        at = line.find_first_not_of(' ', at);
+        if (at != std::string::npos && line[at] == '"') {
+            for (++at; at < line.size() && line[at] != '"'; ++at)
+                if (line[at] == '\\')
+                    ++at;
+            ++at;
+        } else
+            at = line.find(' ', at);
+        at = line.find_first_not_of(' ', at);
+        if (at != std::string::npos)
+            ++n[line.substr(at, line.find(' ', at) - at)];
+    }
+    return {n["add"], n["remove"], n["modify"], n["move"], n["rename"], n["replace"]};
+}
+
+int diff(SWMM_Gpkg g, const Args& a) {
+    const char* from = a.positional.size() > 0 ? a.positional[0].c_str() : nullptr;
+    const char* to = a.positional.size() > 1 ? a.positional[1].c_str() : nullptr;
+    std::string text(64 * 1024, '\0');
+    int n = swmm_scn_patch_text(g, from, to, nullptr, text.data(), static_cast<int>(text.size()));
+    if (n >= static_cast<int>(text.size())) {
+        text.assign(static_cast<size_t>(n) + 1, '\0');
+        n = swmm_scn_patch_text(g, from, to, nullptr, text.data(), n + 1);
+    }
+    if (n < 0)
+        return fail(g, "diff");
+    text.resize(static_cast<size_t>(n));
+    std::fputs(text.c_str(), stdout);
+    std::printf("\n%s\n", summary(blockCounts(text)).c_str());
+    return 0;
+}
+
+Counts countsOf(const SWMM_ScnPatchInfo& info) {
+    return {info.added, info.removed, info.modified, info.moved, info.renamed, info.replaced};
+}
+
+int createPatch(SWMM_Gpkg g, const Args& a) {
+    const auto* from = a.get("--from");
+    const auto* to = a.get("--to");
+    const auto* title = a.get("--title");
+    const auto* author = a.get("--author");
+    const std::string kinds = a.get("--kinds") ? *a.get("--kinds") : std::string();
+    const std::vector<std::string> ids =
+        a.get("--ids") ? splitList(*a.get("--ids")) : std::vector<std::string>();
+    std::vector<const char*> id_ptrs;
+    for (const auto& id : ids)
+        id_ptrs.push_back(id.c_str());
+    const std::string app = std::string("openswmm ") + OPENSWMM_VERSION_FULL;
+    const SWMM_ScnActor who = {author ? author->c_str() : nullptr, nullptr, app.c_str()};
+    const SWMM_ScnPatchFilter filter = {kinds.empty() ? nullptr : kinds.c_str(),
+                                        id_ptrs.empty() ? nullptr : id_ptrs.data(),
+                                        static_cast<int>(id_ptrs.size()),
+                                        title ? title->c_str() : nullptr, author ? &who : nullptr};
+    const std::string& path = *a.get("-o");
+    if (swmm_scn_patch_create(g, from ? from->c_str() : nullptr, to ? to->c_str() : nullptr,
+                              &filter, path.c_str()) != SWMM_SCN_OK)
+        return fail(g, "patch create");
+    SWMM_ScnPatchInfo info;
+    if (swmm_scn_patch_inspect(path.c_str(), &info) != SWMM_SCN_OK) {
+        std::fprintf(stderr, "Error: patch create: %s\n", info.error);
+        return 1;
+    }
+    std::printf("Wrote %s: %s.\n", path.c_str(), summary(countsOf(info)).c_str());
+    return 0;
+}
+
+int showPatch(const char* path) {
+    SWMM_ScnPatchInfo info;
+    const int rc = swmm_scn_patch_inspect(path, &info);
+    if (rc != SWMM_SCN_OK) {
+        std::fprintf(stderr, "Error: %s%s\n", rc == SWMM_SCN_ERR_INVALID ? "not a patch: " : "",
+                     info.error);
+        return 1;
+    }
+    std::printf("patch-id: %s (%s)\n", info.patch_id,
+                info.verified ? "verified"
+                              : "does not verify: the text changed after the patch was written");
+    std::printf("title: %s\n", info.title);
+    std::printf("author: %s", info.author);
+    if (info.agent[0])
+        std::printf(" (agent %s)", info.agent);
+    std::printf("\ncreated: %s\nsource: %s\n", info.created, info.source);
+    std::printf("from: revision %s, model %s\n",
+                info.from_revision[0] ? info.from_revision : "(none)", info.from_model);
+    std::printf("to: revision %s, model %s\n",
+                info.to_revision[0] ? info.to_revision : "(working copy)", info.to_model);
+    std::printf("schema: %s, hash version %d\n", info.schema, info.hash_version);
+    std::printf("units: %s, crs %s\n", info.units, info.crs[0] ? info.crs : "(none)");
+    if (info.omitted[0])
+        std::printf("omitted: %s\n", info.omitted);
+    std::printf("changes: %s\n", summary(countsOf(info)).c_str());
+    return 0;
+}
+
+} // namespace
+
+int run_scenario_cli(int argc, char* argv[]) {
+    // `openswmm diff` takes the project next; `scenario` and `patch` take a verb first.
+    const std::string word = argv[0];
+    const int at = word == "diff" ? 1 : 2;
+    if (argc <= at) {
+        std::fprintf(stderr, "Error: need %s. Usage:\n",
+                     at == 1 ? "a project" : "a verb and a project or file");
+        print_scenario_usage();
+        return 2;
+    }
+    const std::string verb = at == 1 ? std::string() : std::string(argv[1]);
+    const char* project = argv[at];
+    struct Verb {
+        const char* word;
+        const char* name;
+        size_t min_args, max_args;
+        std::vector<std::string> valued, flags;
+    };
+    const Verb verbs[] = {
+        {"scenario", "status", 0, 0, {}, {}},
+        {"scenario", "commit", 0, 0, {"-m", "--author"}, {}},
+        {"scenario", "create", 1, 1, {"--from"}, {}},
+        {"scenario", "switch", 1, 1, {}, {"--park", "--discard"}},
+        {"scenario", "tag", 1, 2, {"--note"}, {}},
+        {"scenario", "list", 0, 0, {}, {}},
+        {"scenario", "log", 0, 1, {}, {}},
+        {"scenario", "adopt", 0, 0, {}, {}},
+        {"diff", "", 0, 2, {}, {}},
+        {"patch",
+         "create",
+         0,
+         0,
+         {"-o", "--from", "--to", "--kinds", "--ids", "--title", "--author"},
+         {}},
+        {"patch", "show", 0, 0, {}, {}},
+    };
+    const Verb* v = nullptr;
+    for (const auto& candidate : verbs)
+        if (word == candidate.word && verb == candidate.name)
+            v = &candidate;
+    if (!v) {
+        std::fprintf(stderr, "Error: unknown verb '%s'. Usage:\n", verb.c_str());
+        print_scenario_usage();
+        return 2;
+    }
+    const Args a = parse(argc - at - 1, argv + at + 1, v->valued, v->flags);
+    if (!a.bad.empty() || a.positional.size() < v->min_args || a.positional.size() > v->max_args ||
+        (a.get("--park") && a.get("--discard")) ||
+        (verb == "create" && word == "patch" && !a.get("-o"))) {
+        std::fprintf(stderr, "Error: bad arguments for '%s'. Usage:\n",
+                     (word == "scenario" ? verb : word + (verb.empty() ? "" : " " + verb)).c_str());
+        print_scenario_usage();
+        return 2;
+    }
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(project, ec)) {
+        std::fprintf(stderr, "Error: no %s file %s\n", verb == "show" ? "patch" : "project",
+                     project);
+        return 1;
+    }
+    if (word == "patch" && verb == "show")
+        return showPatch(project);
+    SWMM_Gpkg g = swmm_gpkg_open(project);
+    if (!g) {
+        std::fprintf(stderr, "Error: cannot open %s\n", project);
+        return 1;
+    }
+    int rc = 0;
+    if (word == "diff")
+        rc = diff(g, a);
+    else if (word == "patch")
+        rc = createPatch(g, a);
+    else if (verb == "status")
+        rc = status(g);
+    else if (verb == "commit")
+        rc = commit(g, a);
+    else if (verb == "create")
+        rc = create(g, a);
+    else if (verb == "switch")
+        rc = switchTo(g, a);
+    else if (verb == "tag")
+        rc = tag(g, a);
+    else if (verb == "list")
+        rc = printRefs(g);
+    else if (verb == "log")
+        rc = printLog(g, a);
+    else {
+        const int n = swmm_scn_adopt_history(g);
+        if (n < 0)
+            rc = fail(g, "adopt");
+        else
+            std::printf("Adopted %d revision%s.\n", n, n == 1 ? "" : "s");
+    }
+    swmm_gpkg_close(g);
+    return rc;
+}
+
+#endif // OPENSWMM_HAS_GEOPACKAGE

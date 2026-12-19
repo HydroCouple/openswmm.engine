@@ -1,0 +1,161 @@
+[TITLE]
+Benchmarks #10 P9: every field of the 6.0-only sections and option keys whose readers report in the
+report. NumberFields.SixOnlyWordsAreNamed puts a word in each and v6 must name it at its row.
+
+[OPTIONS]
+FLOW_UNITS           CFS
+INFILTRATION         HORTON
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+END_DATE             01/01/2020
+END_TIME             06:00:00
+REPORT_STEP          00:15:00
+WET_STEP             00:05:00
+DRY_STEP             01:00:00
+ROUTING_STEP         0:00:30
+QUALITY_SOLVER       LEGACY
+WATER_AGE            NO
+HEAT_TRANSPORT       NO
+WATER_DENSITY        1000
+WATER_SPECIFIC_HEAT_CAPACITY 4186
+WIND_FUNC_COEFF_A    11
+WIND_FUNC_COEFF_B    13
+PRESSURE_RATIO       0.9
+QUALITY_STEP         10
+MAX_SEGMENTS_PER_LINK 50
+DISPERSION           OFF
+RWPT_SEED            42
+IGNORE_2D            YES
+TPA_CELERITY         100
+DPS_CELERITY         25
+DPS_ALPHA            3
+DPS_DECAY_TIME       0.5
+UNSTEADY_FRICTION    NONE
+UF_K3                0.015
+REPORT_SIGNED_HEADS  NO
+FV_CELL_LENGTH       0
+FV_MIN_CELLS         4
+FV_CFL               0.5
+FV_RIEMANN           HLLC
+FV_ORDER             1
+FV_LIMITER           MINMOD
+FV_SCALAR_SCHEME     MUSCL
+FV_TIME_INTEGRATION  EULER
+FV_SLOT_CELERITY     100
+FV_PRESSURIZED_IMPLICIT NO
+FV_PRESSURE_CLOSURE  SLOT
+FV_DISPERSION        1.0
+FV_STRUCTURE_COUPLING ROUTING_STEP
+FV_COMPACTION        YES
+FV_BACKEND           AUTO
+FV_MIN_PARALLEL_CELLS 20000
+FV_LTS               YES
+FV_NODE_FEEDBACK_DT  NO
+FV_LTS_MAX_TIERS     6
+FV_LTS_CROWN_TIER    YES
+FV_CFL_CENSUS_INTERVAL 4
+NODE_CONTINUITY      SEMI_IMPLICIT
+ANDERSON_ACCEL       NO
+WRITE_ABSOLUTE_PATHS NO
+
+[RAINGAGES]
+;;Name  Format     Interval  SCF  Source
+G1      INTENSITY  0:15      1.0  TIMESERIES  TS1
+
+[SUBCATCHMENTS]
+;;Name  RainGage  Outlet  Area  %Imperv  Width  %Slope  CurbLen
+S1      G1        J1      5     50       500    0.5     0
+
+[SUBAREAS]
+;;Subcatch  N-Imperv  N-Perv  S-Imperv  S-Perv  PctZero  RouteTo
+S1          0.01      0.1     0.05      0.05    25       OUTLET
+
+[INFILTRATION]
+;;Subcatch  MaxRate  MinRate  Decay  DryTime  MaxInfil
+S1          3.0      0.5      4      7        0
+
+[FROZEN_GROUND]
+;;Subcatch  Thickness  Conductivity  HeatCapacity  WaterContent  DeepTemp  DeepDepth  InitTemp  Exponent  SnowConductivity  SnowDensity
+S1          0.15       1.5           2.4e6         0.30          8.0       3.0        5.0       13        0.2               300
+
+[JUNCTIONS]
+;;Name  Elev  MaxDepth  InitDepth  SurDepth  Aponded
+J1      14.0  5.0       0          0         0
+J2      12.0  5.0       0          0         0
+J3      11.0  5.0       0          0         0
+
+[VIRTUAL_JUNCTIONS]
+;;Name  Elev  MaxDepth
+VJ1     13.0  5.0
+
+[INLET_JUNCTIONS]
+;;Name  Elev  MaxDepth  Inlet  CaptureNode  #Inlets  %Clog  Qmax  aLocal  wLocal  Placement
+IJ1     10.5  0.5       IN_A   J3           2        2.5    0     0       0       ON_SAG
+
+[OUTFALLS]
+;;Name  Elev  Type  StageData  Gated
+O1      9.0   FREE  *          NO
+
+[CONDUITS]
+;;Name  FromNode  ToNode  Length  Roughness  InOffset  OutOffset
+C1      J1        VJ1     300.0   0.013      0         0
+C2      VJ1       J2      300.0   0.013      0         0
+GUT1    J2        IJ1     300.0   0.016      0         0
+GUT2    IJ1       O1      300.0   0.016      0         0
+C3      J3        O1      300.0   0.013      0         0
+
+[XSECTIONS]
+;;Link  Shape     Geom1  Geom2  Geom3  Geom4  Barrels
+C1      CIRCULAR  1.5    0      0      0      1
+C2      CIRCULAR  1.5    0      0      0      1
+GUT1    STREET    ST_A
+GUT2    STREET    ST_A
+C3      CIRCULAR  1.0    0      0      0      1
+
+[STREETS]
+;;Name  Tcrown  Hcurb  Sx  nRoad  Hdep  Wg  Sides  Tback  Sback  nBack
+ST_A    20.0    0.5    4   0.016  0     0   2      20.0   0.04   0.016
+
+[INLETS]
+;;Name  Type   Length  Width  GrateType
+IN_A    GRATE  2.0     2.0    P_BAR-50
+
+[POLLUTANTS]
+;;Name  Units  Crain  Cgw  Crdii  Kdecay  SnowOnly  Co-Pollutant  Co-Frac  Cdwf  Cinit
+TSS     MG/L   0      0    0      0       NO        *             0.0      0     0
+
+[INITIAL_QUALITY]
+;;Scope  Element  Constituent  Value
+NODE     J1       TSS          5.0
+
+[HYDROGRAPHS]
+;;Name  Month/Gage  Response  R  T  K
+UH1     G1
+UH1     ALL         SHORT     0.1  0.5  2.0
+
+[RDII]
+;;Node  UnitHyd  SewerArea
+J1      UH1      10
+
+[RDII_DECAY]
+;;UnitHyd  Response  Kdep  K0     KT     Tref  ThetaRec  Tfreeze  Snow  SnowT  SnowDDF
+UH1        SHORT     0.15  0.010  0.070  10.0  0.055     0.0      SNOW  0.0    2.0
+
+[USER_FLAGS]
+;;Name   Type     Description
+Zone     INTEGER  "Service zone"
+Ratio    REAL
+Active   BOOLEAN
+
+[USER_FLAG_VALUES]
+;;ObjectType  ObjectName  FlagName  Value
+NODE          J1          Zone      4
+NODE          J1          Ratio     0.5
+NODE          J1          Active    YES
+
+[TIMESERIES]
+;;Name  Date  Time  Value
+TS1           0:00  0.5
+TS1           1:00  1.0
+TS1           2:00  0.0

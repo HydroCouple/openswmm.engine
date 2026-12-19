@@ -1,0 +1,34 @@
+[TITLE]
+Container round trip: a 2D model whose mesh and infiltration live in an external mesh file.
+A container holds the mesh inline, and its 2D results keep their file name.
+
+[OPTIONS]
+FLOW_UNITS           CMS
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+END_DATE             01/01/2020
+END_TIME             01:00:00
+ROUTING_STEP         0:00:05
+
+[JUNCTIONS]
+J1   10   2   0   0   0
+
+[OUTFALLS]
+O1   9    FREE   NO
+
+[CONDUITS]
+C1   J1   O1   50   0.013   0   0   0   0
+
+[XSECTIONS]
+C1   CIRCULAR   0.5   0   0   0   1
+
+[COORDINATES]
+J1   5    5
+O1   55   5
+
+[2D_OPTIONS]
+OUTPUT_FILE          external_mesh.2d.h5
+
+[2D_MESH_FILE]
+FILE  external_mesh.2dm

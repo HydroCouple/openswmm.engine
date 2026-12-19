@@ -1,10 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Copyright 2026 Caleb Buahin
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """
 GeoPackage Access
 =================
 
 :author: Caleb Buahin
 :copyright: Copyright (c) 2026 Caleb Buahin
-:license: MIT
+:license: Apache-2.0
 
 Type stubs for :mod:`openswmm.engine._geopackage`.
 
@@ -17,7 +33,9 @@ with ``OPENSWMM_WITH_GEOPACKAGE=ON``.
 """
 
 from types import TracebackType
-from typing import Dict, List, Optional, Tuple, Type
+from typing import Any, Dict, List, Literal, Optional, Tuple, Type
+
+from ._exceptions import GeoPackageError
 
 import numpy as np
 import numpy.typing as npt
@@ -48,7 +66,7 @@ class GeoPackage:
 
         @param path: Path to the C{.gpkg} file.
         @type path: str
-        @raise RuntimeError: If the file cannot be opened.
+        @raise GeoPackageError: If the file cannot be opened.
         """
         ...
 
@@ -109,21 +127,23 @@ class GeoPackage:
     def begin(self) -> None:
         """Begin a transaction for bulk operations.
 
-        @raise RuntimeError: If the transaction cannot be started.
+        @raise LifecycleError: If a transaction is already active.
+        @raise GeoPackageError: If the transaction cannot be started.
         """
         ...
 
     def commit(self) -> None:
         """Commit the current transaction.
 
-        @raise RuntimeError: If the commit fails.
+        @raise LifecycleError: If no transaction is active.
+        @raise GeoPackageError: If the commit fails.
         """
         ...
 
     def rollback(self) -> None:
         """Roll back the current transaction.
 
-        @raise RuntimeError: If the rollback fails.
+        @raise GeoPackageError: If the rollback fails.
         """
         ...
 
@@ -273,7 +293,7 @@ class GeoPackage:
         @type units: str
         @return: Series ID (M{>= 0}).
         @rtype: int
-        @raise RuntimeError: If the series cannot be created.
+        @raise GeoPackageError: If the series cannot be created.
         """
         ...
 
@@ -292,7 +312,7 @@ class GeoPackage:
         @param flag: Quality flag (e.g. C{"A"}, C{"P"}), or C{""} for
             none.
         @type flag: str
-        @raise RuntimeError: If the write fails.
+        @raise GeoPackageError: If the write fails.
         """
         ...
 
@@ -321,7 +341,7 @@ class GeoPackage:
         @param flags: Optional list of quality-flag strings, one per
             timestamp.
         @type flags: Optional[List[str]]
-        @raise RuntimeError: If the bulk write fails.
+        @raise GeoPackageError: If the bulk write fails.
         @raise MemoryError: If the C string-pointer arrays cannot be
             allocated.
         """
@@ -385,7 +405,7 @@ class GeoPackage:
         @type sql: str
         @return: Double-precision result of the query.
         @rtype: float
-        @raise RuntimeError: If the query fails.
+        @raise GeoPackageError: If the query fails.
         """
         ...
 
@@ -423,3 +443,122 @@ def is_registered() -> bool:
     @rtype: bool
     """
     ...
+
+
+# ====================================================================
+# Scenario and revision history (openswmm_scenario.h)
+# ====================================================================
+
+class HistoryError(GeoPackageError):
+    """A history call failed.
+
+    @ivar reason: Why, as one word: C{not_found}, C{ambiguous}, C{dirty},
+        C{no_working_copy}, C{exists}, C{invalid}, C{corrupt} or C{error}.
+    """
+
+    reason: str
+
+    def __init__(self, reason: str, message: str) -> None: ...
+
+
+class History:
+    """Scenarios, revisions and the edit journal of one GeoPackage project.
+
+    A thin layer over the C{swmm_scn_*} calls of C{openswmm_scenario.h}.
+    Every C{ref} argument takes a scenario or milestone name, a revision ID
+    or a unique prefix of one (four characters or more), or a run ID.
+    """
+
+    def __init__(self, gpkg: GeoPackage) -> None:
+        """Use the history of an open project."""
+        ...
+
+    def enable(self) -> None:
+        """Create the history tables; harmless when they exist."""
+        ...
+
+    def adopt(self) -> int:
+        """Turn the saved model and the runs of an older file into revisions; return how many."""
+        ...
+
+    def status(self) -> Dict[str, Any]:
+        """The working copy against the revision it started from."""
+        ...
+
+    def commit(self, message: Optional[str], author: str,
+               agent_session: Optional[str] = None, app: Optional[str] = None) -> str:
+        """Record the working copy as a revision; return its ID (the base's when nothing changed)."""
+        ...
+
+    def switch(self, ref: str, on_dirty: Literal["refuse", "park", "discard"] = "refuse") -> None:
+        """Make a revision the working copy, and its scenario current."""
+        ...
+
+    def create(self, name: str, from_ref: Optional[str] = None) -> None:
+        """Start a scenario."""
+        ...
+
+    def tag(self, name: str, ref: Optional[str] = None, note: Optional[str] = None) -> None:
+        """Name a revision with a milestone that never moves."""
+        ...
+
+    def refs(self) -> List[Dict[str, Any]]:
+        """Scenarios and milestones, by name."""
+        ...
+
+    def compare(self, from_ref: Optional[str] = None,
+                to_ref: Optional[str] = None) -> List[Dict[str, Any]]:
+        """What changed between two refs; C{None} means the base and the working copy."""
+        ...
+
+    def log(self, ref: Optional[str] = None) -> List[Dict[str, Any]]:
+        """A revision and its ancestors, newest first."""
+        ...
+
+    def run_revision(self, simulation_id: str) -> Optional[str]:
+        """The revision a run used, or C{None} for a run of a file without history."""
+        ...
+
+    def journal_append(self, session: str, description: str, author: str,
+                       object_refs: Optional[List[Dict[str, str]]] = None,
+                       agent_session: Optional[str] = None, app: Optional[str] = None) -> None:
+        """Record one edit in the journal of uncommitted changes."""
+        ...
+
+    def journal_undo(self, session: str) -> int:
+        """Flag the newest standing entry of a session as undone; return its number or 0."""
+        ...
+
+    def journal_redo(self, session: str) -> int:
+        """Clear the undone flag of the oldest undone entry; return its number or 0."""
+        ...
+
+    def journal_draft(self) -> str:
+        """A commit message drafted from the standing uncommitted entries."""
+        ...
+
+    def patch_text(self, from_ref: Optional[str] = None, to_ref: Optional[str] = None,
+                   kinds: Optional[List[str]] = None, ids: Optional[List[str]] = None,
+                   title: Optional[str] = None, author: Optional[str] = None,
+                   agent_session: Optional[str] = None, app: Optional[str] = None) -> str:
+        """The patch from one state of the project to another, as text."""
+        ...
+
+    def patch_create(self, path: str, from_ref: Optional[str] = None,
+                     to_ref: Optional[str] = None, kinds: Optional[List[str]] = None,
+                     ids: Optional[List[str]] = None, title: Optional[str] = None,
+                     author: Optional[str] = None, agent_session: Optional[str] = None,
+                     app: Optional[str] = None) -> None:
+        """Write the patch from one state of the project to another."""
+        ...
+
+    def export_prov(self, path: str, simulation_id: Optional[str] = None) -> None:
+        """Write a W3C PROV-JSON document: a run's, or the head revision's lineage."""
+        ...
+
+
+def inspect_patch(path: str) -> Dict[str, Any]:
+    """Read a patch file without a model: its header, whether its patch-id
+    verifies, and its blocks by change."""
+    ...
+

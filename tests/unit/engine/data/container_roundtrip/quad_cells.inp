@@ -1,0 +1,63 @@
+[TITLE]
+Container round-trip fixture: a 2D mesh of one triangle and one quad. J1 couples to the quad
+cell and the quad's fourth edge carries a boundary condition. A container keys both rows by
+cell index, which for a quad is past the last triangle: it must store them (#346).
+
+[OPTIONS]
+FLOW_UNITS           CMS
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+END_DATE             01/01/2020
+END_TIME             00:10:00
+REPORT_STEP          00:01:00
+ROUTING_STEP         0:00:05
+
+[JUNCTIONS]
+;;Name  Elevation  MaxDepth  InitDepth  SurDepth  Aponded
+J1      -2         2         0          0         0
+
+[OUTFALLS]
+;;Name  Elevation  Type  Stage  Gated
+O1      -3         FREE         NO
+
+[CONDUITS]
+;;Name  From  To  Length  Roughness  InOffset  OutOffset
+C1      J1    O1  50      0.013      0         0
+
+[XSECTIONS]
+;;Link  Shape     Geom1  Geom2  Geom3  Geom4  Barrels
+C1      CIRCULAR  0.5    0      0      0      1
+
+[COORDINATES]
+J1   15   5
+O1   65   5
+
+[2D_OPTIONS]
+REPORT_2D            NO
+
+[2D_VERTICES]
+;;X  Y   Z
+0    0   0
+10   0   0
+10   10  0
+0    10  0
+20   0   0
+20   10  0
+
+[2D_TRIANGLES]
+;;V0  V1  V2  N
+0     1   3   0.03
+
+[2D_QUADS]
+;;V0  V1  V2  V3  N
+1     4   5   2   0.03
+
+[2D_TRIANGLE_NODE_MAP]
+;;Cell  Node  CD    Area
+1       J1    0.6   1.0
+
+[2D_BOUNDARY_CONDITIONS]
+;;Cell  Edge  Type         Param
+0       1     NORMAL_FLOW  0.001
+1       3     NORMAL_FLOW  0.002

@@ -1,0 +1,31 @@
+[TITLE]
+Two rules naming an undefined node and pump, above a cross section of an unknown shape: legacy reports every bad rule line, in file order (benchmarks issue #7)
+
+[OPTIONS]
+FLOW_UNITS           CFS
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2026
+START_TIME           00:00:00
+END_DATE             01/01/2026
+END_TIME             01:00:00
+
+[JUNCTIONS]
+J1  0  5
+
+[OUTFALLS]
+O1  -1  FREE
+
+[CONDUITS]
+C1  J1  O1  100  0.013  0  0
+
+[CONTROLS]
+RULE R1
+IF NODE J9 DEPTH >= 1
+THEN PUMP P9 STATUS = ON
+
+RULE R2
+IF NODE J9 DEPTH <= 0.5
+THEN PUMP P9 STATUS = OFF
+
+[XSECTIONS]
+C1  BOGUS  1  0  0  0

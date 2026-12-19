@@ -1,12 +1,28 @@
 name: Deployment
 
+# Releases (docs/releases/README.md):
+#   v<X.Y.Z[-phase.N]> tag   the engine: zips, wheels and sdist on a GitHub Release, then PyPI.
+#   py-v<PEP 440> tag        the Python packages alone (optional .postN/.devN), to PyPI.
+#   a manual run on swmm6_rel development wheels on the rolling `dev` pre-release.
+
+permissions:
+  contents: read
+
 on:
   push:
+    # swmm6_rel is tested through its pull request; a push trigger too would run everything twice.
     branches: [main]
-    tags: ["v*.*.*"]
+    tags: ["v*.*.*", "py-v*"]
   pull_request:
-    branches: [main, develop]
+    branches: [main, develop, swmm6_rel]
   workflow_dispatch:
+
+# One run per branch or pull request: a newer commit cancels the older run.
+# A tag's release run is never canceled. A manual run on swmm6_rel is grouped
+# by its ref, so pushes to the release pull request do not cancel it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 env:
   VCPKG_ROOT: ${{ github.workspace }}/vcpkg
@@ -14,23 +30,72 @@ env:
   OMP_NUM_THREADS: 1
   # Single source of truth for the vcpkg ref (used by every checkout + the
   # in-container clone in pyproject's linux before-all via environment-pass).
-  VCPKG_REF: "2025.02.14"
+  VCPKG_REF: "2026.07.29"
   # macOS minimum target. Set globally so the engine build job AND vcpkg's
-  # dependency builds (SUNDIALS/HDF5/sqlite3) compile at this floor; ignored on
+  # dependency builds (HDF5/sqlite3) compile at this floor; ignored on
   # Linux/Windows. The Python wheels set the same value via cibuildwheel
   # (pyproject [tool.cibuildwheel.macos].environment). Must be ≤ every bundled
   # dylib's minimum or delocate/CPack will ship libs that won't load on 11.x.
   MACOSX_DEPLOYMENT_TARGET: "11.0"
 
 jobs:
+  python-contracts:
+    uses: ./.github/workflows/python_contracts.yml
+
+  # ──────────────────────────────────────────────────────────────────────
+  #  The version the Python packages are built at, and which interpreters.
+  #
+  #  CMakeLists.txt is the source (scripts/bump_version.py writes the other
+  #  declarations). A `v` tag must equal it; a `py-v` tag is a Python-only
+  #  release of it, optionally with .postN and/or .devN; a manual run on swmm6_rel builds
+  #  development wheels numbered by this workflow's run, for every interpreter
+  #  (a full set takes 2-2.5 h, longer than the gap between pushes to the
+  #  release pull request, which would cancel it). Other runs build the
+  #  committed version; pull requests, for Python 3.12 only.
+  # ──────────────────────────────────────────────────────────────────────
+  version:
+    name: Python version
+    runs-on: ubuntu-latest
+    outputs:
+      python: ${{ steps.resolve.outputs.python }}
+      dev: ${{ steps.resolve.outputs.dev }}
+      interpreters: ${{ steps.resolve.outputs.interpreters }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Resolve the version
+        id: resolve
+        env:
+          DEV: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/swmm6_rel' }}
+          RUN: ${{ github.run_number }}
+        run: |
+          if [ "$DEV" = true ]; then
+            python=$(python3 scripts/python_release_version.py resolve --ref "$GITHUB_REF" --dev-run "$RUN")
+          else
+            python=$(python3 scripts/python_release_version.py resolve --ref "$GITHUB_REF")
+          fi
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$DEV" != true ]; then
+            interpreters='cp312-*'
+          else
+            interpreters='cp310-* cp311-* cp312-* cp313-*'
+          fi
+          {
+            echo "python=$python"
+            echo "dev=$DEV"
+            echo "interpreters=$interpreters"
+          } >> "$GITHUB_OUTPUT"
+          echo "Python packages: ${python:-the committed version}; development wheels: $DEV; interpreters: $interpreters"
+
   # ──────────────────────────────────────────────────────────────────────
   #  Build release binaries
   # ──────────────────────────────────────────────────────────────────────
   build:
     name: "Build (${{ matrix.alias }})"
+    # A Python-only release ships no engine zips.
+    if: ${{ !startsWith(github.ref, 'refs/tags/py-v') }}
     permissions:
       contents: read
-      actions: write   # x-gha vcpkg binary cache + actions/cache
     strategy:
       fail-fast: false
       matrix:
@@ -42,7 +107,8 @@ jobs:
             vcpkg_triplet: x64-linux
             cmake_osx_arch: ""
 
-          - os: macos-latest
+          # macos-26: the SDK the Metal toolchain is built and checked with (macos_metal.yml).
+          - os: macos-26
             alias: macOS-arm64
             cmake_preset: Darwin
             shell_ext: .sh
@@ -83,6 +149,31 @@ jobs:
         # preinstalled on the macOS runners.
         run: bash scripts/build_macos_libomp.sh
 
+      # The Apple GPU worker: the AdaptiveCpp toolchain at the HydroCouple Kokkos fork's pin, built as
+      # macos_metal.yml builds it. The install bundles its runtime beside the worker
+      # (scripts/bundle_metal_runtime.py); the worker needs the runner's macOS, the engine stays 11.0.
+      - name: Provision the pinned fork's Metal toolchain (macOS arm64)
+        if: matrix.alias == 'macOS-arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset MACOSX_DEPLOYMENT_TARGET
+          # build_macos_libomp.sh installed the engine's macOS 11.0 libomp at Homebrew's libomp prefix.
+          # Set it aside while the fork's script installs Homebrew's libomp for AdaptiveCpp (which
+          # records the keg's Cellar path), then put it back for the engine.
+          omp=/opt/homebrew/opt/libomp
+          if [ -d "$omp" ] && [ ! -L "$omp" ]; then mv "$omp" "$RUNNER_TEMP/engine-libomp"; fi
+          git init -q "$RUNNER_TEMP/kokkos"
+          git -C "$RUNNER_TEMP/kokkos" fetch --depth 1 https://github.com/HydroCouple/kokkos.git "$(cat cmake/KokkosMetalRevision.txt)"
+          git -C "$RUNNER_TEMP/kokkos" checkout --detach FETCH_HEAD
+          bash "$RUNNER_TEMP/kokkos/.github/scripts/install-macos-acpp.sh" "$RUNNER_TEMP/toolchain"
+          if [ -d "$RUNNER_TEMP/engine-libomp" ]; then
+            rm -rf "$omp"
+            mv "$RUNNER_TEMP/engine-libomp" "$omp"
+          fi
+          sdk="${ACPP_APP_SDK:-$(xcrun --show-sdk-path)}"
+          echo "OPENSWMM_METAL_ARGS=-DOPENSWMM_ENABLE_METAL_FACES=ON -DOPENSWMM_ACPP_EXECUTABLE=$RUNNER_TEMP/toolchain/install/bin/acpp -DOPENSWMM_KOKKOS_SOURCE_DIR=$RUNNER_TEMP/kokkos -DOPENSWMM_METAL_SDK=$sdk" >> "$GITHUB_ENV"
+
       - name: Install Ninja (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ninja-build
@@ -91,14 +182,30 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: ${{ env.VCPKG_ROOT }}
         run: |
-          .\bootstrap-vcpkg${{ matrix.shell_ext }}
+          # The tool download can fail transiently (HTTP 618 from GitHub release
+          # assets, 2026-12-01): retry the bootstrap.
+          $PSNativeCommandUseErrorActionPreference = $false
+          foreach ($attempt in 1..3) {
+            .\bootstrap-vcpkg${{ matrix.shell_ext }}
+            if ($LASTEXITCODE -eq 0 -and (Test-Path vcpkg.exe)) { break }
+            if ($attempt -eq 3) { exit 1 }
+            Write-Host "attempt $attempt of 3 failed: bootstrap-vcpkg"
+            Start-Sleep -Seconds 20
+          }
           .\vcpkg.exe integrate install
 
       - name: Bootstrap vcpkg (Unix)
         if: runner.os != 'Windows'
         working-directory: ${{ env.VCPKG_ROOT }}
         run: |
-          ./bootstrap-vcpkg${{ matrix.shell_ext }}
+          # The tool download can fail transiently (HTTP 618 from GitHub release
+          # assets, 2026-12-01): retry the bootstrap.
+          for attempt in 1 2 3; do
+            ./bootstrap-vcpkg${{ matrix.shell_ext }} && [ -f vcpkg ] && break
+            [ "$attempt" = 3 ] && exit 1
+            echo "attempt $attempt of 3 failed: bootstrap-vcpkg" >&2
+            sleep 20
+          done
           chmod +x vcpkg
 
       - name: Export GitHub Actions cache variables
@@ -131,37 +238,43 @@ jobs:
         with:
           arch: amd64
 
+      - name: Re-pin VCPKG_ROOT (Windows)
+        # vcvars64 (VS 2022 17.6+) exports VCPKG_ROOT pointing at Visual
+        # Studio's bundled vcpkg, and msvc-dev-cmd forwards it to every later
+        # step, overriding the job-level env — so configure would silently
+        # build against VS's port snapshot instead of the pinned checkout.
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "VCPKG_ROOT=${{ github.workspace }}\vcpkg" >> $env:GITHUB_ENV
+
       - name: Configure (Release)
         # Release packaging skips the test/benchmark targets so vcpkg pulls only
-        # the runtime deps. Kokkos + hypre/AMG are vcpkg/CMake defaults, but
-        # requested EXPLICITLY here so the release zip always ships the
-        # Kokkos-OpenMP plugin and a BoomerAMG-linked engine even if a default
-        # ever flips: VCPKG_MANIFEST_FEATURES "2d;gpu;hypre" pulls Kokkos +
-        # sundials[kokkos] + hypre; OPENSWMM_BUILD_GPU_PLUGIN=ON (omp backend)
-        # builds the plugin (find_package(Kokkos REQUIRED) fails configure if
-        # Kokkos is absent); OPENSWMM_WITH_HYPRE=ON wires BoomerAMG
-        # (find_package(HYPRE REQUIRED) fails configure if hypre is absent).
+        # the runtime deps. Kokkos is a vcpkg/CMake default, but requested
+        # EXPLICITLY here so the release zip always ships the Kokkos-OpenMP
+        # plugin even if a default ever flips: VCPKG_MANIFEST_FEATURES "2d;gpu"
+        # pulls Kokkos; OPENSWMM_BUILD_GPU_PLUGIN=ON (omp backend) builds the
+        # plugin (find_package(Kokkos REQUIRED) fails configure if Kokkos is
+        # absent).
         run: >
           cmake
           --preset=${{ matrix.cmake_preset }}
           -B build-${{ matrix.vcpkg_triplet }}
-          -DVCPKG_MANIFEST_FEATURES="2d;gpu;hypre"
+          -DVCPKG_MANIFEST_FEATURES="2d;gpu"
           -DOPENSWMM_BUILD_GPU_PLUGIN=ON
           -DOPENSWMM_GPU_BACKEND=omp
-          -DOPENSWMM_WITH_HYPRE=ON
           -DOPENSWMM_BUILD_TESTS=OFF
           -DOPENSWMM_BUILD_UNIT_TESTS=OFF
           -DOPENSWMM_BUILD_REGRESSION_TESTS=OFF
           -DOPENSWMM_BUILD_BENCHMARKS=OFF
           -DCMAKE_OSX_ARCHITECTURES=${{ matrix.cmake_osx_arch }}
+          ${{ env.OPENSWMM_METAL_ARGS }}
 
       - name: Build and package
         run: cmake --build build-${{ matrix.vcpkg_triplet }} --target package --config Release
 
       # Gate: fail if the Kokkos GPU plugin did not build (silent Kokkos-default
-      # regression). The AMG link is already gated by OPENSWMM_WITH_HYPRE=ON ->
-      # find_package(HYPRE REQUIRED) at configure; this catches a plugin that
-      # configured but failed to produce a binary.
+      # regression); this catches a plugin that configured but failed to
+      # produce a binary.
       - name: Verify Kokkos plugin built (Unix)
         if: runner.os != 'Windows'
         shell: bash
@@ -175,6 +288,34 @@ jobs:
             exit 1
           fi
           echo "Kokkos plugin built: $PLUGIN"
+
+      # Gate: the zip's Metal worker runs on a Mac without the toolchain. The hosted runner hides its
+      # GPU, so the worker must stop with exit 77 and its message once the toolchain is moved away;
+      # its bundle must hold only relative loads, valid signatures and the license texts; and the
+      # engine, plugin and their libomp must still load on macOS 11.
+      - name: Verify the packaged Metal worker (macOS arm64)
+        if: matrix.alias == 'macOS-arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          check="$RUNNER_TEMP/package-check"
+          rm -rf "$check"; mkdir -p "$check"
+          unzip -q build-${{ matrix.vcpkg_triplet }}/*.zip -d "$check"
+          worker=$(find "$check" -name openswmm_metal_faces -type f -print -quit)
+          test -n "$worker"
+          python3 -I scripts/bundle_metal_runtime.py --check "$worker"
+          for binary in "$worker" $(find "$check" -name 'libopenswmm.engine.dylib' -o -name 'libopenswmm_gpu_omp.dylib' -o \( -name 'libomp.dylib' -not -path '*/OpenSWMMMetal/*' \)); do
+            minos=$(otool -l "$binary" | awk '/LC_BUILD_VERSION/{b=1} b && /minos/{print $2; exit}')
+            echo "$binary: minos $minos"
+            test "$minos" = "$MACOSX_DEPLOYMENT_TARGET"
+          done
+          mv "$RUNNER_TEMP/toolchain/install" "$RUNNER_TEMP/toolchain/install.offline"
+          trap 'mv "$RUNNER_TEMP/toolchain/install.offline" "$RUNNER_TEMP/toolchain/install"' EXIT
+          status=0
+          ACPP_VISIBILITY_MASK=omp "$worker" </dev/null >"$RUNNER_TEMP/metal-hidden.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/metal-hidden.log"
+          test "$status" = 77
+          grep -F 'no Metal GPU for OpenSWMM face flow' "$RUNNER_TEMP/metal-hidden.log"
 
       - name: Verify Kokkos plugin built (Windows)
         if: runner.os == 'Windows'
@@ -213,9 +354,9 @@ jobs:
     # Independent of the engine `build` job: wheels rebuild the engine from
     # source via scikit-build-core, so a single-platform engine-zip failure must
     # not block all wheels. (Previously `needs: build` coupled them.)
+    needs: version
     permissions:
       contents: read
-      actions: write
     strategy:
       fail-fast: false
       matrix:
@@ -225,10 +366,32 @@ jobs:
           - windows-2025          # Windows x86_64
           - macos-15              # macOS arm64
           - macos-15-intel        # macOS x86_64
+        include:
+          # macOS 26+ arm64: the same wheels with the Apple GPU worker, tagged macosx_26_0 (the worker
+          # runtime's floor). pip on macOS 26+ prefers them; older Macs keep the macos-15 wheels.
+          - os: macos-26
+            metal: true
     runs-on: ${{ matrix.os }}
+    env:
+      # A pull request builds and tests one Python; main, tags and the release
+      # pull request's development wheels build them all.
+      CIBW_BUILD: ${{ needs.version.outputs.interpreters }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+
+      - name: Set up Python (to stamp the version)
+        if: needs.version.outputs.python != ''
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Stamp the Python version
+        if: needs.version.outputs.python != ''
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.python }}
+        run: python scripts/python_release_version.py stamp "$VERSION"
 
       # Export GHA cache creds so the in-container vcpkg (Linux) and the
       # host vcpkg (macOS/Windows) can both reuse the x-gha binary cache.
@@ -251,11 +414,53 @@ jobs:
 
       - name: Bootstrap vcpkg (macOS)
         if: runner.os == 'macOS'
-        run: ./vcpkg/bootstrap-vcpkg.sh -disableMetrics
+        run: |
+          # The tool download can fail transiently (HTTP 618 from GitHub release
+          # assets, 2026-12-01): retry the bootstrap.
+          for attempt in 1 2 3; do
+            ./vcpkg/bootstrap-vcpkg.sh -disableMetrics && [ -f vcpkg/vcpkg ] && break
+            [ "$attempt" = 3 ] && exit 1
+            echo "attempt $attempt of 3 failed: bootstrap-vcpkg" >&2
+            sleep 20
+          done
 
       - name: Bootstrap vcpkg (Windows)
         if: runner.os == 'Windows'
-        run: .\vcpkg\bootstrap-vcpkg.bat -disableMetrics
+        run: |
+          # The tool download can fail transiently (HTTP 618 from GitHub release
+          # assets, 2026-12-01): retry the bootstrap.
+          $PSNativeCommandUseErrorActionPreference = $false
+          foreach ($attempt in 1..3) {
+            .\vcpkg\bootstrap-vcpkg.bat -disableMetrics
+            if ($LASTEXITCODE -eq 0 -and (Test-Path vcpkg\vcpkg.exe)) { break }
+            if ($attempt -eq 3) { exit 1 }
+            Write-Host "attempt $attempt of 3 failed: bootstrap-vcpkg"
+            Start-Sleep -Seconds 20
+          }
+
+      # The Apple GPU worker for the macosx_26_0 wheels: the pinned fork's toolchain, built at the
+      # wheels' target (Homebrew's macOS 26 bottles of LLVM, libomp and zstd are 26.0 as well). These
+      # wheels link Homebrew's libomp, so cibuildwheel skips the macOS 11.0 libomp build, which would
+      # install through the libomp keg AdaptiveCpp records.
+      - name: Provision the pinned fork's Metal toolchain (macOS 26 wheels)
+        if: matrix.metal
+        shell: bash
+        run: |
+          set -euo pipefail
+          export MACOSX_DEPLOYMENT_TARGET=26.0
+          git init -q "$RUNNER_TEMP/kokkos"
+          git -C "$RUNNER_TEMP/kokkos" fetch --depth 1 https://github.com/HydroCouple/kokkos.git "$(cat cmake/KokkosMetalRevision.txt)"
+          git -C "$RUNNER_TEMP/kokkos" checkout --detach FETCH_HEAD
+          bash "$RUNNER_TEMP/kokkos/.github/scripts/install-macos-acpp.sh" "$RUNNER_TEMP/toolchain"
+          {
+            echo "CIBW_BEFORE_ALL_MACOS=brew install ninja"
+            # cibuildwheel tags an arm64 wheel from _PYTHON_HOST_PLATFORM, which it sets to macosx-11.0-arm64
+            # unless the environment names it; MACOSX_DEPLOYMENT_TARGET alone does not change the tag.
+            echo "METAL_CIBW_ENVIRONMENT=_PYTHON_HOST_PLATFORM=macosx-26.0-arm64 SKBUILD_CMAKE_ARGS=\"-DOPENSWMM_ENABLE_METAL_FACES=ON;-DOPENSWMM_ACPP_EXECUTABLE=$RUNNER_TEMP/toolchain/install/bin/acpp;-DOPENSWMM_KOKKOS_SOURCE_DIR=$RUNNER_TEMP/kokkos;-DOPENSWMM_METAL_SDK=$(xcrun --show-sdk-path)\""
+            # The plugin reaches delocate asking for @rpath/libomp.dylib with no rpath to Homebrew's libomp;
+            # delocate also searches DYLD_FALLBACK_LIBRARY_PATH and bundles the copy the engine already uses.
+            echo "CIBW_REPAIR_WHEEL_COMMAND_MACOS=DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/opt/libomp/lib delocate-wheel --require-archs {delocate_archs} -w {dest_dir} -v {wheel}"
+          } >> "$GITHUB_ENV"
 
       - name: Build wheels
         uses: pypa/cibuildwheel@v3.1.4
@@ -276,7 +481,30 @@ jobs:
           # was not propagating to the x86_64 build's wheel-tag computation
           # (wheel ended up tagged macosx_10_9 despite the toml override).
           # CIBW_ENVIRONMENT_MACOS is read early and applied uniformly.
-          CIBW_ENVIRONMENT_MACOS: MACOSX_DEPLOYMENT_TARGET=11.0 VCPKG_ROOT=${{ github.workspace }}/vcpkg
+          # The macos-26 leg builds at 26.0 with the Metal configure arguments of the step above.
+          CIBW_ENVIRONMENT_MACOS: MACOSX_DEPLOYMENT_TARGET=${{ matrix.metal && '26.0' || '11.0' }} VCPKG_ROOT=${{ github.workspace }}/vcpkg ${{ env.METAL_CIBW_ENVIRONMENT }}
+
+      - name: Check wheels for CPU-specific instructions
+        if: runner.os == 'Linux'
+        run: python3 scripts/check_wheel_isa.py wheelhouse/*.whl
+
+      # Gate: each macOS 26 wheel is tagged macosx_26_0_arm64 and carries the worker beside the engine,
+      # with only bundle-relative loads, valid signatures, the Metal device library and the license texts.
+      - name: Verify the Metal worker in the macOS 26 wheels
+        if: matrix.metal
+        shell: bash
+        run: |
+          set -euo pipefail
+          for wheel in wheelhouse/*.whl; do
+            case "$wheel" in
+              *-macosx_26_0_arm64.whl) ;;
+              *) echo "::error::$wheel is not tagged macosx_26_0_arm64"; exit 1 ;;
+            esac
+            check="$RUNNER_TEMP/wheel-check/$(basename "$wheel" .whl)"
+            mkdir -p "$check"
+            unzip -q "$wheel" -d "$check"
+            python3 -I scripts/bundle_metal_runtime.py --check "$check/openswmm/engine/openswmm_metal_faces"
+          done
 
       - name: Upload Python wheels
         if: always()
@@ -291,15 +519,15 @@ jobs:
   #  Separate distribution that ships ONLY the Kokkos-OpenMP plugin
   #  (libopenswmm_gpu_omp). Built from packages/gpu-omp/ — its CMakeLists reuses
   #  the engine's real plugin CMake (src/engine/2d/gpu, omp backend) and pulls
-  #  only the vcpkg `gpu` feature (Kokkos + sundials[kokkos]). No GPU driver is
+  #  only the vcpkg `gpu` feature (Kokkos). No GPU driver is
   #  needed (OpenMP), so the same OS/arch matrix as the base wheels applies.
   #  wheel.py-api=py3 ⇒ one py3-none wheel per platform. Independent of `wheels`.
   # ──────────────────────────────────────────────────────────────────────
   gpu-omp-wheels:
     name: "GPU-omp wheels (${{ matrix.os }})"
+    needs: version
     permissions:
       contents: read
-      actions: write
     strategy:
       fail-fast: false
       matrix:
@@ -313,6 +541,21 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+
+      - name: Set up Python (to stamp the version)
+        if: needs.version.outputs.python != ''
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The companion pins `openswmm == <version>`, so it is stamped with the
+      # base wheels' version.
+      - name: Stamp the Python version
+        if: needs.version.outputs.python != ''
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.python }}
+        run: python scripts/python_release_version.py stamp "$VERSION"
 
       - name: Export GitHub Actions cache variables
         uses: actions/github-script@v8
@@ -331,11 +574,29 @@ jobs:
 
       - name: Bootstrap vcpkg (macOS)
         if: runner.os == 'macOS'
-        run: ./vcpkg/bootstrap-vcpkg.sh -disableMetrics
+        run: |
+          # The tool download can fail transiently (HTTP 618 from GitHub release
+          # assets, 2026-12-01): retry the bootstrap.
+          for attempt in 1 2 3; do
+            ./vcpkg/bootstrap-vcpkg.sh -disableMetrics && [ -f vcpkg/vcpkg ] && break
+            [ "$attempt" = 3 ] && exit 1
+            echo "attempt $attempt of 3 failed: bootstrap-vcpkg" >&2
+            sleep 20
+          done
 
       - name: Bootstrap vcpkg (Windows)
         if: runner.os == 'Windows'
-        run: .\vcpkg\bootstrap-vcpkg.bat -disableMetrics
+        run: |
+          # The tool download can fail transiently (HTTP 618 from GitHub release
+          # assets, 2026-12-01): retry the bootstrap.
+          $PSNativeCommandUseErrorActionPreference = $false
+          foreach ($attempt in 1..3) {
+            .\vcpkg\bootstrap-vcpkg.bat -disableMetrics
+            if ($LASTEXITCODE -eq 0 -and (Test-Path vcpkg\vcpkg.exe)) { break }
+            if ($attempt -eq 3) { exit 1 }
+            Write-Host "attempt $attempt of 3 failed: bootstrap-vcpkg"
+            Start-Sleep -Seconds 20
+          }
 
       - name: Build companion wheels
         uses: pypa/cibuildwheel@v3.1.4
@@ -347,6 +608,10 @@ jobs:
           VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
           VCPKG_REF: ${{ env.VCPKG_REF }}
           CIBW_ENVIRONMENT_MACOS: MACOSX_DEPLOYMENT_TARGET=11.0 VCPKG_ROOT=${{ github.workspace }}/vcpkg
+
+      - name: Check wheels for CPU-specific instructions
+        if: runner.os == 'Linux'
+        run: python3 scripts/check_wheel_isa.py wheelhouse/*.whl
 
       - name: Upload companion wheels
         if: always()
@@ -374,7 +639,7 @@ jobs:
   # ──────────────────────────────────────────────────────────────────────
   wheel-smoke:
     name: "Wheel smoke (${{ matrix.os }})"
-    needs: [wheels, gpu-omp-wheels]
+    needs: [version, wheels, gpu-omp-wheels]
     strategy:
       fail-fast: false
       matrix:
@@ -384,6 +649,10 @@ jobs:
           - windows-2025          # Windows x86_64
           - macos-15              # macOS arm64
           - macos-15-intel        # macOS x86_64
+        include:
+          # macOS 26 arm64: pip must choose the Metal wheels over the macos-15 ones beside them.
+          - os: macos-26
+            metal: true
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
@@ -402,14 +671,25 @@ jobs:
           name: python-wheels-${{ matrix.os }}
           path: wheelhouse
 
+      - name: Download the macOS 11 arm64 base wheels beside the Metal ones
+        if: matrix.metal
+        uses: actions/download-artifact@v5
+        with:
+          name: python-wheels-macos-15
+          path: wheelhouse
+
+      # The companion has one macOS arm64 build (macosx_11_0), which the macos-26 leg installs too.
       - name: Download gpu-omp companion wheels
         uses: actions/download-artifact@v5
         with:
-          name: python-gpu-omp-wheels-${{ matrix.os }}
+          name: python-gpu-omp-wheels-${{ matrix.metal && 'macos-15' || matrix.os }}
           path: wheelhouse
 
       - name: Install wheels into a fresh venv and run the example
         shell: bash
+        env:
+          # The version both packages must report when CI stamped one.
+          EXPECTED: ${{ needs.version.outputs.python }}
         run: |
           set -euo pipefail
           # The repo is checked out, so python/smoke_test.py lives in python/ —
@@ -426,7 +706,7 @@ jobs:
           # numpy (the base wheel's only runtime dep) is pulled from PyPI as a wheel.
           "$PY" -m pip install --only-binary :all: numpy
           # The project wheels MUST come from the local wheelhouse, never PyPI.
-          # openswmm / openswmm-gpu-omp are pre-releases (6.0.0a3), and a *stable*
+          # openswmm / openswmm-gpu-omp are pre-releases (for example, 6.0.0a4.dev1), and a *stable*
           # openswmm-gpu-omp 0.0.0 placeholder exists on PyPI; without --no-index pip
           # prefers that stable stub over our local pre-release and installs an empty
           # package (ModuleNotFoundError: openswmm_gpu_omp). --no-index also makes a
@@ -434,11 +714,37 @@ jobs:
           # resolving to PyPI.
           "$PY" -m pip install --only-binary :all: --no-index --find-links wheelhouse openswmm openswmm-gpu-omp
           "$PY" -m pip show openswmm | tee wheel-smoke-${{ matrix.os }}.txt
-          # gpu-omp companion must import AND be auto-discovered by base openswmm
-          # (import openswmm runs _register_gpu_companion → OPENSWMM_GPU_PLUGIN_PATH).
-          "$PY" -c "import os,openswmm,openswmm_gpu_omp as g; p=os.environ.get('OPENSWMM_GPU_PLUGIN_PATH'); assert p, 'gpu-omp plugin not discovered'; print('OPENSWMM_GPU_PLUGIN_PATH='+p); print('companion at '+g.__file__)" | tee -a wheel-smoke-${{ matrix.os }}.txt
+          if [ -n "$EXPECTED" ]; then
+            "$PY" -c "import importlib.metadata as m, os, sys; v = {d: m.version(d) for d in ('openswmm', 'openswmm-gpu-omp')}; print(v); sys.exit(any(x != os.environ['EXPECTED'] for x in v.values()))" | tee -a wheel-smoke-${{ matrix.os }}.txt
+          fi
+          # A plugin must be auto-discovered on `import openswmm`
+          # (_register_gpu_plugin → OPENSWMM_GPU_PLUGIN_PATH), the companion must
+          # import, and the discovered directory must actually CONTAIN a built
+          # plugin binary — a non-empty env var alone would pass even if the
+          # OpenMP build had silently produced nothing. The base wheel now ships
+          # the plugin too, so the discovered dir is normally openswmm/engine;
+          # the shim prefers it and skips the companion (one OpenMP runtime).
+          "$PY" -c "import os,glob,openswmm,openswmm_gpu_omp as g; p=os.environ.get('OPENSWMM_GPU_PLUGIN_PATH'); assert p, 'no gpu plugin discovered'; d=p.split(os.pathsep)[0]; hits=[f for f in glob.glob(os.path.join(d,'*openswmm_gpu_*')) if f.endswith(('.so','.dylib','.dll'))]; assert hits, 'discovered dir has no plugin binary: '+d; print('OPENSWMM_GPU_PLUGIN_PATH='+p); print('plugin: '+hits[0]); print('companion at '+g.__file__)" | tee -a wheel-smoke-${{ matrix.os }}.txt
           # Run the example model end-to-end via the shared smoke script.
           "$PY" python/smoke_test.py 2>&1 | tee -a wheel-smoke-${{ matrix.os }}.txt
+
+      # Gate: pip installed the macosx_26_0 wheel, and its worker runs on a Mac that never had the
+      # toolchain (this runner): the hosted runner shows no GPU, so the worker must stop with exit 77
+      # and its message after loading its runtime from the wheel.
+      - name: Check pip chose the Metal wheel and its worker runs without the toolchain
+        if: matrix.metal
+        shell: bash
+        run: |
+          set -euo pipefail
+          engine=$(.venv/bin/python -I -c "import os, openswmm; print(os.path.join(os.path.dirname(openswmm.__file__), 'engine'))")
+          worker="$engine/openswmm_metal_faces"
+          test -x "$worker"
+          python3 -I scripts/bundle_metal_runtime.py --check "$worker"
+          status=0
+          ACPP_VISIBILITY_MASK=omp "$worker" </dev/null >metal-hidden.log 2>&1 || status=$?
+          cat metal-hidden.log | tee -a wheel-smoke-${{ matrix.os }}.txt
+          test "$status" = 77
+          grep -F 'no Metal GPU for OpenSWMM face flow' metal-hidden.log
 
       - name: Upload smoke-test output
         if: always()
@@ -448,10 +754,73 @@ jobs:
           path: wheel-smoke-*.txt
 
   # ──────────────────────────────────────────────────────────────────────
+  #  Development wheels — the rolling `dev` pre-release.
+  #
+  #  A manual run on swmm6_rel replaces its wheels once every platform passed
+  #  the smoke test, and moves the `dev` tag to the commit they were built
+  #  from (gh workflow run deployment.yml --ref swmm6_rel). Not PyPI: a full set is ~475 MB, and PyPI caps a project at
+  #  10 GB. Install with
+  #    pip install --pre --find-links https://github.com/HydroCouple/openswmm.engine/releases/expanded_assets/dev openswmm
+  # ──────────────────────────────────────────────────────────────────────
+  dev-wheels:
+    name: Publish development wheels
+    needs: [version, wheels, gpu-omp-wheels, wheel-smoke]
+    if: needs.version.outputs.dev == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    # One publication at a time; a newer one waits instead of cutting this short.
+    concurrency:
+      group: dev-wheels
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SHA: ${{ github.sha }}
+      VERSION: ${{ needs.version.outputs.python }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Download the base and companion wheels
+        uses: actions/download-artifact@v5
+        with:
+          pattern: python-*wheels-*
+          merge-multiple: true
+          path: wheelhouse
+
+      - name: Point the dev tag at the built commit
+        run: |
+          if gh api "repos/$GH_REPO/git/ref/tags/dev" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/dev" -f sha="$SHA" -F force=true >/dev/null
+          else
+            gh api -X POST "repos/$GH_REPO/git/refs" -f ref=refs/tags/dev -f sha="$SHA" >/dev/null
+          fi
+
+      - name: Replace the wheels on the dev pre-release
+        run: |
+          notes="Development wheels $VERSION of OpenSWMM Engine, developed by HydroCouple, built from $SHA ($RUN_URL). They are replaced by each manual Deployment run on swmm6_rel and are not a release.
+
+          pip install --pre --find-links https://github.com/$GH_REPO/releases/expanded_assets/dev openswmm openswmm-gpu-omp"
+          if gh release view dev >/dev/null 2>&1; then
+            gh release edit dev --prerelease --latest=false --title "Development wheels" --notes "$notes"
+          else
+            gh release create dev --verify-tag --prerelease --latest=false --title "Development wheels" --notes "$notes"
+          fi
+          gh release upload dev wheelhouse/*.whl --clobber
+          # Then drop the wheels of earlier builds, so pip only sees this one.
+          keep=$(cd wheelhouse && ls -1 *.whl)
+          gh release view dev --json assets --jq '.assets[].name' | while read -r name; do
+            if ! grep -qxF "$name" <<<"$keep"; then
+              gh release delete-asset dev "$name" --yes
+            fi
+          done
+          echo "dev pre-release: $(ls wheelhouse/*.whl | wc -l) wheels at $VERSION from $SHA"
+
+  # ──────────────────────────────────────────────────────────────────────
   #  Python source distribution (sdist) — platform-independent, built once.
   # ──────────────────────────────────────────────────────────────────────
   sdist:
     name: "Python sdist"
+    needs: version
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -462,8 +831,18 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Check version sync (CMake / vcpkg / pyproject)
-        run: python scripts/check_version_sync.py
+      # On the committed declarations, before any stamp: the gate allows a
+      # .devN, not the .postN a Python-only release may stamp.
+      - name: Check version sync (every declaration)
+        run: |
+          python -m unittest discover -s scripts -p "test_*version*.py"
+          python scripts/check_version_sync.py
+
+      - name: Stamp the Python version
+        if: needs.version.outputs.python != ''
+        env:
+          VERSION: ${{ needs.version.outputs.python }}
+        run: python scripts/python_release_version.py stamp "$VERSION"
 
       - name: Install build frontend
         run: |
@@ -483,8 +862,8 @@ jobs:
   # ──────────────────────────────────────────────────────────────────────
   #  C++ unit-test gate for releases.
   #
-  #  The test workflows (unit_testing*.yml, regression_testing.yml) only run on
-  #  push/PR to main/develop — NOT on tag pushes — so without this a tag could
+  #  The standalone test workflows run on branch pushes/PRs, not tag pushes,
+  #  so without this gate a tag could
   #  release binaries that fail the suite. This job runs the Linux C++ unit
   #  tests and is a `needs:` of `release`. (The Python binding tests already run
   #  per-wheel via cibuildwheel's test-command, so the gap was the C++ side.)
@@ -492,9 +871,10 @@ jobs:
   # ──────────────────────────────────────────────────────────────────────
   test:
     name: "C++ unit tests (release gate)"
+    # Branches and pull requests get these tests from unit_testing.yml.
+    if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: read
-      actions: write
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -513,7 +893,14 @@ jobs:
       - name: Bootstrap vcpkg
         working-directory: ${{ env.VCPKG_ROOT }}
         run: |
-          ./bootstrap-vcpkg.sh
+          # The tool download can fail transiently (HTTP 618 from GitHub release
+          # assets, 2026-12-01): retry the bootstrap.
+          for attempt in 1 2 3; do
+            ./bootstrap-vcpkg.sh && [ -f vcpkg ] && break
+            [ "$attempt" = 3 ] && exit 1
+            echo "attempt $attempt of 3 failed: bootstrap-vcpkg" >&2
+            sleep 20
+          done
           chmod +x vcpkg
 
       - name: Export GitHub Actions cache variables
@@ -531,12 +918,28 @@ jobs:
           -DVCPKG_MANIFEST_FEATURES="tests;geopackage"
           -DOPENSWMM_BUILD_UNIT_TESTS=ON
           -DOPENSWMM_WITH_GEOPACKAGE=ON
+          "-DCMAKE_C_FLAGS_DEBUG=-O1 -g -DDEBUG"
+          "-DCMAKE_CXX_FLAGS_DEBUG=-O1 -g -DDEBUG"
 
       - name: Build
         run: cmake --build build-test --config Debug
 
       - name: Unit tests
-        run: ctest --test-dir build-test -C Debug -L unit --output-on-failure
+        timeout-minutes: 90
+        run: >-
+          ctest --test-dir build-test -C Debug -L unit
+          --parallel 2 --timeout 900 --verbose --output-on-failure
+          --output-junit "${{ github.workspace }}/build-test/unit-tests.xml"
+
+      - name: Upload unit-test diagnostics
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: release-gate-unit-test-logs
+          path: |
+            build-test/Testing/Temporary/
+            build-test/unit-tests.xml
+          if-no-files-found: ignore
 
   # ──────────────────────────────────────────────────────────────────────
   #  Create GitHub Release
@@ -544,7 +947,7 @@ jobs:
   release:
     name: Create GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, test, wheels, gpu-omp-wheels, sdist, wheel-smoke]
+    needs: [build, test, wheels, gpu-omp-wheels, sdist, wheel-smoke, python-contracts]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -559,3 +962,62 @@ jobs:
         with:
           generate_release_notes: true
           files: dist/**/*
+
+  # ──────────────────────────────────────────────────────────────────────
+  #  Publish to PyPI — `openswmm` (wheels and sdist) and `openswmm-gpu-omp`.
+  #
+  #  After the GitHub Release for a `v` tag, or for a `py-v` tag on its own
+  #  (that run makes no GitHub Release). Trusted publishing: each project on
+  #  pypi.org names this repository, deployment.yml and the `pypi` environment
+  #  as a publisher, so no token is stored here. skip-existing lets a failed
+  #  run be re-run.
+  # ──────────────────────────────────────────────────────────────────────
+  pypi:
+    name: Publish to PyPI
+    needs: [version, wheels, gpu-omp-wheels, wheel-smoke, sdist, python-contracts, release]
+    if: >-
+      ${{ !cancelled() &&
+      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/py-v')) &&
+      needs.wheels.result == 'success' && needs.gpu-omp-wheels.result == 'success' &&
+      needs.wheel-smoke.result == 'success' && needs.sdist.result == 'success' &&
+      needs.python-contracts.result == 'success' &&
+      (needs.release.result == 'success' ||
+       (startsWith(github.ref, 'refs/tags/py-v') && needs.release.result == 'skipped')) }}
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/openswmm/${{ needs.version.outputs.python }}/
+    permissions:
+      id-token: write
+    steps:
+      - name: Download the openswmm wheels
+        uses: actions/download-artifact@v5
+        with:
+          pattern: python-wheels-*
+          merge-multiple: true
+          path: dist/openswmm
+
+      - name: Download the openswmm sdist
+        uses: actions/download-artifact@v5
+        with:
+          name: python-sdist
+          path: dist/openswmm
+
+      - name: Download the openswmm-gpu-omp wheels
+        uses: actions/download-artifact@v5
+        with:
+          pattern: python-gpu-omp-wheels-*
+          merge-multiple: true
+          path: dist/openswmm-gpu-omp
+
+      - name: Publish openswmm
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/openswmm/
+          skip-existing: true
+
+      - name: Publish openswmm-gpu-omp
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/openswmm-gpu-omp/
+          skip-existing: true

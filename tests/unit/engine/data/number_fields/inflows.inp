@@ -1,0 +1,77 @@
+[TITLE]
+Benchmarks #10 field sweep: the optional fields of [INFLOWS], [DWF], [RDII], [HYDROGRAPHS] and [PATTERNS]
+
+[OPTIONS]
+FLOW_UNITS           CFS
+FLOW_ROUTING         KINWAVE
+START_DATE           01/04/2020
+START_TIME           00:00:00
+END_DATE             01/05/2020
+END_TIME             00:00:00
+REPORT_STEP          01:00:00
+WET_STEP             00:15:00
+DRY_STEP             01:00:00
+ROUTING_STEP         0:01:00
+
+[RAINGAGES]
+G1   INTENSITY   1:00   1.0   TIMESERIES   R1
+
+[JUNCTIONS]
+J1   100   10   0   0   0
+J2   99    10   0   0   0
+
+[OUTFALLS]
+O1   95   FREE   NO
+
+[CONDUITS]
+C1   J1   J2   400   0.013   0   0   0   0
+C2   J2   O1   400   0.013   0   0   0   0
+
+[XSECTIONS]
+C1   CIRCULAR   2   0   0   0   1
+C2   CIRCULAR   2   0   0   0   1
+
+[POLLUTANTS]
+TSS   MG/L   0   0   0   0   NO
+BOD   MG/L   0   0   0   0   NO
+
+[INFLOWS]
+J1   FLOW   QTS   FLOW     1.0   1.5   0.5   HP
+J1   TSS    CTS   CONCEN   1.0   2.0   5     MP
+J2   BOD    MTS   MASS     2.5   1.5   0.1   DP
+
+[DWF]
+J1   FLOW   0.2   MP   DP   HP   WP
+J2   TSS    20    MP   HP
+
+[RDII]
+J1   UH1   10000
+J2   UH2   5000
+
+[HYDROGRAPHS]
+UH1   G1
+UH1   ALL   SHORT    0.02   1    2
+UH1   JUN   MEDIUM   0.02   3    2   0.5   0.1   0.2
+UH2   G1
+UH2   ALL   0.01   1   2   0.02   3   2   0.03   10   2   0.5   0.1   0.2
+
+[PATTERNS]
+MP   MONTHLY   1.2  1  1  1  1  1
+MP             1    1  1  1  1  1
+DP   DAILY     0.8  1  1  1  1  1  1.3
+HP   HOURLY    0.5  0.5  0.5  0.5  0.5  0.6  1  1.5  1.5  1.2  1  1
+HP             1    1    1    1    1.2  1.5  1.5  1  0.8  0.6  0.5  0.5
+WP   WEEKEND   0.7  0.7  0.7  0.7  0.7  0.7  0.7  0.7  0.7  0.7  0.7  0.7
+WP             0.7  0.7  0.7  0.7  0.7  0.7  0.7  0.7  0.7  0.7  0.7  0.7
+
+[TIMESERIES]
+R1    0:00    0
+R1    2:00    0.5
+R1    4:00    0
+QTS   0:00    0
+QTS   6:00    2
+QTS   12:00   0
+CTS   0:00    10
+CTS   24:00   20
+MTS   0:00    5
+MTS   24:00   5
