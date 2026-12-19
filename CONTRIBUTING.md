@@ -11,7 +11,7 @@ Thank you for your interest in contributing to **openswmm.engine**! This documen
 3. [Succession & Delegation](#3-succession--delegation)
 4. [Licensing, Intellectual Property & CLA](#4-licensing-intellectual-property--cla)
 5. [Attribution and Authorship](#5-attribution-and-authorship)
-6. [How to Cite openswmm.engine](#6-how-to-cite-openswmm.engine)
+6. [How to Cite openswmm.engine](#6-how-to-cite-openswmmengine)
 7. [Versioning Strategy](#7-versioning-strategy)
 8. [Deprecation & Backward Compatibility Policy](#8-deprecation--backward-compatibility-policy)
 9. [Branching Model](#9-branching-model)
@@ -371,7 +371,7 @@ Before a major formulation change can be merged into `develop`, the following do
 
 ---
 
-## 16. Conflict of Interest in Reviewscon
+## 16. Conflict of Interest in Reviews
 
 Scientific software reviews can intersect with contributors' professional interests. To protect the integrity of the review process:
 
