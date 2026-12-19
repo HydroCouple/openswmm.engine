@@ -130,6 +130,33 @@ struct CommitResult {
 };
 
 /**
+ * @brief Copy every model row of one partition into another, in stored order.
+ * @param[in] db Open database, inside the caller's transaction.
+ * @param[in] from Partition to copy.
+ * @param[in] to Partition to copy into; it should hold no model rows.
+ * @return Rows copied.
+ */
+long long copyPartition(sqlite3* db, const std::string& from, const std::string& to);
+
+/**
+ * @brief Delete every model row of one partition.
+ * @param[in] db Open database, inside the caller's transaction.
+ * @param[in] partition The partition.
+ */
+void clearPartition(sqlite3* db, const std::string& partition);
+
+/**
+ * @brief Add the `simulations` row a partition's hot start and climate rows refer to, unless it
+ *        exists.
+ * @param[in] db Open database, inside the caller's transaction.
+ * @param[in] id The partition.
+ * @param[in] status Its status, such as "model" or "snapshot".
+ * @param[in] model_hash Its model hash; empty for NULL.
+ */
+void ensureSimulationRow(sqlite3* db, const std::string& id, const char* status,
+                         const std::string& model_hash);
+
+/**
  * @brief Make a file ready for history (idempotent).
  * @details Creates the provenance tables when absent and the prov_head row.
  * @param[in,out] db Open writable database.

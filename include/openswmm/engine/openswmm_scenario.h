@@ -91,10 +91,21 @@ extern "C" {
 #define SWMM_SCN_ERR_EXISTS -6          /**< A scenario or milestone of that name exists. */
 #define SWMM_SCN_ERR_INVALID -7         /**< An argument is missing or malformed. */
 #define SWMM_SCN_ERR_CORRUPT -8         /**< A snapshot no longer has the hash it is named for. */
+#define SWMM_SCN_ERR_CONFLICT -9 /**< A patch's conflict has no answer; nothing was written. */
+#define SWMM_SCN_ERR_MODEL -10   /**< The patched model does not load; nothing was kept. */
 
 #define SWMM_SCN_REFUSE 0  /**< swmm_scn_switch: fail when there are uncommitted changes. */
 #define SWMM_SCN_PARK 1    /**< swmm_scn_switch: keep them as a revision no scenario points at. */
 #define SWMM_SCN_DISCARD 2 /**< swmm_scn_switch: drop them. */
+
+#define SWMM_SCN_APPLY_STRICT 0      /**< Any conflict stops the apply; nothing is written. */
+#define SWMM_SCN_APPLY_INTERACTIVE 1 /**< Every conflict has an answer in the options. */
+#define SWMM_SCN_APPLY_THREE_WAY 2   /**< Merge against the patch's base (phase 3; refused). */
+#define SWMM_SCN_APPLY_FORCE 3       /**< Every conflict takes the patch's value. */
+
+#define SWMM_SCN_KEEP_TARGET 0 /**< A conflict keeps the model's value. */
+#define SWMM_SCN_TAKE_PATCH 1  /**< A conflict takes the patch's value. */
+#define SWMM_SCN_USE_VALUE 2   /**< A conflict takes a value the caller gives. */
 
 #define SWMM_SCN_ID_SIZE 65    /**< Buffer size for a revision ID or a model hash. */
 #define SWMM_SCN_NAME_SIZE 256 /**< Buffer size for a scenario name in SWMM_ScnStatus. */
@@ -538,6 +549,168 @@ SWMM_ENGINE_API int swmm_scn_patch_text(SWMM_Gpkg g, const char* from_ref, const
  */
 SWMM_ENGINE_API int swmm_scn_patch_inspect(const char* path, SWMM_ScnPatchInfo* out);
 
+/** @brief The caller's answer to one conflict of an interactive apply. */
+typedef struct SWMM_ScnResolution {
+    int change;        /**< Index of the conflicting change in the check's report. */
+    int choice;        /**< SWMM_SCN_KEEP_TARGET, SWMM_SCN_TAKE_PATCH or SWMM_SCN_USE_VALUE. */
+    const char* value; /**< SWMM_SCN_USE_VALUE: the value as text, "null" for none. */
+} SWMM_ScnResolution;
+
+/** @brief How to apply a patch. A zeroed struct is a strict apply without a commit. */
+typedef struct SWMM_ScnApplyOptions {
+    int mode;                 /**< SWMM_SCN_APPLY_STRICT, _INTERACTIVE or _FORCE. */
+    int reverse;              /**< 1 takes the patch's changes back out. */
+    const char* id_map_path;  /**< CSV of source ID and target ID, one pair a line; or NULL. */
+    int commit;               /**< 1 commits a revision of kind patch; needs @p who. */
+    const char* message;      /**< Its message; NULL for "Apply patch: <title>". */
+    const SWMM_ScnActor* who; /**< Author; also names the journal entry of the apply. */
+    const SWMM_ScnResolution* resolutions; /**< Interactive answers; may be NULL. */
+    int resolution_count;                  /**< Entries in @p resolutions. */
+} SWMM_ScnApplyOptions;
+
+/** @brief Opaque report of a check or an apply; free with swmm_scn_apply_free(). */
+typedef void* SWMM_ScnApplyReport;
+
+/**
+ * @brief What a check or an apply found and did. Strings are owned by the report; a member
+ *        that does not apply is NULL.
+ */
+typedef struct SWMM_ScnApplySummary {
+    const char* patch_id;    /**< The patch as applied: a reverse apply's own patch-id. */
+    const char* title;       /**< The patch's title. */
+    int clean;               /**< Changes the model can take as they are. */
+    int already;             /**< Changes the model holds already. */
+    int conflicts;           /**< Changes whose expected value the model does not hold. */
+    int skipped;             /**< Changes left out, such as geometry in another CRS. */
+    int resolved;            /**< Conflicts an answer or force mode decided. */
+    int overwritten;         /**< Conflicts whose model value was replaced. */
+    int written;             /**< Changes written; 0 for a check. */
+    int applied;             /**< 1 when the model was changed and loads. */
+    const char* refused;     /**< "conflict" or "model" when nothing was written. */
+    const char* applied_in;  /**< A revision that applied this patch before. */
+    const char* revision_id; /**< The patch revision, when one was committed. */
+    int warning_count;     /**< CRS or units differ, applied before; see swmm_scn_apply_message. */
+    int model_error_count; /**< Loading the result through the engine. */
+    int model_warning_count; /**< The same load's warnings. */
+    const char* error;       /**< Why swmm_scn_patch_apply_inp() failed; NULL otherwise. */
+} SWMM_ScnApplySummary;
+
+/** @brief One change of a patch against the model. Strings are owned by the report. */
+typedef struct SWMM_ScnApplyChange {
+    int block;               /**< The patch block (one object) it belongs to, from 0. */
+    const char* object_kind; /**< node, link, subcatchment, curve, option, section, ... */
+    const char* object_id;   /**< The ID the patch names. */
+    const char* target_id;   /**< The ID in the model, after the ID map and a rename. */
+    const char* change;      /**< The block's change: add, remove, modify, rename, move, replace. */
+    const char* table_name;  /**< Table of a value or row; NULL for a whole object. */
+    const char* column_name; /**< Column; "geom", "id" for a rename, "row", "rows", "sections". */
+    const char* key;         /**< Key of the row within its object, comma-separated; or NULL. */
+    const char* expected;    /**< The value the patch expects; NULL for none. */
+    const char* target;      /**< What the model holds; NULL for nothing. */
+    const char* patch;       /**< The value the patch writes; NULL for none. */
+    const char* status;      /**< clean, already, conflict or skip. */
+    const char* reason;      /**< Why it conflicts or is skipped; NULL when clean. */
+    const char* action;      /**< write, keep, take, value or none. */
+    const char* written;     /**< An answer's value, when it is not the patch's. */
+    int has_extent;          /**< 1 when the object has map geometry in the patch or the model. */
+    double min_x;            /**< Extent, in the model's coordinates. */
+    double min_y;            /**< Extent. */
+    double max_x;            /**< Extent. */
+    double max_y;            /**< Extent. */
+} SWMM_ScnApplyChange;
+
+/**
+ * @brief Classify every change of a patch against the working copy and write nothing.
+ *
+ * @details Checks the header (a schema or hash version this engine does not know is refused;
+ *          a CRS or unit system that differs is a warning), matches objects by ID or through
+ *          the ID map, and gives each change a status. Interactive answers are checked against
+ *          the report.
+ *
+ * @param[in] g Open GeoPackage.
+ * @param[in] path The patch file.
+ * @param[in] options Mode, direction and ID map; NULL for a strict forward check.
+ * @param[out] out The report; free with swmm_scn_apply_free().
+ * @return SWMM_SCN_OK; SWMM_SCN_ERR_INVALID for a file that is not a patch, a patch-id that does
+ *     not match its body, or an unknown schema; or another negative error code.
+ */
+SWMM_ENGINE_API int swmm_scn_patch_check(SWMM_Gpkg g, const char* path,
+                                         const SWMM_ScnApplyOptions* options,
+                                         SWMM_ScnApplyReport* out);
+
+/**
+ * @brief Apply a patch to the working copy.
+ *
+ * @details Writes the changes in one transaction (referenced objects first, removals last),
+ *          loads the result through the engine, and puts the working copy back when it does
+ *          not load. With commit, the result becomes a revision of kind patch recorded in
+ *          prov_applied_patches; a file without history gets an import revision first. A
+ *          patch whose changes are all present writes and commits nothing.
+ *
+ * @param[in] g Open GeoPackage of a file on disk.
+ * @param[in] path The patch file.
+ * @param[in] options How to apply it; NULL for a strict apply without a commit.
+ * @param[out] out The report, also on SWMM_SCN_ERR_CONFLICT and SWMM_SCN_ERR_MODEL; may be
+ *     NULL. Free with swmm_scn_apply_free().
+ * @return SWMM_SCN_OK; SWMM_SCN_ERR_CONFLICT when a conflict has no answer;
+ *     SWMM_SCN_ERR_MODEL when the result does not load; SWMM_SCN_ERR_DIRTY when asked to commit
+ *     a working copy with uncommitted changes; or another negative error code.
+ */
+SWMM_ENGINE_API int swmm_scn_patch_apply(SWMM_Gpkg g, const char* path,
+                                         const SWMM_ScnApplyOptions* options,
+                                         SWMM_ScnApplyReport* out);
+
+/**
+ * @brief Apply a patch to a model kept as an .inp file.
+ *
+ * @details The model is read into a GeoPackage beside @p inp_out, patched there and written
+ *          back with the .inp writer; the GeoPackage is removed. An existing @p inp_out is kept
+ *          as `<inp_out>.orig`. Nothing is committed.
+ *
+ * @param[in] inp_in The model.
+ * @param[in] path The patch file.
+ * @param[in] inp_out Where to write the patched model; may be @p inp_in.
+ * @param[in] options How to apply it; commit is ignored.
+ * @param[out] out The report; may be NULL. Free with swmm_scn_apply_free().
+ * @return As swmm_scn_patch_apply(); SWMM_SCN_ERR_INVALID when the .inp cannot be read.
+ */
+SWMM_ENGINE_API int swmm_scn_patch_apply_inp(const char* inp_in, const char* path,
+                                             const char* inp_out,
+                                             const SWMM_ScnApplyOptions* options,
+                                             SWMM_ScnApplyReport* out);
+
+/**
+ * @brief Read a report's counts and outcome.
+ * @return SWMM_SCN_OK, or SWMM_SCN_ERR_INVALID for a NULL report or output.
+ */
+SWMM_ENGINE_API int swmm_scn_apply_summary(SWMM_ScnApplyReport report, SWMM_ScnApplySummary* out);
+
+/** @brief Number of changes in a report; -1 for a NULL report. */
+SWMM_ENGINE_API int swmm_scn_apply_count(SWMM_ScnApplyReport report);
+
+/**
+ * @brief Read one change of a report.
+ * @param[in] report Report from a check or an apply.
+ * @param[in] index 0 to count - 1; a resolution names a change by this index.
+ * @param[out] out Filled on success.
+ * @return SWMM_SCN_OK, or SWMM_SCN_ERR_INVALID.
+ */
+SWMM_ENGINE_API int swmm_scn_apply_get(SWMM_ScnApplyReport report, int index,
+                                       SWMM_ScnApplyChange* out);
+
+/**
+ * @brief One message of a report.
+ * @param[in] report Report from a check or an apply.
+ * @param[in] which 0 for a warning, 1 for a model error, 2 for a model warning.
+ * @param[in] index From 0.
+ * @return The message, owned by the report; NULL when out of range.
+ */
+SWMM_ENGINE_API const char* swmm_scn_apply_message(SWMM_ScnApplyReport report, int which,
+                                                   int index);
+
+/** @brief Free a report; NULL is ignored. */
+SWMM_ENGINE_API void swmm_scn_apply_free(SWMM_ScnApplyReport report);
+
 /* =========================================================================
  * Provenance export
  * ========================================================================= */
@@ -546,10 +719,10 @@ SWMM_ENGINE_API int swmm_scn_patch_inspect(const char* path, SWMM_ScnPatchInfo* 
  * @brief Write a W3C PROV-JSON document: a run's, or the head revision's lineage.
  *
  * @details A run's document has the shape of hydrocouple.platform's `Provenance.to_prov()`:
- *          the run used the revision it ran and, when it started from one, its .inp file. A
- *          run records no actor of its own, so it is associated with the revision's author and
- *          with the agent session that acted for them; the engine is a software agent when it
- *          made the revision. The head revision's document lists each revision back to the
+ *          the run used the revision it ran and, when it started from one, its .inp file. It is
+ *          associated with the person who started the run and the agent session that acted for
+ *          them, or, when the run's row names no one, with the revision's author; the engine is
+ *          a software agent when it made the revision. The head revision's document lists each revision back to the
  *          first with the commit that made it. The same document is kept in `gpkg_metadata`
  *          at file scope and replaced whenever the head moves.
  *

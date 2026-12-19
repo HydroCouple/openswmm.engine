@@ -171,7 +171,7 @@ static DividerType parse_divider_type(const std::string& s) {
  * @param[in] s Borrowed uppercase schema token; no case folding or whitespace trimming.
  * @return Recognized internal enum, otherwise CIRCULAR.
  */
-static XsectShape parse_xsect_shape(const std::string& s) {
+XsectShape parse_xsect_shape(const std::string& s) {
     if (s == "CIRCULAR")
         return XsectShape::CIRCULAR;
     if (s == "FILLED_CIRCULAR")

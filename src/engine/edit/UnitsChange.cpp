@@ -425,6 +425,27 @@ std::string linkName(const Context& c, int j) {
 // Column appliers
 // ============================================================================
 
+Quantity xsectGeomQuantity(XsectShape s, int k, bool darcy_weisbach) {
+    if (s == XsectShape::IRREGULAR || s == XsectShape::STREET_XSECT || s == XsectShape::DUMMY)
+        return Quantity::None; // a name, or no geometry
+    if (k == 1)
+        return Quantity::Length; // depth, diameter, height or scale
+    if (s == XsectShape::POLYGON || s == XsectShape::CUSTOM)
+        return Quantity::None; // Geom2 is the open flag / the shape curve name
+    if (k == 2) {
+        // Hazen-Williams C is unitless; a Darcy-Weisbach roughness height is in in | mm
+        // (PostParseResolver resolve_standard_section, legacy link.c:1037).
+        if (s == XsectShape::FORCE_MAIN)
+            return darcy_weisbach ? Quantity::RainDepth : Quantity::None;
+        return Quantity::Length;
+    }
+    // Geom3 is a length only for these shapes (mirrors convert_inputs_to_internal).
+    if (k == 3 && (s == XsectShape::RECT_TRIANG || s == XsectShape::RECT_ROUND ||
+                   s == XsectShape::MODBASKETHANDLE))
+        return Quantity::Length;
+    return Quantity::None;
+}
+
 namespace {
 
 int xsections(Context& c) {
@@ -437,24 +458,10 @@ int xsections(Context& c) {
         // A link built without the raw Geom1-4 is written from the derived (class A) fields.
         if (L.xsect_geom1[u] == 0.0)
             continue;
-        const XsectShape s = L.xsect_shape[u];
-        if (s == XsectShape::IRREGULAR || s == XsectShape::STREET_XSECT || s == XsectShape::DUMMY)
-            continue;                                   // a name, or no geometry
-        n += c.one(L.xsect_geom1[u], Quantity::Length); // depth, diameter, height or scale
-        if (s == XsectShape::POLYGON || s == XsectShape::CUSTOM)
-            continue; // Geom2 is the open flag / the shape curve name
-        if (s == XsectShape::FORCE_MAIN) {
-            // Hazen-Williams C is unitless; a Darcy-Weisbach roughness height is in in | mm
-            // (PostParseResolver resolve_standard_section, legacy link.c:1037).
-            if (dw)
-                n += c.one(L.xsect_geom2[u], Quantity::RainDepth);
-        } else {
-            n += c.one(L.xsect_geom2[u], Quantity::Length);
-        }
-        // Geom3 is a length only for these shapes (mirrors convert_inputs_to_internal).
-        if (s == XsectShape::RECT_TRIANG || s == XsectShape::RECT_ROUND ||
-            s == XsectShape::MODBASKETHANDLE)
-            n += c.one(L.xsect_geom3[u], Quantity::Length);
+        double* geom[] = {&L.xsect_geom1[u], &L.xsect_geom2[u], &L.xsect_geom3[u]};
+        for (int k = 1; k <= 3; ++k)
+            if (const Quantity q = xsectGeomQuantity(L.xsect_shape[u], k, dw); q != Quantity::None)
+                n += c.one(*geom[k - 1], q);
     }
     return n;
 }

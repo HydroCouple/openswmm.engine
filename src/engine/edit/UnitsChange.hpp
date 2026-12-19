@@ -33,6 +33,7 @@
 #ifndef OPENSWMM_ENGINE_UNITS_CHANGE_HPP
 #define OPENSWMM_ENGINE_UNITS_CHANGE_HPP
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -41,6 +42,7 @@
 namespace openswmm {
 class SWMMEngine;
 struct UnitsChangeDetail;
+enum class XsectShape : int16_t;
 } // namespace openswmm
 
 namespace openswmm::edit::units {
@@ -156,6 +158,17 @@ int changeFlowUnits(SWMMEngine& engine, FlowUnits new_units, Mode mode, bool dry
  * @return SWMM_OK; SWMM_ERR_BADINDEX for an index out of range; SWMM_ERR_BADPARAM for a curve.
  */
 int seriesQuantity(SWMMEngine& engine, int table, int& quantity);
+
+/**
+ * @brief The quantity of a cross-section's raw Geom value: what a units change converts it as.
+ *
+ * @param[in] shape The cross-section shape.
+ * @param[in] k 1 to 4 for Geom1 to Geom4.
+ * @param[in] darcy_weisbach True when the force main equation is Darcy-Weisbach, whose Geom2 is
+ *     a roughness height; a Hazen-Williams C is unitless.
+ * @return Quantity::Length, Quantity::RainDepth, or Quantity::None for a ratio, a flag or a name.
+ */
+Quantity xsectGeomQuantity(XsectShape shape, int k, bool darcy_weisbach);
 
 } // namespace openswmm::edit::units
 

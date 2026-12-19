@@ -56,6 +56,21 @@ struct TableSpec {
 /// The natural-key registry: every table that holds model input, except the text tables.
 const std::vector<TableSpec>& registry();
 
+/// A column that holds the ID of an object of another kind, or of another object.
+struct Reference {
+    const char* kind;   ///< Kind of the object it names.
+    const char* table;  ///< Table that holds the column.
+    const char* column; ///< The column.
+    const char* where;  ///< SQL condition on the row; "" for every row.
+};
+
+/**
+ * @brief Every column that names an object outside its own row's object, for renaming an object
+ *        and for mapping IDs between models. Text that merely mentions an ID (control rules,
+ *        treatment expressions, [SECTION] text) is not a reference.
+ */
+const std::vector<Reference>& references();
+
 /// The tables whose `sections` column is [SECTION] text, compared section by section.
 const std::vector<std::string>& textTables();
 

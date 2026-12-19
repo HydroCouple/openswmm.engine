@@ -193,6 +193,81 @@ const std::vector<TableSpec>& registry() {
     return specs;
 }
 
+const std::vector<Reference>& references() {
+    // kind named, table, column, row condition
+    static const std::vector<Reference> refs = {
+        {"node", "links", "from_node", ""},
+        {"node", "links", "to_node", ""},
+        {"node", "node_links", "from_node", ""},
+        {"node", "node_links", "to_node", ""},
+        {"node", "subcatchments", "outlet_node", ""},
+        {"node", "subcatch_routing", "outlet_node", ""},
+        {"node", "lid_usage", "drain_to", ""},
+        {"node", "inlet_usage", "capture_node", ""},
+        {"node", "mesh_2d_triangles", "coupled_node", ""},
+        {"node", "mesh_2d_quads", "coupled_node", ""},
+        {"node", "mesh_2d_vertex_coupling", "node_id", ""},
+        {"node", "mesh_2d_triangle_coupling", "node_id", ""},
+        {"node", "hotstart_node_state", "node_id", ""},
+        {"node", "hotstart_node_pollutant_state", "node_id", ""},
+        {"node", "routing_interface_node", "node_id", ""},
+        {"node", "routing_interface_node_pollutants", "node_id", ""},
+
+        {"link", "dividers", "divider_link", ""},
+        {"link", "hotstart_link_state", "link_id", ""},
+        {"link", "hotstart_link_pollutant_state", "link_id", ""},
+
+        {"subcatchment", "subcatchments", "outlet_subcatch", ""},
+        {"subcatchment", "subcatch_routing", "outlet_subcatch", ""},
+        {"subcatchment", "outfalls", "route_to", ""},
+        {"subcatchment", "snowpacks", "removal_subcatch", ""},
+        {"subcatchment", "lid_usage", "drain_to", ""},
+        {"subcatchment", "hotstart_subcatch_state", "subcatch_id", ""},
+        {"subcatchment", "hotstart_subcatch_pollutant_state", "subcatch_id", ""},
+        {"subcatchment", "routing_interface_subcatch", "subcatch_id", ""},
+
+        {"gage", "subcatchments", "rain_gage", ""},
+        {"gage", "unit_hydrographs", "gage_name", ""},
+        {"gage", "routing_interface_gage", "gage_id", ""},
+
+        {"curve", "links", "xsect_curve", "xsect_shape IN ('CUSTOM','POLYGON')"},
+        {"curve", "pumps", "pump_curve", ""},
+        {"curve", "storages", "curve_name", ""},
+        {"curve", "dividers", "curve_name", ""},
+        {"curve", "outlets", "rating_curve", ""},
+        {"curve", "inlets", "curve_id", ""},
+        {"transect", "links", "xsect_curve", "xsect_shape = 'IRREGULAR'"},
+        {"street", "links", "xsect_curve", "xsect_shape = 'STREET'"},
+        {"timeseries", "inflows", "timeseries", ""},
+        {"timeseries", "rain_gages", "source_name", "data_source = 'TIMESERIES'"},
+        {"pattern", "inflows", "pattern", ""},
+        {"pattern", "dwf_inflows", "pat1", ""},
+        {"pattern", "dwf_inflows", "pat2", ""},
+        {"pattern", "dwf_inflows", "pat3", ""},
+        {"pattern", "dwf_inflows", "pat4", ""},
+        {"pattern", "subcatch_adjustments", "pattern_id", ""},
+
+        {"landuse", "subcatch_coverages", "landuse_id", ""},
+        {"pollutant", "pollutants", "co_pollutant", ""},
+        {"pollutant", "subcatch_loadings", "pollutant_id", ""},
+        {"pollutant", "treatment", "pollutant_id", ""},
+        {"pollutant", "buildup", "pollutant_id", ""},
+        {"pollutant", "washoff", "pollutant_id", ""},
+        {"pollutant", "lid_layer_treatment", "pollutant", ""},
+        {"pollutant", "inflows", "constituent", ""},
+        {"pollutant", "dwf_inflows", "constituent", ""},
+        {"pollutant", "hotstart_node_pollutant_state", "pollutant_id", ""},
+        {"pollutant", "hotstart_link_pollutant_state", "pollutant_id", ""},
+        {"pollutant", "hotstart_subcatch_pollutant_state", "pollutant_id", ""},
+        {"pollutant", "routing_interface_node_pollutants", "pollutant_id", ""},
+        {"lid", "lid_usage", "lid_id", ""},
+        {"lid", "lid_nodes", "lid_id", ""},
+        {"hydrograph", "rdii_assignments", "uh_name", ""},
+        {"inlet", "inlet_usage", "inlet_id", ""},
+    };
+    return refs;
+}
+
 const std::vector<std::string>& textTables() {
     static const std::vector<std::string> tables = {"model_supplement",
                                                     "surface_ownership_2d_input"};

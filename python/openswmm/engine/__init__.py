@@ -287,7 +287,7 @@ except ModuleNotFoundError as error:
     HAS_2D = False
 
 try:
-    from ._geopackage import GeoPackage, History, HistoryError, inspect_patch
+    from ._geopackage import GeoPackage, History, HistoryError, apply_patch_to_inp, inspect_patch
     HAS_GEOPACKAGE = True
 except ModuleNotFoundError as error:
     if error.name != __name__ + "._geopackage":
@@ -440,7 +440,7 @@ if not HAS_2D:
     __all__ = [name for name in __all__ if name not in {
         "Surface2D", "Infiltration2DView", "Infil2DDefaults", "Infil2DRow", "Infil2DCell", "MeshSnow"}]
 if HAS_GEOPACKAGE:
-    __all__ += ["GeoPackage", "History", "HistoryError", "inspect_patch"]
+    __all__ += ["GeoPackage", "History", "HistoryError", "apply_patch_to_inp", "inspect_patch"]
 
 from ._process_components import KnownProcessComponent as KnownProcessComponent
 from ._process_components import ComponentLibrary as ComponentLibrary

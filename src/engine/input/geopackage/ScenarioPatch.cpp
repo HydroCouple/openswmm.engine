@@ -30,6 +30,7 @@
 #include "ScenarioCompare.hpp"
 #include "ScenarioDetail.hpp"
 #include "ScenarioRegistry.hpp"
+#include "ScenarioRows.hpp"
 #include "core/SimulationOptions.hpp"
 
 #include <algorithm>
@@ -597,125 +598,6 @@ void readHeaderLine(PatchHeader& h, std::set<std::string>& seen, std::string_vie
 }
 
 // ---- Patch from two states ------------------------------------------------------------------
-
-/// One table's rows of one object, in the table's order.
-struct Rows {
-    std::vector<std::vector<PatchValue>> values;
-    std::vector<std::vector<std::string>> canonical; ///< As hashed: legacy NULLs read as defaults.
-    std::vector<PatchValue> geoms;
-};
-
-/// What patch lines one registry entry needs, read once from the file.
-struct TableReader {
-    const TableSpec* spec = nullptr;
-    std::vector<std::string> columns; ///< Physical order, without simulation_id, fid, ID, geom.
-    std::vector<int> index;           ///< Their positions in SELECT *.
-    std::vector<const char*> defaults;
-    int geom = -1;                ///< Position of the object's geometry, or -1.
-    std::vector<std::string> key; ///< Columns that name a row within its object.
-    gpkg::StmtPtr select;
-
-    Rows read(const std::string& partition, const std::string& kind, const std::string& id) {
-        Rows out;
-        sqlite3_reset(select.get());
-        bind_text(select.get(), 1, partition);
-        bind_text(select.get(), 2, kind);
-        bind_text(select.get(), 3, id);
-        while (sqlite3_step(select.get()) == SQLITE_ROW) {
-            std::vector<PatchValue> row;
-            std::vector<std::string> canon;
-            for (std::size_t c = 0; c < index.size(); ++c) {
-                row.push_back(valueOf(select.get(), index[c], false));
-                canon.push_back(typed(select.get(), index[c], defaults[c]));
-            }
-            out.values.push_back(std::move(row));
-            out.canonical.push_back(std::move(canon));
-            if (geom >= 0)
-                out.geoms.push_back(valueOf(select.get(), geom, true));
-        }
-        return out;
-    }
-
-    static PatchValue valueOf(sqlite3_stmt* s, int i, bool geometry) {
-        PatchValue v;
-        switch (sqlite3_column_type(s, i)) {
-        case SQLITE_NULL:
-            break;
-        case SQLITE_INTEGER:
-            v.type = PatchValue::Type::Integer;
-            v.text = std::to_string(sqlite3_column_int64(s, i));
-            break;
-        case SQLITE_FLOAT:
-            v.type = PatchValue::Type::Real;
-            v.text = codec::formatReal(sqlite3_column_double(s, i));
-            break;
-        case SQLITE_TEXT:
-            v.type = PatchValue::Type::Text;
-            v.text = textOf(s, i);
-            break;
-        default: {
-            const auto* p = static_cast<const char*>(sqlite3_column_blob(s, i));
-            v.text.assign(p ? p : "", static_cast<std::size_t>(sqlite3_column_bytes(s, i)));
-            v.type = PatchValue::Type::Blob;
-            if (geometry)
-                if (const auto wkt = codec::gpkgToWkt(v.text)) {
-                    v.type = PatchValue::Type::Geometry;
-                    v.text = *wkt;
-                }
-        }
-        }
-        return v;
-    }
-};
-
-std::vector<TableReader> tableReaders(sqlite3* db) {
-    std::vector<TableReader> out;
-    const auto tables = existingTables(db);
-    for (const auto& spec : registry()) {
-        if (!tables.count(spec.table) || isMesh(spec))
-            continue;
-        TableReader t;
-        t.spec = &spec;
-        const auto excluded = splitList(spec.exclude);
-        auto probe = prepare(db, std::string("SELECT * FROM ") + spec.source + " LIMIT 0");
-        for (int c = 0; c < sqlite3_column_count(probe.get()); ++c) {
-            const std::string name = sqlite3_column_name(probe.get(), c);
-            if (name == "geom" && spec.feature)
-                t.geom = c;
-            else if (name != "simulation_id" && name != "fid" && !excluded.count(name) &&
-                     !(std::string(spec.compare) == "ordered" && name == "ordinal")) {
-                t.columns.push_back(name);
-                t.index.push_back(c);
-                const auto found = legacyNulls().find(std::string(spec.table) + "." + name);
-                t.defaults.push_back(found == legacyNulls().end() ? nullptr : found->second);
-            }
-        }
-        for (const auto& k : splitList(spec.order_by))
-            if (std::find(t.columns.begin(), t.columns.end(), k) != t.columns.end())
-                t.key.push_back(k);
-        // splitList sorts; keep the registry's order of the key columns.
-        std::stable_sort(t.key.begin(), t.key.end(), [&](const auto& a, const auto& b) {
-            return std::string(spec.order_by).find(a) < std::string(spec.order_by).find(b);
-        });
-        std::string sql = std::string("SELECT * FROM ") + spec.source +
-                          " WHERE simulation_id = ?1 AND (" + spec.kind_expr + ") = ?2 AND (" +
-                          spec.id_expr + ") = ?3";
-        if (spec.order_by[0])
-            sql += std::string(" ORDER BY ") + spec.order_by;
-        t.select = prepare(db, sql);
-        out.push_back(std::move(t));
-    }
-    return out;
-}
-
-std::string literalKind(const TableSpec& spec) {
-    const std::string kind = spec.kind_expr;
-    return isLiteral(spec.kind_expr) ? kind.substr(1, kind.size() - 2) : std::string();
-}
-
-std::string displayOf(const PatchValue& v) {
-    return v.type == PatchValue::Type::Null ? "null" : v.text;
-}
 
 /// Whole rows of an added or removed object.
 void wholeRows(TableReader& t, const Rows& rows, bool added, PatchBlock& block) {

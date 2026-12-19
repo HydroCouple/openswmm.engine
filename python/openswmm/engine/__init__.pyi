@@ -150,6 +150,7 @@ from ._geopackage import GeoPackage as GeoPackage
 from ._geopackage import History as History
 from ._geopackage import HistoryError as HistoryError
 from ._geopackage import inspect_patch as inspect_patch
+from ._geopackage import apply_patch_to_inp as apply_patch_to_inp
 
 # =============================================================================
 # DateTime conversion (SWMM DateTime double <-> Python datetime / calendar parts)

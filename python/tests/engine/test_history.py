@@ -18,9 +18,10 @@ import unittest
 from openswmm.engine import HAS_GEOPACKAGE
 
 if HAS_GEOPACKAGE:
-    from openswmm.engine import GeoPackage, History, HistoryError, GeoPackageError, inspect_patch
+    from openswmm.engine import (GeoPackage, History, HistoryError, GeoPackageError,
+                                 apply_patch_to_inp, inspect_patch)
 
-from tests._paths import TESTS_DIR, artifact_dir
+from tests._paths import SITE_DRAINAGE_INP, TESTS_DIR, artifact_dir
 from tests.engine._solver_cases import EngineSolverCase
 
 # Written by an engine from before history (see the engine's run lifecycle tests).
@@ -32,9 +33,9 @@ PRE_PROVENANCE_GPKG = os.path.join(
 @unittest.skipIf(not HAS_GEOPACKAGE, "GeoPackage bindings not built")
 class HistoryCase(EngineSolverCase):
 
-    def project(self):
+    def project(self, name="project.gpkg"):
         """Save the example as a project and return its path."""
-        path = os.path.join(artifact_dir(self), "project.gpkg")
+        path = os.path.join(artifact_dir(self), name)
         for stale in (path, path + "-wal", path + "-shm"):
             if os.path.exists(stale):
                 os.remove(stale)
@@ -268,6 +269,85 @@ class TestPatches(HistoryCase):
         with self.assertRaises(HistoryError) as caught:
             inspect_patch(os.path.join(artifact_dir(self), "missing.swmmpatch"))
         self.assertEqual(caught.exception.reason, "error")
+
+
+    def ponding_patch(self):
+        """A patch that sets ALLOW_PONDING from NO to YES, made in its own project."""
+        path = self.project("source.gpkg")
+        gpkg, history = self.open(path)
+        first = history.commit("Imported", author="Ada Modeler")
+        self.edit(gpkg, path, self.ALLOW_PONDING)
+        gpkg, history = self.open(path)
+        history.commit("Allowed ponding", author="Ada Modeler")
+        patch = os.path.join(artifact_dir(self), "ponding.swmmpatch")
+        history.patch_create(patch, first, "Baseline")
+        gpkg.close()
+        return patch
+
+    def test_check_apply_and_apply_again(self):
+        patch = self.ponding_patch()
+        gpkg, history = self.open(self.project())
+        report = history.check_patch(patch)
+        self.assertEqual((report["clean"], report["conflicts"], report["written"]), (1, 0, 0))
+        self.assertEqual(report["title"], "Allowed ponding")
+        change = report["changes"][0]
+        self.assertEqual((change["object_kind"], change["object_id"], change["table_name"],
+                          change["column_name"], change["expected"], change["patch"],
+                          change["status"], change["action"]),
+                         ("option", "ALLOW_PONDING", "options", "value", "NO", "YES", "clean",
+                          "write"))
+
+        report = history.apply_patch(patch, commit=True, author="Ben Reviewer", app="test")
+        self.assertTrue(report["applied"])
+        self.assertEqual(report["written"], 1)
+        self.assertEqual(len(report["revision_id"]), 64)
+        self.assertFalse(history.status()["dirty"])
+        self.assertEqual([r["kind"] for r in history.log()][:2], ["patch", "import"])
+
+        again = history.apply_patch(patch, commit=True, author="Ben Reviewer")
+        self.assertFalse(again["applied"])
+        self.assertEqual((again["already"], again["written"]), (1, 0))
+        self.assertEqual(again["applied_in"], report["revision_id"])
+        self.assertTrue(any("applied before" in w for w in again["warnings"]))
+
+        back = history.apply_patch(patch, reverse=True, author="Ben Reviewer")
+        self.assertTrue(back["applied"])
+        self.assertEqual(back["changes"][0]["patch"], "NO")
+
+    def test_conflict_answers(self):
+        patch = self.ponding_patch()
+        path = self.project()
+        gpkg, history = self.open(path)
+        self.edit(gpkg, path, "UPDATE options SET value = 'no' WHERE simulation_id = 'default' "
+                              "AND key = 'ALLOW_PONDING'")
+        gpkg, history = self.open(path)
+        report = history.apply_patch(patch)
+        self.assertEqual((report["refused"], report["conflicts"], report["written"]),
+                         ("conflict", 1, 0))
+        self.assertEqual(report["changes"][0]["target"], "no")
+        with self.assertRaises(HistoryError) as caught:
+            history.apply_patch(patch, mode="interactive", resolutions={5: "take"})
+        self.assertEqual(caught.exception.reason, "invalid")
+        with self.assertRaises(ValueError):
+            history.apply_patch(patch, mode="interactive", resolutions={0: "merge"})
+        report = history.apply_patch(patch, mode="interactive", resolutions={0: ("value", "YES")})
+        self.assertTrue(report["applied"])
+        self.assertEqual((report["resolved"], report["overwritten"]), (1, 1))
+        self.assertEqual(report["changes"][0]["written"], "YES")
+        self.assertEqual(history.check_patch(patch)["already"], 1)
+
+    def test_apply_to_inp(self):
+        patch = self.ponding_patch()
+        inp = os.path.join(artifact_dir(self), "site_drainage.inp")
+        shutil.copyfile(SITE_DRAINAGE_INP, inp)
+        report = apply_patch_to_inp(inp, patch)
+        self.assertTrue(report["applied"])
+        self.assertTrue(os.path.exists(inp + ".orig"))
+        with open(inp, encoding="utf-8") as f:
+            self.assertRegex(f.read(), r"ALLOW_PONDING\s+YES")
+        with self.assertRaises(HistoryError) as caught:
+            apply_patch_to_inp(os.path.join(artifact_dir(self), "missing.inp"), patch)
+        self.assertEqual(caught.exception.reason, "invalid")
 
 
 class TestProvenance(HistoryCase):

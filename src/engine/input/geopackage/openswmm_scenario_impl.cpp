@@ -27,12 +27,14 @@
 #include <openswmm/engine/openswmm_scenario.h>
 
 #include "GpkgHandle.hpp"
+#include "ScenarioApply.hpp"
 #include "ScenarioCompare.hpp"
 #include "ScenarioHistory.hpp"
 #include "ScenarioPatch.hpp"
 #include "ScenarioProv.hpp"
 
 #include <cstring>
+#include <memory>
 #include <fstream>
 #include <iterator>
 #include <sstream>
@@ -52,6 +54,11 @@ struct RevisionList {
 };
 struct RefList {
     std::vector<scn::RefInfo> rows;
+};
+/// A check's or an apply's report, or why the call failed.
+struct ApplyList {
+    scn::ApplyReport report;
+    std::string error;
 };
 
 int codeOf(scn::Error e) {
@@ -141,6 +148,80 @@ scn::PatchFilter filterOf(const SWMM_ScnPatchFilter* filter) {
     out.title = text(filter->title);
     out.who = actorOf(filter->who);
     return out;
+}
+
+/// The options of an apply; a mode this phase does not offer is refused.
+scn::ApplyOptions applyOptionsOf(const SWMM_ScnApplyOptions* options) {
+    scn::ApplyOptions out;
+    if (!options)
+        return out;
+    switch (options->mode) {
+    case SWMM_SCN_APPLY_STRICT:
+        out.mode = scn::ApplyMode::Strict;
+        break;
+    case SWMM_SCN_APPLY_INTERACTIVE:
+        out.mode = scn::ApplyMode::Interactive;
+        break;
+    case SWMM_SCN_APPLY_FORCE:
+        out.mode = scn::ApplyMode::Force;
+        break;
+    case SWMM_SCN_APPLY_THREE_WAY:
+        throw scn::HistoryError(scn::Error::Invalid, "a three-way apply comes with merge");
+    default:
+        throw scn::HistoryError(scn::Error::Invalid, "unknown apply mode");
+    }
+    out.reverse = options->reverse != 0;
+    out.id_map_path = text(options->id_map_path);
+    out.commit = options->commit != 0;
+    out.message = text(options->message);
+    out.who = actorOf(options->who);
+    for (int i = 0; options->resolutions && i < options->resolution_count; ++i) {
+        const SWMM_ScnResolution& r = options->resolutions[i];
+        scn::Resolution answer;
+        answer.item = r.change;
+        switch (r.choice) {
+        case SWMM_SCN_KEEP_TARGET:
+            answer.choice = scn::Resolution::Choice::KeepTarget;
+            break;
+        case SWMM_SCN_TAKE_PATCH:
+            answer.choice = scn::Resolution::Choice::TakePatch;
+            break;
+        case SWMM_SCN_USE_VALUE:
+            answer.choice = scn::Resolution::Choice::Value;
+            answer.value = text(r.value);
+            break;
+        default:
+            throw scn::HistoryError(scn::Error::Invalid,
+                                    "unknown choice for change " + std::to_string(r.change));
+        }
+        out.resolutions.push_back(std::move(answer));
+    }
+    return out;
+}
+
+/// A patch file's text.
+std::string patchText(const char* path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        throw scn::HistoryError(scn::Error::Invalid, std::string("cannot read ") + path);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+/// The return code of a report: why nothing was written, or OK.
+int applyCode(const scn::ApplyReport& r) {
+    return r.refused == "conflict" ? SWMM_SCN_ERR_CONFLICT
+           : r.refused == "model"  ? SWMM_SCN_ERR_MODEL
+                                   : SWMM_SCN_OK;
+}
+
+/// What swmm_gpkg_last_error() says about a refused apply.
+std::string refusal(const scn::ApplyReport& r) {
+    if (r.refused == "conflict")
+        return std::to_string(r.conflicts - r.resolved) + " conflicts have no answer";
+    if (r.refused == "model")
+        return "the patched model does not load" +
+               (r.model_errors.empty() ? std::string() : ": " + r.model_errors.front());
+    return {};
 }
 
 const char* itemOf(const std::vector<std::string>* list, int k) {
@@ -459,6 +540,147 @@ SWMM_ENGINE_API int swmm_scn_patch_inspect(const char* path, SWMM_ScnPatchInfo* 
         copyOut(e.what(), out->error, sizeof(out->error));
         return SWMM_SCN_ERR_INVALID;
     }
+}
+
+SWMM_ENGINE_API int swmm_scn_patch_check(SWMM_Gpkg g, const char* path,
+                                         const SWMM_ScnApplyOptions* options,
+                                         SWMM_ScnApplyReport* out) {
+    if (out)
+        *out = nullptr;
+    if (!path || !*path || !out)
+        return SWMM_SCN_ERR_INVALID;
+    return guarded(g, [&](sqlite3* db) {
+        auto list = std::make_unique<ApplyList>();
+        list->report = scn::checkPatch(db, patchText(path), applyOptionsOf(options));
+        *out = list.release();
+        return SWMM_SCN_OK;
+    });
+}
+
+SWMM_ENGINE_API int swmm_scn_patch_apply(SWMM_Gpkg g, const char* path,
+                                         const SWMM_ScnApplyOptions* options,
+                                         SWMM_ScnApplyReport* out) {
+    if (out)
+        *out = nullptr;
+    if (!path || !*path)
+        return SWMM_SCN_ERR_INVALID;
+    return guarded(g, [&](sqlite3* db) {
+        auto list = std::make_unique<ApplyList>();
+        list->report = scn::applyPatch(db, patchText(path), applyOptionsOf(options));
+        const int code = applyCode(list->report);
+        if (code != SWMM_SCN_OK)
+            as_handle(g)->error_msg = refusal(list->report);
+        if (out)
+            *out = list.release();
+        return code;
+    });
+}
+
+SWMM_ENGINE_API int swmm_scn_patch_apply_inp(const char* inp_in, const char* path,
+                                             const char* inp_out,
+                                             const SWMM_ScnApplyOptions* options,
+                                             SWMM_ScnApplyReport* out) {
+    if (out)
+        *out = nullptr;
+    if (!inp_in || !*inp_in || !path || !*path || !inp_out || !*inp_out)
+        return SWMM_SCN_ERR_INVALID;
+    auto list = std::make_unique<ApplyList>();
+    int code = SWMM_SCN_OK;
+    try {
+        list->report =
+            scn::applyPatchToInp(inp_in, patchText(path), inp_out, applyOptionsOf(options));
+        code = applyCode(list->report);
+        list->error = refusal(list->report);
+    } catch (const scn::HistoryError& e) {
+        list->error = e.what();
+        code = codeOf(e.code());
+    } catch (const std::exception& e) {
+        list->error = e.what();
+        code = SWMM_SCN_ERR;
+    }
+    if (out)
+        *out = list.release();
+    return code;
+}
+
+SWMM_ENGINE_API int swmm_scn_apply_summary(SWMM_ScnApplyReport report, SWMM_ScnApplySummary* out) {
+    if (!report || !out)
+        return SWMM_SCN_ERR_INVALID;
+    const auto* list = static_cast<const ApplyList*>(report);
+    const scn::ApplyReport& r = list->report;
+    std::memset(out, 0, sizeof(*out));
+    out->patch_id = optional(r.header.patch_id);
+    out->title = optional(r.header.title);
+    out->clean = r.clean;
+    out->already = r.already;
+    out->conflicts = r.conflicts;
+    out->skipped = r.skipped;
+    out->resolved = r.resolved;
+    out->overwritten = r.overwritten;
+    out->written = r.written;
+    out->applied = r.applied ? 1 : 0;
+    out->refused = optional(r.refused);
+    out->applied_in = optional(r.applied_in);
+    out->revision_id = optional(r.revision_id);
+    out->warning_count = static_cast<int>(r.warnings.size());
+    out->model_error_count = static_cast<int>(r.model_errors.size());
+    out->model_warning_count = static_cast<int>(r.model_warnings.size());
+    out->error = optional(list->error);
+    return SWMM_SCN_OK;
+}
+
+SWMM_ENGINE_API int swmm_scn_apply_count(SWMM_ScnApplyReport report) {
+    return report ? static_cast<int>(static_cast<const ApplyList*>(report)->report.items.size())
+                  : -1;
+}
+
+SWMM_ENGINE_API int swmm_scn_apply_get(SWMM_ScnApplyReport report, int index,
+                                       SWMM_ScnApplyChange* out) {
+    if (!report || !out || index < 0)
+        return SWMM_SCN_ERR_INVALID;
+    const auto& items = static_cast<const ApplyList*>(report)->report.items;
+    if (static_cast<std::size_t>(index) >= items.size())
+        return SWMM_SCN_ERR_INVALID;
+    const scn::ApplyItem& it = items[static_cast<std::size_t>(index)];
+    out->block = it.block;
+    out->object_kind = it.kind.c_str();
+    out->object_id = it.id.c_str();
+    out->target_id = optional(it.target_id);
+    out->change = it.change.c_str();
+    out->table_name = optional(it.table);
+    out->column_name = optional(it.column);
+    out->key = optional(it.key);
+    out->expected = optional(it.expected);
+    out->target = optional(it.target);
+    out->patch = optional(it.patch);
+    out->status = it.status.c_str();
+    out->reason = optional(it.reason);
+    out->action = it.action.c_str();
+    out->written = optional(it.written);
+    out->has_extent = it.has_extent ? 1 : 0;
+    out->min_x = it.min_x;
+    out->min_y = it.min_y;
+    out->max_x = it.max_x;
+    out->max_y = it.max_y;
+    return SWMM_SCN_OK;
+}
+
+SWMM_ENGINE_API const char* swmm_scn_apply_message(SWMM_ScnApplyReport report, int which,
+                                                   int index) {
+    if (!report || index < 0)
+        return nullptr;
+    const scn::ApplyReport& r = static_cast<const ApplyList*>(report)->report;
+    const std::vector<std::string>* list = which == 0   ? &r.warnings
+                                           : which == 1 ? &r.model_errors
+                                           : which == 2 ? &r.model_warnings
+                                                        : nullptr;
+    return list && static_cast<std::size_t>(index) < list->size()
+               ? (*list)[static_cast<std::size_t>(index)].c_str()
+               : nullptr;
+}
+
+SWMM_ENGINE_API void swmm_scn_apply_free(SWMM_ScnApplyReport report) {
+    delete static_cast<ApplyList*>(report);
 }
 
 SWMM_ENGINE_API int swmm_scn_export_prov(SWMM_Gpkg g, const char* simulation_id, const char* path) {

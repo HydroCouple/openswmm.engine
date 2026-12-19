@@ -115,6 +115,8 @@ std::string copyColumns(sqlite3* db, const std::string& table) {
     return columns;
 }
 
+} // namespace
+
 /// Copy every model row of one partition into another, in stored order.
 long long copyPartition(sqlite3* db, const std::string& from, const std::string& to) {
     long long rows = 0;
@@ -159,6 +161,8 @@ void ensureSimulationRow(sqlite3* db, const std::string& id, const char* status,
     bindOptional(row.get(), 4, model_hash);
     checked_model_step(db, row.get());
 }
+
+namespace {
 
 /// The author of a revision the engine makes on its own: no person is known at that point.
 Actor engineActor() {

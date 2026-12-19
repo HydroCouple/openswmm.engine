@@ -32,15 +32,24 @@
 #ifndef OPENSWMM_GEOPACKAGE_READER_HPP
 #define OPENSWMM_GEOPACKAGE_READER_HPP
 
+#include <cstdint>
 #include <string>
 
 struct sqlite3;
 
 namespace openswmm {
 struct SimulationContext;
+enum class XsectShape : int16_t;
 }
 
 namespace openswmm::gpkg {
+
+/**
+ * @brief Translate an exact-case GeoPackage cross-section shape token ("CIRCULAR", "STREET", ...).
+ * @param[in] s The stored token; no case folding or trimming.
+ * @return The shape; CIRCULAR for an unknown token, DUMMY included.
+ */
+XsectShape parse_xsect_shape(const std::string& s);
 
 /**
  * @brief Read a model definition from a GeoPackage into a SimulationContext.

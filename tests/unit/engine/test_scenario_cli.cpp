@@ -211,6 +211,67 @@ TEST(ScenarioCli, UsageErrors) {
     EXPECT_NE(r.output.find("Error: switch"), std::string::npos) << r.output;
 }
 
+TEST(ScenarioCli, PatchApply) {
+    const fs::path dir = freshDir("patch_apply");
+    const fs::path source = dir / "source.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(fs::path("provenance") / "base.inp", source, false), "");
+    ASSERT_EQ(cli("scenario commit " + q(source) + " -m Base").code, 0);
+    setPonding(source, "YES");
+    ASSERT_EQ(cli("scenario commit " + q(source) + " -m Ponding").code, 0);
+    const fs::path patch = dir / "ponding.swmmpatch";
+    const std::string log = cli("scenario log " + q(source)).output;
+    const std::string first = log.substr(log.rfind("revision ") + 9, 12);
+    ASSERT_EQ(cli("patch create " + q(source) + " --from " + first + " -o " + q(patch)).code, 0);
+
+    const fs::path target = dir / "target.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(fs::path("provenance") / "base.inp", target, false), "");
+    Result r = cli("patch apply --check " + q(target) + " " + q(patch));
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("0 clean option ALLOW_PONDING modify options.value: NO -> YES\n"),
+              std::string::npos)
+        << r.output;
+    EXPECT_NE(r.output.find("1 changes: 1 clean, 0 already applied, 0 conflicts, 0 skipped\n"),
+              std::string::npos)
+        << r.output;
+    r = cli("patch apply " + q(target) + " " + q(patch) + " --author 'Ben Reviewer'");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("Applied: 1 change written; revision "), std::string::npos) << r.output;
+    EXPECT_NE(cli("scenario log " + q(target)).output.find("Apply patch: Ponding"),
+              std::string::npos);
+    r = cli("patch apply " + q(target) + " " + q(patch));
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("Nothing to write"), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find("warning: This patch was applied before"), std::string::npos)
+        << r.output;
+
+    // A conflict refuses the apply; --force takes the patch's value.
+    const fs::path other = dir / "other.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(fs::path("provenance") / "base.inp", other, false), "");
+    setPonding(other, "PARTIAL");
+    r = cli("patch apply --check " + q(other) + " " + q(patch));
+    EXPECT_EQ(r.code, 1) << r.output;
+    EXPECT_NE(r.output.find("0 conflict option ALLOW_PONDING modify options.value: NO -> YES "
+                            "(model: PARTIAL) [the model holds another value]"),
+              std::string::npos)
+        << r.output;
+    r = cli("patch apply --no-commit " + q(other) + " " + q(patch));
+    EXPECT_EQ(r.code, 1) << r.output;
+    EXPECT_NE(r.output.find("Error: patch apply: 1 conflicts have no answer"), std::string::npos)
+        << r.output;
+    r = cli("patch apply --force --no-commit " + q(other) + " " + q(patch));
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("{take}"), std::string::npos) << r.output;
+
+    // An .inp target is rewritten and kept as .orig.
+    const fs::path inp = dir / "base.inp";
+    fs::copy_file(fs::path("provenance") / "base.inp", inp);
+    r = cli("patch apply " + q(inp) + " " + q(patch));
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_TRUE(fs::exists(dir / "base.inp.orig"));
+    EXPECT_NE(readFile(inp).find("YES"), std::string::npos);
+    EXPECT_EQ(cli("patch apply --check " + q(inp) + " " + q(patch)).code, 2);
+}
+
 TEST(ScenarioCli, DiffAndPatch) {
     const fs::path dir = freshDir("patch");
     const fs::path gpkg = dir / "project.gpkg";
@@ -276,7 +337,7 @@ TEST(ScenarioCli, DiffAndPatch) {
     EXPECT_EQ(cli("diff").code, 2);
     EXPECT_EQ(cli("diff " + p + " a b c").code, 2);
     EXPECT_EQ(cli("patch").code, 2);
-    EXPECT_EQ(cli("patch apply " + p).code, 2) << "apply comes in a later phase";
+    EXPECT_EQ(cli("patch apply " + p).code, 2) << "apply takes a target and a patch";
     EXPECT_EQ(cli("patch create " + p).code, 2) << "-o is required";
     EXPECT_EQ(cli("patch create " + p + " -o x --bogus").code, 2);
     EXPECT_FALSE(fs::exists(dir / "x"));

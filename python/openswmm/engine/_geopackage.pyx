@@ -782,6 +782,59 @@ cdef extern from "openswmm_scenario.h":
         int moved
         int replaced
         char error[256]
+    ctypedef struct SWMM_ScnResolution:
+        int change
+        int choice
+        const char* value
+    ctypedef struct SWMM_ScnApplyOptions:
+        int mode
+        int reverse
+        const char* id_map_path
+        int commit
+        const char* message
+        const SWMM_ScnActor* who
+        const SWMM_ScnResolution* resolutions
+        int resolution_count
+    ctypedef void* SWMM_ScnApplyReport
+    ctypedef struct SWMM_ScnApplySummary:
+        const char* patch_id
+        const char* title
+        int clean
+        int already
+        int conflicts
+        int skipped
+        int resolved
+        int overwritten
+        int written
+        int applied
+        const char* refused
+        const char* applied_in
+        const char* revision_id
+        int warning_count
+        int model_error_count
+        int model_warning_count
+        const char* error
+    ctypedef struct SWMM_ScnApplyChange:
+        int block
+        const char* object_kind
+        const char* object_id
+        const char* target_id
+        const char* change
+        const char* table_name
+        const char* column_name
+        const char* key
+        const char* expected
+        const char* target
+        const char* patch
+        const char* status
+        const char* reason
+        const char* action
+        const char* written
+        int has_extent
+        double min_x
+        double min_y
+        double max_x
+        double max_y
 
     int swmm_scn_enable(SWMM_Gpkg g) nogil
     int swmm_scn_adopt_history(SWMM_Gpkg g) nogil
@@ -820,13 +873,28 @@ cdef extern from "openswmm_scenario.h":
     int swmm_scn_patch_text(SWMM_Gpkg g, const char* from_ref, const char* to_ref,
                             const SWMM_ScnPatchFilter* filter, char* buf, int bufsz) nogil
     int swmm_scn_patch_inspect(const char* path, SWMM_ScnPatchInfo* out) nogil
+    int swmm_scn_patch_check(SWMM_Gpkg g, const char* path, const SWMM_ScnApplyOptions* options,
+                             SWMM_ScnApplyReport* out) nogil
+    int swmm_scn_patch_apply(SWMM_Gpkg g, const char* path, const SWMM_ScnApplyOptions* options,
+                             SWMM_ScnApplyReport* out) nogil
+    int swmm_scn_patch_apply_inp(const char* inp_in, const char* path, const char* inp_out,
+                                 const SWMM_ScnApplyOptions* options,
+                                 SWMM_ScnApplyReport* out) nogil
+    int swmm_scn_apply_summary(SWMM_ScnApplyReport report, SWMM_ScnApplySummary* out)
+    int swmm_scn_apply_count(SWMM_ScnApplyReport report)
+    int swmm_scn_apply_get(SWMM_ScnApplyReport report, int index, SWMM_ScnApplyChange* out)
+    const char* swmm_scn_apply_message(SWMM_ScnApplyReport report, int which, int index)
+    void swmm_scn_apply_free(SWMM_ScnApplyReport report)
     int swmm_scn_export_prov(SWMM_Gpkg g, const char* simulation_id, const char* path) nogil
 
 
 # Return codes of openswmm_scenario.h, by name.
 _SCN_REASONS = {-1: "error", -2: "not_found", -3: "ambiguous", -4: "dirty",
-                -5: "no_working_copy", -6: "exists", -7: "invalid", -8: "corrupt"}
+                -5: "no_working_copy", -6: "exists", -7: "invalid", -8: "corrupt",
+                -9: "conflict", -10: "model"}
 _ON_DIRTY = {"refuse": 0, "park": 1, "discard": 2}
+_APPLY_MODES = {"strict": 0, "interactive": 1, "three_way": 2, "force": 3}
+_CHOICES = {"keep": 0, "take": 1}
 
 
 class HistoryError(GeoPackageError):
@@ -836,7 +904,9 @@ class HistoryError(GeoPackageError):
         C{ambiguous} (a revision prefix matches several), C{dirty}
         (uncommitted changes and C{on_dirty="refuse"}), C{no_working_copy},
         C{exists} (a scenario or milestone of that name), C{invalid} (an
-        argument), C{corrupt} (a snapshot lost its hash) or C{error}.
+        argument), C{corrupt} (a snapshot lost its hash), C{conflict} (a
+        patch's conflict has no answer), C{model} (a patched model does not
+        load) or C{error}.
     """
 
     def __init__(self, reason, message):
@@ -1227,8 +1297,9 @@ cdef class History:
         """Write a W3C PROV-JSON document: a run's, or the head revision's lineage.
 
         A run's document has the shape of hydrocouple.platform's
-        C{Provenance.to_prov()}; it is associated with the author of the
-        revision the run used. The head revision's document is the one kept
+        C{Provenance.to_prov()}; it is associated with the person who started
+        the run, or with the author of the revision it used when the run names
+        no one. The head revision's document is the one kept
         in C{gpkg_metadata}.
 
         @param path: File to write; it is replaced.
@@ -1239,6 +1310,64 @@ cdef class History:
         cdef bytes b_path = _enc(path), b_run = _enc(simulation_id)
         self._check(swmm_scn_export_prov(self._gpkg._h(), _ptr(b_run), _ptr(b_path)),
                     f"Writing provenance {path} failed")
+
+    def check_patch(self, str path, mode="strict", reverse=False, id_map=None,
+                    resolutions=None) -> dict:
+        """Classify every change of a patch against the working copy; write nothing.
+
+        @param path: The patch file.
+        @param mode: C{"strict"}, C{"interactive"} or C{"force"}.
+        @param reverse: Check taking the patch's changes back out.
+        @param id_map: CSV file of source ID and target ID, or C{None}.
+        @param resolutions: Interactive answers, checked against the report:
+            a dict from change index to C{"keep"}, C{"take"} or
+            C{("value", text)}.
+        @return: The report; see L{apply_patch}.
+        @rtype: dict
+        @raise HistoryError: Reason C{invalid} for a file that is not a patch,
+            a patch-id that does not match its body or an unknown schema.
+        """
+        return _apply_call(self, None, path, None, mode, reverse, id_map, False, None, None,
+                           None, None, resolutions, True)
+
+    def apply_patch(self, str path, mode="strict", reverse=False, id_map=None, commit=False,
+                    message=None, author=None, agent_session=None, app=None,
+                    resolutions=None) -> dict:
+        """Apply a patch to the working copy.
+
+        Writes the changes in one transaction, loads the result through the
+        engine and keeps the working copy as it was when it does not load.
+        With C{commit}, the result becomes a revision of kind C{patch}.
+
+        @param path: The patch file.
+        @param mode: C{"strict"} (a conflict stops the apply), C{"interactive"}
+            (every conflict has an answer in C{resolutions}) or C{"force"}
+            (every conflict takes the patch's value).
+        @param reverse: Take the patch's changes back out.
+        @param id_map: CSV file of source ID and target ID, or C{None}.
+        @param commit: Commit a revision of kind C{patch}; needs C{author}.
+        @param message: Its message; C{None} for "Apply patch: <title>".
+        @param author: Who applies it; also names the apply's journal entry.
+        @param agent_session: Script or AI agent acting for the author.
+        @param app: Application, such as "my-tool 1.0".
+        @param resolutions: A dict from change index (from L{check_patch}) to
+            C{"keep"}, C{"take"} or C{("value", text)}.
+        @return: C{patch_id}, C{title}, the counts C{clean}, C{already},
+            C{conflicts}, C{skipped}, C{resolved}, C{overwritten} and
+            C{written}; C{applied}; C{refused} (C{"conflict"}, C{"model"} or
+            C{None}); C{applied_in} and C{revision_id}; the lists
+            C{warnings}, C{model_errors} and C{model_warnings}; and
+            C{changes}, one dict per change (C{block}, C{object_kind},
+            C{object_id}, C{target_id}, C{change}, C{table_name},
+            C{column_name}, C{key}, C{expected}, C{target}, C{patch},
+            C{status}, C{reason}, C{action}, C{written}, C{extent}).
+        @rtype: dict
+        @raise HistoryError: As L{check_patch}; reason C{dirty} when asked to
+            commit a working copy with uncommitted changes. A refused apply
+            is not raised: it returns the report with C{refused} set.
+        """
+        return _apply_call(self, None, path, None, mode, reverse, id_map, commit, message,
+                           author, agent_session, app, resolutions, False)
 
 
 def inspect_patch(str path) -> dict:
@@ -1273,6 +1402,112 @@ def inspect_patch(str path) -> dict:
                 modified=info.modified, renamed=info.renamed, moved=info.moved,
                 replaced=info.replaced)
     return text
+
+
+def apply_patch_to_inp(str inp_in, str path, inp_out=None, mode="strict", reverse=False,
+                       id_map=None, resolutions=None) -> dict:
+    """Apply a patch to a model kept as an .inp file.
+
+    The model is read into a GeoPackage beside C{inp_out}, patched there and
+    written back; an existing C{inp_out} is kept as C{<inp_out>.orig}.
+
+    @param inp_in: The model.
+    @param path: The patch file.
+    @param inp_out: Where to write the patched model; C{None} for C{inp_in}.
+    @return: The report, as L{History.apply_patch}.
+    @rtype: dict
+    @raise HistoryError: Reason C{invalid} when the model or the patch cannot
+        be read.
+    """
+    return _apply_call(None, inp_in, path, inp_out if inp_out is not None else inp_in, mode,
+                       reverse, id_map, False, None, None, None, None, resolutions, False)
+
+
+cdef dict _apply_report(SWMM_ScnApplyReport report):
+    cdef SWMM_ScnApplySummary s
+    cdef SWMM_ScnApplyChange c
+    swmm_scn_apply_summary(report, &s)
+    out = {"patch_id": _dec(s.patch_id), "title": _dec(s.title), "clean": s.clean,
+           "already": s.already, "conflicts": s.conflicts, "skipped": s.skipped,
+           "resolved": s.resolved, "overwritten": s.overwritten, "written": s.written,
+           "applied": bool(s.applied), "refused": _dec(s.refused),
+           "applied_in": _dec(s.applied_in), "revision_id": _dec(s.revision_id),
+           "error": _dec(s.error)}
+    for key, which, n in (("warnings", 0, s.warning_count), ("model_errors", 1, s.model_error_count),
+                          ("model_warnings", 2, s.model_warning_count)):
+        out[key] = [_dec(swmm_scn_apply_message(report, which, i)) for i in range(n)]
+    changes = []
+    for i in range(swmm_scn_apply_count(report)):
+        swmm_scn_apply_get(report, i, &c)
+        changes.append({
+            "block": c.block, "object_kind": _dec(c.object_kind), "object_id": _dec(c.object_id),
+            "target_id": _dec(c.target_id), "change": _dec(c.change),
+            "table_name": _dec(c.table_name), "column_name": _dec(c.column_name),
+            "key": _dec(c.key), "expected": _dec(c.expected), "target": _dec(c.target),
+            "patch": _dec(c.patch), "status": _dec(c.status), "reason": _dec(c.reason),
+            "action": _dec(c.action), "written": _dec(c.written),
+            "extent": (c.min_x, c.min_y, c.max_x, c.max_y) if c.has_extent else None})
+    out["changes"] = changes
+    return out
+
+
+def _apply_call(History history, inp_in, str path, inp_out, mode, reverse, id_map, commit,
+                message, author, agent_session, app, resolutions, check):
+    if mode not in _APPLY_MODES:
+        raise ValueError(f"mode must be one of {sorted(_APPLY_MODES)}, not {mode!r}")
+    cdef bytes b_path = _enc(path), b_in = _enc(inp_in), b_out = _enc(inp_out)
+    cdef bytes b_map = _enc(id_map), b_message = _enc(message), b_author = _enc(author)
+    cdef bytes b_session = _enc(agent_session), b_app = _enc(app)
+    items = list((resolutions or {}).items())
+    cdef list b_values = []
+    cdef SWMM_ScnActor who
+    who.author = _ptr(b_author)
+    who.agent_session = _ptr(b_session)
+    who.app = _ptr(b_app)
+    cdef SWMM_ScnApplyOptions o
+    o.mode = _APPLY_MODES[mode]
+    o.reverse = 1 if reverse else 0
+    o.id_map_path = _ptr(b_map)
+    o.commit = 1 if commit else 0
+    o.message = _ptr(b_message)
+    o.who = &who if author is not None else NULL
+    o.resolution_count = len(items)
+    cdef SWMM_ScnResolution* answers = <SWMM_ScnResolution*>malloc(
+        max(1, len(items)) * sizeof(SWMM_ScnResolution))
+    if answers == NULL:
+        raise MemoryError()
+    cdef SWMM_ScnApplyReport report = NULL
+    cdef int rc
+    try:
+        for k, (index, choice) in enumerate(items):
+            answers[k].change = int(index)
+            answers[k].value = NULL
+            if isinstance(choice, tuple) and len(choice) == 2 and choice[0] == "value":
+                b_values.append(_enc(str(choice[1])))
+                answers[k].choice = 2
+                answers[k].value = _ptr(b_values[-1])
+            elif choice in _CHOICES:
+                answers[k].choice = _CHOICES[choice]
+            else:
+                raise ValueError(f"resolution for change {index} must be 'keep', 'take' or "
+                                 f"('value', text), not {choice!r}")
+        o.resolutions = answers if items else NULL
+        if history is None:
+            rc = swmm_scn_patch_apply_inp(_ptr(b_in), _ptr(b_path), _ptr(b_out), &o, &report)
+        elif check:
+            rc = swmm_scn_patch_check(history._gpkg._h(), _ptr(b_path), &o, &report)
+        else:
+            rc = swmm_scn_patch_apply(history._gpkg._h(), _ptr(b_path), &o, &report)
+        result = _apply_report(report) if report != NULL else None
+        if rc < 0 and rc not in (-9, -10):
+            if history is not None:
+                history._check(rc, f"Applying patch {path} failed")
+            raise HistoryError(_SCN_REASONS.get(rc, "error"),
+                               (result or {}).get("error") or f"Applying patch {path} failed")
+        return result
+    finally:
+        free(answers)
+        swmm_scn_apply_free(report)
 
 
 # C memory management (for bulk write)

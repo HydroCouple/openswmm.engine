@@ -4,8 +4,8 @@
  *            subcommands over the C API in openswmm_scenario.h.
  *
  * @details Scenario verbs: status, commit, create, switch, tag, list, log and adopt; patch verbs:
- *          create and show. Every verb but `patch show` takes the project first. Output is plain
- *          text, one fact per line, so scripts can read it.
+ *          create, show and apply. Every verb but `patch show` and `patch apply` takes the
+ *          project first. Output is plain text, one fact per line, so scripts can read it.
  *
  * @author    Caleb Buahin <caleb.buahin@gmail.com>
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -14,6 +14,7 @@
 
 #include "scenario_cli.hpp"
 
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -58,11 +59,20 @@ void print_scenario_usage() {
     std::printf("                           [--kinds KIND,...] [--ids ID,...] [--title TEXT]\n");
     std::printf("                           [--author NAME]\n");
     std::printf("  openswmm patch show      FILE\n");
+    std::printf("  openswmm patch apply     [--check] [--force] [--reverse] [--map IDS.csv]\n");
+    std::printf("                           [--no-commit] [-m MESSAGE] [--author NAME]\n");
+    std::printf("                           [-o OUT.inp] <project.gpkg | model.inp> FILE\n");
     std::printf("\n  REF is a scenario, a milestone, a revision ID or its first 4+ characters,\n");
     std::printf("  or a run ID. A commit's author, and the author a GeoPackage results file\n");
     std::printf("  records for a run, default to $OPENSWMM_AUTHOR, then $USER; a patch's to the\n");
     std::printf("  author of its newest revision. FROM defaults to the working copy's base, and\n");
-    std::printf("  TO to the working copy.\n\n");
+    std::printf(
+        "  TO to the working copy. `patch apply` commits a revision of kind patch unless\n");
+    std::printf(
+        "  --no-commit is given or the target is an .inp file, which is rewritten in place\n");
+    std::printf("  (or to -o) and kept as FILE.orig. It writes nothing when a conflict has no\n");
+    std::printf("  answer; --force takes the patch's value for every conflict. --check writes\n");
+    std::printf("  nothing and exits 1 when the patch has conflicts.\n\n");
 }
 
 #ifndef OPENSWMM_HAS_GEOPACKAGE
@@ -380,6 +390,126 @@ int createPatch(SWMM_Gpkg g, const Args& a) {
     return 0;
 }
 
+/// Print a check's or an apply's report: one change a line, then the counts.
+void printReport(SWMM_ScnApplyReport report) {
+    SWMM_ScnApplySummary s;
+    if (swmm_scn_apply_summary(report, &s) != SWMM_SCN_OK)
+        return;
+    for (int i = 0; i < s.warning_count; ++i)
+        std::printf("warning: %s\n", swmm_scn_apply_message(report, 0, i));
+    const int n = swmm_scn_apply_count(report);
+    for (int i = 0; i < n; ++i) {
+        SWMM_ScnApplyChange c;
+        if (swmm_scn_apply_get(report, i, &c) != SWMM_SCN_OK)
+            continue;
+        std::string where;
+        if (c.table_name)
+            where = std::string(c.table_name) + (c.key ? "[" + std::string(c.key) + "]" : "") +
+                    "." + c.column_name;
+        else if (c.column_name)
+            where = c.column_name;
+        std::printf("%d %s %s %s %s", i, c.status, c.object_kind, c.object_id, c.change);
+        if (!where.empty())
+            std::printf(" %s", where.c_str());
+        if (c.expected || c.patch)
+            std::printf(": %s -> %s", c.expected ? c.expected : "(none)",
+                        c.patch ? c.patch : "(none)");
+        if (std::strcmp(c.status, "conflict") == 0)
+            std::printf(" (model: %s)", c.target ? c.target : "(none)");
+        if (c.reason)
+            std::printf(" [%s]", c.reason);
+        if (std::strcmp(c.action, "keep") == 0 || std::strcmp(c.action, "take") == 0 ||
+            std::strcmp(c.action, "value") == 0)
+            std::printf(" {%s%s%s}", c.action, c.written ? " " : "", c.written ? c.written : "");
+        std::printf("\n");
+    }
+    for (int i = 0; i < s.model_error_count; ++i)
+        std::printf("model error: %s\n", swmm_scn_apply_message(report, 1, i));
+    std::printf("%d changes: %d clean, %d already applied, %d conflicts, %d skipped\n", n, s.clean,
+                s.already, s.conflicts, s.skipped);
+}
+
+/// `openswmm patch apply`: check or apply a patch to a project or an .inp file.
+int applyPatch(const Args& a) {
+    const std::string& target = a.positional[0];
+    const std::string& patch = a.positional[1];
+    std::error_code ec;
+    for (const auto& file : {target, patch})
+        if (!std::filesystem::is_regular_file(file, ec)) {
+            std::fprintf(stderr, "Error: no file %s\n", file.c_str());
+            return 1;
+        }
+    const auto* map = a.get("--map");
+    const auto* message = a.get("-m");
+    const std::string author = a.get("--author") ? *a.get("--author") : default_author();
+    const std::string app = std::string("openswmm ") + OPENSWMM_VERSION_FULL;
+    const SWMM_ScnActor who = {author.c_str(), nullptr, app.c_str()};
+    std::string ext = std::filesystem::path(target).extension().string();
+    for (auto& ch : ext)
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    const bool inp = ext == ".inp";
+    SWMM_ScnApplyOptions options = {};
+    options.mode = a.get("--force") ? SWMM_SCN_APPLY_FORCE : SWMM_SCN_APPLY_STRICT;
+    options.reverse = a.get("--reverse") ? 1 : 0;
+    options.id_map_path = map ? map->c_str() : nullptr;
+    options.commit = !inp && !a.get("--no-commit") && !a.get("--check") ? 1 : 0;
+    options.message = message ? message->c_str() : nullptr;
+    options.who = author.empty() ? nullptr : &who;
+    if (options.commit && author.empty()) {
+        std::fprintf(stderr, "Error: patch apply: a revision needs an author (--author NAME, or "
+                             "--no-commit)\n");
+        return 1;
+    }
+
+    SWMM_ScnApplyReport report = nullptr;
+    int rc = SWMM_SCN_OK;
+    std::string error;
+    if (inp) {
+        if (a.get("--check")) {
+            std::fprintf(stderr, "Error: patch apply: --check needs a project .gpkg\n");
+            return 2;
+        }
+        const std::string out = a.get("-o") ? *a.get("-o") : target;
+        rc =
+            swmm_scn_patch_apply_inp(target.c_str(), patch.c_str(), out.c_str(), &options, &report);
+        SWMM_ScnApplySummary s;
+        if (report && swmm_scn_apply_summary(report, &s) == SWMM_SCN_OK && s.error)
+            error = s.error;
+    } else {
+        SWMM_Gpkg g = swmm_gpkg_open(target.c_str());
+        if (!g) {
+            std::fprintf(stderr, "Error: cannot open %s\n", target.c_str());
+            return 1;
+        }
+        rc = a.get("--check") ? swmm_scn_patch_check(g, patch.c_str(), &options, &report)
+                              : swmm_scn_patch_apply(g, patch.c_str(), &options, &report);
+        if (rc != SWMM_SCN_OK)
+            error = swmm_gpkg_last_error(g) ? swmm_gpkg_last_error(g) : "";
+        swmm_gpkg_close(g);
+    }
+    if (report)
+        printReport(report);
+    SWMM_ScnApplySummary s = {};
+    if (report)
+        swmm_scn_apply_summary(report, &s);
+    int exit_code = 0;
+    if (rc != SWMM_SCN_OK) {
+        std::fprintf(stderr, "Error: patch apply: %s\n", error.c_str());
+        exit_code = 1;
+    } else if (a.get("--check")) {
+        exit_code = s.conflicts > s.resolved ? 1 : 0;
+    } else if (!s.applied) {
+        std::printf("Nothing to write: every change is in the model already.\n");
+    } else {
+        std::printf("Applied: %d change%s written", s.written, s.written == 1 ? "" : "s");
+        if (s.revision_id)
+            std::printf("; revision %s", shortId(s.revision_id).c_str());
+        std::printf(".\n");
+    }
+    swmm_scn_apply_free(report);
+    return exit_code;
+}
+
 int showPatch(const char* path) {
     SWMM_ScnPatchInfo info;
     const int rc = swmm_scn_patch_inspect(path, &info);
@@ -421,6 +551,17 @@ int run_scenario_cli(int argc, char* argv[]) {
         return 2;
     }
     const std::string verb = at == 1 ? std::string() : std::string(argv[1]);
+    // `patch apply` takes its options before or after the target and the patch.
+    if (word == "patch" && verb == "apply") {
+        const Args a = parse(argc - 2, argv + 2, {"--map", "-m", "--author", "-o"},
+                             {"--check", "--force", "--reverse", "--no-commit"});
+        if (!a.bad.empty() || a.positional.size() != 2) {
+            std::fprintf(stderr, "Error: bad arguments for 'patch apply'. Usage:\n");
+            print_scenario_usage();
+            return 2;
+        }
+        return applyPatch(a);
+    }
     const char* project = argv[at];
     struct Verb {
         const char* word;

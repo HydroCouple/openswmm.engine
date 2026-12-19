@@ -453,7 +453,8 @@ class HistoryError(GeoPackageError):
     """A history call failed.
 
     @ivar reason: Why, as one word: C{not_found}, C{ambiguous}, C{dirty},
-        C{no_working_copy}, C{exists}, C{invalid}, C{corrupt} or C{error}.
+        C{no_working_copy}, C{exists}, C{invalid}, C{corrupt}, C{conflict},
+        C{model} or C{error}.
     """
 
     reason: str
@@ -555,6 +556,28 @@ class History:
     def export_prov(self, path: str, simulation_id: Optional[str] = None) -> None:
         """Write a W3C PROV-JSON document: a run's, or the head revision's lineage."""
         ...
+
+    def check_patch(self, path: str, mode: str = "strict", reverse: bool = False,
+                    id_map: Optional[str] = None,
+                    resolutions: Optional[Dict[int, Any]] = None) -> Dict[str, Any]:
+        """Classify every change of a patch against the working copy; write nothing."""
+        ...
+
+    def apply_patch(self, path: str, mode: str = "strict", reverse: bool = False,
+                    id_map: Optional[str] = None, commit: bool = False,
+                    message: Optional[str] = None, author: Optional[str] = None,
+                    agent_session: Optional[str] = None, app: Optional[str] = None,
+                    resolutions: Optional[Dict[int, Any]] = None) -> Dict[str, Any]:
+        """Apply a patch to the working copy; a refused apply returns its report."""
+        ...
+
+
+def apply_patch_to_inp(inp_in: str, path: str, inp_out: Optional[str] = None,
+                       mode: str = "strict", reverse: bool = False,
+                       id_map: Optional[str] = None,
+                       resolutions: Optional[Dict[int, Any]] = None) -> Dict[str, Any]:
+    """Apply a patch to a model kept as an .inp file; the old file is kept as .orig."""
+    ...
 
 
 def inspect_patch(path: str) -> Dict[str, Any]:
