@@ -503,6 +503,11 @@ private:
     /// no-op and is skipped.
     bool losses_all_zero_ = true;
 
+    /// Whether gatherConduitNodeFlows books conduit evap/seep losses this step.
+    /// False only while losses_all_zero_ holds (nothing then rewrites the rates
+    /// inside execute()) and every stored rate is zero; set at the top of execute().
+    bool gather_losses_ = true;
+
     /// Whether any storage node carries LID cells, refreshed once per execute(). False lets the
     /// Picard loop skip the per-conduit lidnode::active / portDepth calls: with no cells,
     /// active() is false and portDepth() returns the node depth. True until the first execute().
@@ -688,6 +693,8 @@ private:
     std::vector<int32_t> csr_link_;          ///< incident conduit link index j
     std::vector<uint8_t> csr_is_n2_;         ///< 0 = node1 end, 1 = node2 end
     std::vector<uint8_t> csr_other_outfall_; ///< other-end node is an OUTFALL
+    std::vector<int> csr_crow_;              ///< ConduitData row of link j (its tile_crow_)
+    std::vector<double> csr_barrels_d_;      ///< barrel count of link j (its tile_barrels_d_)
 
     // ------------------------------------------------------------------------
     // Virtual junctions — zero-storage, momentum-transmitting pair nodes

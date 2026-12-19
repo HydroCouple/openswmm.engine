@@ -1305,6 +1305,8 @@ void DWSolver::buildConduitNodeCSR(const SimulationContext& ctx) {
     csr_link_.assign(n_entries, 0);
     csr_is_n2_.assign(n_entries, 0);
     csr_other_outfall_.assign(n_entries, 0);
+    csr_crow_.assign(n_entries, 0);
+    csr_barrels_d_.assign(n_entries, 1.0);
 
     // Fill in ascending conduit link index (conduit_idx_ is ascending-j), so
     // each node's entry list is automatically in serial-scatter order.
@@ -1323,12 +1325,16 @@ void DWSolver::buildConduitNodeCSR(const SimulationContext& ctx) {
             csr_link_[k] = j;
             csr_is_n2_[k] = 0;
             csr_other_outfall_[k] = of2 ? 1 : 0;
+            csr_crow_[k] = tile_crow_[static_cast<std::size_t>(ci)];
+            csr_barrels_d_[k] = tile_barrels_d_[static_cast<std::size_t>(ci)];
         }
         if (n2 >= 0 && n2 < n_nodes_) {
             const auto k = static_cast<std::size_t>(cursor[static_cast<std::size_t>(n2)]++);
             csr_link_[k] = j;
             csr_is_n2_[k] = 1;
             csr_other_outfall_[k] = of1 ? 1 : 0;
+            csr_crow_[k] = tile_crow_[static_cast<std::size_t>(ci)];
+            csr_barrels_d_[k] = tile_barrels_d_[static_cast<std::size_t>(ci)];
         }
     }
 }
@@ -1681,6 +1687,19 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
         const auto& lid_state = ctx.node_subtypes.storages.lid_state;
         any_lid_active_ = std::any_of(lid_state.begin(), lid_state.end(),
                                       [](const auto& s) { return !s.cells.empty(); });
+    }
+
+    // The node gather books a conduit's evap/seep loss only when it is nonzero.
+    // While the latch holds nothing in this call rewrites the stored rates, so
+    // one scan decides for every Picard iteration of the step. (They need not
+    // be zero under the latch: a split run's network process is handed them.)
+    {
+        const auto& CD = ctx.link_subtypes.conduits;
+        const auto nonzero = [](double r) { return r != 0.0; };
+        gather_losses_ =
+            !losses_all_zero_ ||
+            std::any_of(CD.evap_loss_rate.begin(), CD.evap_loss_rate.end(), nonzero) ||
+            std::any_of(CD.seep_loss_rate.begin(), CD.seep_loss_rate.end(), nonzero);
     }
 
     // Save area_mid from PREVIOUS TIMESTEP for the unsteady momentum term.
@@ -4256,6 +4275,7 @@ void DWSolver::gatherConduitNodeFlows(SimulationContext& ctx) {
     auto& nodes = ctx.nodes;
     const auto& CD = ctx.link_subtypes.conduits;
     const bool track_slot = tracksPressureStep();
+    const bool do_losses = gather_losses_; // set once per step in execute()
 
 #pragma omp for schedule(static)
     for (int n = 0; n < n_nodes_; ++n) {
@@ -4277,8 +4297,10 @@ void DWSolver::gatherConduitNodeFlows(SimulationContext& ctx) {
             const auto uk = static_cast<std::size_t>(k);
             const auto uj = static_cast<std::size_t>(csr_link_[uk]);
             const bool at_n2 = (csr_is_n2_[uk] != 0);
-            const auto uci = static_cast<std::size_t>(tile_uj_to_ci_[uj]);
-            const auto ucr_g = static_cast<std::size_t>(tile_crow_[uci]);
+            // The link's conduit row and barrel count, copied beside the entry
+            // at init (tile_crow_ / tile_barrels_d_ of its tile slot).
+            const auto ucr_g = static_cast<std::size_t>(csr_crow_[uk]);
+            const double barrels_d = csr_barrels_d_[uk];
 
             // (1) Total inflow & outflow contribution (legacy sign rule).
             const double q = new_flow_[uj];
@@ -4311,24 +4333,28 @@ void DWSolver::gatherConduitNodeFlows(SimulationContext& ctx) {
             // 542-558): halved when neither end is an outfall; outfall ends
             // receive no share. Recomputing the halved value per node is
             // bit-identical to the serial once-per-link computation.
-            double conduit_loss =
-                (CD.evap_loss_rate[ucr_g] + CD.seep_loss_rate[ucr_g]) * tile_barrels_d_[uci];
-            if (conduit_loss < 0.0) { // G-X4: gaining
-                double gain = -conduit_loss;
-                if (!self_outfall && !csr_other_outfall_[uk])
-                    gain /= 2.0;
-                if (!self_outfall)
-                    inflow += gain;
-            } else if (conduit_loss > 0.0) {
-                if (!self_outfall && !csr_other_outfall_[uk])
-                    conduit_loss /= 2.0;
-                if (!self_outfall)
-                    outflow += conduit_loss;
+            // Skipped for the step when every stored rate is zero (do_losses):
+            // the loss is then zero and neither branch below would run.
+            if (do_losses) {
+                double conduit_loss =
+                    (CD.evap_loss_rate[ucr_g] + CD.seep_loss_rate[ucr_g]) * barrels_d;
+                if (conduit_loss < 0.0) { // G-X4: gaining
+                    double gain = -conduit_loss;
+                    if (!self_outfall && !csr_other_outfall_[uk])
+                        gain /= 2.0;
+                    if (!self_outfall)
+                        inflow += gain;
+                } else if (conduit_loss > 0.0) {
+                    if (!self_outfall && !csr_other_outfall_[uk])
+                        conduit_loss /= 2.0;
+                    if (!self_outfall)
+                        outflow += conduit_loss;
+                }
             }
 
             // (4) Surface-area contribution (surfArea * barrels), keeping
             // the serial path's int-cast round-trip of the barrel count.
-            const int barrels = static_cast<int>(tile_barrels_d_[uci]);
+            const int barrels = static_cast<int>(barrels_d);
             surf += (at_n2 ? surf_area2_[uj] : surf_area1_[uj]) * static_cast<double>(barrels);
         }
 
