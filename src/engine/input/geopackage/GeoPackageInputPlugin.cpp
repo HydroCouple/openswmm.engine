@@ -14,6 +14,7 @@
 #include "GeoPackageWriter.hpp"
 #include "GeoPackageSchema.hpp"
 #include "GpkgUtils.hpp"
+#include "ScenarioHistory.hpp"
 
 #include "core/FileIO.hpp"
 #include "core/SimulationContext.hpp"
@@ -58,7 +59,22 @@ int GeoPackageInputPlugin::read(const std::string& path, SimulationContext& ctx)
                 prepare(db.get(), "SELECT 1 FROM options WHERE simulation_id='default' LIMIT 1");
             has_default_model = sqlite3_step(saved.get()) == SQLITE_ROW;
         }
+        // The model of the revision the working copy is based on, in a project with history.
+        std::string head_snapshot;
         if (simulation_id_ == "default" && !has_default_model) {
+            sqlite3_stmt* raw = nullptr;
+            if (sqlite3_prepare_v2(db.get(),
+                                   "SELECT 'm:' || base_model_hash FROM prov_head WHERE id = 1 "
+                                   "AND EXISTS (SELECT 1 FROM options o WHERE o.simulation_id = "
+                                   "'m:' || base_model_hash)",
+                                   -1, &raw, nullptr) == SQLITE_OK &&
+                sqlite3_step(raw) == SQLITE_ROW)
+                head_snapshot = column_text(raw, 0);
+            sqlite3_finalize(raw);
+        }
+        if (!head_snapshot.empty()) {
+            simulation_id_ = head_snapshot;
+        } else if (simulation_id_ == "default" && !has_default_model) {
             // The first simulation that holds a model. A saved project's own
             // row exists even when its rows were moved to another simulation.
             auto stmt = prepare(db.get(), "SELECT s.simulation_id FROM simulations s WHERE "
@@ -75,7 +91,10 @@ int GeoPackageInputPlugin::read(const std::string& path, SimulationContext& ctx)
             }
         }
 
-        int rc = read_model(db.get(), ctx, simulation_id_, scratchDirFor(path));
+        // A run of a project with history holds no model rows of its own: its row names the
+        // snapshot that does.
+        int rc = read_model(db.get(), ctx, scn::modelPartition(db.get(), simulation_id_),
+                            scratchDirFor(path));
         if (rc != 0) {
             error_msg_ = "Failed to read model from GeoPackage";
             return rc;

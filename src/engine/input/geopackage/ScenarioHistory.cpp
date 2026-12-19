@@ -32,7 +32,11 @@
 
 #include <version.h>
 
+#include "core/FileIO.hpp"
+
+#include <cctype>
 #include <deque>
+#include <fstream>
 
 namespace openswmm::scn {
 
@@ -407,6 +411,69 @@ CommitResult commit(sqlite3* db, const std::string& message, const Actor& who,
     result.created = true;
     transaction.commit();
     return result;
+}
+
+std::string modelPartition(sqlite3* db, const std::string& simulation_id) {
+    // An older file has no model_snapshot column: the statement does not compile there.
+    sqlite3_stmt* raw = nullptr;
+    const int rc = sqlite3_prepare_v2(db,
+                                      "SELECT COALESCE(model_snapshot, simulation_id) FROM "
+                                      "simulations WHERE simulation_id = ?1",
+                                      -1, &raw, nullptr);
+    gpkg::StmtPtr s(raw);
+    if (rc != SQLITE_OK)
+        return simulation_id;
+    bind_text(s.get(), 1, simulation_id);
+    return sqlite3_step(s.get()) == SQLITE_ROW ? textOf(s.get(), 0) : simulation_id;
+}
+
+RunLink linkRun(sqlite3* db, const std::string& run_id, const std::string& input_path) {
+    RunLink link;
+    // inp_hash keeps its meaning: the digest of the .inp file, when there was one.
+    std::string extension = io::utf8_path(input_path).extension().string();
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (extension == ".inp") {
+        std::ifstream file(io::utf8_path(input_path), std::ios::binary);
+        if (file) {
+            std::ostringstream bytes;
+            bytes << file.rdbuf();
+            link.inp_hash = sha256Hex(bytes.str());
+        }
+    }
+
+    gpkg::Transaction transaction(db);
+    exec(db, "PRAGMA defer_foreign_keys=ON");
+    const ObjectHashes objects = hashPartition(db, run_id);
+    link.model_hash = modelHash(objects);
+    const Head head = existingTables(db).count("prov_head") ? readHead(db) : Head{};
+    if (!head.base_revision_id.empty()) {
+        const CommitResult stored = storeSnapshot(db, run_id, objects);
+        clearPartition(db, run_id);
+        link.model_snapshot = stored.snapshot_id;
+        if (head.base_model_hash == link.model_hash)
+            link.revision_id = head.base_revision_id;
+        else if (stored.snapshot_reused)
+            link.revision_id = scalar(db,
+                                      "SELECT revision_id FROM prov_revisions WHERE snapshot_id "
+                                      "= ?1 ORDER BY rowid DESC LIMIT 1",
+                                      stored.snapshot_id);
+        // A model no revision holds: the working copy was run with uncommitted changes.
+        if (link.revision_id.empty())
+            link.revision_id = writeRevision(
+                db, stored, "run-snapshot", "Model of run " + run_id,
+                {"openswmm.engine", "", std::string("openswmm ") + OPENSWMM_VERSION_FULL}, false);
+    }
+    auto row = prepare(db, "UPDATE simulations SET model_hash = ?1, model_snapshot = ?2, "
+                           "revision_id = ?3, inp_hash = ?4 WHERE simulation_id = ?5");
+    bind_text(row.get(), 1, link.model_hash);
+    bindOptional(row.get(), 2, link.model_snapshot);
+    bindOptional(row.get(), 3, link.revision_id);
+    bindOptional(row.get(), 4, link.inp_hash);
+    bind_text(row.get(), 5, run_id);
+    checked_model_step(db, row.get());
+    transaction.commit();
+    return link;
 }
 
 std::string resolve(sqlite3* db, const std::string& ref) {

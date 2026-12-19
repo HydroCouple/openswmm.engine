@@ -12,12 +12,19 @@
 
 #include <filesystem>
 #include <fstream>
+#include <sstream>
+#include <vector>
 #include <sqlite3.h>
 #include <string>
 
 #include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_geopackage.h>
 #include <openswmm/engine/openswmm_model.h>
+
+#include "ScenarioTestSupport.hpp"
+#include "core/restart/Sha256.hpp"
+#include "input/geopackage/ScenarioHistory.hpp"
+#include "input/geopackage/ScenarioRegistry.hpp"
 
 namespace fs = std::filesystem;
 
@@ -56,12 +63,15 @@ fs::path writeModel(const fs::path& dir, const std::string& options, const std::
     return inp;
 }
 
-/** @brief Run a model to completion; returns the first nonzero lifecycle code. */
-int runModel(const fs::path& inp, std::string* error = nullptr) {
+/**
+ * @brief Run a model to completion; returns the first nonzero lifecycle code.
+ * @param plugin Input plugin that reads @p inp; nullptr for an .inp file.
+ */
+int runModel(const fs::path& inp, std::string* error = nullptr, const char* plugin = nullptr) {
     SWMM_Engine e = swmm_engine_create();
     const std::string rpt = (inp.parent_path() / "model.rpt").string();
     const std::string out = (inp.parent_path() / "model.out").string();
-    int rc = swmm_engine_open(e, inp.string().c_str(), rpt.c_str(), out.c_str(), nullptr);
+    int rc = swmm_engine_open(e, inp.string().c_str(), rpt.c_str(), out.c_str(), plugin);
     if (rc == SWMM_OK)
         rc = swmm_engine_initialize(e);
     if (rc == SWMM_OK)
@@ -223,4 +233,243 @@ TEST(GeoPackageRunLifecycle, RunRecordsProvenanceAndUniqueResultKeys) {
     EXPECT_EQ(scalar(gpkg, "SELECT count(*) FROM pragma_index_list('result_timeseries') "
                            "WHERE \"unique\" = 1"),
               1);
+}
+
+// ---- Scenario provenance, task E5: runs point at the model they used -------
+
+namespace {
+
+using openswmm::scn_test::Db;
+namespace scn = openswmm::scn;
+
+const scn::Actor kAda{"Ada Modeler", "", "test_geopackage_run_lifecycle"};
+
+/// A project GeoPackage of the two-node model whose runs write their results into it.
+fs::path projectWithOutputToItself(const fs::path& dir) {
+    const fs::path gpkg = dir / "project.gpkg";
+    const fs::path inp = writeModel(dir,
+                                    "IO_OUTPUT_WRITER " + std::string(kGeoPackagePlugin) +
+                                        "\nIO_OUTPUT_PATH " + gpkg.string(),
+                                    "");
+    EXPECT_EQ(openswmm::scn_test::saveAsGeoPackage(inp, gpkg, false), "");
+    return gpkg;
+}
+
+std::string hashOf(Db& db, const std::string& partition) {
+    return scn::modelHash(scn::hashPartition(db.get(), partition));
+}
+
+/// The run IDs of the file, oldest first.
+std::vector<std::string> runsOf(Db& db) {
+    return openswmm::scn_test::rows(db.get(), "SELECT simulation_id FROM simulations WHERE "
+                                              "status IS NOT 'model' AND status IS NOT 'snapshot' "
+                                              "ORDER BY rowid");
+}
+
+} // namespace
+
+// A file written before the provenance tables existed lists the runs it listed.
+// provenance/pre_provenance.gpkg was written by the engine at swmm6_rel eb47dd96: a saved model
+// and three runs, each with its own model copy. Tests work on a copy of it.
+TEST(GeoPackageRunLifecycle, RunCountsOfOlderFilesAreUnchanged) {
+    const fs::path dir = caseDir("older_files");
+    const fs::path copy = dir / "pre_provenance.gpkg";
+    fs::copy_file(fs::path("provenance") / "pre_provenance.gpkg", copy);
+    ASSERT_EQ(scalar(copy, "SELECT count(*) FROM sqlite_master WHERE name LIKE 'prov_%'"), 0);
+    ASSERT_EQ(scalar(copy, "SELECT count(*) FROM simulations WHERE status IS NOT 'model'"), 3);
+
+    SWMM_Gpkg db = swmm_gpkg_open(copy.string().c_str());
+    ASSERT_NE(db, nullptr);
+    EXPECT_EQ(swmm_gpkg_simulation_count(db), 3);
+    for (int i = 0; i < 3; ++i) {
+        char id[128] = "";
+        EXPECT_EQ(swmm_gpkg_simulation_id(db, i, id, sizeof(id)), SWMM_GPKG_OK);
+        EXPECT_EQ(std::string(id).rfind("run_", 0), 0u) << id;
+        EXPECT_EQ(swmm_gpkg_node_count(db, id), 3) << id;
+        EXPECT_EQ(swmm_gpkg_link_count(db, id), 2) << id;
+    }
+    swmm_gpkg_close(db);
+
+    // The engine reads the saved model, and another run is one more run with its own copy.
+    std::string why;
+    fs::current_path(dir);
+    const int rc = runModel("pre_provenance.gpkg", &why, kGeoPackagePlugin);
+    fs::current_path(fs::path(__FILE__).parent_path() / "data");
+    ASSERT_EQ(rc, SWMM_OK) << why;
+    EXPECT_EQ(scalar(copy, "SELECT count(*) FROM simulations WHERE status = 'completed'"), 4);
+    EXPECT_EQ(scalar(copy, "SELECT count(DISTINCT simulation_id) FROM nodes"), 5);
+    EXPECT_EQ(scalar(copy, "SELECT count(*) FROM simulations WHERE status = 'snapshot'"), 0);
+    EXPECT_EQ(scalar(copy, "SELECT count(*) FROM simulations WHERE model_hash IS NOT NULL"), 1);
+}
+
+// A run from an .inp file records the file's digest and the hash of the model it stored. With
+// no history in the file, the run keeps its own copy of the model, as before.
+TEST(GeoPackageRunLifecycle, RunFromAnInpRecordsItsDigestAndItsModelHash) {
+    const fs::path dir = caseDir("run_hashes");
+    const fs::path gpkg = dir / "results.gpkg";
+    const fs::path inp = writeModel(dir,
+                                    "IO_OUTPUT_WRITER " + std::string(kGeoPackagePlugin) +
+                                        "\nIO_OUTPUT_PATH " + gpkg.string(),
+                                    "");
+    std::string why;
+    ASSERT_EQ(runModel(inp, &why), SWMM_OK) << why;
+
+    std::ifstream file(inp, std::ios::binary);
+    std::ostringstream bytes;
+    bytes << file.rdbuf();
+    Db db(gpkg);
+    const auto runs = runsOf(db);
+    ASSERT_EQ(runs.size(), 1u);
+    const std::string where = " FROM simulations WHERE simulation_id = '" + runs[0] + "'";
+    EXPECT_EQ(db.scalar("SELECT inp_hash" + where), openswmm::restart::sha256Hex(bytes.str()));
+    EXPECT_EQ(db.scalar("SELECT model_hash" + where), hashOf(db, runs[0]));
+    EXPECT_EQ(db.scalar("SELECT model_hash" + where).size(), 64u);
+    EXPECT_EQ(db.scalar("SELECT count(*)" + where +
+                        " AND model_snapshot IS NULL AND revision_id "
+                        "IS NULL"),
+              "1");
+    EXPECT_EQ(db.scalar("SELECT count(*) FROM nodes WHERE simulation_id = '" + runs[0] + "'"), "2");
+    EXPECT_EQ(db.scalar("SELECT count(*) FROM simulations WHERE status = 'snapshot'"), "0");
+}
+
+// In a project with history a run points at the revision's snapshot and stores no model rows,
+// the first time and every time after.
+TEST(GeoPackageRunLifecycle, ARerunOfAProjectWithHistoryStoresNoModelRows) {
+    const fs::path dir = caseDir("history_rerun");
+    const fs::path gpkg = projectWithOutputToItself(dir);
+    scn::CommitResult base;
+    {
+        Db db(gpkg);
+        base = scn::commit(db.get(), "Base", kAda);
+    }
+    std::string why;
+    ASSERT_EQ(runModel(gpkg, &why, kGeoPackagePlugin), SWMM_OK) << why;
+    std::string model_rows;
+    {
+        Db db(gpkg);
+        const auto runs = runsOf(db);
+        ASSERT_EQ(runs.size(), 1u);
+        EXPECT_EQ(db.scalar("SELECT model_hash || '|' || model_snapshot || '|' || revision_id "
+                            "FROM simulations WHERE simulation_id = '" +
+                            runs[0] + "'"),
+                  base.model_hash + "|" + base.snapshot_id + "|" + base.revision_id);
+        EXPECT_EQ(db.scalar("SELECT inp_hash IS NULL FROM simulations WHERE simulation_id = '" +
+                            runs[0] + "'"),
+                  "1")
+            << "the run did not start from an .inp file";
+        for (const auto& table : scn::modelTables())
+            EXPECT_EQ(db.scalar("SELECT count(*) FROM \"" + table + "\" WHERE simulation_id = '" +
+                                runs[0] + "'"),
+                      "0")
+                << table;
+        EXPECT_GT(std::stoi(db.scalar("SELECT count(*) FROM result_timeseries WHERE "
+                                      "simulation_id = '" +
+                                      runs[0] + "'")),
+                  0);
+        EXPECT_EQ(scn::modelPartition(db.get(), runs[0]), base.snapshot_id);
+        EXPECT_EQ(scn::resolve(db.get(), runs[0]), base.revision_id);
+        EXPECT_EQ(scn::runRevision(db.get(), runs[0]), base.revision_id);
+        EXPECT_EQ(scn::log(db.get(), "")[0].runs, runs);
+        model_rows = db.scalar("SELECT count(*) FROM nodes") + " " +
+                     db.scalar("SELECT count(*) FROM links") + " " +
+                     db.scalar("SELECT count(*) FROM options");
+        EXPECT_FALSE(scn::status(db.get()).dirty);
+    }
+    ASSERT_EQ(runModel(gpkg, &why, kGeoPackagePlugin), SWMM_OK) << why;
+    {
+        Db db(gpkg);
+        EXPECT_EQ(runsOf(db).size(), 2u);
+        EXPECT_EQ(db.scalar("SELECT count(*) FROM nodes") + " " +
+                      db.scalar("SELECT count(*) FROM links") + " " +
+                      db.scalar("SELECT count(*) FROM options"),
+                  model_rows);
+        EXPECT_EQ(db.scalar("SELECT count(DISTINCT model_snapshot) FROM simulations WHERE "
+                            "status = 'completed'"),
+                  "1");
+    }
+    // Snapshots are not runs, and a run's model is read from its snapshot.
+    SWMM_Gpkg db = swmm_gpkg_open(gpkg.string().c_str());
+    ASSERT_NE(db, nullptr);
+    EXPECT_EQ(swmm_gpkg_simulation_count(db), 2);
+    char id[128] = "";
+    ASSERT_EQ(swmm_gpkg_simulation_id(db, 1, id, sizeof(id)), SWMM_GPKG_OK);
+    EXPECT_EQ(std::string(id).rfind("run_", 0), 0u) << id;
+    EXPECT_EQ(swmm_gpkg_node_count(db, id), 2);
+    EXPECT_EQ(swmm_gpkg_link_count(db, id), 1);
+    swmm_gpkg_close(db);
+}
+
+// A run of a working copy with uncommitted changes gets a revision of its own, on the base, that
+// no scenario points at. Committing afterwards reuses its snapshot.
+TEST(GeoPackageRunLifecycle, ARunOfUncommittedChangesGetsARunSnapshotRevision) {
+    const fs::path dir = caseDir("history_dirty_run");
+    const fs::path gpkg = projectWithOutputToItself(dir);
+    scn::CommitResult base;
+    std::string edited;
+    {
+        Db db(gpkg);
+        base = scn::commit(db.get(), "Base", kAda);
+        openswmm::scn_test::exec(db.get(), "UPDATE nodes SET invert_elev = 9 WHERE node_id = "
+                                           "'J1' AND simulation_id = 'default'");
+        edited = hashOf(db, "default");
+        ASSERT_NE(edited, base.model_hash);
+    }
+    std::string why;
+    ASSERT_EQ(runModel(gpkg, &why, kGeoPackagePlugin), SWMM_OK) << why;
+    Db db(gpkg);
+    const auto runs = runsOf(db);
+    ASSERT_EQ(runs.size(), 1u);
+    const std::string revision = scn::runRevision(db.get(), runs[0]);
+    ASSERT_EQ(revision.size(), 64u);
+    EXPECT_NE(revision, base.revision_id);
+    const auto log = scn::log(db.get(), runs[0]);
+    ASSERT_EQ(log.size(), 2u);
+    EXPECT_EQ(log[0].kind, "run-snapshot");
+    EXPECT_EQ(log[0].model_hash, edited);
+    EXPECT_EQ(log[0].parents, std::vector<std::string>{base.revision_id});
+    EXPECT_TRUE(log[0].scenarios.empty());
+    EXPECT_EQ(log[0].runs, runs);
+    EXPECT_EQ(
+        db.scalar("SELECT model_snapshot FROM simulations WHERE simulation_id = '" + runs[0] + "'"),
+        "m:" + edited);
+    EXPECT_EQ(db.scalar("SELECT count(*) FROM nodes WHERE simulation_id = '" + runs[0] + "'"), "0");
+    // The working copy is where it was: on the base, with its change uncommitted.
+    const scn::Status status = scn::status(db.get());
+    EXPECT_EQ(status.base_revision_id, base.revision_id);
+    EXPECT_TRUE(status.dirty);
+    EXPECT_EQ(scn::resolve(db.get(), scn::kFirstScenario), base.revision_id);
+    const auto changes = scn::storedChanges(db.get(), revision, base.revision_id);
+    ASSERT_EQ(changes.size(), 1u);
+    EXPECT_EQ(changes[0].column, "invert_elev");
+
+    const scn::CommitResult next = scn::commit(db.get(), "Lower J1", kAda);
+    EXPECT_TRUE(next.created);
+    EXPECT_TRUE(next.snapshot_reused);
+    EXPECT_EQ(next.snapshot_id, "m:" + edited);
+    EXPECT_EQ(db.scalar("PRAGMA foreign_key_check"), "");
+}
+
+// A project whose saved model is gone opens on the model of the revision it is based on.
+TEST(GeoPackageRunLifecycle, WithoutASavedModelTheHeadSnapshotIsRead) {
+    const fs::path dir = caseDir("head_snapshot_fallback");
+    const fs::path gpkg = projectWithOutputToItself(dir);
+    scn::CommitResult base, other;
+    {
+        Db db(gpkg);
+        // An older revision comes first in the file, so "the first partition" is not the head.
+        other = scn::commit(db.get(), "Base", kAda);
+        openswmm::scn_test::exec(db.get(), "UPDATE nodes SET invert_elev = 9 WHERE node_id = "
+                                           "'J1' AND simulation_id = 'default'");
+        base = scn::commit(db.get(), "Lower J1", kAda);
+        openswmm::scn_test::exec(db.get(), "PRAGMA defer_foreign_keys=ON");
+        for (const auto& table : scn::modelTables())
+            openswmm::scn_test::exec(db.get(), "DELETE FROM \"" + table +
+                                                   "\" WHERE simulation_id = 'default'");
+        ASSERT_EQ(db.scalar("SELECT count(*) FROM options WHERE simulation_id = 'default'"), "0");
+    }
+    const fs::path reread = dir / "reread.gpkg";
+    ASSERT_EQ(openswmm::scn_test::saveAsGeoPackage(gpkg, reread, true), "");
+    Db db(reread);
+    EXPECT_EQ(hashOf(db, "default"), base.model_hash);
+    EXPECT_NE(hashOf(db, "default"), other.model_hash);
 }

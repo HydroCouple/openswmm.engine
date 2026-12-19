@@ -12,6 +12,7 @@
 #include "GeoPackageSchema.hpp"
 #include "core/RunId.hpp"
 #include "GeoPackageWriter.hpp"
+#include "ScenarioHistory.hpp"
 
 #include "core/SimulationContext.hpp"
 #include "core/UnitConversion.hpp"
@@ -189,6 +190,12 @@ int GeoPackageOutputPlugin::prepare(const SimulationContext& ctx) {
         bind_text(stmt.get(), 3, ts.str());
         bind_text(stmt.get(), 4, OPENSWMM_VERSION_FULL);
         checked_model_step(db_.get(), stmt.get());
+        // Record which model the run used. In a project with history the model is kept once,
+        // as a snapshot the run points at. A failure here leaves the run its own copy.
+        try {
+            scn::linkRun(db_.get(), simulation_id_, ctx.inp_file_path);
+        } catch (const std::exception&) {
+        }
         // A run started from a restart record names it as its parent.
         if (!ctx.restart_receipt.run_id.empty()) {
             auto parent = gpkg::prepare(
