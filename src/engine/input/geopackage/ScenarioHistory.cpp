@@ -158,6 +158,24 @@ void ensureSimulationRow(sqlite3* db, const std::string& id, const char* status,
     checked_model_step(db, row.get());
 }
 
+/// The author of a revision the engine makes on its own: no person is known at that point.
+Actor engineActor() {
+    return {kEngineAuthor, "", std::string("openswmm ") + OPENSWMM_VERSION_FULL};
+}
+
+/// Point a run's row at the model it used.
+void setRunModel(sqlite3* db, const std::string& run_id, const RunLink& link) {
+    auto row = prepare(db, "UPDATE simulations SET model_hash = ?1, model_snapshot = ?2, "
+                           "revision_id = ?3, inp_hash = COALESCE(?4, inp_hash) WHERE "
+                           "simulation_id = ?5");
+    bind_text(row.get(), 1, link.model_hash);
+    bindOptional(row.get(), 2, link.model_snapshot);
+    bindOptional(row.get(), 3, link.revision_id);
+    bindOptional(row.get(), 4, link.inp_hash);
+    bind_text(row.get(), 5, run_id);
+    checked_model_step(db, row.get());
+}
+
 void requireName(const std::string& name) {
     if (name.empty() || name.find_first_not_of(" \t\r\n") == std::string::npos)
         throw HistoryError(Error::Invalid, "a scenario or milestone needs a name");
@@ -209,13 +227,15 @@ void insertRef(sqlite3* db, const std::string& name, const char* kind, const std
 
 /// Write a revision of an existing snapshot and move the head's scenario to it.
 /// @param move_head False for a parked revision, which no scenario points at.
+/// @param created_at Time of the revision; now when empty.
 std::string writeRevision(sqlite3* db, const CommitResult& snapshot, const std::string& kind,
-                          const std::string& message, const Actor& who, bool move_head) {
+                          const std::string& message, const Actor& who, bool move_head,
+                          const std::string& created_at = {}) {
     const Head head = readHead(db);
     std::vector<std::string> parents;
     if (!head.base_revision_id.empty())
         parents.push_back(head.base_revision_id);
-    const std::string at = nowUtc(db);
+    const std::string at = created_at.empty() ? nowUtc(db) : created_at;
     const std::string id = revisionId(snapshot.model_hash, parents, who, message, at);
     if (scalar(db, "SELECT 1 FROM prov_revisions WHERE revision_id = ?1", id).empty()) {
         auto revision = prepare(db, "INSERT INTO prov_revisions (revision_id, snapshot_id, kind, "
@@ -460,20 +480,53 @@ RunLink linkRun(sqlite3* db, const std::string& run_id, const std::string& input
                                       stored.snapshot_id);
         // A model no revision holds: the working copy was run with uncommitted changes.
         if (link.revision_id.empty())
-            link.revision_id = writeRevision(
-                db, stored, "run-snapshot", "Model of run " + run_id,
-                {"openswmm.engine", "", std::string("openswmm ") + OPENSWMM_VERSION_FULL}, false);
+            link.revision_id = writeRevision(db, stored, "run-snapshot", "Model of run " + run_id,
+                                             engineActor(), false);
     }
-    auto row = prepare(db, "UPDATE simulations SET model_hash = ?1, model_snapshot = ?2, "
-                           "revision_id = ?3, inp_hash = ?4 WHERE simulation_id = ?5");
-    bind_text(row.get(), 1, link.model_hash);
-    bindOptional(row.get(), 2, link.model_snapshot);
-    bindOptional(row.get(), 3, link.revision_id);
-    bindOptional(row.get(), 4, link.inp_hash);
-    bind_text(row.get(), 5, run_id);
-    checked_model_step(db, row.get());
+    setRunModel(db, run_id, link);
     transaction.commit();
     return link;
+}
+
+int adoptHistory(sqlite3* db) {
+    enable(db);
+    gpkg::Transaction transaction(db);
+    exec(db, "PRAGMA defer_foreign_keys=ON");
+    if (!scalar(db, "SELECT 1 FROM prov_revisions LIMIT 1").empty())
+        return 0;
+    int made = 0;
+    // One model state after another: a state that differs from the one before is a revision.
+    auto adopt = [&](const std::string& partition, const std::string& message,
+                     const std::string& at, bool run) {
+        if (scalar(db, "SELECT 1 FROM options WHERE simulation_id = ?1 LIMIT 1", partition).empty())
+            return;
+        const ObjectHashes objects = hashPartition(db, partition);
+        const CommitResult stored = storeSnapshot(db, partition, objects);
+        const Head head = readHead(db);
+        std::string revision = head.base_revision_id;
+        if (revision.empty() || head.base_model_hash != stored.model_hash) {
+            revision = writeRevision(db, stored, "import", message, engineActor(), true, at);
+            ++made;
+        }
+        if (run) {
+            clearPartition(db, partition);
+            setRunModel(db, partition, {stored.model_hash, stored.snapshot_id, revision, {}});
+        }
+    };
+    std::vector<std::pair<std::string, std::string>> runs;
+    {
+        auto s = prepare(db, "SELECT simulation_id, created_at FROM simulations WHERE status IS "
+                             "NOT 'model' AND status IS NOT 'snapshot' AND model_snapshot IS NULL "
+                             "ORDER BY created_at, rowid");
+        while (sqlite3_step(s.get()) == SQLITE_ROW)
+            runs.emplace_back(textOf(s.get(), 0), textOf(s.get(), 1));
+    }
+    for (const auto& [run, at] : runs)
+        adopt(run, "Imported the model of run " + run, at, true);
+    // The saved model is the state the project is in now.
+    adopt(kWorkingCopy, "Imported the saved model", {}, false);
+    transaction.commit();
+    return made;
 }
 
 std::string resolve(sqlite3* db, const std::string& ref) {

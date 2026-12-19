@@ -401,6 +401,83 @@ TEST(ScenarioHistory, SwitchRefusesASnapshotThatLostItsHash) {
     EXPECT_EQ(scn::status(db.get()).base_revision_id, r2.revision_id);
 }
 
+// A project written before the provenance tables: provenance/pre_provenance.gpkg holds a saved
+// model and three runs with their own model copies, two of the saved model (C1 roughness 0.013)
+// and then one of an edited model (0.015). See test_geopackage_run_lifecycle.cpp.
+TEST(ScenarioHistory, AnOlderFileAdoptsItsRunsAndItsSavedModel) {
+    const fs::path dir = kOut / "adopt";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const fs::path gpkg = dir / "pre_provenance.gpkg";
+    fs::copy_file(fs::path("provenance") / "pre_provenance.gpkg", gpkg);
+    {
+        Db db(gpkg);
+        ASSERT_EQ(db.scalar("SELECT count(DISTINCT simulation_id) FROM nodes"), "4");
+        const std::string saved = hashOf(db);
+        const auto runs = rows(db.get(), "SELECT simulation_id FROM simulations WHERE status = "
+                                         "'completed' ORDER BY created_at, rowid");
+        ASSERT_EQ(runs.size(), 3u);
+        const std::string first_at = db.scalar("SELECT created_at FROM simulations WHERE "
+                                               "simulation_id = '" +
+                                               runs[0] + "'");
+
+        EXPECT_EQ(scn::adoptHistory(db.get()), 3);
+        // Two models, three states: the saved one, the edited one, the saved one again.
+        EXPECT_EQ(db.scalar("SELECT count(*) FROM prov_snapshots"), "2");
+        EXPECT_EQ(db.scalar("SELECT count(*) FROM prov_revisions WHERE kind = 'import' AND "
+                            "author = 'openswmm.engine'"),
+                  "3");
+        const auto log = scn::log(db.get(), "");
+        ASSERT_EQ(log.size(), 3u);
+        EXPECT_EQ(log[2].model_hash, saved);
+        EXPECT_EQ(log[2].created_at, first_at);
+        EXPECT_EQ(log[2].runs, (std::vector<std::string>{runs[0], runs[1]}));
+        EXPECT_NE(log[1].model_hash, saved);
+        EXPECT_EQ(log[1].runs, std::vector<std::string>{runs[2]});
+        EXPECT_EQ(log[1].parents, std::vector<std::string>{log[2].revision_id});
+        EXPECT_EQ(log[0].model_hash, saved);
+        EXPECT_EQ(log[0].snapshot_id, log[2].snapshot_id);
+        EXPECT_TRUE(log[0].runs.empty());
+        EXPECT_EQ(log[0].scenarios, std::vector<std::string>{scn::kFirstScenario});
+
+        // What the edited run changed is on record.
+        const auto changes = scn::compare(db.get(), log[2].revision_id, log[1].revision_id);
+        ASSERT_EQ(changes.size(), 1u);
+        EXPECT_EQ(changes[0].id, "C1");
+        EXPECT_EQ(changes[0].column, "roughness");
+        EXPECT_EQ(changes[0].old_value, "0.013");
+        EXPECT_EQ(changes[0].new_value, "0.015");
+
+        // The runs keep no model rows of their own and name their snapshot and revision.
+        EXPECT_EQ(db.scalar("SELECT count(DISTINCT simulation_id) FROM nodes"), "3");
+        for (std::size_t i = 0; i < runs.size(); ++i) {
+            const scn::RevisionInfo& used = log[i < 2 ? 2 : 1];
+            EXPECT_EQ(db.scalar("SELECT model_hash || '|' || model_snapshot || '|' || "
+                                "revision_id FROM simulations WHERE simulation_id = '" +
+                                runs[i] + "'"),
+                      used.model_hash + "|" + used.snapshot_id + "|" + used.revision_id);
+            EXPECT_EQ(scn::modelPartition(db.get(), runs[i]), used.snapshot_id);
+        }
+        EXPECT_GT(std::stoi(db.scalar("SELECT count(*) FROM result_timeseries")), 0);
+        const scn::Status status = scn::status(db.get());
+        EXPECT_EQ(status.scenario, scn::kFirstScenario);
+        EXPECT_EQ(status.base_revision_id, log[0].revision_id);
+        EXPECT_FALSE(status.dirty);
+        EXPECT_EQ(db.scalar("PRAGMA foreign_key_check"), "");
+
+        // A second call finds the history and leaves the file as it is.
+        const auto before = everyRow(db);
+        EXPECT_EQ(scn::adoptHistory(db.get()), 0);
+        EXPECT_EQ(everyRow(db), before);
+    }
+    // The engine still reads the saved model.
+    const fs::path reread = dir / "reread.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(gpkg, reread, true), "");
+    Db db(gpkg), other(reread);
+    EXPECT_EQ(hashOf(other), hashOf(db));
+}
+
 // Opt-in: time commit, compare and switch on the model the environment variable
 // OPENSWMM_SCENARIO_MEASURE names, and record the size a revision adds to the file.
 TEST(ScenarioHistory, MeasuresALargeModel) {

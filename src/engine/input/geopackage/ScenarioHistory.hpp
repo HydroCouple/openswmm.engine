@@ -52,6 +52,9 @@ inline constexpr const char* kWorkingCopy = "default";
 /// The scenario a project's first commit starts.
 inline constexpr const char* kFirstScenario = "Baseline";
 
+/// The author of a revision the engine makes on its own (a run's model, an adopted file).
+inline constexpr const char* kEngineAuthor = "openswmm.engine";
+
 /// Why a history operation did not run.
 enum class Error {
     NotFound,      ///< A reference names no revision, scenario, milestone or run.
@@ -189,6 +192,21 @@ struct RunLink {
  * @return What was written to the run's row.
  */
 RunLink linkRun(sqlite3* db, const std::string& run_id, const std::string& input_path);
+
+/**
+ * @brief Give a file written before the provenance tables a history (idempotent).
+ *
+ * @details Its runs, oldest first, and then its saved model each become a revision of kind
+ *          import when their model differs from the state before; the first starts the
+ *          scenario kFirstScenario. Identical models share one snapshot. Each run's own model
+ *          rows are deleted and its row points at the snapshot and the revision. The working
+ *          copy ends up based on the last revision. A file that has a revision is left as it
+ *          is.
+ *
+ * @param[in,out] db Open writable database, not in a transaction.
+ * @return The number of revisions made; 0 when the file had history or holds no model.
+ */
+int adoptHistory(sqlite3* db);
 
 /**
  * @brief The partition that holds a simulation's model rows.
