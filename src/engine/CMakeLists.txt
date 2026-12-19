@@ -349,6 +349,7 @@ generate_export_header(openswmm_engine
 
 file(COPY ${CMAKE_CURRENT_BINARY_DIR}/openswmm_engine_export.h
     DESTINATION ${PROJECT_SOURCE_DIR}/include/openswmm/engine
+    NO_SOURCE_PERMISSIONS  # the generated file is 755; keep the tracked header at 644
 )
 
 # ---- Preprocessor definitions ----

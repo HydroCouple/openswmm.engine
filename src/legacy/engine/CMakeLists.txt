@@ -176,6 +176,7 @@ generate_export_header(openswmm_legacy_engine
 # Copy generated export header to the canonical include location
 file(COPY ${CMAKE_CURRENT_BINARY_DIR}/openswmm_legacy_solver_export.h
     DESTINATION ${PROJECT_SOURCE_DIR}/include/openswmm/legacy/engine
+    NO_SOURCE_PERMISSIONS  # the generated file is 755; keep the tracked header at 644
 )
 
 # Include directories

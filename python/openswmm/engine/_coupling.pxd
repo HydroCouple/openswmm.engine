@@ -22,8 +22,6 @@ cdef extern from "openswmm/engine/openswmm_coupling.h":
         double rejected_heat_j
         double last_applied_m3_s
         double last_interval_seconds
-    int swmm_coupling_set_source(SWMM_Engine, const char*, int, int, double, double, const double*, const double*, int, double) nogil
-    int swmm_coupling_advance_to(SWMM_Engine, double, double*) nogil
     int swmm_coupling_set_sources(SWMM_Engine, const SWMM_CouplingSource*, int) nogil
     int swmm_coupling_clear_source(SWMM_Engine, int, const char*) nogil
     int swmm_coupling_get_receipt(SWMM_Engine, int, const char*, int, SWMM_CouplingReceipt*, double*, double*, int) nogil
