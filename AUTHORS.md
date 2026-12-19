@@ -1,70 +1,54 @@
 # Authors
 
-OpenSWMM is built on the EPA SWMM 5.x foundation and extended by the contributors listed below.
+OpenSWMM Engine is developed by HydroCouple and the people below. It is built on the
+EPA Storm Water Management Model (SWMM); see [Upstream: EPA SWMM](#upstream-epa-swmm)
+and [NOTICE](./NOTICE).
 
-## Project Lead
+This file records everyone whose work has been merged into the engine. Contributors are
+listed by GitHub username, and no email addresses are recorded. The lists are generated
+from the merged pull requests at each release (see
+[CONTRIBUTING.md section 5](./CONTRIBUTING.md#5-attribution-and-authorship)), so please
+don't edit them by hand. If your name is missing or wrong, open an issue.
 
-- **Caleb Buahin** @cbuahin -- Project lead, architect, and primary developer of the OpenSWMM 6.x engine rewrite (data-oriented SoA architecture, plugin system, GeoPackage I/O, C/C++ API, dynamic wave solver alignment, Python bindings).
+Being listed here doesn't by itself make someone an author of a paper about the engine;
+see [Publications and authorship](./CONTRIBUTING.md#publications-and-authorship).
+
+<!-- BEGIN GENERATED: roles -->
+## Lead developer
+
+- Caleb Buahin ([@cbuahin](https://github.com/cbuahin))
+
+## Maintainers
+
+- Corinne Wiesner-Friedman ([@corinne-wf-home](https://github.com/corinne-wf-home))
+<!-- END GENERATED: roles -->
 
 ## Contributors
 
-- **Corinne Wiesner** -- Verification and validation infrastructure: the manufactured
-  benchmark suite (batches 1 and 2) and its analytical test harness, the
-  `dw-ritter-drybed-strip` dry-bed benchmark and diagnostic regression test, and the
-  benchmark provenance/tolerance reconciliation pass. Also contributed the LID
-  exfiltration and barrel-clogging fixes, the Anderson-acceleration skip guard for
-  surcharged EXTRAN nodes and the DPS/SLOT regimes (issue #3), the storage-node
-  conduit half-area fix (issue #2), and thread-safety verification with
-  concurrent-engine tests. Uncertainty-quantification sidecar work (spectral ROM,
-  spatial fields, 1D network ROM, cross-layer coupling) is in progress on a feature
-  branch and is not yet part of a release.
+<!-- BEGIN GENERATED: contributors -->
+- [@ddspot](https://github.com/ddspot)
+- [@dickinsonre](https://github.com/dickinsonre)
+- [@gpt-cmdr](https://github.com/gpt-cmdr)
+- [@mathieudseguin](https://github.com/mathieudseguin)
+- [@scott-jeffers](https://github.com/scott-jeffers)
+<!-- END GENERATED: contributors -->
 
-- **Robert (Bob) Dickinson** @dickinsonre -- A Lean 4, machine-checked assessment of
-  6.0.0-alpha.4 ([SWMMBobSWMM6/Swmm6-lean](https://github.com/SWMMBobSWMM6/Swmm6-lean): 172
-  theorems tied to the C++ lines they transcribe and to runs beside EPA SWMM 5.2.4). Its findings
-  led to the Newton step that replaces the MIN_SURFAREA floor for slot-sealed junctions (S6-10,
-  adapted from his patch, both engines), the DYNAMIC_SLOT end-node credit (S6-12, S6-13) and the
-  SAVE HOTSTART check at start (S6-9). His bisect question in #249 root-caused the opening slot
-  ledger of a conduit started above its crown (e686a129, his S6-3). Also the 1729-model corpus
-  (SWMMBobSWMM6/1729-SWMM5-Models-2030) the slot changes were measured on.
+## Upstream: EPA SWMM
 
-- **GitHub Copilot coding agent** -- `swmm_NODE_OUTFLOW` in the `getNodeValue` API and
-  both binding trees (PR #85), and Error 227 for zero channel Manning's *n* in the
-  transect reader, in both the legacy and refactored engines (PR #77).
+The legacy solver comes from the U.S. EPA Storm Water Management Model (SWMM) 5. We
+acknowledge Lewis A. Rossman, its primary developer and the author of its manuals.
+[NOTICE](./NOTICE) describes the provenance of the EPA SWMM code.
 
-## Issue Reporters
+## Other ways people help
 
-Community members whose reports drove defects fixed in the 6.0.0-alpha.2 and
-6.0.0-alpha.3 cycles. Where an issue was filed in this repository on someone else's
-behalf, the original reporter is credited.
+Bug reports, reviews, verification cases, tutorials and discussions are celebrated with
+[HydroCouple badges](./BADGES.md) in the
+[contributors table](https://github.com/HydroCouple/community-recognition/blob/main/CONTRIBUTORS.md).
+The people who maintain the engine are listed in [ROSTER.md](./ROSTER.md).
 
-- **@wiesnerfriedman** (Jacobs Engineering) -- The dynamic-wave convergence and Anderson
-  acceleration campaign, reported as four separately localized defects: node convergence
-  tested on the mixed iterate rather than the Picard residual (#97), the Anderson mixing
-  coefficient applied to the wrong operand (#98), Anderson-accepted depths bypassing the
-  canonical node state commit (#100), and outfalls counted in the per-node nonconvergence
-  statistics (#101). Also reported that `USE HOTSTART` rejected every legacy `.hsf`
-  written by a model with subcatchments (#93). Each report identified the offending code
-  path directly.
+## AI assistance
 
-- **@MitchHeineman** -- Repeated monthly RDII unit-hydrograph parameters applied silently,
-  now WARNING 13 (#43, via `USEPA/Stormwater-Management-Model#18`), and the rain-gage
-  rainfall scale factor with co-gage support (#46, via EPA discussion #147).
-
-- **@karosc** -- Index and unit bugs in the storage depth Newton solve, affecting
-  `FUNCTIONAL`, `CONICAL` and `PYRAMIDAL` storage shapes (#94).
-
-- **@NandanaPerera** -- Pollutant mass not conserved when runoff falls below the cutoff
-  (#90).
-
-- **@adivoky** (Gemini Engineering & Sciences, Inc.) -- Outfall `TIMESERIES`/`TIDAL`
-  stage-data references resolved by position instead of by name (#92).
-
-Two further issues in these cycles (#74, `[CONTROLS]` `SIMULATION TIME` units; #95,
-per-subcatchment precipitation scale factors) were raised internally.
-
-## AI-Assisted Development
-
-Portions of the OpenSWMM 6.x codebase were developed with the assistance of:
-
-- **Claude** (Anthropic) -- Code generation, architecture design, GeoPackage strategy and implementation, test development.
+Parts of the engine were written with AI coding assistants (Anthropic's Claude and the
+GitHub Copilot coding agent), recorded in commit trailers. The assistants are not authors
+or contributors: the people who directed and reviewed the work are credited here and are
+responsible for it.

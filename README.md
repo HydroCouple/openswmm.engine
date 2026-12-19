@@ -112,4 +112,4 @@ Apache License, Version 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE). Ori
 
 ## Acknowledgements
 
-OpenSWMM builds on the EPA Storm Water Management Model. See [docs/authors.md](docs/authors.md) for the full contributor list.
+OpenSWMM builds on the EPA Storm Water Management Model. [AUTHORS.md](AUTHORS.md) lists everyone whose work is in the engine and acknowledges the EPA SWMM work it builds on.

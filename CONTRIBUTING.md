@@ -10,7 +10,7 @@ Thank you for your interest in contributing to **openswmm.engine**! This documen
 2. [Repository & Technical Management](#2-repository--technical-management)
 3. [Succession & Delegation](#3-succession--delegation)
 4. [Licensing, Intellectual Property & CLA](#4-licensing-intellectual-property--cla)
-5. [Author Acknowledgment](#5-author-acknowledgment)
+5. [Attribution and Authorship](#5-attribution-and-authorship)
 6. [How to Cite openswmm.engine](#6-how-to-cite-openswmm.engine)
 7. [Versioning Strategy](#7-versioning-strategy)
 8. [Deprecation & Backward Compatibility Policy](#8-deprecation--backward-compatibility-policy)
@@ -89,15 +89,35 @@ The full license text is available in [LICENSE](./LICENSE), and required attribu
 
 ---
 
-## 5. Author Acknowledgment
+## 5. Attribution and Authorship
 
-All contributors whose work is incorporated into openswmm.engine will be recognized in [AUTHORS.md](./AUTHORS.md).
+### AUTHORS.md
 
-- **Name, affiliation (if any), and scope of contribution** will be documented for each contributor.
-- The Technical Manager maintains `AUTHORS.md` and will update it at each release.
-- If you believe your contribution has been omitted or mis-described, please open an issue or contact the Technical Manager directly.
+[AUTHORS.md](./AUTHORS.md) lists everyone whose work has been merged into openswmm.engine, and acknowledges the EPA SWMM work it builds on. It is the attribution that Section 7 of the [CLA](./CLA.md) refers to.
 
-Contributors are encouraged to add themselves to `AUTHORS.md` as part of their pull request, subject to review and formatting consistency.
+- **It is generated, not edited.** At each release, the release manager regenerates its lists with the recognition bot (`python -m recognition authors`, in [HydroCouple/community-recognition](https://github.com/HydroCouple/community-recognition)). Please don't add yourself to it in your pull request: your merged pull request puts you there.
+- **People are listed by GitHub username.** A contributor is the author or a co-author of a merged pull request that is part of the release. No email addresses are recorded.
+- **Co-authors are credited through their commits.** If you adapt someone else's patch, or commit work another person did, end the commit message with a `Co-authored-by: Name <address>` line for them, using an address linked to their GitHub account (their `users.noreply.github.com` address keeps their personal address private). Like any contributor, they need a signed CLA.
+- **Roles** (Lead developer, Maintainers) come from [ROSTER.md](./ROSTER.md). [authors.toml](./authors.toml) records credit for earlier work merged under someone else's commit or outside a pull request.
+- **No one is removed** from AUTHORS.md on leaving the project or a role.
+- **Missing or wrong?** Open an issue, or contact the Technical Manager.
+
+Contributions that aren't commits, such as bug reports, reviews, verification cases, tutorials and discussions, are celebrated with [HydroCouple badges](./BADGES.md) in the [contributors table](https://github.com/HydroCouple/community-recognition/blob/main/CONTRIBUTORS.md). If you file an issue for someone else, put `Reported by: @their-handle` on its own line in the issue, so its badges go to them.
+
+### Publications and authorship
+
+Authorship of a paper about openswmm.engine is decided for that paper, using the criteria below, which follow the ICMJE recommendations and the CRediT contributor-role taxonomy. Being listed in AUTHORS.md, holding a badge or holding a role is neither required nor enough.
+
+An author meets all four:
+
+1. Made a substantial contribution to what the paper reports: designed or implemented a formulation, feature or subsystem the paper describes; built verification or benchmark work the paper presents; or produced findings that changed the engine in ways the paper reports.
+2. Drafted the manuscript or revised it critically.
+3. Approved the submitted version.
+4. Agrees to be accountable for their part of the work.
+
+On their own, reporting issues, reviewing pull requests, a small or build fix, maintaining the project, and funding or supervision don't meet the first criterion. People who helped in these ways are thanked by name in the Acknowledgments, with their permission.
+
+Once a paper's scope is set, the corresponding author lists everyone whose work falls within it, from the commit and issue record, and invites them. Invitees who take part in the writing and approve the manuscript are authors. The invitation states the rule for author order and names a person who is not an author of the paper to hear any question or disagreement about authorship. The paper carries a CRediT statement. Use of AI tools is disclosed in the paper; AI tools are never authors.
 
 ---
 
@@ -107,10 +127,10 @@ If you use openswmm.engine in published research, teaching materials, or enginee
 
 ### Recommended Citation Format
 
-Until a formal publication is available, please cite the software repository directly:
+Until a formal publication is available, please cite the version you used, as [CITATION.cff](./CITATION.cff) describes. GitHub's **Cite this repository** button gives the same citation in APA and BibTeX:
 
 ```
-Buahin, C. (2026). openswmm.engine [Computer software]. GitHub. https://github.com/cbuahin_github/openswmm.engine
+Buahin, C., & HydroCouple Developers. (2026). OpenSWMM Engine (Version X.Y.Z) [Computer software]. https://github.com/HydroCouple/openswmm.engine
 ```
 
 ### DOI & Archival
@@ -230,7 +250,7 @@ Before requesting review, confirm that your PR:
 - [ ] All existing regression tests pass (or failures are documented and justified)
 - [ ] CI pipeline passes (see Section 12)
 - [ ] Documentation has been updated where applicable (Doxygen comments, README, etc.)
-- [ ] `AUTHORS.md` entry has been added or updated if this is your first contribution
+- [ ] Anyone whose work is in the PR but who isn't a commit author is credited with a `Co-authored-by` line (Section 5); `AUTHORS.md` itself is regenerated at release, so don't edit it
 
 ### Merge Policy
 

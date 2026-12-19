@@ -23,6 +23,13 @@ retroactive.
 
 ## [Unreleased]
 
+- **AUTHORS.md is generated from the merged pull requests.** It lists the lead developer and Maintainers (from
+  `ROSTER.md`) and, by GitHub username, everyone with merged work in the release; it acknowledges Lewis A. Rossman
+  for the upstream EPA SWMM. It is regenerated at each release with the recognition bot, `docs/authors.md` mirrors
+  it, and `authors.toml` records credit for earlier work merged under someone else's commit. No email addresses are
+  recorded. Issue reporters are now recognised through HydroCouple badges, which can credit the person an issue was
+  filed for. CONTRIBUTING.md section 5 sets out how attribution and paper authorship work, and section 6 gives the
+  citation from `CITATION.cff`.
 - **A flow-units change converts `[2D_LOADINGS]`.** `swmm_model_change_flow_units()` left a 2D initial buildup as
   authored and listed it for review. It is now restated, lb/ac to kg/ha and back, with the engine's mass factor and
   the exact acre and hectare the 2D surface store measures (4046.8564224 and 10000 m2). The legacy acre of

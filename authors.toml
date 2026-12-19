@@ -1,0 +1,36 @@
+# Inputs for AUTHORS.md that GitHub can't supply.
+#
+# AUTHORS.md and docs/authors.md list people by GitHub username, from the merged
+# pull requests whose merge commits are in the release (authors, and co-authors
+# whose Co-authored-by address GitHub links to an account). They are filled at
+# each release by the recognition bot, run from a checkout of
+# HydroCouple/community-recognition:
+#
+#   python -m recognition authors --engine ../openswmm.engine
+#
+# Roles come from ROSTER.md. No email addresses are recorded here.
+# See CONTRIBUTING.md section 5.
+
+# Files whose GENERATED blocks are filled.
+outputs = ["AUTHORS.md", "docs/authors.md"]
+
+# Credit for work merged under someone else's commit or outside a pull request,
+# with the commits that carry it. From now on, a Co-authored-by trailer on the
+# commit does this instead.
+
+[[credit]]
+login = "dickinsonre"
+evidence = [
+  "efc60660a83f968dfbca3c5d949eb7108396d2ba",
+  "1b8ff7c88c2d69c2d8c8f4ff85bf479bedc4b524",
+]
+note = "Patches adapted in the slot-sealed junction Newton step (S6-10) and the DYNAMIC_SLOT end-node credit (S6-12, S6-13)."
+
+[[credit]]
+login = "scott-jeffers"
+evidence = [
+  "6dfb36c03678dac9173a549d5351a552c9533e5d",
+  "a8dad81ba85bdb8b813379adcf4da88637dd0786",
+  "03ed283aae33fbb7e2fe0239311930bf987e97a8",
+]
+note = "Conversion of the legacy SWMM manuals into the web documentation under docs/manuals."
