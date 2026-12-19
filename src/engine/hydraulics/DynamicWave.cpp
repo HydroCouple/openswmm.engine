@@ -1677,6 +1677,12 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
     if (evap_rate > 0.0 || any_conduit_seep_)
         losses_all_zero_ = false;
 
+    {
+        const auto& lid_state = ctx.node_subtypes.storages.lid_state;
+        any_lid_active_ = std::any_of(lid_state.begin(), lid_state.end(),
+                                      [](const auto& s) { return !s.cells.empty(); });
+    }
+
     // Save area_mid from PREVIOUS TIMESTEP for the unsteady momentum term.
     // This must happen ONCE per timestep, BEFORE the iteration loop, matching
     // legacy dynwave.c:280 which sets a2 = a1 in initRoutingStep().
@@ -1837,7 +1843,7 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
                     }
                 }
                 lidnode::resetPorts(ctx);
-                for (int ci = 0; ci < n_conduits_; ++ci) {
+                for (int ci = 0; any_lid_active_ && ci < n_conduits_; ++ci) {
                     const int j = tile_uj_[ci];
                     if (!lidnode::active(ctx, tile_n1_[ci]) && !lidnode::active(ctx, tile_n2_[ci]))
                         continue;
@@ -2464,10 +2470,14 @@ void DWSolver::computeLinkGeometry(SimulationContext& ctx) {
         const double inv2 = tile_inv2_elev_[uci];
         const double z1 = inv1 + tile_z1_off_[uci];
         const double z2 = inv2 + tile_z2_off_[uci];
-        const double h1 =
-            std::max(lidnode::portDepth(ctx, static_cast<int>(un1), tile_z1_off_[uci]) + inv1, z1);
-        const double h2 =
-            std::max(lidnode::portDepth(ctx, static_cast<int>(un2), tile_z2_off_[uci]) + inv2, z2);
+        const double d1 =
+            any_lid_active_ ? lidnode::portDepth(ctx, static_cast<int>(un1), tile_z1_off_[uci])
+                            : ctx.nodes.depth[un1];
+        const double d2 =
+            any_lid_active_ ? lidnode::portDepth(ctx, static_cast<int>(un2), tile_z2_off_[uci])
+                            : ctx.nodes.depth[un2];
+        const double h1 = std::max(d1 + inv1, z1);
+        const double h2 = std::max(d2 + inv2, z2);
 
         double y1 = std::max(h1 - z1, FUDGE);
         double y2 = std::max(h2 - z2, FUDGE);
@@ -3489,9 +3499,13 @@ void DWSolver::applyFlowLimits(SimulationContext& ctx, double dt, int step, std:
     }
 
     // Dry node check
-    if (q > FUDGE && lidnode::portDepth(ctx, n1, tile_z1_off_[uci]) <= FUDGE)
+    if (q > FUDGE &&
+        (any_lid_active_ ? lidnode::portDepth(ctx, n1, tile_z1_off_[uci]) : nodes.depth[un1]) <=
+            FUDGE)
         q = FUDGE;
-    if (q < -FUDGE && lidnode::portDepth(ctx, n2, tile_z2_off_[uci]) <= FUDGE)
+    if (q < -FUDGE &&
+        (any_lid_active_ ? lidnode::portDepth(ctx, n2, tile_z2_off_[uci]) : nodes.depth[un2]) <=
+            FUDGE)
         q = -FUDGE;
 
     // Save new flow
@@ -4633,7 +4647,7 @@ void DWSolver::updateNodeDepthsTeam(SimulationContext& ctx, double dt, int step,
         const bool surcharge_branch_now = extran_explicit && xnode_.is_surcharged[ui] != 0;
         if (use_anderson && step >= 1 && !aa_skip_[ui] && !surcharge_branch_now &&
             g_k < floodLimitDepth(ctx, ui) && nodes.storage_area[ui] == 0.0 &&
-            !lidnode::active(ctx, i)) {
+            !(any_lid_active_ && lidnode::active(ctx, i))) {
             double r_k = g_k - y_last; // residual at current iterate
 
             // Residual-magnitude safety gate. When |r_k| is many tolerances
@@ -4914,7 +4928,7 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
         xnode_.dYdT[ui] = std::abs(depth - y_old) / dt;
         return;
     }
-    if (lidnode::active(ctx, node_idx)) {
+    if (any_lid_active_ && lidnode::active(ctx, node_idx)) {
         // The moisture split, link port transfers and routing ledger all book
         // this step's accepted flux once. Solve continuity in volume directly:
         // a tangent-area depth update can lose water when it crosses layers.
@@ -5582,7 +5596,7 @@ void DWSolver::commitNodeDepthState(SimulationContext& ctx, int node_idx, double
                                   !(xnode_.new_surf_area[ui] > 0.0)) &&
                                  !t.is_storage && t.rpt_full_volume == 0.0 && t.y_crown > 0.0 &&
                                  nodes.storage_area[ui] == 0.0 && !is_inlet_node &&
-                                 !lidnode::active(ctx, node_idx);
+                                 !(any_lid_active_ && lidnode::active(ctx, node_idx));
     nodes.overflow[ui] = 0.0;
     if (y_new > y_max) {
         if (!can_pond) {

@@ -503,6 +503,11 @@ private:
     /// no-op and is skipped.
     bool losses_all_zero_ = true;
 
+    /// Whether any storage node carries LID cells, refreshed once per execute(). False lets the
+    /// Picard loop skip the per-conduit lidnode::active / portDepth calls: with no cells,
+    /// active() is false and portDepth() returns the node depth. True until the first execute().
+    bool any_lid_active_ = true;
+
     // Pre-built conduit index list for skipping non-conduits in inner loops
     std::vector<int> conduit_idx_;
 
