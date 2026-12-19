@@ -575,7 +575,16 @@ void StructureSolver::computePumpFlowK(SimulationContext& ctx, double dt,
                 }
                 if (q < 0.0)
                     q = 0.0;
-            } else if (ct == 2 || ct == 3 || ct == 4) {
+            } else if ((ct == 2 || ct == 3 || ct == 4) &&
+                       ctx.options.routing_model != RoutingModel::FV) {
+                // Not under FV: the solver pays a pump only what its wet well
+                // holds (ExplicitFvSolver::limitStructureFlows), and this test
+                // reads the dynamic wave's step ledger. FV evaluates the pumps
+                // at every substep and each pass adds its draw to the node's
+                // outflow again, so the test fired and handed every pump the
+                // well's whole inflow: Bellinge's G70F11Pp1 and G70F11Pp2 each
+                // moved 0.52 m3/s against curves of 0.021 and 0.011.
+                //
                 // Non-storage TYPE2/3/4 pump: if pumping would make depth
                 // negative, clamp q to inflow.
                 // PARITY: legacy getModPumpFlow (dynwave.c:477-484) applies

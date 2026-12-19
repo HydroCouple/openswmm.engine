@@ -1972,6 +1972,59 @@ TEST(FvEngine, APumpOutrunningItsWetWellReportsTheWaterItMoved) {
     EXPECT_NEAR(pump_volume, pipe_volume, 0.02 * pipe_volume);
 }
 
+// Two depth-curve pumps share a junction wet well that takes in more than both can lift, so
+// each runs on its curve. Under FV each pump ran the dynamic wave's dry-well test at every
+// substep against an outflow that gathered every pass's draw: the test fired and handed each
+// pump the well's whole inflow. Bellinge's G70F11Pp1 and G70F11Pp2 lifted 0.52 m3/s each on
+// curves of 0.021 and 0.011.
+TEST(FvEngine, PumpsSharingAWetWellKeepToTheirCurves) {
+    const std::string inp = outDir() + "/pumps_share_well.inp";
+    {
+        std::ofstream os(inp);
+        os << "[OPTIONS]\nFLOW_UNITS           CFS\nFLOW_ROUTING         FV\n"
+              "START_DATE           01/01/2026\nSTART_TIME           00:00:00\n"
+              "END_DATE             01/01/2026\nEND_TIME             01:00:00\n"
+              "REPORT_STEP          00:01:00\nROUTING_STEP         5\n\n"
+              "[JUNCTIONS]\nJU  10.0  5.0  0 0 0\nWW   9.0  6.0  0 0 0\n\n"
+              "[OUTFALLS]\nOUT  9.0  FREE  NO\n\n"
+              "[CONDUITS]\nC1  JU  WW  100  0.013  0 0 0 0\n\n"
+              "[PUMPS]\nP1  WW  OUT  CP1  ON  0  0\nP2  WW  OUT  CP2  ON  0  0\n\n"
+              "[XSECTIONS]\nC1  CIRCULAR  1.0 0 0 0 1\n\n"
+              "[CURVES]\nCP1  PUMP4  0 2\nCP1  10 2\nCP2  PUMP4  0 1\nCP2  10 1\n\n"
+              "[INFLOWS]\nJU  FLOW  \"\"  FLOW  1.0  1.0  1.0\n"
+              "WW  FLOW  \"\"  FLOW  1.0  1.0  4.0\n\n"
+              "[REPORT]\nINPUT  NO\nCONTROLS  NO\n";
+    }
+    const std::string rpt = outDir() + "/pumps_share_well.rpt";
+    const std::string out = outDir() + "/pumps_share_well.out";
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(e, inp.c_str(), rpt.c_str(), out.c_str(), nullptr), 0);
+    ASSERT_EQ(swmm_engine_initialize(e), 0);
+    ASSERT_EQ(swmm_engine_start(e, 1), 0);
+    const int p1 = swmm_link_index(e, "P1");
+    const int p2 = swmm_link_index(e, "P2");
+    ASSERT_GE(p1, 0);
+    ASSERT_GE(p2, 0);
+    double elapsed = 0.0, previous = 0.0, v1 = 0.0, v2 = 0.0, peak1 = 0.0, peak2 = 0.0;
+    while (swmm_engine_step(e, &elapsed) == 0 && elapsed > 0.0) {
+        double q1 = 0.0, q2 = 0.0;
+        swmm_link_get_flow(e, p1, &q1);
+        swmm_link_get_flow(e, p2, &q2);
+        const double dt = (elapsed - previous) * 86400.0;
+        v1 += q1 * dt;
+        v2 += q2 * dt;
+        peak1 = std::max(peak1, q1);
+        peak2 = std::max(peak2, q2);
+        previous = elapsed;
+    }
+    swmm_engine_end(e);
+    swmm_engine_destroy(e);
+    EXPECT_LE(peak1, 2.0 * (1.0 + 1e-9));
+    EXPECT_LE(peak2, 1.0 * (1.0 + 1e-9));
+    EXPECT_NEAR(v1, 2.0 * 3600.0, 0.01 * 2.0 * 3600.0);
+    EXPECT_NEAR(v2, 1.0 * 3600.0, 0.01 * 1.0 * 3600.0);
+}
+
 // Slot-program fixture (d): 40 cfs through a 1500 ft main and an orifice into a
 // 112 ft outfall, slammed shut at 1 h. As a zero-storage interface J1 settled into
 // a false steady state before the valve ever closed: 150 cfs drawn from the
