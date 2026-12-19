@@ -159,6 +159,46 @@ retroactive.
   instead of appending a table, and a STREET section set through the API converts the street's
   lengths as the open does, so in SI it matches an opened deck to the bit. After initialize, edits are
   still stored for the next open only. (#319)
+- **Renaming, removing or adding a transect in an open model keeps its IRREGULAR conduits on it.**
+  `swmm_transect_rename()` renamed the transect only: its conduits kept the old name, so the saved model did
+  not open again (ERROR 209), an edit of the renamed transect no longer rebuilt their sections, and setting a
+  conduit to it appended another section table. The conduits and the section table built for the transect
+  now follow the rename, as they do for a street. `swmm_transect_remove()` erased the transect's data and
+  nothing else; it now returns `SWMM_ERR_DEPENDENCY` and changes nothing while an IRREGULAR conduit uses the
+  transect, removes an unused one with its section table, and is refused once a run starts
+  (`SWMM_ERR_LIFECYCLE`). A conduit's channel roughness, length factor and Link Summary row are now found by
+  its transect's name: after a remove, or for a transect added after the model opened, they came from
+  another transect or from the `[CONDUITS]` roughness. Models as opened run as before. (#350)
+- **A STREET conduit stays in the report's street summaries after its street is renamed in an open model.**
+  The report found a conduit's street by the name its section table had at open, so after
+  `swmm_street_rename()` the Street Flow Summary left out the renamed street's conduits, and the Street
+  Inlet Flow Summary divided an inlet's peak capture by one street side instead of the street's own count.
+  The report now finds the street by the conduit's name, as the run and the saved model already did. (#355)
+- **An edit in an open model gives a conduit the slope of its new ends and length.**
+  `swmm_link_set_length()`, `swmm_link_set_offset_up()` and `_dn()`, `swmm_link_set_nodes()`,
+  `swmm_node_set_invert_elev()` and `swmm_transect_set_modifiers()` stored the new value only: the slope
+  getter, the Link Summary, the Link Flow Summary and a run from the same engine kept the slope of the
+  model as opened, while the model saved and opened again got the new one. While the model is open and
+  not yet initialized, each of these now gives the conduits it changes their new slope and flow scalars,
+  computed as the open computes them, with no new input warning. The conduits on an edited node are found
+  through an index of each node's links, so an invert edit costs 0.1-0.2 microseconds on a 43,000-link
+  model instead of 56-79. (#354, #360)
+- **A run started after an edit routes an adverse conduit as the saved model would (DYNWAVE and FV).**
+  The open reverses a conduit that runs uphill from its From node to its To node. An edit that made a
+  conduit adverse kept its ends, and `swmm_links_restore_authored_orientation()` undoes the open's
+  reversals for an editing host, so a run from that engine routed such a conduit as authored. Under DYNWAVE
+  and FV, `swmm_engine_initialize()` now applies the open's rule to every conduit with a negative slope,
+  DUMMY sections excepted. The authored From and To nodes and offsets stay what the host shows, and results
+  report the conduit's flow in the authored direction, negative when the water runs against it. A model as
+  opened has no adverse conduit left, so its results are unchanged (88 corpus decks give byte-identical
+  output). KINWAVE still refuses an adverse conduit (ERROR 115). (#358)
+- **A compiled cross section finds depth from area without a Newton solve on almost every piece.**
+  A POLYGON section, or a circle under `XSECT_GEOMETRY EXACT`, fits an inverse series to each piece; a piece
+  whose fit did not converge fell back to a Newton solve on every call, as 177 of 3,649 pieces did in the
+  property-test shapes. Such a piece is now split at its mid-depth and both halves refit while the section
+  has a free piece slot; 11 pieces, all in sections that use every slot, stay on Newton. Sections without
+  such a piece compile bit-identically, and depth from area on the others costs about a third of what it
+  did. (#367)
 - **[LID_USAGE] rows keep their file order when a row drains to a node defined further down.**
   Since the rows were checked as legacy checks them, a row whose DrainTo names an object not read
   yet waits for a second pass after every section. In the usual section order [LID_USAGE] comes
