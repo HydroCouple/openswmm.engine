@@ -477,6 +477,33 @@ TEST(GeoPackageRunLifecycle, WithoutASavedModelTheHeadSnapshotIsRead) {
     EXPECT_NE(hashOf(db, "default"), other.model_hash);
 }
 
+// A file that holds only a run has no saved model. Adopting the run makes its model the head;
+// switching to it writes the working copy, although the head already names that revision.
+TEST(GeoPackageRunLifecycle, SwitchingToTheAdoptedHeadWritesTheMissingSavedModel) {
+    const fs::path dir = caseDir("adopt_run_only");
+    const fs::path gpkg = dir / "results.gpkg";
+    const fs::path inp = writeModel(dir,
+                                    "IO_OUTPUT_WRITER " + std::string(kGeoPackagePlugin) +
+                                        "\nIO_OUTPUT_PATH " + gpkg.string(),
+                                    "");
+    std::string why;
+    ASSERT_EQ(runModel(inp, &why), SWMM_OK) << why;
+    Db db(gpkg);
+    ASSERT_EQ(scn::adoptHistory(db.get()), 1);
+    const scn::RevisionInfo imported = scn::log(db.get(), "")[0];
+    ASSERT_FALSE(scn::status(db.get()).has_working_copy);
+
+    EXPECT_EQ(scn::switchTo(db.get(), scn::kFirstScenario, scn::OnDirty::Refuse), "");
+    const scn::Status now = scn::status(db.get());
+    EXPECT_TRUE(now.has_working_copy);
+    EXPECT_FALSE(now.dirty);
+    EXPECT_EQ(now.scenario, scn::kFirstScenario);
+    EXPECT_EQ(now.base_revision_id, imported.revision_id);
+    EXPECT_EQ(hashOf(db, "default"), imported.model_hash);
+    EXPECT_EQ(db.scalar("SELECT count(*) FROM nodes_current"), "2");
+    EXPECT_EQ(db.scalar("PRAGMA foreign_key_check"), "");
+}
+
 // A run's PROV-JSON has the shape hydrocouple.platform's Provenance.to_prov() gives
 // (provenance/platform_to_prov_*.json, written by provenance/platform_to_prov_reference.py).
 TEST(GeoPackageRunLifecycle, ARunExportsItsProvenanceInThePlatformShape) {

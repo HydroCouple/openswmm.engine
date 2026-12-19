@@ -724,8 +724,9 @@ std::string switchTo(sqlite3* db, const std::string& ref, OnDirty on_dirty, cons
 
     const bool scenario =
         !scalar(db, "SELECT 1 FROM prov_refs WHERE name = ?1 AND kind = 'scenario'", ref).empty();
-    // The same revision under another name: the working copy and its changes stay.
-    if (target.revision_id == head.base_revision_id) {
+    // The same revision under another name: the working copy and its changes stay. A file with
+    // no working copy (runs adopted, nothing saved) still gets the revision's model below.
+    if (target.revision_id == head.base_revision_id && hasWorkingCopy(db)) {
         writeHead(db, {scenario ? ref : std::string(), target.revision_id, target.model_hash});
         transaction.commit();
         return {};
