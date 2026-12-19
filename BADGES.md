@@ -24,7 +24,7 @@ The badge names come from stormwater field practice, and many of them happen to 
 **You never need to ask for a badge**, for yourself or for anyone else.
 
 1. **Found.** Most badges are found automatically by the project's recognition bot, from what happens on GitHub: a merged pull request, a discussion that drew replies, or a label a reviewer applied while triaging your issue. A few badges need a human judgement that no label can capture. Those are proposed by a maintainer, and anyone is welcome to point out work that deserves one.
-2. **Reviewed.** Each week, the bot gathers what it found into a single pull request in the [community repository](https://github.com/HydroCouple/community-recognition), with a link to the work behind every badge. A badge reviewer, chosen by the Executive Director, reviews it and checks the evidence.
+2. **Reviewed.** Each week, the bot gathers what it found into a single pull request in the [community repository](https://github.com/HydroCouple/community-recognition), with a link to the work behind every badge. A badge reviewer, chosen by the Executive Director with the Chief Scientist, reviews it and checks the evidence.
 3. **Awarded.** Once approved, the badges appear in the [contributors table](https://github.com/HydroCouple/community-recognition/blob/main/CONTRIBUTORS.md), and the bot leaves a short note of congratulations on the pull request, issue, or discussion that earned each one.
 
 A few details:
@@ -130,7 +130,7 @@ Some badges depend on a judgement that only a person can make. Triagers and revi
 | `refactor` | Trenchless | A merged refactor leaves the public API unchanged |
 | `lid-gi` | Green Infrastructure | The PR is substantial LID/GI work |
 | `docs-fix` | As-Built | The PR corrects documentation that disagreed with the code |
-| `rfc-accepted` | Datum | A formulation proposal is accepted for prototyping (applied by the Executive Director) |
+| `rfc-accepted` | Datum | A formulation proposal is accepted for prototyping (applied by the Executive Director or the Chief Scientist) |
 | `roadmap` | Overflow Event | The issue is a roadmap item; link the discussion it came from |
 
 For **Field Guide**, gather a tutorial series' pull requests in an openswmm.lab milestone whose title starts with "Tutorial series:", and close the milestone when the series is complete.
