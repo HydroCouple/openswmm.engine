@@ -32,6 +32,7 @@
 
 #include <array>
 #include <cstdio>
+#include <regex>
 #include <string>
 #include <sys/wait.h>
 
@@ -107,8 +108,8 @@ TEST(ScenarioCli, InputFilesNamedLikeSubcommandsStillRun) {
 TEST(ScenarioCli, HelpListsTheVerbs) {
     const Result r = cli("--help");
     EXPECT_EQ(r.code, 0);
-    for (const char* verb :
-         {"status", "commit", "revert", "create", "switch", "tag", "list", "log", "adopt"})
+    for (const char* verb : {"status", "commit", "revert", "create", "switch", "tag", "list", "log",
+                             "adopt", "export"})
         EXPECT_NE(r.output.find(std::string("openswmm scenario ") + verb), std::string::npos)
             << verb;
     for (const char* line : {"openswmm diff ", "openswmm patch create ", "openswmm patch show "})
@@ -209,6 +210,39 @@ TEST(ScenarioCli, AdoptAnOlderFile) {
     EXPECT_EQ(r.output, "Adopted 3 revisions.\n");
     r = cli("scenario adopt " + q(dir / "old.gpkg"));
     EXPECT_EQ(r.output, "Adopted 0 revisions.\n");
+}
+
+TEST(ScenarioCli, ExportWritesAnInp) {
+    const fs::path dir = freshDir("export");
+    const fs::path gpkg = dir / "project.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(fs::path("provenance") / "base.inp", gpkg, false), "");
+    const std::string p = q(gpkg);
+    ASSERT_EQ(cli("scenario commit " + p).code, 0);
+    setPonding(gpkg, "YES");
+
+    Result r = cli("scenario export " + p + " Baseline -o " + q(dir / "baseline.inp"));
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_EQ(r.output, "Wrote " + (dir / "baseline.inp").string() + " from Baseline.\n");
+    r = cli("scenario export " + p + " -o " + q(dir / "working.inp"));
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_EQ(r.output, "Wrote " + (dir / "working.inp").string() + " from the working copy.\n");
+    const std::regex ponding(R"(\nALLOW_PONDING +(\w+)\s)");
+    std::smatch m;
+    const std::string baseline = readFile(dir / "baseline.inp"),
+                      working = readFile(dir / "working.inp");
+    ASSERT_TRUE(std::regex_search(baseline, m, ponding)) << baseline;
+    EXPECT_EQ(m[1], "NO");
+    ASSERT_TRUE(std::regex_search(working, m, ponding)) << working;
+    EXPECT_EQ(m[1], "YES");
+
+    r = cli("scenario export " + p + " nowhere -o " + q(dir / "nowhere.inp"));
+    EXPECT_EQ(r.code, 1) << r.output;
+    EXPECT_NE(r.output.find("Error: export: 'nowhere' names no revision"), std::string::npos)
+        << r.output;
+    EXPECT_FALSE(fs::exists(dir / "nowhere.inp"));
+    EXPECT_EQ(cli("scenario export " + p + " Baseline").code, 2) << "-o is required";
+    r = cli("scenario status " + p);
+    EXPECT_NE(r.output.find("changes: 1 object: 1 modified\n"), std::string::npos) << r.output;
 }
 
 TEST(ScenarioCli, UsageErrors) {

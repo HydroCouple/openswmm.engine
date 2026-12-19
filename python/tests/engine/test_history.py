@@ -398,6 +398,33 @@ class TestProvenance(HistoryCase):
         self.assertEqual(caught.exception.reason, "not_found")
 
 
+class TestExport(HistoryCase):
+
+    def test_export_inp(self):
+        path = self.project()
+        gpkg, history = self.open(path)
+        first = history.commit("Imported", author="Ada Modeler")
+        self.edit(gpkg, path, self.ALLOW_PONDING)
+        gpkg, history = self.open(path)
+        before = history.status()
+        out = artifact_dir(self)
+        imported, working = os.path.join(out, "imported.inp"), os.path.join(out, "working.inp")
+        history.export_inp(imported, first)
+        history.export_inp(working)
+        self.assertEqual(history.status(), before)
+        with open(imported, encoding="utf-8") as f:
+            self.assertRegex(f.read(), r"\nALLOW_PONDING\s+NO\s")
+        with open(working, encoding="utf-8") as f:
+            self.assertRegex(f.read(), r"\nALLOW_PONDING\s+YES\s")
+        missing = os.path.join(out, "missing.inp")
+        if os.path.exists(missing):
+            os.remove(missing)
+        with self.assertRaises(HistoryError) as caught:
+            history.export_inp(missing, "nowhere")
+        self.assertEqual(caught.exception.reason, "not_found")
+        self.assertFalse(os.path.exists(missing))
+
+
 @unittest.skipUnless(os.path.exists(PRE_PROVENANCE_GPKG), "engine test data not present")
 class TestAdopt(HistoryCase):
 

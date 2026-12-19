@@ -34,6 +34,7 @@
 #include "ScenarioTestSupport.hpp"
 
 #include <functional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -59,6 +60,7 @@ public:
     }
     ~Project() { swmm_gpkg_close(g_); }
     SWMM_Gpkg g() const { return g_; }
+    const fs::path& path() const { return path_; }
 
     /// Edit the working copy with SQL: the handle is closed meanwhile.
     void edit(const std::function<void(sqlite3*)>& change) {
@@ -96,6 +98,22 @@ void flipPonding(sqlite3* db) {
 
 std::string str(const char* s) {
     return s ? s : "(null)";
+}
+
+/// The two-step route to an .inp: open the project as it is and save the model as an .inp.
+/// @return Empty on success, else the engine's error text.
+std::string openAndWrite(const fs::path& gpkg, const fs::path& inp) {
+    SWMM_Engine e = swmm_engine_create();
+    std::string error;
+    if (swmm_engine_open(e, gpkg.string().c_str(), nullptr, nullptr, kGeoPackagePlugin) !=
+            SWMM_OK ||
+        swmm_model_write(e, inp.string().c_str()) != SWMM_OK) {
+        const char* msg = swmm_get_last_error_msg(e);
+        error = msg && *msg ? msg : "error";
+    }
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+    return error;
 }
 
 } // namespace
@@ -611,4 +629,94 @@ TEST(ScenarioCApi, Patches) {
     std::ofstream(bad, std::ios::binary) << readFile(path) << "# a note added by hand\n";
     ASSERT_EQ(swmm_scn_patch_inspect(bad.c_str(), &info), SWMM_SCN_OK) << info.error;
     EXPECT_EQ(info.verified, 0);
+}
+
+// A revision, a scenario or the working copy is written as an .inp without moving the working
+// copy, and the file is the one switching to it, opening and saving writes.
+TEST(ScenarioCApi, ExportInp) {
+    Project p("export_inp");
+    const fs::path dir = p.path().parent_path();
+    const std::string r1 = p.commit("Base");
+    p.edit(flipPonding);
+    p.commit("Allow ponding");
+    p.edit([](sqlite3* db) { moveNode(db, "J1", 3.0, 4.0); });
+
+    SWMM_ScnStatus before, after;
+    ASSERT_EQ(swmm_scn_status(p.g(), &before), SWMM_SCN_OK);
+    ASSERT_EQ(before.dirty, 1);
+    const char* count = "SELECT (SELECT count(*) FROM prov_revisions) * 1000 + "
+                        "(SELECT count(*) FROM prov_refs) * 100 + (SELECT count(*) FROM prov_head)";
+    const int rows = swmm_gpkg_query_int(p.g(), count);
+    auto out = [&](const char* name) { return (dir / name).string(); };
+    ASSERT_EQ(swmm_scn_export_inp(p.g(), r1.substr(0, 8).c_str(), out("r1.inp").c_str()),
+              SWMM_SCN_OK)
+        << swmm_gpkg_last_error(p.g());
+    ASSERT_EQ(swmm_scn_export_inp(p.g(), "Baseline", out("baseline.inp").c_str()), SWMM_SCN_OK)
+        << swmm_gpkg_last_error(p.g());
+    ASSERT_EQ(swmm_scn_export_inp(p.g(), nullptr, out("working.inp").c_str()), SWMM_SCN_OK)
+        << swmm_gpkg_last_error(p.g());
+
+    // The working copy, the head and the history are where they were.
+    ASSERT_EQ(swmm_scn_status(p.g(), &after), SWMM_SCN_OK);
+    EXPECT_STREQ(after.model_hash, before.model_hash);
+    EXPECT_STREQ(after.base_revision_id, before.base_revision_id);
+    EXPECT_STREQ(after.scenario, before.scenario);
+    EXPECT_EQ(after.dirty, 1);
+    EXPECT_EQ(after.moved, before.moved);
+    EXPECT_EQ(swmm_gpkg_query_int(p.g(), count), rows);
+
+    // A reference that names nothing writes nothing.
+    EXPECT_EQ(swmm_scn_export_inp(p.g(), "nowhere", out("nowhere.inp").c_str()),
+              SWMM_SCN_ERR_NOT_FOUND);
+    EXPECT_FALSE(fs::exists(dir / "nowhere.inp"));
+    EXPECT_EQ(swmm_scn_export_inp(p.g(), "Baseline", nullptr), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_export_inp(p.g(), "Baseline", ""), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_export_inp(nullptr, "Baseline", out("no_handle.inp").c_str()),
+              SWMM_SCN_ERR_INVALID);
+
+    // The two-step route.
+    ASSERT_EQ(openAndWrite(p.path(), dir / "two_step_working.inp"), "");
+    ASSERT_EQ(swmm_scn_switch(p.g(), r1.c_str(), SWMM_SCN_DISCARD), SWMM_SCN_OK);
+    ASSERT_EQ(openAndWrite(p.path(), dir / "two_step_r1.inp"), "");
+    ASSERT_EQ(swmm_scn_switch(p.g(), "Baseline", SWMM_SCN_REFUSE), SWMM_SCN_OK);
+    ASSERT_EQ(openAndWrite(p.path(), dir / "two_step_baseline.inp"), "");
+    EXPECT_EQ(readFile(dir / "working.inp"), readFile(dir / "two_step_working.inp"));
+    EXPECT_EQ(readFile(dir / "r1.inp"), readFile(dir / "two_step_r1.inp"));
+    EXPECT_EQ(readFile(dir / "baseline.inp"), readFile(dir / "two_step_baseline.inp"));
+    EXPECT_NE(readFile(dir / "r1.inp"), readFile(dir / "baseline.inp"));
+    EXPECT_NE(readFile(dir / "baseline.inp"), readFile(dir / "working.inp"));
+}
+
+// A run ID exports the model that run used.
+TEST(ScenarioCApi, ExportInpOfARun) {
+    const fs::path dir = kOut / "export_inp_run";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const fs::path gpkg = dir / "pre_provenance.gpkg";
+    fs::copy_file(fs::path("provenance") / "pre_provenance.gpkg", gpkg);
+    SWMM_Gpkg g = swmm_gpkg_open(gpkg.string().c_str());
+    ASSERT_NE(g, nullptr);
+    ASSERT_EQ(swmm_scn_adopt_history(g), 3) << swmm_gpkg_last_error(g);
+
+    std::set<std::string> revisions, files;
+    const int runs = swmm_gpkg_simulation_count(g);
+    ASSERT_EQ(runs, 3);
+    for (int i = 0; i < runs; ++i) {
+        char run[128] = "", revision[SWMM_SCN_ID_SIZE] = "";
+        ASSERT_EQ(swmm_gpkg_simulation_id(g, i, run, sizeof(run)), SWMM_GPKG_OK);
+        ASSERT_EQ(swmm_scn_run_revision(g, run, revision, sizeof(revision)), SWMM_SCN_OK);
+        revisions.insert(revision);
+        const fs::path exported = dir / ("run_" + std::to_string(i) + ".inp");
+        const fs::path two_step = dir / ("run_" + std::to_string(i) + "_two_step.inp");
+        ASSERT_EQ(swmm_scn_export_inp(g, run, exported.string().c_str()), SWMM_SCN_OK)
+            << swmm_gpkg_last_error(g);
+        ASSERT_EQ(swmm_scn_switch(g, run, SWMM_SCN_DISCARD), SWMM_SCN_OK)
+            << swmm_gpkg_last_error(g);
+        ASSERT_EQ(openAndWrite(gpkg, two_step), "");
+        EXPECT_EQ(readFile(exported), readFile(two_step)) << run;
+        files.insert(readFile(exported));
+    }
+    EXPECT_EQ(files.size(), revisions.size()) << "one file a model";
+    swmm_gpkg_close(g);
 }

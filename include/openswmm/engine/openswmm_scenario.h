@@ -739,6 +739,28 @@ SWMM_ENGINE_API const char* swmm_scn_apply_message(SWMM_ScnApplyReport report, i
 SWMM_ENGINE_API void swmm_scn_apply_free(SWMM_ScnApplyReport report);
 
 /* =========================================================================
+ * Model export
+ * ========================================================================= */
+
+/**
+ * @brief Write a revision's model, or the working copy, as an .inp file.
+ *
+ * @details The file is the one opening the project at that revision and calling
+ *          swmm_model_write() writes, without switching: the working copy, the head and the
+ *          history are not touched. The model is read from the file on disk, so commit or save
+ *          first what should be in it. Input files the model stores are restored beside the
+ *          project, as any open restores them.
+ *
+ * @param[in] g Open GeoPackage.
+ * @param[in] ref Revision, scenario, milestone or run; NULL or "" for the working copy.
+ * @param[in] inp_path The .inp file to write; it is replaced.
+ * @return SWMM_SCN_OK; SWMM_SCN_ERR_NOT_FOUND or SWMM_SCN_ERR_AMBIGUOUS for a reference that
+ *     names no one revision, and nothing is written; SWMM_SCN_ERR_INVALID when the model cannot
+ *     be read or written; or another negative error code. swmm_gpkg_last_error() says why.
+ */
+SWMM_ENGINE_API int swmm_scn_export_inp(SWMM_Gpkg g, const char* ref, const char* inp_path);
+
+/* =========================================================================
  * Provenance export
  * ========================================================================= */
 

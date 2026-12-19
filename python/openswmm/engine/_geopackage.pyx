@@ -888,6 +888,7 @@ cdef extern from "openswmm_scenario.h":
     int swmm_scn_apply_get(SWMM_ScnApplyReport report, int index, SWMM_ScnApplyChange* out)
     const char* swmm_scn_apply_message(SWMM_ScnApplyReport report, int which, int index)
     void swmm_scn_apply_free(SWMM_ScnApplyReport report)
+    int swmm_scn_export_inp(SWMM_Gpkg g, const char* ref, const char* inp_path) nogil
     int swmm_scn_export_prov(SWMM_Gpkg g, const char* simulation_id, const char* path) nogil
 
 
@@ -1325,6 +1326,24 @@ cdef class History:
             return bytes(buf[:n]).decode('utf-8')
         finally:
             free(id_ptrs)
+
+    def export_inp(self, str path, ref=None):
+        """Write a revision's model, or the working copy, as an .inp file.
+
+        The file is the one opening the project at that revision and saving it
+        as an .inp writes, without switching: the working copy, the head and
+        the history are not touched. The model is read from the file on disk.
+
+        @param path: The .inp file to write; it is replaced.
+        @param ref: Revision, scenario, milestone or run; C{None} for the
+            working copy.
+        @raise HistoryError: Reason C{not_found} or C{ambiguous} for a
+            reference that names no one revision (nothing is written);
+            C{invalid} when the model cannot be read or written.
+        """
+        cdef bytes b_path = _enc(path), b_ref = _enc(ref)
+        self._check(swmm_scn_export_inp(self._gpkg._h(), _ptr(b_ref), _ptr(b_path)),
+                    f"Exporting {path} failed")
 
     def export_prov(self, str path, simulation_id=None):
         """Write a W3C PROV-JSON document: a run's, or the head revision's lineage.

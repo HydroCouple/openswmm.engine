@@ -711,6 +711,15 @@ SWMM_ENGINE_API void swmm_scn_apply_free(SWMM_ScnApplyReport report) {
     delete static_cast<ApplyList*>(report);
 }
 
+SWMM_ENGINE_API int swmm_scn_export_inp(SWMM_Gpkg g, const char* ref, const char* inp_path) {
+    if (!inp_path || !*inp_path)
+        return SWMM_SCN_ERR_INVALID;
+    return guarded(g, [&](sqlite3* db) {
+        scn::exportInp(db, text(ref), inp_path);
+        return SWMM_SCN_OK;
+    });
+}
+
 SWMM_ENGINE_API int swmm_scn_export_prov(SWMM_Gpkg g, const char* simulation_id, const char* path) {
     if (!path || !*path)
         return SWMM_SCN_ERR_INVALID;

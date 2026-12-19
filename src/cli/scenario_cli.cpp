@@ -57,6 +57,7 @@ void print_scenario_usage() {
     std::printf("  openswmm scenario list   <project.gpkg>\n");
     std::printf("  openswmm scenario log    <project.gpkg> [REF]\n");
     std::printf("  openswmm scenario adopt  <project.gpkg>\n");
+    std::printf("  openswmm scenario export <project.gpkg> [REF] -o OUT.inp\n");
     std::printf("  openswmm diff            <project.gpkg> [FROM [TO]]\n");
     std::printf("  openswmm patch create    <project.gpkg> -o FILE [--from REF] [--to REF]\n");
     std::printf("                           [--kinds KIND,...] [--ids ID,...] [--title TEXT]\n");
@@ -266,6 +267,15 @@ int switchTo(SWMM_Gpkg g, const Args& a) {
     swmm_scn_status(g, &s);
     std::printf("Switched to %s at revision %s.\n", s.scenario[0] ? s.scenario : "no scenario",
                 shortId(s.base_revision_id).c_str());
+    return 0;
+}
+
+int exportInp(SWMM_Gpkg g, const Args& a) {
+    const char* ref = a.positional.empty() ? nullptr : a.positional[0].c_str();
+    const std::string& path = *a.get("-o");
+    if (swmm_scn_export_inp(g, ref, path.c_str()) != SWMM_SCN_OK)
+        return fail(g, "export");
+    std::printf("Wrote %s from %s.\n", path.c_str(), ref ? ref : "the working copy");
     return 0;
 }
 
@@ -606,6 +616,7 @@ int run_scenario_cli(int argc, char* argv[]) {
         {"scenario", "list", 0, 0, {}, {}},
         {"scenario", "log", 0, 1, {}, {}},
         {"scenario", "adopt", 0, 0, {}, {}},
+        {"scenario", "export", 0, 1, {"-o"}, {}},
         {"diff", "", 0, 2, {}, {}},
         {"patch",
          "create",
@@ -627,7 +638,7 @@ int run_scenario_cli(int argc, char* argv[]) {
     const Args a = parse(argc - at - 1, argv + at + 1, v->valued, v->flags);
     if (!a.bad.empty() || a.positional.size() < v->min_args || a.positional.size() > v->max_args ||
         (a.get("--park") && a.get("--discard")) ||
-        (verb == "create" && word == "patch" && !a.get("-o"))) {
+        ((verb == "export" || (verb == "create" && word == "patch")) && !a.get("-o"))) {
         std::fprintf(stderr, "Error: bad arguments for '%s'. Usage:\n",
                      (word == "scenario" ? verb : word + (verb.empty() ? "" : " " + verb)).c_str());
         print_scenario_usage();
@@ -667,6 +678,8 @@ int run_scenario_cli(int argc, char* argv[]) {
         rc = printRefs(g);
     else if (verb == "log")
         rc = printLog(g, a);
+    else if (verb == "export")
+        rc = exportInp(g, a);
     else {
         const int n = swmm_scn_adopt_history(g);
         if (n < 0)

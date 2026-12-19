@@ -560,6 +560,10 @@ class History:
         """Write the patch from one state of the project to another."""
         ...
 
+    def export_inp(self, path: str, ref: Optional[str] = None) -> None:
+        """Write a revision's model, or the working copy, as an .inp file."""
+        ...
+
     def export_prov(self, path: str, simulation_id: Optional[str] = None) -> None:
         """Write a W3C PROV-JSON document: a run's, or the head revision's lineage."""
         ...

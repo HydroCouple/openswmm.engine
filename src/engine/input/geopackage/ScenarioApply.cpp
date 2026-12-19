@@ -32,6 +32,7 @@
 #include "ScenarioDetail.hpp"
 #include "ScenarioRegistry.hpp"
 #include "ScenarioRows.hpp"
+#include "core/InputPluginPreload.hpp"
 #include "core/SimulationOptions.hpp"
 #include "core/UnitConversion.hpp"
 #include "data/LinkData.hpp"
@@ -1859,6 +1860,30 @@ ApplyReport applyPatchToInp(const std::string& inp_in, std::string_view text,
     }
     removeWork();
     return report;
+}
+
+void exportInp(sqlite3* db, const std::string& ref, const std::string& inp_path) {
+    // The reference first: one that names nothing writes nothing.
+    std::string partition = kWorkingCopy;
+    if (!ref.empty()) {
+        const std::string revision = resolve(db, ref);
+        partition = scalarText(db, "SELECT snapshot_id FROM prov_revisions WHERE revision_id = ?1",
+                               revision);
+        if (partition.empty())
+            throw HistoryError(Error::Corrupt, "revision " + revision + " has no stored model");
+    }
+    const char* file = sqlite3_db_filename(db, "main");
+    if (!file || !*file)
+        throw HistoryError(Error::Invalid, "the project is not a file");
+    EngineHandle h;
+    int rc = h.e ? preloadInputPlugin(h.e, kGeoPackagePlugin, {partition}) : SWMM_ERR_BADHANDLE;
+    if (rc == SWMM_OK)
+        rc = swmm_engine_open(h.e, file, nullptr, nullptr, kGeoPackagePlugin);
+    if (rc != SWMM_OK)
+        throw HistoryError(Error::Invalid, "the model cannot be read: " + h.why(rc));
+    rc = swmm_model_write(h.e, inp_path.c_str());
+    if (rc != SWMM_OK)
+        throw HistoryError(Error::Invalid, "the model cannot be written: " + h.why(rc));
 }
 
 } // namespace openswmm::scn

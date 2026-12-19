@@ -39,6 +39,7 @@
 #include "openswmm_api_common.hpp"
 #include <charconv>
 #include "InpWriter.hpp"
+#include "InputPluginPreload.hpp"
 #include "DateTime.hpp"
 #include "charconv_compat.hpp"
 #include "../input/Tokenizer.hpp"
@@ -327,6 +328,27 @@ double time_seconds_strict(const std::string& v) {
 }
 
 } // anonymous
+
+int openswmm::preloadInputPlugin(SWMM_Engine engine, const char* plugin_id,
+                                 const std::vector<std::string>& args) {
+    CHECK_HANDLE(engine);
+    auto& plugins = to_engine(engine)->plugin_factory();
+    if (!plugins.input_plugins().empty())
+        return SWMM_ERR_LIFECYCLE;
+    openswmm::IPluginComponentInfo* info =
+        plugin_id && plugin_id[0] ? plugins.find_component(plugin_id) : nullptr;
+    if (!info)
+        return SWMM_ERR_BADPARAM;
+    openswmm::IInputPlugin* reader = info->has_input() ? info->create_input_plugin() : nullptr;
+    if (!reader)
+        return SWMM_ERR_PLUGIN;
+    if (reader->initialize(args, info) != 0) {
+        delete reader;
+        return SWMM_ERR_PLUGIN;
+    }
+    plugins.add_input_plugin(reader);
+    return SWMM_OK;
+}
 
 extern "C" {
 

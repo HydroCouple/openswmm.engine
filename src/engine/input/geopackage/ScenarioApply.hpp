@@ -208,6 +208,22 @@ ApplyReport revert(sqlite3* db, const std::string& ref, const std::string& messa
 ApplyReport applyPatchToInp(const std::string& inp_in, std::string_view text,
                             const std::string& inp_out, const ApplyOptions& options);
 
+/**
+ * @brief Write a revision's model, or the working copy, as an .inp file.
+ *
+ * @details The model is read from the file on disk through the GeoPackage reader and written
+ *          with the .inp writer, as opening the project and saving it as an .inp would. The
+ *          working copy, prov_head and the prov_ tables are not touched. Input files the model
+ *          stores are restored beside the project, as any open restores them.
+ *
+ * @param[in] db Open database of a project file.
+ * @param[in] ref What resolve() takes; empty for the working copy.
+ * @param[in] inp_path Where to write the .inp.
+ * @throws HistoryError NotFound, Ambiguous (nothing is written); Corrupt when the revision has
+ *     no stored model; Invalid when the model cannot be read or written.
+ */
+void exportInp(sqlite3* db, const std::string& ref, const std::string& inp_path);
+
 } // namespace openswmm::scn
 
 #endif // OPENSWMM_GEOPACKAGE_SCENARIO_APPLY_HPP
