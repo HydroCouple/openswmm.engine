@@ -265,6 +265,9 @@ void write_root_attrs(hid_t file, const SimulationContext& ctx, int us) {
 
     std::string title;
     for (const auto& line : ctx.title_notes) {
+        // The .inp writer's own header comment, which a model read from its text carries.
+        if (line == ";;Project Title/Notes")
+            continue;
         if (!title.empty())
             title += "\n";
         title += line;
@@ -1171,8 +1174,11 @@ int write_model(const std::string& path, const SimulationContext& ctx_internal,
     // The native input carries all configuration alongside the analysis columns.
     // Older column-only files remain distinguishable and cannot be mistaken for
     // complete editable models.
+    // The text names an input file the container holds by the file's name alone, so two
+    // containers of one model hold the same text wherever the model was read from (#346).
+    const external_inputs::StoredModel stored(ctx_internal, path);
     if (!checked_column(file.get(), "native_input",
-                        std::vector<std::string>{inp_writer::modelText(ctx_internal, path)})) {
+                        std::vector<std::string>{inp_writer::modelText(stored.model(), path)})) {
         if (warnings)
             warnings->push_back("HDF5: cannot write native model configuration");
         return 1;

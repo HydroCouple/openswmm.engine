@@ -74,18 +74,6 @@ bool fileExists(const std::string& path) {
     return true;
 }
 
-// Returns the path token most suitable for fopen: prefer `.absolute` when
-// IO-3 resolution populated it, otherwise fall back to `.original`.
-/**
- * @brief Copy the preferred effective external-file path token.
- *
- * @param[in] slot Borrowed path pair; nonempty absolute takes precedence over original.
- * @return Owned selected text, possibly containing a :column suffix; no existence/resolution check.
- */
-std::string fopenToken(const FilePathPair& slot) {
-    return !slot.absolute.empty() ? slot.absolute : slot.str();
-}
-
 // Strip the optional `:column` suffix on a CSV-style external path.
 // Preserves Windows drive letters ("C:\path"): only strips when the colon
 // position is past index 1.
@@ -105,6 +93,27 @@ std::pair<std::string, std::string> splitColumn(std::string token) {
     std::string column = token.substr(pos + 1);
     token.resize(pos);
     return {std::move(token), std::move(column)};
+}
+
+// Returns the path token most suitable for fopen: prefer `.absolute` when
+// IO-3 resolution populated it, otherwise fall back to `.original`.
+/**
+ * @brief Copy the preferred effective external-file path token.
+ *
+ * Like the run and external_inputs::collect(), falls back to the token as written (relative to
+ * the working folder) when the resolved path names no readable file and the written one does:
+ * otherwise a container would hold such a file's bytes and none of its rows (#346).
+ *
+ * @param[in] slot Borrowed path pair; nonempty absolute takes precedence over original.
+ * @return Owned selected text, possibly containing a :column suffix.
+ */
+std::string fopenToken(const FilePathPair& slot) {
+    if (slot.absolute.empty())
+        return slot.str();
+    if (!fileExists(splitColumn(slot.absolute).first) &&
+        fileExists(splitColumn(slot.original).first))
+        return slot.original;
+    return slot.absolute;
 }
 
 // POSIX/Win path basename. Just the filename component.

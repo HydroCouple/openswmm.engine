@@ -801,14 +801,6 @@ std::string compareRows(const std::map<std::string, std::vector<std::string>>& f
 // a geometry.
 TEST_P(ContainerRoundTrip, ASecondGeoPackageStoresTheSameRows) {
     const fs::path model = GetParam();
-    // A model whose first container cannot hold what the second does.
-    const std::map<std::string, std::string> notComparable = {
-        {"rain_series/rain_us.inp",
-         "its rain files are named relative to the working folder; the first save, from the "
-         "model's own folder, stores the files but none of their rainfall rows, and the second, "
-         "from the restored copies, stores both"}};
-    if (const auto skip = notComparable.find(model.generic_string()); skip != notComparable.end())
-        GTEST_SKIP() << skip->second;
     const fs::path out = fs::path("container_roundtrip_out") / (caseName(model) + "_second_save");
     std::error_code ec;
     fs::remove_all(out, ec);

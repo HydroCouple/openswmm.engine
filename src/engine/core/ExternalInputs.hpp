@@ -46,6 +46,8 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <memory>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -319,6 +321,41 @@ inline void nameStoredFiles(SimulationContext& ctx, const std::string& container
             detail::bind(slot, io::path_utf8(beside / io::utf8_path(stored)));
     });
 }
+
+/**
+ * @brief The model a container's stored .inp text is written from.
+ *
+ * The model itself when the container holds none of its files; otherwise a private copy (with
+ * its own 2D groundwater data, which a copy shares by pointer) on which nameStoredFiles() has
+ * named each held file by its file name.
+ */
+class StoredModel {
+public:
+    /**
+     * @param[in] ctx Model to save; must outlive this object.
+     * @param[in] container Destination container path.
+     */
+    StoredModel(const SimulationContext& ctx, const std::string& container) : source_(ctx) {
+        if (!holdsFiles(ctx, container))
+            return;
+        named_ = std::make_unique<SimulationContext>(ctx);
+        if (named_->twod_io.gw) {
+            gw_ = *named_->twod_io.gw;
+            named_->twod_io.gw = &*gw_;
+        }
+        nameStoredFiles(*named_, container);
+    }
+
+    /// The model to write the text from.
+    [[nodiscard]] const SimulationContext& model() const noexcept {
+        return named_ ? *named_ : source_;
+    }
+
+private:
+    const SimulationContext& source_;
+    std::unique_ptr<SimulationContext> named_;
+    std::optional<twoD::GwTransportData> gw_;
+};
 
 /**
  * @brief Write the copied files into a folder and point the model's references at them.

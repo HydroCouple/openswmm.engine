@@ -8,8 +8,6 @@
 #include "../../core/SimulationContext.hpp"
 #include "../../plugins/DefaultInputPlugin.hpp"
 #include "../Tokenizer.hpp"
-#include <memory>
-#include <optional>
 #include <set>
 #include <sstream>
 #include <iomanip>
@@ -175,19 +173,9 @@ inline void write_model_supplement(sqlite3* db, const SimulationContext& ctx,
                                               "2D_INITIAL_HGL"};
     const char* destination = sqlite3_db_filename(db, "main");
     const std::string anchor = destination && *destination ? destination : ctx.inp_file_path;
-    // The text names an input file the container holds by the file's name alone, on a private
-    // copy of the model (with its own 2D groundwater data, which a copy shares by pointer).
-    std::unique_ptr<SimulationContext> named;
-    std::optional<twoD::GwTransportData> named_gw;
-    if (external_inputs::holdsFiles(ctx, anchor)) {
-        named = std::make_unique<SimulationContext>(ctx);
-        if (named->twod_io.gw) {
-            named_gw = *named->twod_io.gw;
-            named->twod_io.gw = &*named_gw;
-        }
-        external_inputs::nameStoredFiles(*named, anchor);
-    }
-    std::istringstream native(inp_writer::modelText(named ? *named : ctx, anchor, true));
+    // The text names an input file the container holds by the file's name alone.
+    const external_inputs::StoredModel stored(ctx, anchor);
+    std::istringstream native(inp_writer::modelText(stored.model(), anchor, true));
     std::string line, section, previous;
     std::ostringstream extra;
     while (std::getline(native, line)) {
