@@ -367,11 +367,20 @@ public:
     const std::vector<double>& last_coupling_exchange() const noexcept override { return exch_; }
     /// Duration of the completed advance represented by last_coupling_exchange(), seconds.
     double last_coupling_interval() const noexcept override { return exch_tau_; }
+    /// Per 1D node, the spill the law asked for beyond the pond budget this advance (#357).
+    const std::vector<double>& last_spill_withheld() const noexcept override {
+        return node_spill_withheld_;
+    }
+    /// Per 1D node, the spill the law asked for this advance, withheld or not (#357).
+    const std::vector<double>& last_spill_asked() const noexcept override {
+        return node_spill_asked_;
+    }
 
     /**
      * @brief C3: cumulative spill volume (m³) the coupled nodes could not supply from their
-     * ponded storage. Should stay 0 on a well-posed deck; a growing value means the orifice is
-     * sized to move more water than the nodes hold above the rim.
+     * ponded storage, counting the substeps that found the budget already spent (#357). Should
+     * stay 0 on a well-posed deck; a growing value means the orifice is sized to move more
+     * water than the nodes hold above the rim, or the nodes refill within the routing step.
      *
      * @return Cumulative requested node spill m3 unavailable from ponded native storage. Read
      * only; zero does not by itself prove every water/quality balance. Does not reserve, refund
@@ -1278,6 +1287,10 @@ private:
     // volume so fill-and-spill thrash is structurally impossible.
     std::vector<double> exch_;
     std::vector<double> node_drawn_; ///< spill drawn per node this advance (m³)
+    /// #357: per node this advance (m³, at the stage weight of a second-order step), the spill
+    /// the law asked for and the share the pond budget withheld. Published to the router with
+    /// exch_; reset with node_drawn_.
+    std::vector<double> node_spill_asked_, node_spill_withheld_;
     /// C3: cumulative volume (m³) the orifice law asked a node for and the
     /// node's PONDED storage could not supply. Not an error — a spill that
     /// empties the ponded water is the physically right outcome — but it must

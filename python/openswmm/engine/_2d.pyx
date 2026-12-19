@@ -239,6 +239,18 @@ cdef class Surface2D:
         _check(rc)
         return np.asarray(values)[:n]
 
+    def get_node_spill_withheld_bulk(self):
+        """Per node, the 1D-to-2D spill volume the per-routing-step pond budget withheld so far, m³ (0 for a node that is not coupled). Returns an owned float64 array."""
+        cdef int n = swmm_node_count(<SWMM_Engine>self._h())
+        cdef double[::1] values = np.zeros(max(n, 1), dtype=np.float64)
+        cdef void* h = self._h()
+        cdef int rc
+        with self._owner._operation(<size_t>h):
+            with nogil:
+                rc = swmm_2d_get_node_spill_withheld_bulk(h, &values[0])
+        _check(rc)
+        return np.asarray(values)[:n]
+
     def rainfall_weights(self, int cell):
         """Return (method, gage indices, weights) as owned snapshots.
 
@@ -2813,6 +2825,7 @@ cdef extern from "openswmm/engine/openswmm_2d.h":
     int swmm_2d_get_rainfall_bulk(void*, double*) noexcept nogil
     int swmm_2d_get_rain_volume_bulk(void*, double*) noexcept nogil
     int swmm_2d_get_coupling_volume_bulk(void*, double*) noexcept nogil
+    int swmm_2d_get_node_spill_withheld_bulk(void*, double*) noexcept nogil
     int swmm_2d_get_rainfall_weights(void*, int, int*, int*, double*, int, int*)
     int swmm_2d_output_variable_count()
     const char* swmm_2d_output_variable_name(int)

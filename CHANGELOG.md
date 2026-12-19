@@ -23,6 +23,16 @@ retroactive.
 
 ## [Unreleased]
 
+- **The per-step spill cap is reported.** The live junction exchange caps a coupled node's 1D -> 2D spill within
+  one routing step at the pond it held above its rim when the step began (hydraulics reference eq. 9-30b), so a
+  node refilled within the step spills at most its pond per step and its steady spill scales with `ROUTING_STEP`.
+  The engine now counts, per node, what the exchange law asked for and what the budget withheld (every substep,
+  including those that found the budget spent), prints a Coupled Node Spill Cap Summary after the Coupled Node
+  Blowout Summary when any volume was withheld, and warns when a node lost 5 % or more of what was asked. The
+  router checkpoint carries the statistics (version bit 64); `swmm_2d_get_node_spill_withheld_bulk` and
+  `Surface2D.get_node_spill_withheld_bulk` return them. CPU, Kokkos, Metal faces and WebGPU; results unchanged.
+  Refs #357.
+
 - **AUTHORS.md is generated from the merged pull requests.** It lists the lead developer and Maintainers (from
   `ROSTER.md`) and, by GitHub username, everyone with merged work in the release; it acknowledges Lewis A. Rossman
   for the upstream EPA SWMM. It is regenerated at each release with the recognition bot, `docs/authors.md` mirrors

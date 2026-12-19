@@ -400,6 +400,27 @@ public:
      */
     virtual double last_coupling_interval() const noexcept { return 0.0; }
 
+    /**
+     * @brief Per 1D node, the 1D-to-2D spill (m3) the exchange law asked for over the advance
+     * last_coupling_exchange() covers and the node's per-step pond budget withheld (hydraulics
+     * reference eq. 9-30b, issue #357): what the law wanted minus what the node gave.
+     *
+     * @return Borrowed solver-owned vector sized to the 1D nodes (the budget is per node, not
+     * per point), at the stage weight of a second-order step; empty when the backend has no
+     * live junction exchange. Values change at the next advance; the router accumulates them
+     * into SimulationContext::coupled_spill_withheld after each advance.
+     * @note Read only between solver mutations.
+     */
+    virtual const std::vector<double>& last_spill_withheld() const noexcept {
+        static const std::vector<double> kEmpty;
+        return kEmpty;
+    }
+    /// The spill (m3) the law asked for per 1D node over the same advance, withheld or not.
+    virtual const std::vector<double>& last_spill_asked() const noexcept {
+        static const std::vector<double> kEmpty;
+        return kEmpty;
+    }
+
     /// Cumulative marcher statistics over the whole run — the throughput
     /// numbers the "2D Solver Statistics" report block reads.
     struct RunStats {

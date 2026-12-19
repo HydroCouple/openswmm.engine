@@ -1347,6 +1347,29 @@ SWMM_ENGINE_API int swmm_2d_get_rain_volume_bulk(SWMM_Engine engine, double* vol
 SWMM_ENGINE_API int swmm_2d_get_coupling_volume_bulk(SWMM_Engine engine, double* volumes);
 
 /**
+ * @brief Bulk get, per 1D node, the 1D-to-2D spill volume the per-routing-step pond budget
+ * withheld so far (m3, cumulative; 0 for a node that is not coupled or was never capped).
+ *  @ingroup engine_2d
+ *
+ * @details The live junction exchange caps a coupled node's spill within one routing step at
+ * the pond it held above its rim when the step began (hydraulics reference eq. 9-30b). What the
+ * exchange law asked for beyond that is withheld and counted here, per node and cumulative;
+ * the report prints the same numbers as the Coupled Node Spill Cap Summary. A node refilled
+ * within the step (held above its rim by a stage or an inflow) spills at most its pond per
+ * step, so a value that grows under a steady spill says the spill scales with ROUTING_STEP
+ * (issue #357).
+ * @param[out] volumes Required caller-owned node_count-double array (swmm_node_count) receiving
+ * the withheld volume in m3 per node. No capacity is passed or checked.
+ * @param[in] engine Borrowed live engine handle; all caller storage remains caller-owned.
+ * Serialize calls with stepping and other engine edits.
+ * @note Requires an active surface router. A parsed mesh before initialization
+ * returns SWMM_ERR_LIFECYCLE; other inactive/no-mesh cases return SWMM_ERR_BADPARAM.
+ * @return SWMM_OK on success; SWMM_ERR_BADHANDLE for a null engine; SWMM_ERR_BADPARAM for a
+ * null array. Lifecycle restrictions and additional errors are described above.
+ */
+SWMM_ENGINE_API int swmm_2d_get_node_spill_withheld_bulk(SWMM_Engine engine, double* volumes);
+
+/**
  * @brief Bulk get normal edge flux at every edge of every triangle.
  *
  *  Output array must be pre-allocated to `cell_count * edge_stride` doubles,

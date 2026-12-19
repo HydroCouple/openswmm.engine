@@ -2786,6 +2786,43 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
         WRITE(f, "");
     }
 
+    // Coupled Node Spill Cap Summary (#357): each 2D-coupled node whose 1D -> 2D spill the
+    // per-routing-step pond budget cut (hydraulics reference eq. 9-30b): what the exchange law
+    // asked for, what the budget withheld, the routing steps it bound and the first of them.
+    if (std::any_of(ctx.coupled_spill_withheld.begin(), ctx.coupled_spill_withheld.end(),
+                    [](double w) { return w > 0.0; })) {
+        WRITE(f, "******************************");
+        WRITE(f, "Coupled Node Spill Cap Summary");
+        WRITE(f, "******************************");
+        std::fprintf(f, "\n");
+        std::fprintf(
+            f,
+            "\n  ------------------------------------------------------------------------------");
+        std::fprintf(f, "\n  %-20s %10s %10s %10s %10s   %s", "", "Volume", "Volume", "Share",
+                     "Steps", "First Capped");
+        std::fprintf(f, "\n  %-20s %10s %10s %10s %10s   %s", "Node", "Asked", "Withheld",
+                     "Withheld", "Capped", "days hr:min");
+        std::fprintf(f, "\n  %-20s %10s %10s %10s", "", "m3", "m3", "%");
+        std::fprintf(
+            f,
+            "\n  ------------------------------------------------------------------------------");
+        for (std::size_t i = 0; i < ctx.coupled_spill_withheld.size(); ++i) {
+            const double withheld = ctx.coupled_spill_withheld[i];
+            if (!(withheld > 0.0))
+                continue;
+            int days, hrs, mins;
+            elapsedToParts(ctx.coupled_spill_first_capped[i], ctx.options.report_start, days, hrs,
+                           mins);
+            std::fprintf(f, "\n  %-20s %10.3f %10.3f %10.1f %10d   %4d  %02d:%02d",
+                         ctx.node_names.name_of(static_cast<int>(i)).c_str(),
+                         ctx.coupled_spill_asked[i], withheld,
+                         100.0 * withheld / ctx.coupled_spill_asked[i],
+                         ctx.coupled_spill_capped_steps[i], days, hrs, mins);
+        }
+        WRITE(f, "");
+        WRITE(f, "");
+    }
+
 #endif
 
     // =====================================================================

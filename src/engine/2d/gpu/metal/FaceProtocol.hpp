@@ -340,6 +340,10 @@ constexpr WindowArraySpec kWindowArrays[] = {
     {"evap_applied", kResult, ElementType::f32, WindowExtent::cells},
     {"infil_applied", kResult, ElementType::f32, WindowExtent::cells},
     {"coupling_applied", kResult, ElementType::f32, WindowExtent::cells},
+    // #357: per node the 1D -> 2D spill the law asked for and the per-step pond budget withheld
+    // over the window (m3).
+    {"spill_asked", kResult, ElementType::f32, WindowExtent::nodes},
+    {"spill_withheld", kResult, ElementType::f32, WindowExtent::nodes},
 };
 constexpr std::uint32_t kWindowArrayCount = sizeof(kWindowArrays) / sizeof(kWindowArrays[0]);
 // The wire id of the array named `name`. In a constant expression, a name the table lacks does not

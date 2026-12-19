@@ -1204,7 +1204,10 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
     cp_drive_.assign(3 * np, 0.0f);
     cp_budget_.assign(2 * std::size_t(ncp_nodes_), 0u);
     pub_cp_u_.assign(2 * np, 0u);
+    pub_cp_n_.assign(4 * std::size_t(ncp_nodes_), 0u);
     exch_.assign(np, 0.0);
+    spill_asked_.assign(state.nodes_1d ? state.nodes_1d->volume.size() : 0, 0.0);
+    spill_withheld_.assign(spill_asked_.size(), 0.0);
     exch_span_ = 0.0;
 
     const double band = std::min(0.001, 0.5 * opts.h_move);
@@ -1393,10 +1396,11 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
     const std::uint64_t pub_cells_bytes = 8 * nc * 4, pub_flux_bytes = 4 * std::uint64_t(ne);
     const std::uint64_t face_s_bytes = std::uint64_t(sp_end) * 4; // through the transport rows
     const std::uint64_t face_u_bytes =
-        (kFaceUFields * ne + kBcUFields * nbc + 3 * np + 4 * std::size_t(ncp_nodes_)) * 4;
+        (kFaceUFields * ne + kBcUFields * nbc + 3 * np + 8 * std::size_t(ncp_nodes_)) * 4;
     const std::uint64_t pub_bc_bytes = (std::size_t(kBcSFields) + kBcUFields) * nbc * 4 +
                                        (vfr ? nc * 4 : 0) + 2 * np * 4 + (swe_ ? 2 * nc * 4 : 0) +
-                                       (sp_a_.size() + sp_b_.size()) * 4;
+                                       (sp_a_.size() + sp_b_.size()) * 4 +
+                                       4 * std::size_t(ncp_nodes_) * 4; // asked | withheld (#357)
     if (std::max<std::uint64_t>({(std::uint64_t(params_.off_vt) + nv) * 4, cell_g.size() * 4,
                                  face_g.size() * 4, idx.size() * 4, face_s_bytes, face_u_bytes}) >
         dev_.limits.maxStorageBufferBindingSize)
@@ -1806,15 +1810,16 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
     const std::uint32_t gv = groups(params_.nv, kWorkgroup);
     // VFR: the device's local heads too (the host would otherwise rerun the Newton closure).
     const std::uint64_t head_bytes = vfr_ ? nc * 4 : 0;
-    // The volume each junction point exchanged this advance (it accumulates over the rounds).
-    const std::uint64_t cp_bytes = 2 * np * 4;
+    // The volume each junction point exchanged this advance (it accumulates over the rounds), and
+    // per node the spill the law asked for and the budget withheld (#357).
+    const std::uint64_t cp_bytes = 2 * np * 4, cpn_bytes = 4 * std::uint64_t(ncp_nodes_) * 4;
     // FULL_SWE: the cell momentum, for the published velocity.
     const std::uint64_t q_bytes = swe_ ? 2 * nc * 4 : 0;
     // Transport rows: the cell mass and runoff, and the round's totals (which drain).
     const std::uint64_t spa_bytes = sp_a_.size() * 4, spb_bytes = sp_b_.size() * 4;
     const std::uint64_t read_bytes = ctl_bytes + vol_bytes + led_bytes + flux_bytes + bcs_bytes +
                                      bcu_bytes + head_bytes + cp_bytes + q_bytes + spa_bytes +
-                                     spb_bytes;
+                                     spb_bytes + cpn_bytes;
     perf_.prep_ms += emscripten_get_now() - t_begin;
 
     // One submission per round: a batch of cycles, then the end-of-advance sequence (settle,
@@ -1962,9 +1967,14 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
             if (first && !inputs_done && spb_bytes) // so do the rows' totals
                 wgpuCommandEncoderClearBuffer(enc, b.face_s, std::uint64_t(params_.off_sp_b) * 4,
                                               spb_bytes);
-            if (first && !inputs_done && np > 0) // exchanged and drawn volumes are per advance
+            if (first && !inputs_done && np > 0) { // exchanged and drawn volumes are per advance
                 wgpuCommandEncoderClearBuffer(enc, b.face_u, std::uint64_t(params_.off_cp_u) * 4,
                                               (2 * np + 2 * std::uint64_t(ncp_nodes_)) * 4);
+                wgpuCommandEncoderClearBuffer( // so are the asked and withheld spills (#357)
+                    enc, b.face_u,
+                    (std::uint64_t(params_.off_cp_u) + 3 * np + 4 * std::uint64_t(ncp_nodes_)) * 4,
+                    cpn_bytes);
+            }
             if (held)
                 recordHeld(dev_, b, enc, b.held);
             WGPUComputePassEncoder pass = dev_.beginPass(enc, b.group);
@@ -2141,7 +2151,13 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
                 at += spa_bytes;
                 wgpuCommandEncoderCopyBufferToBuffer(
                     enc, b.face_s, std::uint64_t(params_.off_sp_b) * 4, b.pub_stage, at, spb_bytes);
+                at += spb_bytes;
             }
+            if (cpn_bytes)
+                wgpuCommandEncoderCopyBufferToBuffer(
+                    enc, b.face_u,
+                    (std::uint64_t(params_.off_cp_u) + 3 * np + 4 * std::uint64_t(ncp_nodes_)) * 4,
+                    b.pub_stage, at, cpn_bytes);
             submit(dev_, enc);
             mapThen(
                 dev_, b.pub_stage, read_bytes,
@@ -2168,6 +2184,7 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
                         at + flux_bytes + bcs_bytes + bcu_bytes + head_bytes + cp_bytes + q_bytes;
                     std::memcpy(sp_a_.data(), sp, spa_bytes);
                     std::memcpy(sp_b_.data(), sp + spa_bytes, spb_bytes);
+                    std::memcpy(pub_cp_n_.data(), sp + spa_bytes + spb_bytes, cpn_bytes);
                     perf_.copy_ms += emscripten_get_now() - t_copy;
                 },
                 done);
@@ -2894,6 +2911,19 @@ void WebGpuSurfaceSolver::publish(double span) {
     for (std::size_t k = 0; k < np; ++k)
         exch_[k] = fromUnits(static_cast<std::int64_t>(std::uint64_t(pub_cp_u_[k]) |
                                                        (std::uint64_t(pub_cp_u_[np + k]) << 32)));
+    // Per node slot, the spill asked for and withheld (#357), to the 1D node they stand for.
+    const std::size_t nn = node_slot_node_.size();
+    std::fill(spill_asked_.begin(), spill_asked_.end(), 0.0);
+    std::fill(spill_withheld_.begin(), spill_withheld_.end(), 0.0);
+    for (std::size_t n = 0; n < nn; ++n) {
+        const auto units = [&](std::size_t lo, std::size_t hi) {
+            return fromUnits(static_cast<std::int64_t>(std::uint64_t(pub_cp_n_[lo]) |
+                                                       (std::uint64_t(pub_cp_n_[hi]) << 32)));
+        };
+        const auto ni = static_cast<std::size_t>(node_slot_node_[n]);
+        spill_asked_[ni] = units(n, nn + n);
+        spill_withheld_[ni] = units(2 * nn + n, 3 * nn + n);
+    }
     exch_span_ = span;
     perf_.pub_flux_ms += emscripten_get_now() - t_flux;
     span_ = span;

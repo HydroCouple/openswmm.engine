@@ -504,6 +504,8 @@ void ExplicitInertialSolver::initialize(MeshData& mesh, SurfaceStateData& state,
     // exchange forcing changes at the fastest cadence), as do BC cells.
     exch_.assign(state.node_coupling ? state.node_coupling->size() : 0, 0.0);
     node_drawn_.assign(state.nodes_1d ? state.nodes_1d->volume.size() : 0, 0.0);
+    node_spill_asked_.assign(node_drawn_.size(), 0.0);
+    node_spill_withheld_.assign(node_drawn_.size(), 0.0);
     pin_t0_.assign(static_cast<std::size_t>(nt), 0);
     for (int i : bc_cell_)
         pin_t0_[static_cast<std::size_t>(i)] = 1;
@@ -3191,9 +3193,17 @@ void ExplicitInertialSolver::fireCellsImpl(const std::vector<int>& cells, double
                         ? (*state_->node_spill_volume)[ni]
                         : std::max(0.0, state_->nodes_1d->volume[ni] - pond_base);
                 const double avail = ponded_1d * opts_->vol_1d_to_2d - node_drawn_[ni];
-                if (avail <= 0.0)
-                    continue;
                 const double want = -Q * dt_c;
+                if (avail <= 0.0) {
+                    // The budget is spent for this advance and the law still asks: the whole
+                    // request is withheld (#357). Booked like the shortfall below, so the
+                    // report's asked and withheld volumes cover every substep of the advance.
+                    const double w = rk_exchange_stage_ ? 0.5 : 1.0;
+                    spill_deficit_ += want;
+                    node_spill_asked_[ni] += w * want;
+                    node_spill_withheld_[ni] += w * want;
+                    continue;
+                }
                 const double take = std::min(want, avail);
                 // The shortfall is what the orifice law asked for and the
                 // node could not supply. Booked so it is visible instead of
@@ -3224,6 +3234,10 @@ void ExplicitInertialSolver::fireCellsImpl(const std::vector<int>& cells, double
             if (Q < 0.0) {
                 spill_deficit_ += spill_shortfall;
                 node_drawn_[static_cast<std::size_t>(cp.node_idx)] += spill_take;
+                node_spill_asked_[static_cast<std::size_t>(cp.node_idx)] +=
+                    booked * (spill_take + spill_shortfall);
+                node_spill_withheld_[static_cast<std::size_t>(cp.node_idx)] +=
+                    booked * spill_shortfall;
                 if (rk_exchange_stage_)
                     rk_drawn_half_[static_cast<std::size_t>(cp.node_idx)] += 0.5 * spill_take;
             }
@@ -4947,6 +4961,8 @@ double ExplicitInertialSolver::advanceImpl(double t_current, double t_target) {
     std::fill(bc_accum_.begin(), bc_accum_.end(), 0.0);
     std::fill(exch_.begin(), exch_.end(), 0.0);
     std::fill(node_drawn_.begin(), node_drawn_.end(), 0.0);
+    std::fill(node_spill_asked_.begin(), node_spill_asked_.end(), 0.0);
+    std::fill(node_spill_withheld_.begin(), node_spill_withheld_.end(), 0.0);
     // S1: the per-point species drain resets with the per-point volume drain
     // it rides on, so S3's tuple reads one advance's worth and not a total.
     std::fill(state_->transport.exch_mass.begin(), state_->transport.exch_mass.end(), 0.0);

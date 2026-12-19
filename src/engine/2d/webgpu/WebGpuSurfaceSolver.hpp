@@ -128,6 +128,12 @@ public:
     /// Per junction point, the exchanged volume of the last advance (m3, exact; + 2D to 1D).
     const std::vector<double>& last_coupling_exchange() const noexcept override { return exch_; }
     double last_coupling_interval() const noexcept override { return exch_span_; }
+    /// Per 1D node, the spill the law asked for beyond the pond budget in the last advance (#357).
+    const std::vector<double>& last_spill_withheld() const noexcept override {
+        return spill_withheld_;
+    }
+    /// Per 1D node, the spill the law asked for in the last advance (#357).
+    const std::vector<double>& last_spill_asked() const noexcept override { return spill_asked_; }
     /// FULL_SWE: the cell velocity from the cell momentum read back with the last advance.
     bool publishMomentumVelocity() override;
     RunStats run_stats() const noexcept override;
@@ -209,7 +215,12 @@ private:
     std::vector<float> cp_drive_;          ///< per point: 1D head, 1D depth, equalize factor
     std::vector<std::uint32_t> cp_budget_; ///< per node slot: spill budget units (lo | hi)
     std::vector<std::uint32_t> pub_cp_u_;  ///< exchanged units per point read back (lo | hi)
+    /// #357: per node slot, the units the law asked for and the budget withheld, read back
+    /// (asked lo | asked hi | withheld lo | withheld hi).
+    std::vector<std::uint32_t> pub_cp_n_;
     std::vector<double> exch_;             ///< per point: m3 exchanged in the last advance
+    std::vector<double> spill_asked_;      ///< per 1D node: m3 the law asked for, last advance
+    std::vector<double> spill_withheld_;   ///< per 1D node: m3 the budget withheld, last advance
     double exch_span_ = 0.0;               ///< the advance exch_ covers (s)
     void pushNodeState();                  ///< held 1D node state → cp_drive_, cp_budget_
 

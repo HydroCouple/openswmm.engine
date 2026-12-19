@@ -245,6 +245,15 @@ public:
      * @return Seconds, set when the exchange is copied back at publication; zero before.
      */
     double last_coupling_interval() const noexcept override { return exch_span_; }
+    /// Per 1D node, the spill the law asked for beyond the pond budget over the published
+    /// advance (#357); copied back with the exchange.
+    const std::vector<double>& last_spill_withheld() const noexcept override {
+        return spill_withheld_host_;
+    }
+    /// Per 1D node, the spill the law asked for over the published advance (#357).
+    const std::vector<double>& last_spill_asked() const noexcept override {
+        return spill_asked_host_;
+    }
     /**
      * @brief Snapshot accumulated Kokkos marcher work and active-tier telemetry.
      * @return Value snapshot of cumulative substeps/face work, last duration, telemetry-sample
@@ -430,9 +439,13 @@ private:
     DView d_node_sealed_;    ///< 1 while the node's sealed lid holds (no exchange), else 0
     DView d_node_pond_area_; ///< COUPLING_EQUALIZE 1D area per node (m²)
     DView d_exch_, d_node_drawn_;
+    /// #357: per node this advance, the spill the law asked for and the budget withheld (m³, at
+    /// the stage weight of a second-order step); zeroed with d_node_drawn_, read back with exch.
+    DView d_node_spill_asked_, d_node_spill_withheld_;
     DView d_node_head_, d_node_depth_, d_node_volume_;
     DView d_node_invert_, d_node_fulldepth_;
     std::vector<double> exch_host_;
+    std::vector<double> spill_asked_host_, spill_withheld_host_;
     double exch_span_ = 0.0; ///< advance span exch_host_ covers (s)
 
     // ---- transport rows (species, age, temperature) -------------------------

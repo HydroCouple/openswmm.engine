@@ -113,6 +113,7 @@ struct Window {
     // its cell's), and the boundary values that persist across windows.
     std::int64_t *dv, *evap_app, *infil_app, *coup_app, *bc_accum, *bc_in, *bc_out, *bc_req, *exch;
     float *bc_last_flow, *bc_last_dt, *drawn;
+    float *spill_asked, *spill_withheld; // #357: per node, m3 over the window
     WindowControl* c;
 };
 
@@ -687,11 +688,15 @@ inline void iterate(const Space& sp, const Window* wp) {
                 } else { // 1D -> 2D spill: the ponded budget only
                     const float avail0 = w.ponded[ni] * w.vol12 - w.drawn[ni];
                     const float avail = (avail0 > 0.0f) ? avail0 : 0.0f;
-                    if (avail <= 0.0f)
-                        continue;
                     const float want = -Q * dt;
+                    w.spill_asked[ni] += want; // #357: asked and withheld, as the CPU books them
+                    if (avail <= 0.0f) {
+                        w.spill_withheld[ni] += want;
+                        continue;
+                    }
                     const float take = (want < avail) ? want : avail;
                     w.drawn[ni] += take;
+                    w.spill_withheld[ni] += want - take;
                     Q = -take / dt;
                 }
                 const std::int64_t moved = units(Q * dt, w.area[ci]); // + leaves the cell

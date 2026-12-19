@@ -1589,6 +1589,15 @@ struct SimulationContext {
     std::vector<int> coupled_blowout_count;
     std::vector<double> coupled_time_blown;
     std::vector<double> coupled_first_blowout;
+    /// Per node, cumulative over the run (#357): the 1D-to-2D spill (m3) the exchange law asked
+    /// for, the share the per-routing-step pond budget withheld (hydraulics reference
+    /// eq. 9-30b), the advances where the budget bound and the date of the first (0 = never).
+    /// Accumulated by SurfaceRouter2D after each advance from the solver's per-advance ledgers,
+    /// carried by the router checkpoint, printed as the Coupled Node Spill Cap Summary.
+    std::vector<double> coupled_spill_asked;
+    std::vector<double> coupled_spill_withheld;
+    std::vector<int> coupled_spill_capped_steps;
+    std::vector<double> coupled_spill_first_capped;
     /// The coupled nodes with a sealed lid, ascending, and per node the blowout duration in
     /// seconds (its BLOWOUT_DURATION, else COUPLING_BLOWOUT_DURATION; 0 = never capped again).
     /// Set by SurfaceRouter2D::initialize; a split network process takes them from the

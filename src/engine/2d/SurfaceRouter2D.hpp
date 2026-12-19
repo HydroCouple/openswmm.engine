@@ -883,6 +883,16 @@ public:
      * @param[in] ctx Node data supplying SurDepth.
      */
     std::string sealedLidProfile(const SimulationContext& ctx) const;
+    /**
+     * @brief Router checkpoints of a model with 2D-coupled junctions carry each coupled node's
+     * spill-cap statistics (#357): a distinct checkpoint version.
+     * @param[in] ctx Context holding the coupled-node flags.
+     * @return True when a coupled junction exists. Read-only and allocation-free.
+     */
+    static bool spillCapCheckpointing(const SimulationContext& ctx) noexcept;
+    /// The profile string the spill-cap checkpoint block starts with: the coupled node indices,
+    /// so a checkpoint written under other coupled nodes is refused.
+    static std::string spillCapProfile(const SimulationContext& ctx);
     /// Names of the sealed-lid nodes, parallel to SimulationContext::coupled_lid_nodes (set by
     /// initialize).
     const std::vector<std::string>& lidNodeNames() const noexcept { return lid_node_names_; }

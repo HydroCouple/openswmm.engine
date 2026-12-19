@@ -1995,9 +1995,12 @@ fn exchangeRate(k: u32, ci: u32) -> f32 {
   return q;
 }
 // faceU tail of the exchange: exchanged per point (2 ncp) | drawn per node (2 nn) | drawn at
-// half weight over an RK2 step (2 nn) | the rate kept at an RK2 stage's start (ncp, f32 bits).
+// half weight over an RK2 step (2 nn) | the rate kept at an RK2 stage's start (ncp, f32 bits) |
+// per node the spill the law asked for (2 nn) and the budget withheld (2 nn) this advance (#357).
 fn drawnHalfAt() -> u32 { return P.offCpU + 2u * P.ncp + 2u * P.ncpNodes; }
 fn keptAt() -> u32 { return P.offCpU + 2u * P.ncp + 4u * P.ncpNodes; }
+fn askedAt() -> u32 { return P.offCpU + 3u * P.ncp + 4u * P.ncpNodes; }
+fn withheldAt() -> u32 { return P.offCpU + 3u * P.ncp + 6u * P.ncpNodes; }
 // One pass of the junction exchange (fireExchange). S.y selects it under RECONSTRUCTION_ORDER 2:
 // 3 evaluates every point's rate at the stage's start and keeps it; 4 applies the kept rates,
 // booking half of what moves (the step is the average of its two stages). Otherwise the rate is
@@ -2032,8 +2035,16 @@ fn exchange(@builtin(global_invocation_id) id: vec3<u32>) {
       // 1D -> 2D spill: at most the node's ponded water not yet spilled this advance.
       let n = cpI(1u, k);
       let avail = add64(nodeBudget(n), neg64(vec2<u32>(faceU[drawnAt + n], faceU[drawnAt + P.ncpNodes + n])));
-      if (!lt64(zero, avail)) { continue; }
-      dU = min64(fromUnits(quantize(-q * dt)), avail);
+      // #357: what the law asked for and what the budget withheld, at the stage weight.
+      let asked = fromUnits(quantize(-q * dt));
+      var askedBooked = asked;
+      if (S.y == 4u) { askedBooked = half64(asked); }
+      addCpU(askedAt() + n, P.ncpNodes, askedBooked);
+      if (!lt64(zero, avail)) { addCpU(withheldAt() + n, P.ncpNodes, askedBooked); continue; }
+      dU = min64(asked, avail);
+      var withheld = add64(asked, neg64(dU));
+      if (S.y == 4u) { withheld = half64(withheld); }
+      addCpU(withheldAt() + n, P.ncpNodes, withheld);
       addCpU(drawnAt + n, P.ncpNodes, dU);
       if (S.y == 4u) { addCpU(drawnHalfAt() + n, P.ncpNodes, half64(dU)); }
     }

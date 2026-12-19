@@ -995,6 +995,10 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
         ctx.coupled_blowout_count.assign(n, 0);
         ctx.coupled_time_blown.assign(n, 0.0);
         ctx.coupled_first_blowout.assign(n, 0.0);
+        ctx.coupled_spill_asked.assign(n, 0.0);
+        ctx.coupled_spill_withheld.assign(n, 0.0);
+        ctx.coupled_spill_capped_steps.assign(n, 0);
+        ctx.coupled_spill_first_capped.assign(n, 0.0);
         ctx.coupled_blowout_duration.assign(n, 0.0);
         ctx.coupled_lid_release.assign(n, 0.0);
         ctx.coupled_lid_nodes.clear();
@@ -3481,6 +3485,22 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
             const auto ni = static_cast<std::size_t>(node_coupling_points_[k].node_idx);
             ctx.nodes.coupling_volume[ni] += exch[k] * options_.flow_2d_to_1d;
         }
+        // #357: the spill the law asked for beyond the per-step pond budget (eq. 9-30b), per
+        // node, into the run's statistics for the Coupled Node Spill Cap Summary. No water
+        // moved, so it is no continuity term.
+        const std::vector<double>& asked = solver_->last_spill_asked();
+        const std::vector<double>& withheld = solver_->last_spill_withheld();
+        const std::size_t nn =
+            std::min({asked.size(), withheld.size(), ctx.coupled_spill_withheld.size()});
+        for (std::size_t ni = 0; ni < nn; ++ni) {
+            ctx.coupled_spill_asked[ni] += asked[ni];
+            if (!(withheld[ni] > 0.0))
+                continue;
+            ctx.coupled_spill_withheld[ni] += withheld[ni];
+            ++ctx.coupled_spill_capped_steps[ni];
+            if (ctx.coupled_spill_first_capped[ni] == 0.0)
+                ctx.coupled_spill_first_capped[ni] = ctx.current_date;
+        }
         // S3 (D-2DT4, 2D→1D half): the drain's species mass, booked per point
         // by the marcher at the CELL's concentration (conc·m³), goes straight
         // to the node's mass QUEUE in 1D mass units (conc·ft³) — the same
@@ -5034,6 +5054,38 @@ void SurfaceRouter2D::finalize(SimulationContext& ctx) {
                       "DISPERSION or MAX_TIMESTEP, or refine the mesh.",
                       state_.transport.dispersion_limiter_binds);
         ctx.warnings.push_back(buf);
+    }
+    // #357: a coupled node whose 1D -> 2D spill the per-step pond budget cut (eq. 9-30b). A
+    // pond that empties within a step is withheld correctly, so the warning takes a share: the
+    // node that lost the most, when it lost at least kSpillCapWarnShare of what the law asked.
+    {
+        constexpr double kSpillCapWarnShare = 0.05;
+        std::size_t capped = 0, worst = 0;
+        double worst_share = 0.0;
+        for (std::size_t i = 0; i < ctx.coupled_spill_withheld.size(); ++i) {
+            const double w = ctx.coupled_spill_withheld[i];
+            if (!(w > 0.0))
+                continue;
+            ++capped;
+            const double share = w / ctx.coupled_spill_asked[i];
+            if (share > worst_share) {
+                worst_share = share;
+                worst = i;
+            }
+        }
+        if (capped > 0 && worst_share >= kSpillCapWarnShare) {
+            char buf[512];
+            std::snprintf(buf, sizeof(buf),
+                          "WARNING: the 1D -> 2D spill at %zu coupled node(s) was limited by the "
+                          "per-routing-step pond budget (hydraulics reference eq. 9-30b); the "
+                          "largest share at node %s: %.3f m3 withheld of %.3f m3 asked. A node "
+                          "refilled within the step spills at most its pond per step, so a "
+                          "smaller ROUTING_STEP raises its spill. See the Coupled Node Spill Cap "
+                          "Summary.",
+                          capped, ctx.node_names.name_of(static_cast<int>(worst)).c_str(),
+                          ctx.coupled_spill_withheld[worst], ctx.coupled_spill_asked[worst]);
+            ctx.warnings.push_back(buf);
+        }
     }
     active_ = false;
     common_stage_ = nullptr;

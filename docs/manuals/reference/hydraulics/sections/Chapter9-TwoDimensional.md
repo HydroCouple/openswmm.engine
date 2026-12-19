@@ -2471,14 +2471,28 @@ under `FLAT`, and the cell head for centroid coupling.
 | | | | |
 |---|---|---|---|
 | \f[Q_{drain} \le \frac{\beta \max(V_{c}, 0)}{\Delta t_{0}}\f] | drain | (9-30a) | |
-| \f[\lvert Q_{spill} \rvert\,\Delta t_{0} \le V_{node}\,f_{v} - D_{node}\f] | spill | (9-30b) | |
+| \f[\lvert Q_{spill} \rvert\,\Delta t_{0} \le V_{pond}\,f_{v} - D_{node}\f] | spill | (9-30b) | |
 
-where \f$\beta = 0.8\f$, \f$V_c\f$ is the live coupling-cell volume, \f$f_v\f$ the
-ft³-to-m³ factor and \f$D_{node}\f$ the volume already drawn from that
-node during the current advance — the same stored water cannot spill
-twice within a routing step. The capped \f$Q\,\Delta t_0\f$ is applied
-directly to the coupling cell's volume (floored at zero) and
+where \f$\beta = 0.8\f$, \f$V_c\f$ is the live coupling-cell volume, \f$V_{pond}\f$ the
+pond the node holds above its rim as the router publishes it at the start
+of the routing step (its depth above the rim times the `COUPLING_POND_MODE`
+area; never the storage below the rim, which a spill at the rim cannot
+reach), \f$f_v\f$ the ft³-to-m³ factor and \f$D_{node}\f$ the volume already
+drawn from that node during the current advance — the same stored water
+cannot spill twice within a routing step. The capped \f$Q\,\Delta t_0\f$ is
+applied directly to the coupling cell's volume (floored at zero) and
 accumulated into the point's ledger \f$\int Q\,dt\f$.
+
+The shortfall — what (9-27)–(9-29) asked for and (9-30b) withheld — is
+summed per node over the run and printed as the **Coupled Node Spill Cap
+Summary** (the volumes asked and withheld, the share withheld, the routing
+steps where the budget bound and the first of them), with a `WARNING` when
+a node lost 5 % or more of what was asked; `swmm_2d_get_node_spill_withheld_bulk`
+returns the withheld volumes. A pond that empties within a step is withheld
+correctly. A node refilled within the step — held above its rim by a
+downstream stage or by its inflow — spills at most its pond per step, so
+its steady spill scales with `ROUTING_STEP` until the step is small enough
+for the law itself to bind (issue #357).
 
 **One routing step, in order:**
 

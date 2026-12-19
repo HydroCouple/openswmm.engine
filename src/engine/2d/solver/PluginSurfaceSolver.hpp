@@ -238,6 +238,10 @@ public:
      * @note No plugin dispatch; refreshed together with last_coupling_exchange().
      */
     double last_coupling_interval() const noexcept override { return interval_; }
+    /// Borrow the per-node spill the budget withheld, cached with the exchange snapshot (#357).
+    const std::vector<double>& last_spill_withheld() const noexcept override { return withheld_; }
+    /// Borrow the per-node spill the law asked for, cached with the exchange snapshot (#357).
+    const std::vector<double>& last_spill_asked() const noexcept override { return asked_; }
     /**
      * @brief Read the adapter's last synchronized backend status.
      * @return Value-owned copy of the last refreshed cumulative backend statistics.
@@ -269,6 +273,8 @@ private:
         stats_ = solver_->run_stats();
         exchange_ = solver_->last_coupling_exchange();
         interval_ = solver_->last_coupling_interval();
+        withheld_ = solver_->last_spill_withheld();
+        asked_ = solver_->last_spill_asked();
         initialized_ = solver_->is_initialized();
     }
     ISurfaceSolver* solver_;
@@ -278,7 +284,7 @@ private:
     double step_ = 0, completed_ = -1;
     bool initialized_ = false;
     RunStats stats_{};
-    std::vector<double> exchange_;
+    std::vector<double> exchange_, withheld_, asked_;
     double interval_ = 0;
 };
 }

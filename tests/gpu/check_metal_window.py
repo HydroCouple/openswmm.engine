@@ -95,6 +95,7 @@ ARRAYS = [
     ("bc_last_flow", G_RESULT, F32, "bc_slots"), ("bc_last_dt", G_RESULT, F32, "bc_slots"),
     ("evap_applied", G_RESULT, F32, "cells"), ("infil_applied", G_RESULT, F32, "cells"),
     ("coupling_applied", G_RESULT, F32, "cells"),
+    ("spill_asked", G_RESULT, F32, "nodes"), ("spill_withheld", G_RESULT, F32, "nodes"),
 ]
 ID = {name: i for i, (name, *_) in enumerate(ARRAYS)}
 

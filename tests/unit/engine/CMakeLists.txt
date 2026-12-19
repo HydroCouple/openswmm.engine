@@ -1532,6 +1532,12 @@ if(OPENSWMM_BUILD_2D)
         target_compile_definitions(test_engine_2d_sealed_lid_blowout PRIVATE
             OPENSWMM_SEALED_LID_RESULTS_FILE_TESTS)
     endif()
+    # The per-routing-step spill cap of the live junction exchange (eq. 9-30b, #357): the per-node
+    # asked and withheld volumes, the Coupled Node Spill Cap Summary, the WARNING, the router
+    # checkpoint rows and the C API bulk getter.
+    add_gtest_unit(test_engine_2d_spill_cap test_2d_spill_cap.cpp)
+    target_compile_definitions(test_engine_2d_spill_cap PRIVATE
+        OPENSWMM_SPILL_CAP_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
     # Reads the coupling_node_lid_state series back from the 2D results file.
     if(TARGET hdf5::hdf5-shared)
         target_link_libraries(test_engine_2d_sealed_lid_blowout PRIVATE hdf5::hdf5-shared)

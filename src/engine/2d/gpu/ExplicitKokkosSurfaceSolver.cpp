@@ -1024,6 +1024,10 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
     exch_host_.assign(np, 0.0);
     const std::size_t nn = state.nodes_1d ? state.nodes_1d->volume.size() : 0;
     d_node_drawn_ = DView("node_drawn", nn);
+    d_node_spill_asked_ = DView("node_spill_asked", nn);
+    d_node_spill_withheld_ = DView("node_spill_withheld", nn);
+    spill_asked_host_.assign(nn, 0.0);
+    spill_withheld_host_.assign(nn, 0.0);
     d_node_head_ = DView("node_head", nn);
     d_node_depth_ = DView("node_depth", nn);
     d_node_volume_ = DView("node_volume", nn);
@@ -3378,6 +3382,7 @@ void ExplicitKokkosSurfaceSolver::fireExchange(double dt_c, int pass) {
         auto npa = d_node_pond_area_, nsealed = d_node_sealed_;
         const double eq_window = state_->node_pond_area_m2 ? state_->coupling_window_s : 0.0;
         auto exch = d_exch_, node_drawn = d_node_drawn_;
+        auto spill_asked = d_node_spill_asked_, spill_withheld = d_node_spill_withheld_;
         auto coup_app = d_coupling_applied_;
         auto nh = d_node_head_, nd = d_node_depth_, nv = d_node_volume_;
         auto nfv = d_node_fullvol_;
@@ -3514,11 +3519,17 @@ void ExplicitKokkosSurfaceSolver::fireExchange(double dt_c, int pass) {
                         const double ponded = (nv(ni) > nfv(ni)) ? (nv(ni) - nfv(ni)) : 0.0;
                         const double avail0 = ponded * vol12 - node_drawn(ni);
                         const double avail = (avail0 > 0.0) ? avail0 : 0.0;
-                        if (avail <= 0.0)
-                            continue;
                         const double want = -Q * dt_c;
+                        // #357: what the law asked for and what the budget withheld, at the
+                        // stage weight (== the CPU marcher's per-node ledgers).
+                        spill_asked(ni) += booked * want;
+                        if (avail <= 0.0) {
+                            spill_withheld(ni) += booked * want;
+                            continue;
+                        }
                         const double take = (want < avail) ? want : avail;
                         node_drawn(ni) += take;
+                        spill_withheld(ni) += booked * (want - take);
                         if (pass == 2)
                             drawn_half(ni) += 0.5 * take;
                         Q = -take / dt_c;
@@ -4169,7 +4180,7 @@ void ExplicitKokkosSurfaceSolver::sizeWindowPackets() {
                   static_cast<std::size_t>(n));
     };
     size(req_host_, d_req_, "window_request", nbc * (swe_ ? 5 : 4) + 5 * nn);
-    size(res_host_, d_res_, "window_result", np + 6 * nbc + 3 * nl);
+    size(res_host_, d_res_, "window_result", np + 6 * nbc + 3 * nl + (np > 0 ? 2 * nn : 0));
 }
 
 void ExplicitKokkosSurfaceSolver::pushWindowRequest(bool new_window) {
@@ -4227,6 +4238,7 @@ void ExplicitKokkosSurfaceSolver::pushWindowRequest(bool new_window) {
     auto node_head = d_node_head_, node_depth = d_node_depth_, node_volume = d_node_volume_;
     auto node_pond = d_node_pond_area_, node_sealed = d_node_sealed_;
     auto bc_accum = d_bc_accum_, exch = d_exch_, node_drawn = d_node_drawn_;
+    auto spill_asked = d_node_spill_asked_, spill_withheld = d_node_spill_withheld_;
     const bool swe = swe_, zero = new_window;
     Kokkos::parallel_for(
         "window_unpack", Kokkos::RangePolicy<ExecSpace>(0, n), KOKKOS_LAMBDA(int k) {
@@ -4252,8 +4264,11 @@ void ExplicitKokkosSurfaceSolver::pushWindowRequest(bool new_window) {
                     if (with_lids)
                         node_sealed(k) = req(node_off + 4 * nn + k);
                 }
-                if (zero)
+                if (zero) {
                     node_drawn(k) = 0.0;
+                    spill_asked(k) = 0.0;
+                    spill_withheld(k) = 0.0;
+                }
             }
             if (k < np && zero)
                 exch(k) = 0.0;
@@ -4266,14 +4281,17 @@ void ExplicitKokkosSurfaceSolver::pullWindowResult() {
     const int nbc = static_cast<int>(bc_cell_host_.size());
     const int np = static_cast<int>(exch_host_.size());
     const int nl = static_cast<int>(host_cells_.size());
-    const int n = std::max({nbc, np, nl});
+    const int nn = np > 0 ? static_cast<int>(d_node_spill_asked_.extent(0)) : 0;
+    const int n = std::max({nbc, np, nl, nn});
     if (n == 0)
         return;
     const int o_in = np, o_out = np + nbc, o_req = np + 2 * nbc, o_flow = np + 3 * nbc;
     const int o_dt = np + 4 * nbc, o_flux = np + 5 * nbc, o_vol = np + 6 * nbc;
     const int o_head = o_vol + nl, o_depth = o_vol + 2 * nl;
+    const int o_asked = o_vol + 3 * nl, o_withheld = o_asked + nn;
     auto res = d_res_;
     auto exch = d_exch_;
+    auto spill_asked = d_node_spill_asked_, spill_withheld = d_node_spill_withheld_;
     auto bc_in = d_bc_in_, bc_out = d_bc_out_, bc_requested = d_bc_requested_;
     auto bc_last_flow = d_bc_last_flow_, bc_last_dt = d_bc_last_dt_;
     auto ef = d_edge_flux_, vol = d_volume_, head = d_head_, depth = d_depth_;
@@ -4300,10 +4318,18 @@ void ExplicitKokkosSurfaceSolver::pullWindowResult() {
                 res(o_head + k) = head(c);
                 res(o_depth + k) = depth(c);
             }
+            if (k < nn) {
+                res(o_asked + k) = spill_asked(k);
+                res(o_withheld + k) = spill_withheld(k);
+            }
         });
     packetToHost(res_host_, d_res_);
     for (int k = 0; k < np; ++k)
         exch_host_[static_cast<std::size_t>(k)] = res_host_(k);
+    for (int k = 0; k < nn; ++k) {
+        spill_asked_host_[static_cast<std::size_t>(k)] = res_host_(o_asked + k);
+        spill_withheld_host_[static_cast<std::size_t>(k)] = res_host_(o_withheld + k);
+    }
     // Publish plain arrays across the plugin boundary; the engine owns and updates the receipt
     // map. Keep totals additive until the router consumes them, just like the applied cell
     // sources.
@@ -6537,6 +6563,8 @@ void ExplicitKokkosSurfaceSolver::advanceWindow(double t_current, double t_targe
     // Zeroed at each advance's start (A8): the window's own.
     devRefresh(d_bc_accum_, values("bc_accum"));
     devRefresh(d_exch_, values("exchange"));
+    devRefresh(d_node_spill_asked_, values("spill_asked"));
+    devRefresh(d_node_spill_withheld_, values("spill_withheld"));
     devRefresh(d_bc_last_flow_, values("bc_last_flow"));
     devRefresh(d_bc_last_dt_, values("bc_last_dt"));
     // Drained by publishAndCopyBack (or kept accumulating there when it does not drain them).

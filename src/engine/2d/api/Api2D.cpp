@@ -872,6 +872,21 @@ int swmm_2d_get_coupling_volume_bulk(SWMM_Engine engine, double* volumes) {
     return SWMM_OK;
 }
 
+int swmm_2d_get_node_spill_withheld_bulk(SWMM_Engine engine, double* volumes) {
+    GET_ENGINE(engine);
+    if (!eng->surfaceRouter2D().isActive())
+        return inactive2DError(*eng);
+    if (!volumes)
+        return SWMM_ERR_BADPARAM;
+    const auto& ctx = eng->context();
+    const auto n = static_cast<std::size_t>(ctx.n_nodes());
+    if (ctx.coupled_spill_withheld.size() == n)
+        std::memcpy(volumes, ctx.coupled_spill_withheld.data(), n * sizeof(double));
+    else
+        std::fill(volumes, volumes + n, 0.0);
+    return SWMM_OK;
+}
+
 int swmm_node_get_2d_lid_state(SWMM_Engine engine, int node_idx, int* state, double* time_blown,
                                double* remaining) {
     GET_ENGINE(engine);

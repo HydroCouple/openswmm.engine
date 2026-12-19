@@ -1175,6 +1175,20 @@ std::string SurfaceRouter2D::sealedLidProfile(const SimulationContext& ctx) cons
     return p.str();
 }
 
+bool SurfaceRouter2D::spillCapCheckpointing(const SimulationContext& ctx) noexcept {
+    return std::any_of(ctx.coupled_node.begin(), ctx.coupled_node.end(),
+                       [](std::uint8_t coupled) { return coupled != 0; });
+}
+
+std::string SurfaceRouter2D::spillCapProfile(const SimulationContext& ctx) {
+    std::ostringstream p;
+    p << "2D spill cap v1";
+    for (std::size_t i = 0; i < ctx.coupled_node.size(); ++i)
+        if (ctx.coupled_node[i])
+            p << ' ' << i;
+    return p.str();
+}
+
 std::string SurfaceRouter2D::sourceRouterModel(const SimulationContext& ctx,
                                                bool passive_joint) const {
     Archive a;
@@ -1740,6 +1754,19 @@ std::string SurfaceRouter2D::checkpointBytes(const SimulationContext& ctx,
             }
             state(profile, lids);
         }
+        if (spillCapCheckpointing(ctx)) {
+            // Spill cap (#357): per coupled node the spill asked, the spill withheld, the
+            // advances the budget bound and the first such date.
+            std::string profile = spillCapProfile(ctx);
+            std::vector<double> caps;
+            for (std::size_t i = 0; i < ctx.coupled_node.size(); ++i)
+                if (ctx.coupled_node[i])
+                    caps.insert(caps.end(),
+                                {ctx.coupled_spill_asked[i], ctx.coupled_spill_withheld[i],
+                                 double(ctx.coupled_spill_capped_steps[i]),
+                                 ctx.coupled_spill_first_capped[i]});
+            state(profile, caps);
+        }
         if (channel_ground_.active()) {
             std::string profile = "routed channel thermal and species receipts v2";
             state(profile);
@@ -1771,6 +1798,8 @@ std::string SurfaceRouter2D::checkpointBytes(const SimulationContext& ctx,
             version += 16; // cells with their own infiltration kernels carry the kernel state
         if (sealedLidCheckpointing(ctx))
             version += 32; // sealed lids carry their state, timers and statistics
+        if (spillCapCheckpointing(ctx))
+            version += 64; // coupled junctions carry their spill-cap statistics (#357)
         Archive file;
         file(magic, version, endian, longBytes, model, payload, crc);
         if (file.bytes().size() > maxBytes)
@@ -1871,7 +1900,8 @@ std::string SurfaceRouter2D::loadCheckpointBytes(
                     ((runtimeBoundaryCheckpointing() || standaloneRk2Checkpointing()) ? 2u : 0u) +
                     (outfallTailwaterCheckpointing() ? 8u : 0u) +
                     (kernelInfiltrationCheckpointing() ? 16u : 0u) +
-                    (sealedLidCheckpointing(ctx) ? 32u : 0u) ||
+                    (sealedLidCheckpointing(ctx) ? 32u : 0u) +
+                    (spillCapCheckpointing(ctx) ? 64u : 0u) ||
             endian != 0x01020304 || longBytes != sizeof(long))
             return "Unsupported router checkpoint version/platform.";
         if (model != source_router_model_)
@@ -1941,6 +1971,28 @@ std::string SurfaceRouter2D::loadCheckpointBytes(
                     return "Invalid router checkpoint sealed-lid state.";
             }
         }
+        std::vector<double> caps;
+        if (spillCapCheckpointing(ctx)) {
+            std::string profile;
+            state(profile, caps);
+            if (profile != spillCapProfile(ctx))
+                return "Router checkpoint spill-cap profile differs (the coupled nodes changed).";
+            std::size_t n_coupled = 0;
+            for (const std::uint8_t coupled : ctx.coupled_node)
+                n_coupled += coupled != 0;
+            if (caps.size() != 4 * n_coupled)
+                return "Router checkpoint spill-cap shape differs.";
+            for (std::size_t k = 0; k < n_coupled; ++k) {
+                const double asked = caps[4 * k], withheld = caps[4 * k + 1],
+                             steps = caps[4 * k + 2], first = caps[4 * k + 3];
+                if (!std::isfinite(asked) || asked < 0.0 || !std::isfinite(withheld) ||
+                    withheld < 0.0 || withheld > asked * (1 + 1e-9) || !(steps >= 0.0) ||
+                    steps != std::floor(steps) || steps > 2147483647.0 || !std::isfinite(first) ||
+                    first < 0.0 || ((steps == 0.0) != (first == 0.0)) ||
+                    ((steps == 0.0) != (withheld == 0.0)))
+                    return "Invalid router checkpoint spill-cap statistics.";
+            }
+        }
         const auto install_kernel = [&]() noexcept {
             install_kernel_only();
             for (std::size_t k = 0; k < ctx.coupled_lid_nodes.size() && !lids.empty(); ++k) {
@@ -1950,6 +2002,15 @@ std::string SurfaceRouter2D::loadCheckpointBytes(
                 ctx.coupled_blowout_count[i] = static_cast<int>(lids[5 * k + 2]);
                 ctx.coupled_time_blown[i] = lids[5 * k + 3];
                 ctx.coupled_first_blowout[i] = lids[5 * k + 4];
+            }
+            for (std::size_t i = 0, k = 0; i < ctx.coupled_node.size() && !caps.empty(); ++i) {
+                if (!ctx.coupled_node[i])
+                    continue;
+                ctx.coupled_spill_asked[i] = caps[4 * k];
+                ctx.coupled_spill_withheld[i] = caps[4 * k + 1];
+                ctx.coupled_spill_capped_steps[i] = static_cast<int>(caps[4 * k + 2]);
+                ctx.coupled_spill_first_capped[i] = caps[4 * k + 3];
+                ++k;
             }
         };
         if (channel.active()) {
