@@ -383,6 +383,8 @@ add_gtest_unit(test_engine_transect_table_stability test_transect_table_stabilit
 add_gtest_unit(test_engine_section_rebuild_on_edit test_section_rebuild_on_edit.cpp)
 # Transects renamed, removed or added in an opened model keep their conduits' references (#350).
 add_gtest_unit(test_engine_transect_edit_refs test_transect_edit_refs.cpp)
+# A street renamed in an opened model keeps its conduits in the report's street summaries (#355).
+add_gtest_unit(test_engine_street_rename_report test_street_rename_report.cpp)
 add_gtest_unit(test_engine_2d_options_always_built test_2d_options_always_built.cpp)
 # STREET cross-section programmatic builder API (set/get xsect + get_params).
 # Standalone cross-section geometry API + SWMM_XSectShape enum parity guard.

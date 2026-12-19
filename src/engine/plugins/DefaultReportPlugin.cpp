@@ -3377,9 +3377,10 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
     // Summary (Gap #68). Both are gated the same way the inlet table already
     // was: link reporting on, and something street-related in the model.
     //
-    // Street index of a STREET conduit: xsect_curve is the built transect
-    // table, whose name is the street it was built from
-    // (PostParseResolver.cpp:2298-2310).
+    // Street index of a STREET conduit with a built section table: the street
+    // it names in links.pump_curve_name, which swmm_street_rename keeps current,
+    // as the inlet resolver reads it. The table keeps the street's name from
+    // when it was built (#355).
     // =====================================================================
     auto street_of_link = [&ctx](int j) -> int {
         const auto uj = static_cast<std::size_t>(j);
@@ -3388,7 +3389,7 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
         const int tt = ctx.links.xsect_curve[uj];
         if (tt < 0 || tt >= static_cast<int>(ctx.transect_tables.size()))
             return -1;
-        const std::string& sname = ctx.transect_tables[static_cast<std::size_t>(tt)].name;
+        const std::string& sname = ctx.links.pump_curve_name[uj];
         for (int s = 0; s < ctx.streets.count(); ++s) {
             const std::string& a = ctx.streets.names[static_cast<std::size_t>(s)];
             if (a.size() != sname.size())
