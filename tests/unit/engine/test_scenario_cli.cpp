@@ -107,7 +107,8 @@ TEST(ScenarioCli, InputFilesNamedLikeSubcommandsStillRun) {
 TEST(ScenarioCli, HelpListsTheVerbs) {
     const Result r = cli("--help");
     EXPECT_EQ(r.code, 0);
-    for (const char* verb : {"status", "commit", "create", "switch", "tag", "list", "log", "adopt"})
+    for (const char* verb :
+         {"status", "commit", "revert", "create", "switch", "tag", "list", "log", "adopt"})
         EXPECT_NE(r.output.find(std::string("openswmm scenario ") + verb), std::string::npos)
             << verb;
     for (const char* line : {"openswmm diff ", "openswmm patch create ", "openswmm patch show "})
@@ -182,6 +183,22 @@ TEST(ScenarioCli, TheVerbsWorkOnAProject) {
     EXPECT_NE(r.output.find("author: Ben Reviewer with openswmm "), std::string::npos) << r.output;
     EXPECT_NE(r.output.find("\n    Allowed ponding\n"), std::string::npos) << r.output;
     EXPECT_NE(r.output.find("kind: edit\n"), std::string::npos) << r.output;
+
+    r = cli("scenario create " + p + " 'Alt B' --description 'Bigger pond'");
+    EXPECT_EQ(r.code, 0) << r.output;
+    r = cli("scenario list " + p);
+    EXPECT_NE(r.output.find("  Alt B  Bigger pond\n"), std::string::npos) << r.output;
+
+    r = cli("scenario revert " + p + " 'Alt A'");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("Reverted Alt A as revision "), std::string::npos) << r.output;
+    r = cli("scenario revert " + p + " 'Alt A~'");
+    EXPECT_EQ(r.code, 1) << r.output;
+    r = cli("scenario log " + p);
+    EXPECT_NE(r.output.find("kind: revert\n"), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find("\n    Revert \"Allowed ponding\"\n"), std::string::npos) << r.output;
+    r = cli("scenario status " + p);
+    EXPECT_NE(r.output.find("changes: none\n"), std::string::npos) << r.output;
 }
 
 TEST(ScenarioCli, AdoptAnOlderFile) {

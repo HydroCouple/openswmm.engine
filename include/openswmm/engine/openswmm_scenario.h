@@ -45,7 +45,7 @@
  *          char revision[SWMM_SCN_ID_SIZE];
  *
  *          swmm_scn_commit(g, "Import the base model", &who, revision, sizeof(revision));
- *          swmm_scn_create(g, "Alt A", NULL);
+ *          swmm_scn_create(g, "Alt A", NULL, "Upsized trunk");
  *          swmm_scn_switch(g, "Alt A", SWMM_SCN_REFUSE);
  *          // ... edit and save the model, then:
  *          swmm_scn_commit(g, "Upsize the trunk", &who, revision, sizeof(revision));
@@ -278,6 +278,29 @@ SWMM_ENGINE_API int swmm_scn_commit(SWMM_Gpkg g, const char* message, const SWMM
  */
 SWMM_ENGINE_API int swmm_scn_switch(SWMM_Gpkg g, const char* ref, int on_dirty);
 
+/**
+ * @brief Undo a revision: commit a revision of kind "revert" that takes its changes back out.
+ *
+ * The changes from the revision's first parent to it are applied to the working copy in
+ * reverse, strictly: when a later change touched the same values, or when the result does not
+ * load, nothing is written. swmm_gpkg_last_error() says why.
+ *
+ * @param[in] g Open GeoPackage.
+ * @param[in] ref The revision to undo: a revision, scenario, milestone or run.
+ * @param[in] message Commit message; NULL for Revert "<first line of its message>".
+ * @param[in] who Author (required), agent session and app.
+ * @param[out] revision_id The new revision, or the base when the working copy holds none of
+ *     the revision's changes; may be NULL.
+ * @param[in] bufsz Size of @p revision_id; SWMM_SCN_ID_SIZE holds an ID.
+ * @return SWMM_SCN_OK; SWMM_SCN_NOTHING_TO_COMMIT when the working copy holds none of its
+ *     changes; SWMM_SCN_ERR_DIRTY when the working copy has uncommitted changes;
+ *     SWMM_SCN_ERR_CONFLICT when a later change touched the same values; SWMM_SCN_ERR_MODEL when
+ *     the result does not load; SWMM_SCN_ERR_INVALID for a first revision or a change that
+ *     cannot be taken back, such as a 2D mesh; or another negative error code.
+ */
+SWMM_ENGINE_API int swmm_scn_revert(SWMM_Gpkg g, const char* ref, const char* message,
+                                    const SWMM_ScnActor* who, char* revision_id, int bufsz);
+
 /* =========================================================================
  * Scenarios and milestones
  * ========================================================================= */
@@ -289,9 +312,11 @@ SWMM_ENGINE_API int swmm_scn_switch(SWMM_Gpkg g, const char* ref, int on_dirty);
  * @param[in] name New scenario name.
  * @param[in] from_ref Revision, scenario, milestone or run to start from; NULL for the working
  *     copy's base.
+ * @param[in] description What the scenario is for; may be NULL.
  * @return SWMM_SCN_OK, or a negative error code.
  */
-SWMM_ENGINE_API int swmm_scn_create(SWMM_Gpkg g, const char* name, const char* from_ref);
+SWMM_ENGINE_API int swmm_scn_create(SWMM_Gpkg g, const char* name, const char* from_ref,
+                                    const char* description);
 
 /**
  * @brief Put a milestone on a revision.

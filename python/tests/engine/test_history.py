@@ -176,6 +176,29 @@ class TestScenarios(HistoryCase):
         self.assertEqual((status["base_revision_id"], status["dirty"]), (first, False))
         self.assertEqual(gpkg.query_int("SELECT count(*) FROM prov_revisions"), 3)
 
+    def test_revert_and_description(self):
+        path = self.project()
+        gpkg, history = self.open(path)
+        first = history.commit("Imported", author="Ada Modeler")
+        history.create("Alt A", description="Upsized trunk")
+        refs = {ref["name"]: ref for ref in history.refs()}
+        self.assertEqual(refs["Alt A"]["description"], "Upsized trunk")
+        self.assertIsNone(refs["Baseline"]["description"])
+
+        self.edit(gpkg, path, self.ALLOW_PONDING)
+        gpkg, history = self.open(path)
+        second = history.commit("Allowed ponding", author="Ada Modeler")
+        third = history.revert(second, None, author="Ada Modeler")
+        log = history.log()
+        self.assertEqual(log[0]["revision_id"], third)
+        self.assertEqual((log[0]["kind"], log[0]["message"]), ("revert", 'Revert "Allowed ponding"'))
+        self.assertEqual(log[0]["parents"], [second])
+        self.assertEqual(history.compare(first, third), [])
+        self.assertEqual(history.revert(second, "Again", author="Ada Modeler"), third)
+        with self.assertRaises(HistoryError) as caught:
+            history.revert(first, None, author="Ada Modeler")
+        self.assertEqual(caught.exception.reason, "invalid")
+
     def test_errors_name_their_reason(self):
         gpkg, history = self.open(self.project())
         history.commit("Imported", author="Ada Modeler")

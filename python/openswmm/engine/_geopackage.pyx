@@ -842,7 +842,10 @@ cdef extern from "openswmm_scenario.h":
     int swmm_scn_commit(SWMM_Gpkg g, const char* message, const SWMM_ScnActor* who,
                         char* revision_id, int bufsz) nogil
     int swmm_scn_switch(SWMM_Gpkg g, const char* ref, int on_dirty) nogil
-    int swmm_scn_create(SWMM_Gpkg g, const char* name, const char* from_ref) nogil
+    int swmm_scn_revert(SWMM_Gpkg g, const char* ref, const char* message,
+                        const SWMM_ScnActor* who, char* revision_id, int bufsz) nogil
+    int swmm_scn_create(SWMM_Gpkg g, const char* name, const char* from_ref,
+                        const char* description) nogil
     int swmm_scn_tag(SWMM_Gpkg g, const char* name, const char* ref, const char* note) nogil
     int swmm_scn_refs(SWMM_Gpkg g, SWMM_ScnRefs* out) nogil
     int swmm_scn_refs_count(SWMM_ScnRefs refs)
@@ -1022,6 +1025,35 @@ cdef class History:
         self._check(swmm_scn_commit(self._gpkg._h(), _ptr(b_msg), &who, buf, 65), "Commit failed")
         return buf.decode('utf-8')
 
+    def revert(self, str ref, message, str author, agent_session=None, app=None) -> str:
+        """Undo a revision: record a revision of kind C{revert} that takes
+        its changes back out of the working copy.
+
+        Nothing is written when a later change touched the same values
+        (L{HistoryError} with reason C{conflict}), when the working copy has
+        uncommitted changes (C{dirty}), or for a first revision (C{invalid}).
+
+        @param ref: The revision to undo: scenario, milestone, revision or run.
+        @param message: Commit message, or C{None} for C{Revert "<its first line>"}.
+        @param author: Person responsible.
+        @param agent_session: Script or AI agent acting for them, or C{None}.
+        @param app: Application name and version, or C{None}.
+        @return: The new revision's ID; when the working copy holds none of
+            its changes, the ID of the working copy's base.
+        @rtype: str
+        """
+        cdef bytes b_ref = _enc(ref), b_msg = _enc(message), b_author = _enc(author)
+        cdef bytes b_session = _enc(agent_session), b_app = _enc(app)
+        cdef SWMM_ScnActor who
+        who.author = _ptr(b_author)
+        who.agent_session = _ptr(b_session)
+        who.app = _ptr(b_app)
+        cdef char buf[65]
+        buf[0] = 0
+        self._check(swmm_scn_revert(self._gpkg._h(), _ptr(b_ref), _ptr(b_msg), &who, buf, 65),
+                    f"Reverting {ref} failed")
+        return buf.decode('utf-8')
+
     def switch(self, str ref, str on_dirty="refuse"):
         """Make a revision the working copy, and its scenario current.
 
@@ -1036,14 +1068,15 @@ cdef class History:
         self._check(swmm_scn_switch(self._gpkg._h(), _ptr(b_ref), _ON_DIRTY[on_dirty]),
                     f"Switch to {ref} failed")
 
-    def create(self, str name, from_ref=None):
+    def create(self, str name, from_ref=None, description=None):
         """Start a scenario.
 
         @param name: Its name.
         @param from_ref: Where it starts; C{None} for the working copy's base.
+        @param description: What it is for, or C{None}.
         """
-        cdef bytes b_name = _enc(name), b_from = _enc(from_ref)
-        self._check(swmm_scn_create(self._gpkg._h(), _ptr(b_name), _ptr(b_from)),
+        cdef bytes b_name = _enc(name), b_from = _enc(from_ref), b_desc = _enc(description)
+        self._check(swmm_scn_create(self._gpkg._h(), _ptr(b_name), _ptr(b_from), _ptr(b_desc)),
                     f"Creating scenario {name} failed")
 
     def tag(self, str name, ref=None, note=None):

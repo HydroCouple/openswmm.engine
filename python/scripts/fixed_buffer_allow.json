@@ -6,6 +6,7 @@
  "_climate.pyx::preview_evaporation::diagnostic": "diagnostic message of a call with side effects or of a validator; truncation only shortens the message, and a mutating call must not be repeated to grow it",
  "_controls.pyx::validate_message::err_buf": "diagnostic message of a call with side effects or of a validator; truncation only shortens the message, and a mutating call must not be repeated to grow it",
  "_geopackage.pyx::commit::buf": "fixed-format token by contract: 64-character revision ID, capacity SWMM_SCN_ID_SIZE = 65 (openswmm_scenario.h)",
+ "_geopackage.pyx::revert::buf": "fixed-format token by contract: 64-character revision ID, capacity SWMM_SCN_ID_SIZE = 65 (openswmm_scenario.h)",
  "_geopackage.pyx::run_revision::buf": "fixed-format token by contract: 64-character revision ID, capacity SWMM_SCN_ID_SIZE = 65 (openswmm_scenario.h)",
  "_infrastructure.pyx::get_params::grate": "fixed-format token by contract: grate type keyword",
  "_infrastructure.pyx::get_type::buf": "fixed-format token by contract: inlet type keyword",

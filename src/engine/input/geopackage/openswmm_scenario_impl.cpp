@@ -33,6 +33,7 @@
 #include "ScenarioPatch.hpp"
 #include "ScenarioProv.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <memory>
 #include <fstream>
@@ -291,9 +292,36 @@ SWMM_ENGINE_API int swmm_scn_switch(SWMM_Gpkg g, const char* ref, int on_dirty) 
     });
 }
 
-SWMM_ENGINE_API int swmm_scn_create(SWMM_Gpkg g, const char* name, const char* from_ref) {
+SWMM_ENGINE_API int swmm_scn_revert(SWMM_Gpkg g, const char* ref, const char* message,
+                                    const SWMM_ScnActor* who, char* revision_id, int bufsz) {
     return guarded(g, [&](sqlite3* db) {
-        scn::createScenario(db, text(name), text(from_ref));
+        const scn::ApplyReport r = scn::revert(db, text(ref), text(message), actorOf(who));
+        const int code = applyCode(r);
+        if (code == SWMM_SCN_ERR_CONFLICT) {
+            const auto first = std::find_if(r.items.begin(), r.items.end(),
+                                            [](const auto& it) { return it.status == "conflict"; });
+            as_handle(g)->error_msg = std::to_string(r.conflicts) +
+                                      " of its changes were changed again later, " +
+                                      "the first in " + first->kind + " " + first->id;
+            return code;
+        }
+        if (code != SWMM_SCN_OK) {
+            as_handle(g)->error_msg = refusal(r);
+            return code;
+        }
+        if (r.revision_id.empty()) {
+            copyOut(scn::status(db).base_revision_id, revision_id, bufsz);
+            return SWMM_SCN_NOTHING_TO_COMMIT;
+        }
+        copyOut(r.revision_id, revision_id, bufsz);
+        return SWMM_SCN_OK;
+    });
+}
+
+SWMM_ENGINE_API int swmm_scn_create(SWMM_Gpkg g, const char* name, const char* from_ref,
+                                    const char* description) {
+    return guarded(g, [&](sqlite3* db) {
+        scn::createScenario(db, text(name), text(from_ref), text(description));
         return SWMM_SCN_OK;
     });
 }

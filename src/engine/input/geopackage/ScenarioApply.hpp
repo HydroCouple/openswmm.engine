@@ -171,6 +171,27 @@ ApplyReport checkPatch(sqlite3* db, std::string_view text, const ApplyOptions& o
 ApplyReport applyPatch(sqlite3* db, std::string_view text, const ApplyOptions& options);
 
 /**
+ * @brief Undo a revision: take its changes back out of the working copy as a new revision.
+ *
+ * @details The changes are those from the revision's first parent to it, applied in reverse
+ *          and strictly. Nothing is written when a later change touched the same values
+ *          (report.refused = "conflict") or when the result does not load (report.refused =
+ *          "model"). The revision made has kind `revert`. When the working copy holds none of
+ *          the revision's changes, nothing is written or committed.
+ *
+ * @param[in,out] db Open database of a file on disk.
+ * @param[in] ref The revision to undo: a revision, scenario, milestone or run.
+ * @param[in] message Commit message; empty for `Revert "<first line of its message>"`.
+ * @param[in] who Author (required), agent session and app.
+ * @return The report; revision_id is the new revision when one was committed.
+ * @throws HistoryError NotFound, Ambiguous; Dirty when the working copy has uncommitted
+ *     changes; Invalid without an author, for a first revision, or for a change a patch cannot
+ *     take back (a 2D mesh, or a change the apply skips).
+ */
+ApplyReport revert(sqlite3* db, const std::string& ref, const std::string& message,
+                   const Actor& who);
+
+/**
  * @brief Apply a patch to a model kept as an .inp file.
  *
  * @details The model is read into a temporary GeoPackage, patched there and written back with

@@ -1558,8 +1558,9 @@ std::string writtenRefs(const Plan& p) {
     return "[" + out + "]";
 }
 
-/// Check, write, load through the engine, and commit when asked.
-ApplyReport applyCore(sqlite3* db, std::string_view text, const ApplyOptions& o) {
+/// Check, write, load through the engine, and commit a revision of @p kind when asked.
+ApplyReport applyCore(sqlite3* db, std::string_view text, const ApplyOptions& o,
+                      const std::string& kind = "patch") {
     if (o.commit) {
         if (o.who.author.empty())
             throw HistoryError(Error::Invalid, "a revision needs an author");
@@ -1620,17 +1621,20 @@ ApplyReport applyCore(sqlite3* db, std::string_view text, const ApplyOptions& o)
     r.written = written;
 
     // Say what was done in the journal, when the file keeps one and the caller is named.
+    const bool revert = kind == "revert";
     if (!o.who.author.empty() && existingTables(db).count("prov_journal"))
-        journalAppend(db, "patch:" + p.patch.header.patch_id.substr(0, 12),
-                      (o.reverse ? "Reverse patch: " : "Apply patch: ") + title, writtenRefs(p),
-                      o.who);
+        journalAppend(db, kind + ":" + p.patch.header.patch_id.substr(0, 12),
+                      revert ? o.message
+                             : (o.reverse ? "Reverse patch: " : "Apply patch: ") + title,
+                      writtenRefs(p), o.who);
     if (o.commit) {
         const std::string message = !o.message.empty() ? o.message
                                     : o.reverse        ? "Reverse patch: " + title
                                                        : "Apply patch: " + title;
-        const CommitResult c = commit(db, message, o.who, "patch");
-        if (c.created) {
+        const CommitResult c = commit(db, message, o.who, kind);
+        if (c.created)
             r.revision_id = c.revision_id;
+        if (c.created && !revert) {
             const PatchHeader& h = p.patch.header;
             auto s = prepare(db, "INSERT INTO prov_applied_patches (patch_id, revision_id, "
                                  "source_project, source_revision, title, applied_at, applied, "
@@ -1752,6 +1756,44 @@ ApplyReport checkPatch(sqlite3* db, std::string_view text, const ApplyOptions& o
 
 ApplyReport applyPatch(sqlite3* db, std::string_view text, const ApplyOptions& options) {
     return applyCore(db, text, options);
+}
+
+ApplyReport revert(sqlite3* db, const std::string& ref, const std::string& message,
+                   const Actor& who) {
+    if (who.author.empty())
+        throw HistoryError(Error::Invalid, "a revision needs an author");
+    const std::string id = resolve(db, ref), name = id.substr(0, 12);
+    const std::string parent = scalarText(db,
+                                          "SELECT parent_id FROM prov_revision_parents WHERE "
+                                          "revision_id = ?1 ORDER BY ordinal LIMIT 1",
+                                          id);
+    if (parent.empty())
+        throw HistoryError(Error::Invalid,
+                           "revision " + name + " is the first: there is nothing before it");
+    if (status(db).dirty)
+        throw HistoryError(Error::Dirty, "commit or discard the working copy's changes before "
+                                         "undoing a revision");
+    const std::string said =
+        scalarText(db, "SELECT message FROM prov_revisions WHERE revision_id = ?1", id);
+    PatchFilter filter;
+    filter.title = said.empty() ? "revision " + name : said.substr(0, said.find('\n'));
+    filter.who = who;
+    const Patch patch = createPatch(db, parent, id, filter);
+    if (!patch.header.omitted.empty())
+        throw HistoryError(Error::Invalid, "revision " + name + " changed the 2D " +
+                                               patch.header.omitted +
+                                               ", which undoing it cannot take back");
+    ApplyOptions o;
+    o.reverse = true;
+    o.commit = true;
+    o.who = who;
+    o.message = message.empty() ? "Revert \"" + filter.title + "\"" : message;
+    const std::string text = writePatch(patch);
+    for (const auto& it : checkPatch(db, text, o).items)
+        if (it.status == "skip")
+            throw HistoryError(Error::Invalid, "undoing revision " + name + " cannot take back " +
+                                                   it.kind + " " + it.id + ": " + it.reason);
+    return applyCore(db, text, o, "revert");
 }
 
 ApplyReport applyPatchToInp(const std::string& inp_in, std::string_view text,

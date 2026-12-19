@@ -3,7 +3,8 @@
  * @brief     The `openswmm scenario <verb>`, `openswmm diff` and `openswmm patch <verb>`
  *            subcommands over the C API in openswmm_scenario.h.
  *
- * @details Scenario verbs: status, commit, create, switch, tag, list, log and adopt; patch verbs:
+ * @details Scenario verbs: status, commit, revert, create, switch, tag, list, log and adopt;
+ *          patch verbs:
  *          create, show and apply. Every verb but `patch show` and `patch apply` takes the
  *          project first. Output is plain text, one fact per line, so scripts can read it.
  *
@@ -48,7 +49,9 @@ std::string default_author() {
 void print_scenario_usage() {
     std::printf("  openswmm scenario status <project.gpkg>\n");
     std::printf("  openswmm scenario commit <project.gpkg> [-m MESSAGE] [--author NAME]\n");
+    std::printf("  openswmm scenario revert <project.gpkg> REF [-m MESSAGE] [--author NAME]\n");
     std::printf("  openswmm scenario create <project.gpkg> NAME [--from REF]\n");
+    std::printf("                           [--description TEXT]\n");
     std::printf("  openswmm scenario switch <project.gpkg> REF [--park | --discard]\n");
     std::printf("  openswmm scenario tag    <project.gpkg> NAME [REF] [--note TEXT]\n");
     std::printf("  openswmm scenario list   <project.gpkg>\n");
@@ -215,9 +218,33 @@ int commit(SWMM_Gpkg g, const Args& a) {
     return 0;
 }
 
+int revert(SWMM_Gpkg g, const Args& a) {
+    const std::string author = a.get("--author") ? *a.get("--author") : default_author();
+    if (author.empty()) {
+        std::fprintf(stderr, "Error: no author: pass --author or set OPENSWMM_AUTHOR.\n");
+        return 2;
+    }
+    const auto* message = a.get("-m");
+    const std::string app = std::string("openswmm ") + OPENSWMM_VERSION_FULL;
+    const SWMM_ScnActor who = {author.c_str(), nullptr, app.c_str()};
+    char id[SWMM_SCN_ID_SIZE] = "";
+    const int rc = swmm_scn_revert(g, a.positional[0].c_str(), message ? message->c_str() : nullptr,
+                                   &who, id, sizeof(id));
+    if (rc == SWMM_SCN_NOTHING_TO_COMMIT) {
+        std::printf("Nothing to revert: the working copy holds none of its changes.\n");
+        return 0;
+    }
+    if (rc != SWMM_SCN_OK)
+        return fail(g, "revert");
+    std::printf("Reverted %s as revision %s.\n", a.positional[0].c_str(), shortId(id).c_str());
+    return 0;
+}
+
 int create(SWMM_Gpkg g, const Args& a) {
     const auto* from = a.get("--from");
-    if (swmm_scn_create(g, a.positional[0].c_str(), from ? from->c_str() : nullptr) != SWMM_SCN_OK)
+    const auto* description = a.get("--description");
+    if (swmm_scn_create(g, a.positional[0].c_str(), from ? from->c_str() : nullptr,
+                        description ? description->c_str() : nullptr) != SWMM_SCN_OK)
         return fail(g, "create");
     std::printf("Created scenario %s.\n", a.positional[0].c_str());
     return 0;
@@ -572,7 +599,8 @@ int run_scenario_cli(int argc, char* argv[]) {
     const Verb verbs[] = {
         {"scenario", "status", 0, 0, {}, {}},
         {"scenario", "commit", 0, 0, {"-m", "--author"}, {}},
-        {"scenario", "create", 1, 1, {"--from"}, {}},
+        {"scenario", "revert", 1, 1, {"-m", "--author"}, {}},
+        {"scenario", "create", 1, 1, {"--from", "--description"}, {}},
         {"scenario", "switch", 1, 1, {}, {"--park", "--discard"}},
         {"scenario", "tag", 1, 2, {"--note"}, {}},
         {"scenario", "list", 0, 0, {}, {}},
@@ -627,6 +655,8 @@ int run_scenario_cli(int argc, char* argv[]) {
         rc = status(g);
     else if (verb == "commit")
         rc = commit(g, a);
+    else if (verb == "revert")
+        rc = revert(g, a);
     else if (verb == "create")
         rc = create(g, a);
     else if (verb == "switch")

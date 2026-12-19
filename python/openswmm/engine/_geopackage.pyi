@@ -495,7 +495,14 @@ class History:
         """Make a revision the working copy, and its scenario current."""
         ...
 
-    def create(self, name: str, from_ref: Optional[str] = None) -> None:
+    def revert(self, ref: str, message: Optional[str], author: str,
+               agent_session: Optional[str] = None, app: Optional[str] = None) -> str:
+        """Undo a revision as a new revision of kind revert; return its ID (the base's when
+        the working copy holds none of its changes)."""
+        ...
+
+    def create(self, name: str, from_ref: Optional[str] = None,
+               description: Optional[str] = None) -> None:
         """Start a scenario."""
         ...
 

@@ -161,12 +161,12 @@ TEST(ScenarioCApi, Commit) {
 
 TEST(ScenarioCApi, CreateTagAndRefs) {
     Project p("refs");
-    EXPECT_EQ(swmm_scn_create(p.g(), "Too early", nullptr), SWMM_SCN_ERR_NOT_FOUND);
+    EXPECT_EQ(swmm_scn_create(p.g(), "Too early", nullptr, nullptr), SWMM_SCN_ERR_NOT_FOUND);
     const std::string r1 = p.commit("Base");
-    EXPECT_EQ(swmm_scn_create(p.g(), "Alt A", nullptr), SWMM_SCN_OK);
-    EXPECT_EQ(swmm_scn_create(p.g(), "Alt A", nullptr), SWMM_SCN_ERR_EXISTS);
-    EXPECT_EQ(swmm_scn_create(p.g(), "", nullptr), SWMM_SCN_ERR_INVALID);
-    EXPECT_EQ(swmm_scn_create(p.g(), "Alt B", "no such ref"), SWMM_SCN_ERR_NOT_FOUND);
+    EXPECT_EQ(swmm_scn_create(p.g(), "Alt A", nullptr, "Upsized trunk"), SWMM_SCN_OK);
+    EXPECT_EQ(swmm_scn_create(p.g(), "Alt A", nullptr, nullptr), SWMM_SCN_ERR_EXISTS);
+    EXPECT_EQ(swmm_scn_create(p.g(), "", nullptr, nullptr), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_create(p.g(), "Alt B", "no such ref", nullptr), SWMM_SCN_ERR_NOT_FOUND);
     EXPECT_EQ(swmm_scn_tag(p.g(), "Submitted", "Baseline", "Permit set"), SWMM_SCN_OK);
     EXPECT_EQ(swmm_scn_tag(p.g(), "Submitted", nullptr, nullptr), SWMM_SCN_ERR_EXISTS);
     EXPECT_EQ(swmm_scn_tag(p.g(), "Checked", r1.substr(0, 10).c_str(), nullptr), SWMM_SCN_OK);
@@ -182,7 +182,9 @@ TEST(ScenarioCApi, CreateTagAndRefs) {
         EXPECT_STREQ(ref.name, names[i]);
         EXPECT_STREQ(ref.kind, kinds[i]);
         EXPECT_EQ(ref.revision_id, r1);
-        EXPECT_EQ(str(ref.description), i == 3 ? "Permit set" : "(null)");
+        EXPECT_EQ(str(ref.description), i == 0   ? "Upsized trunk"
+                                        : i == 3 ? "Permit set"
+                                                 : "(null)");
         EXPECT_EQ(std::string(ref.created_at).size(), 20u);
     }
     SWMM_ScnRef ref;
@@ -197,7 +199,7 @@ TEST(ScenarioCApi, CreateTagAndRefs) {
 TEST(ScenarioCApi, Switch) {
     Project p("switch");
     const std::string r1 = p.commit("Base");
-    ASSERT_EQ(swmm_scn_create(p.g(), "Alt A", nullptr), SWMM_SCN_OK);
+    ASSERT_EQ(swmm_scn_create(p.g(), "Alt A", nullptr, nullptr), SWMM_SCN_OK);
     p.edit(flipPonding);
     const std::string r2 = p.commit("Allow ponding");
     SWMM_ScnStatus s;
@@ -235,6 +237,84 @@ TEST(ScenarioCApi, Switch) {
     ASSERT_EQ(swmm_scn_status(p.g(), &s), SWMM_SCN_OK);
     EXPECT_STREQ(s.scenario, "");
     EXPECT_EQ(s.base_revision_id, r1);
+}
+
+TEST(ScenarioCApi, Revert) {
+    Project p("revert");
+    const std::string r1 = p.commit("Base");
+    char id[SWMM_SCN_ID_SIZE] = "";
+    EXPECT_EQ(swmm_scn_revert(p.g(), r1.c_str(), nullptr, &kAda, id, sizeof(id)),
+              SWMM_SCN_ERR_INVALID)
+        << "the first revision has nothing before it";
+    p.edit([](sqlite3* db) {
+        flipPonding(db);
+        removeLink(db, "C2");
+    });
+    const std::string r2 = p.commit("Drop C2\n\nAnd allow ponding.");
+    p.edit([](sqlite3* db) { moveNode(db, "J1", 3.0, 4.0); });
+    const std::string r3 = p.commit("Move J1");
+    EXPECT_EQ(swmm_scn_revert(p.g(), r2.c_str(), nullptr, nullptr, id, sizeof(id)),
+              SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_revert(p.g(), "nowhere", nullptr, &kAda, id, sizeof(id)),
+              SWMM_SCN_ERR_NOT_FOUND);
+
+    // Undoing r2 takes back its two changes and keeps r3's.
+    ASSERT_EQ(swmm_scn_revert(p.g(), r2.substr(0, 8).c_str(), nullptr, &kAda, id, sizeof(id)),
+              SWMM_SCN_OK)
+        << swmm_gpkg_last_error(p.g());
+    const std::string r4 = id;
+    SWMM_ScnStatus s;
+    ASSERT_EQ(swmm_scn_status(p.g(), &s), SWMM_SCN_OK);
+    EXPECT_EQ(s.base_revision_id, r4);
+    EXPECT_STREQ(s.scenario, "Baseline");
+    EXPECT_EQ(s.dirty, 0);
+    const std::string kind = "SELECT count(*) FROM prov_revisions WHERE revision_id = '" + r4 +
+                             "' AND kind = 'revert' AND message = 'Revert \"Drop C2\"'";
+    EXPECT_EQ(swmm_gpkg_query_int(p.g(), kind.c_str()), 1);
+    const std::string parent = "SELECT count(*) FROM prov_revision_parents WHERE revision_id = '" +
+                               r4 + "' AND parent_id = '" + r3 + "'";
+    EXPECT_EQ(swmm_gpkg_query_int(p.g(), parent.c_str()), 1);
+    const std::string journal = "SELECT count(*) FROM prov_journal WHERE revision_id = '" + r4 +
+                                "' AND description = 'Revert \"Drop C2\"'";
+    EXPECT_EQ(swmm_gpkg_query_int(p.g(), journal.c_str()), 1);
+    EXPECT_EQ(swmm_gpkg_query_int(p.g(), "SELECT count(*) FROM prov_applied_patches"), 0)
+        << "a revert is not a patch from elsewhere";
+    SWMM_ScnChanges changes = nullptr;
+    ASSERT_EQ(swmm_scn_compare(p.g(), r1.c_str(), r4.c_str(), &changes), SWMM_SCN_OK);
+    ASSERT_EQ(swmm_scn_changes_count(changes), 1);
+    SWMM_ScnChange c;
+    ASSERT_EQ(swmm_scn_changes_get(changes, 0, &c), SWMM_SCN_OK);
+    EXPECT_STREQ(c.object_id, "J1");
+    EXPECT_STREQ(c.change, "moved");
+    swmm_scn_changes_free(changes);
+
+    // A second undo finds nothing to take back.
+    char again[SWMM_SCN_ID_SIZE] = "";
+    EXPECT_EQ(swmm_scn_revert(p.g(), r2.c_str(), nullptr, &kAda, again, sizeof(again)),
+              SWMM_SCN_NOTHING_TO_COMMIT);
+    EXPECT_EQ(again, r4);
+
+    // A later change to the same object refuses the undo and writes nothing.
+    p.edit([](sqlite3* db) { moveNode(db, "J1", 1.0, 1.0); });
+    const std::string r5 = p.commit("Move J1 again");
+    EXPECT_EQ(swmm_scn_revert(p.g(), r3.c_str(), nullptr, &kAda, id, sizeof(id)),
+              SWMM_SCN_ERR_CONFLICT);
+    EXPECT_NE(std::string(swmm_gpkg_last_error(p.g())).find("node J1"), std::string::npos)
+        << swmm_gpkg_last_error(p.g());
+    ASSERT_EQ(swmm_scn_status(p.g(), &s), SWMM_SCN_OK);
+    EXPECT_EQ(s.base_revision_id, r5);
+    EXPECT_EQ(s.dirty, 0);
+    EXPECT_EQ(swmm_gpkg_query_int(p.g(), "SELECT count(*) FROM prov_revisions"), 5);
+
+    // The caller's message; then uncommitted changes refuse.
+    ASSERT_EQ(swmm_scn_revert(p.g(), r5.c_str(), "Put J1 back", &kAda, nullptr, 0), SWMM_SCN_OK)
+        << swmm_gpkg_last_error(p.g());
+    EXPECT_EQ(swmm_gpkg_query_int(p.g(), "SELECT count(*) FROM prov_revisions WHERE kind = "
+                                         "'revert' AND message = 'Put J1 back'"),
+              1);
+    p.edit([](sqlite3* db) { moveNode(db, "J2", 1.0, 1.0); });
+    EXPECT_EQ(swmm_scn_revert(p.g(), r3.c_str(), nullptr, &kAda, id, sizeof(id)),
+              SWMM_SCN_ERR_DIRTY);
 }
 
 TEST(ScenarioCApi, Compare) {
