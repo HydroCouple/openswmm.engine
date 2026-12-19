@@ -799,6 +799,24 @@ private:
     // per-call ucf::getUnitSystem(options.flow_units) (options are fixed
     // during a run).
     int unit_sys_ = 0;
+    // Step-constant node classes the Picard loop tests per node per iteration,
+    // rebuilt with node_tile_ at the top of execute() (NodeTile is exactly one
+    // cache line, so these sit in a parallel byte array). Each bit holds the
+    // expression its readers formerly evaluated in place; the inputs
+    // (ALLOW_PONDING, the 2D coupling and sealed-lid tables, the inlet tables,
+    // the node storage areas) are written only between routing steps.
+    enum : uint8_t {
+        kNodeMayPond = 1,  ///< ctx.nodeMayPond(i)
+        kNodePondOpen = 2, ///< ctx.coupledPondOpen(i)
+        kNodeCapture = 4,  ///< street inlet capture node (ctx.inlet_capture_node)
+        kNodeInlet = 8,    ///< inlet junction (nodes.is_inlet)
+        kNodeChamber = 16, ///< nodes.storage_area > 0
+        kNodeNoArea = 32   ///< nodes.storage_area == 0
+    };
+    std::vector<uint8_t> node_flags_;
+    /// Whether any node has storage_area > 0 this step; false lets momentumKernels
+    /// skip its per-conduit chamber-end test.
+    bool any_chamber_node_ = true;
 
     // Per-link surface area contributions to upstream/downstream nodes
     // (matching legacy Link[].surfArea1/surfArea2 from dwflow.c findSurfArea)
