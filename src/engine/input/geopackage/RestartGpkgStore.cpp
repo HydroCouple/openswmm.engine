@@ -285,30 +285,6 @@ private:
     std::string path_;
 };
 
-/** SQLite URI of @p path, with the characters a URI path reserves escaped. */
-std::string immutableUri(const std::string& path) {
-    std::string p = path;
-#ifdef _WIN32
-    for (char& c : p)
-        if (c == '\\')
-            c = '/';
-    if (p.size() > 1 && p[1] == ':')
-        p.insert(p.begin(), '/');
-#endif
-    std::string out = "file:";
-    for (const char c : p) {
-        if (c == '%')
-            out += "%25";
-        else if (c == '?')
-            out += "%3F";
-        else if (c == '#')
-            out += "%23";
-        else
-            out += c;
-    }
-    return out + "?immutable=1";
-}
-
 } // namespace
 
 std::unique_ptr<restart::Store> openRestartStore(const std::string& path, bool write,

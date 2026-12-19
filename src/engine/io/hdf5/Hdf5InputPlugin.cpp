@@ -28,6 +28,7 @@
 #include "Hdf5ModelWriter.hpp"
 #include "Hdf5Util.hpp"
 #include "plugins/DefaultInputPlugin.hpp"
+#include "core/ContainerFolder.hpp"
 #include "core/SimulationContext.hpp"
 #include "core/ExternalInputs.hpp"
 #include "core/NativeModelBundle.hpp"
@@ -104,6 +105,8 @@ int Hdf5InputPlugin::read(const std::string& path, SimulationContext& ctx) {
                 inputs.refs.push_back({keys[i], indexes[i], columns[i], paths[i]});
             auto folder = io::utf8_path(path);
             folder += ".resources";
+            if (!inputs.files.empty())
+                folder = container_folder::unpackInto(ctx, folder);
             external_inputs::restore(ctx, inputs, folder / "inputs");
         }
         return rc;

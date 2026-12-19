@@ -23,6 +23,15 @@ retroactive.
 
 ## [Unreleased]
 
+- **A GeoPackage or HDF5 model opens from a read-only folder, and one that cannot be opened says why.**
+  A GeoPackage is saved in SQLite's WAL mode, which needs to create a file beside the database even to
+  read it, so a model in a folder that cannot be written did not open. It is now read as immutable there
+  (when no `-wal` file holds content), as restart records already were. The input files and component
+  configurations a container carries are unpacked beside it as before; where that folder cannot be
+  written they go to a temporary folder, which a warning names and which is removed when the model
+  closes. `swmm_get_last_error_msg` now gives the container reader's reason when an open fails, such as
+  a missing file or one that is not a GeoPackage; it was empty.
+
 - **2D adaptive mesh refinement, release 1: a model may carry the refinement tree its mesh is the closure of.**
   A new `[2D_REFINEMENT]` section holds the red-green tree behind an all-triangle mesh: `BASE V1 V2 V3` rows
   name the base triangles and `SPLIT NODE M12 M23 M31` rows the red splits, in the order the tree was built.

@@ -117,7 +117,9 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <filesystem>
 #include <map>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -2632,6 +2634,13 @@ struct SimulationContext {
      *          depend on the container.
      */
     std::string container_inputs_dir;
+
+    /**
+     * @brief Temporary folder a container's files were unpacked into because the folder beside
+     *        it cannot be written (container_folder::unpackInto); null otherwise.
+     * @details Copies of the context share it; the folder is removed with the last of them.
+     */
+    std::shared_ptr<const std::filesystem::path> container_temp_dir;
 
     /**
      * @brief Identifier of this execution, set by SWMMEngine::open() (see newRunId()).

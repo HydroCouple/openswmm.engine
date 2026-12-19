@@ -47,7 +47,7 @@ int GeoPackageInputPlugin::validate(const SimulationContext& /*ctx*/) {
 int GeoPackageInputPlugin::read(const std::string& path, SimulationContext& ctx) {
     ctx.inp_file_path = path;
     try {
-        auto db = open_database(path, SQLITE_OPEN_READONLY);
+        auto db = open_for_reading(path);
 
         // write() saves the model under "default" without a simulations row,
         // while a run adds a simulations row with its own model snapshot. When
@@ -96,7 +96,8 @@ int GeoPackageInputPlugin::read(const std::string& path, SimulationContext& ctx)
         int rc = read_model(db.get(), ctx, scn::modelPartition(db.get(), simulation_id_),
                             scratchDirFor(path));
         if (rc != 0) {
-            error_msg_ = "Failed to read model from GeoPackage";
+            error_msg_ = ctx.errors.empty() ? "Failed to read model from GeoPackage"
+                                            : ctx.errors.back();
             return rc;
         }
         return 0;

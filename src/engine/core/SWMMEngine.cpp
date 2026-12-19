@@ -479,6 +479,9 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
                 input::InputReader::read_error_rows(ctx_, inp_path ? inp_path : "");
                 write_open_failure_report();
             }
+            // A container reader keeps its reason to itself; the .inp reader has set it.
+            if (ctx_.error_message.empty())
+                ctx_.error_message = input_plugin->last_error_message();
             return ctx_.error_code != 0 ? ctx_.error_code : SWMM_ERR_PARSE;
         }
     }

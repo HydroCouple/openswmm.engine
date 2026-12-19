@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "AtomicOutputFile.hpp"
+#include "ContainerFolder.hpp"
 #include "FileIO.hpp"
 #include "SimulationContext.hpp"
 #include "../plugins/ProcessComponentRegistry.hpp"
@@ -42,7 +43,7 @@ inline void restoreConfigurations(SimulationContext& ctx,
         return;
     auto folder = io::utf8_path(ctx.inp_file_path);
     folder += ".resources";
-    folder /= "components";
+    folder = container_folder::unpackInto(ctx, folder) / "components";
     std::filesystem::create_directories(folder);
     int index = 0;
     for (auto& component : ctx.process_component_specs) {

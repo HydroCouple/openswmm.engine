@@ -865,6 +865,137 @@ TEST(ContainerSave, AnUnreadableInputFailsTheSaveAndLeavesNoFile) {
 #endif
 }
 
+/// Removes write permission from a folder for the scope of a check.
+struct ReadOnlyFolder {
+    fs::path folder;
+    explicit ReadOnlyFolder(fs::path path) : folder(std::move(path)) {
+        fs::permissions(folder, fs::perms::owner_read | fs::perms::owner_exec);
+    }
+    ReadOnlyFolder(const ReadOnlyFolder&) = delete;
+    ReadOnlyFolder& operator=(const ReadOnlyFolder&) = delete;
+    ~ReadOnlyFolder() {
+        std::error_code ec;
+        fs::permissions(folder, fs::perms::owner_all, ec);
+    }
+    /// False for a user, such as root, whom permissions do not stop.
+    [[nodiscard]] bool holds() const { return !std::ofstream(folder / "probe").is_open(); }
+};
+
+/// The temporary folder an engine warning names, or empty when no warning names one.
+fs::path unpackedIn(SWMM_Engine engine) {
+    for (int i = 0; i < swmm_get_warning_count(engine); ++i) {
+        const std::string text = swmm_get_warning_at(engine, i);
+        const std::string before = "are unpacked in '";
+        if (const auto at = text.find(before); at != std::string::npos) {
+            const auto from = at + before.size();
+            return text.substr(from, text.find('\'', from) - from);
+        }
+    }
+    return {};
+}
+
+// A container opens from a folder that cannot be written, with the model its .inp gives. The
+// files it carries are unpacked into a temporary folder, which a warning names and which goes
+// when the engine closes; a container that carries none needs no such folder. An older
+// GeoPackage, whose input files are rebuilt from tables, opens the same way.
+TEST(ContainerSave, AContainerInAReadOnlyFolderOpens) {
+#ifdef _WIN32
+    GTEST_SKIP() << "Windows has no folder write permission to remove this way";
+#else
+    struct Case {
+        std::string model, extension;
+        const char* plugin;
+        bool unpacks, older;
+    };
+    for (const auto& c : std::vector<Case>{
+             {"dummy_conduit", ".gpkg", kGeoPackage, false, false},
+             {"two_station_rain", ".gpkg", kGeoPackage, true, false},
+             {"two_station_rain", ".gpkg", kGeoPackage, true, true},
+             {"process_component", ".gpkg", kGeoPackage, true, false},
+             {"dummy_conduit", ".h5", kHdf5, false, false},
+             {"two_station_rain", ".h5", kHdf5, true, false},
+             {"process_component", ".h5", kHdf5, true, false},
+         }) {
+        SCOPED_TRACE(c.model + c.extension + (c.older ? " (older)" : ""));
+        const fs::path out = fs::path("container_roundtrip_out") / "read_only_folder" /
+                             (c.model + c.extension + (c.older ? "_older" : ""));
+        std::error_code ec;
+        fs::permissions(out / "locked", fs::perms::owner_all, ec);
+        fs::remove_all(out, ec);
+        fs::create_directories(out / "locked");
+        const fs::path container = out / "locked" / ("model" + c.extension);
+        {
+            Engine source;
+            ASSERT_EQ(openModel(source, "container_roundtrip/" + c.model + ".inp", nullptr), "");
+            ASSERT_EQ(swmm_model_write(source.handle, (out / "A.inp").string().c_str()), 0);
+            ASSERT_EQ(swmm_model_write_with_plugin(source.handle, container.string().c_str(),
+                                                   c.plugin),
+                      0)
+                << engineErrors(source.handle);
+        }
+        if (c.older) {
+            sqlite3* db = nullptr;
+            ASSERT_EQ(sqlite3_open(container.string().c_str(), &db), SQLITE_OK);
+            const int rc = sqlite3_exec(db, "UPDATE model_supplement SET version = 1", nullptr,
+                                        nullptr, nullptr);
+            sqlite3_close(db);
+            ASSERT_EQ(rc, SQLITE_OK);
+        }
+        fs::path temporary;
+        {
+            const ReadOnlyFolder locked(out / "locked");
+            if (!locked.holds())
+                GTEST_SKIP() << "this user can write to a read-only folder";
+            Engine reopened;
+            ASSERT_EQ(openModel(reopened, container, c.plugin), "");
+            temporary = unpackedIn(reopened.handle);
+            EXPECT_EQ(!temporary.empty(), c.unpacks);
+            if (c.unpacks) {
+                EXPECT_TRUE(fs::is_directory(temporary)) << temporary;
+            }
+            ASSERT_EQ(swmm_model_write(reopened.handle, (out / "B.inp").string().c_str()), 0)
+                << engineErrors(reopened.handle);
+            Sections expected, actual;
+            readSections(out / "A.inp", expected);
+            readSections(out / "B.inp", actual);
+            // An older file names its rebuilt copies by gage, so only its content is compared.
+            if (c.older)
+                EXPECT_EQ(actual["SUBCATCHMENTS"], expected["SUBCATCHMENTS"]);
+            else
+                EXPECT_EQ(compareSections(expected, actual), "");
+            EXPECT_EQ(std::distance(fs::directory_iterator(out / "locked"), {}), 1)
+                << "something was written beside the container";
+        }
+        EXPECT_FALSE(c.unpacks && fs::exists(temporary)) << temporary << " was left behind";
+    }
+#endif
+}
+
+// A container that cannot be read gives its reason: a missing file and a file of another kind.
+TEST(ContainerSave, AContainerThatCannotBeReadSaysWhy) {
+    const fs::path out = fs::path("container_roundtrip_out") / "unreadable_container";
+    std::error_code ec;
+    fs::remove_all(out, ec);
+    fs::create_directories(out);
+    for (const auto& [extension, plugin] :
+         {std::pair<std::string, const char*>{".gpkg", kGeoPackage}, {".h5", kHdf5}}) {
+        std::ofstream(out / ("text" + extension)) << std::string(2000, 'x');
+        for (const std::string name : {"missing", "text"}) {
+            const fs::path container = out / (name + extension);
+            SCOPED_TRACE(container);
+            Engine engine;
+            EXPECT_NE(swmm_engine_open(engine.handle, container.string().c_str(), nullptr, nullptr,
+                                       plugin),
+                      0);
+            const std::string last = swmm_get_last_error_msg(engine.handle);
+            EXPECT_FALSE(last.empty());
+            if (extension == ".gpkg") {
+                EXPECT_NE(last.find(container.filename().string()), std::string::npos) << last;
+            }
+        }
+    }
+}
+
 // A .gpkg written before model_supplement version 2 stored pump startup/shutoff depths in
 // internal feet, which the engine converts again on open; opening it gives back the authored
 // depths.

@@ -25,6 +25,7 @@
 #include "GpkgUtils.hpp"
 #include "GpkgGeometry.hpp"
 
+#include "core/ContainerFolder.hpp"
 #include "core/NodeCoupling2D.hpp"
 #include "core/ErrorCodes.hpp"
 #include "core/SimulationContext.hpp"
@@ -3313,11 +3314,17 @@ int read_model(sqlite3* db, SimulationContext& ctx, const std::string& simulatio
                 auto folder =
                     openswmm::io::utf8_path(source && *source ? source : ctx.inp_file_path);
                 folder += ".resources";
-                external_inputs::restore(ctx, read_external_inputs(db, simulation_id),
-                                         folder / "inputs");
+                const auto inputs = read_external_inputs(db, simulation_id);
+                if (!inputs.files.empty())
+                    folder = container_folder::unpackInto(ctx, folder);
+                external_inputs::restore(ctx, inputs, folder / "inputs");
             }
-        } else
-            read_external_content(db, ctx, simulation_id, scratch_dir);
+        } else if (!scratch_dir.empty())
+            read_external_content(db, ctx, simulation_id,
+                                  openswmm::io::path_utf8(
+                                      container_folder::unpackInto(
+                                          ctx, openswmm::io::utf8_path(scratch_dir)),
+                                      /*generic=*/true));
         return 0;
     } catch (const std::exception& error) {
         ctx.errors.push_back(error.what());
@@ -3328,7 +3335,7 @@ int read_model(sqlite3* db, SimulationContext& ctx, const std::string& simulatio
 int read_from_file(const std::string& path, SimulationContext& ctx,
                    const std::string& simulation_id) {
     try {
-        auto db = open_database(path, SQLITE_OPEN_READONLY);
+        auto db = open_for_reading(path);
         // Slice IO-8: scratch dir lives next to the .gpkg.
         const std::string scratch = scratchDirFor(path);
         return read_model(db.get(), ctx, simulation_id, scratch);

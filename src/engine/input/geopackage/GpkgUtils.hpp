@@ -27,7 +27,10 @@
 #ifndef OPENSWMM_GPKG_UTILS_HPP
 #define OPENSWMM_GPKG_UTILS_HPP
 
+#include "core/FileIO.hpp"
+
 #include <sqlite3.h>
+#include <filesystem>
 #include <string>
 #include <stdexcept>
 #include <memory>
@@ -132,6 +135,55 @@ inline DbPtr open_database(const std::string& path,
     sqlite3_busy_timeout(db.get(), 5000);
 
     return db;
+}
+
+/** SQLite URI of @p path, with the characters a URI path reserves escaped. */
+inline std::string immutableUri(const std::string& path) {
+    std::string p = path;
+#ifdef _WIN32
+    for (char& c : p)
+        if (c == '\\')
+            c = '/';
+    if (p.size() > 1 && p[1] == ':')
+        p.insert(p.begin(), '/');
+#endif
+    std::string out = "file:";
+    for (const char c : p) {
+        if (c == '%')
+            out += "%25";
+        else if (c == '?')
+            out += "%3F";
+        else if (c == '#')
+            out += "%23";
+        else
+            out += c;
+    }
+    return out + "?immutable=1";
+}
+
+/**
+ * @brief Open an existing GeoPackage to read it, also in a folder that cannot be written.
+ *
+ * The engine saves in WAL mode, and SQLite creates a -shm file beside a WAL database even to read
+ * it. Where it cannot, the file is opened as immutable: nothing is created and nothing is locked.
+ * That is only done without a -wal file that holds content, since an immutable read would miss it.
+ *
+ * @param[in] path UTF-8 path of the file.
+ * @return Connection that has read the file's schema.
+ * @throws GpkgError naming the file when it cannot be opened or is not a database.
+ */
+inline DbPtr open_for_reading(const std::string& path) {
+    auto db = open_database(path, SQLITE_OPEN_READONLY);
+    const char* probe = "SELECT 1 FROM sqlite_master LIMIT 1";
+    const int rc = sqlite3_exec(db.get(), probe, nullptr, nullptr, nullptr);
+    if (rc == SQLITE_OK)
+        return db;
+    const int primary = rc & 0xff;
+    std::error_code ec;
+    const auto wal = std::filesystem::file_size(io::utf8_path(path + "-wal"), ec);
+    if ((primary == SQLITE_CANTOPEN || primary == SQLITE_READONLY) && (ec || wal == 0))
+        return open_database(immutableUri(path), SQLITE_OPEN_READONLY | SQLITE_OPEN_URI);
+    throw GpkgError("Failed to read '" + path + "': " + sqlite3_errmsg(db.get()), rc);
 }
 
 // ============================================================================
