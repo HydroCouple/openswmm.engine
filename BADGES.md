@@ -130,7 +130,7 @@ Some badges depend on a judgement that only a person can make. Triagers and revi
 | `refactor` | Trenchless | A merged refactor leaves the public API unchanged |
 | `lid-gi` | Green Infrastructure | The PR is substantial LID/GI work |
 | `docs-fix` | As-Built | The PR corrects documentation that disagreed with the code |
-| `rfc-accepted` | Datum | A formulation proposal is accepted for prototyping (applied by the Executive Director or the Chief Scientist) |
+| `rfc-accepted` | Datum | A formulation proposal is accepted for prototyping (applied by the Executive Director and the Chief Scientist; the Executive Director has the final say) |
 | `roadmap` | Overflow Event | The issue is a roadmap item; link the discussion it came from |
 
 For **Field Guide**, gather a tutorial series' pull requests in an openswmm.lab milestone whose title starts with "Tutorial series:", and close the milestone when the series is complete.
