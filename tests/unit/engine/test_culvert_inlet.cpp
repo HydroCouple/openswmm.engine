@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <numbers>
 
 #include "hydraulics/Culvert.hpp"
 #include "hydraulics/XSectBatch.hpp"
@@ -34,7 +35,7 @@ XSectParams circular(double diameter_ft) {
 //   HW/D = c (Q / (A sqrt(D)))^2 + Y + Ks S,  Ks = -0.5, or +0.7 for a mitered inlet,
 // inverted for the flow at a given headwater.
 double hds5SubmergedFlow(double D, double hw, double slope, double c, double Y, double Ks) {
-    const double A = M_PI * D * D / 4.0;
+    const double A = std::numbers::pi * D * D / 4.0;
     return A * std::sqrt(D) * std::sqrt((hw / D - Y - Ks * slope) / c);
 }
 
