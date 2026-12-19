@@ -211,6 +211,9 @@ SWMM_ENGINE_API int swmm_transect_set_modifiers(SWMM_Engine engine, int idx, dou
     ts.y_factor[ui] = y_factor;
     ts.length_factor[ui] = length_factor;
     openswmm::input::rebuild_transect_sections(to_engine(engine)->context(), idx);
+    // The length factor sets the routing length of the transect's conduits, and so their slope
+    // (#354).
+    openswmm::input::refresh_transect_conduit_slopes(to_engine(engine)->context(), idx);
     return SWMM_OK;
 }
 

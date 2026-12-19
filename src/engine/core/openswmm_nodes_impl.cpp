@@ -34,6 +34,7 @@
 #include "../data/StorageGeometry.hpp"
 #include "../edit/VirtualJunctionOps.hpp"
 #include "../hydraulics/Node.hpp"
+#include "../input/PostParseResolver.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -201,6 +202,8 @@ SWMM_ENGINE_API int swmm_node_set_invert_elev(SWMM_Engine engine, int idx, doubl
     CHECK_INDEX(idx >= 0 && idx < ctx.n_nodes());
     ctx.nodes.invert_elev[static_cast<std::size_t>(idx)] =
         to_internal(ctx, openswmm::ucf::LENGTH, elev); // units
+    // The conduits ending here have a new drop (#354).
+    openswmm::input::refresh_node_conduit_slopes(ctx, idx);
     return SWMM_OK;
 }
 

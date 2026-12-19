@@ -1493,6 +1493,98 @@ double conduit_true_length(const SimulationContext& ctx, int j) {
     return (lf > 0.0) ? len / lf : len;
 }
 
+double conduit_slope(SimulationContext& ctx, int j, double length, bool warn) {
+    using constants::MIN_DELTA_Z;
+    const auto uj = static_cast<std::size_t>(j);
+    const auto n1 = static_cast<std::size_t>(ctx.links.node1[uj]);
+    const auto n2 = static_cast<std::size_t>(ctx.links.node2[uj]);
+    double elev1 = ctx.links.offset1[uj] + ctx.nodes.invert_elev[n1];
+    double elev2 = ctx.links.offset2[uj] + ctx.nodes.invert_elev[n2];
+    double delta = std::fabs(elev1 - elev2);
+
+    // Enforce minimum elevation change (matches legacy WARNING 04)
+    if (delta < MIN_DELTA_Z) {
+        delta = MIN_DELTA_Z;
+        if (warn)
+            ctx.warnings.push_back(format_warning(WARN_MIN_ELEV_DROP, ctx.link_names.name_of(j)));
+    }
+
+    double slope;
+    if (delta >= length) {
+        // Elevation drop meets or exceeds the conduit length (legacy WARNING 08)
+        slope = delta / length;
+        if (warn)
+            ctx.warnings.push_back(
+                format_warning(WARN_ELEV_DROP_EXCEEDS, ctx.link_names.name_of(j)));
+    } else {
+        // slope = elev drop / horizontal distance
+        slope = delta / std::sqrt(length * length - delta * delta);
+    }
+
+    // Apply minimum slope (legacy WARNING 05). Legacy conduit_getSlope
+    // (link.c:1291-1298) RETURNS the positive MinSlope for SF/KW routing
+    // before the adverse-sign flip — a sub-MinSlope adverse conduit is
+    // sanitized to a positive slope under those models.
+    // MIN_SLOPE is written in PERCENT (legacy project.c:737 `MinSlope
+    // /= 100.0` at read; the option keeps the percent here so the
+    // writers echo it): a deck's `MIN_SLOPE 0.1` is a slope of 0.001.
+    // Applied as 0.1 it clamped force-main-reynolds' 0.03 conduits to
+    // 0.1 and put the normal-flow limit (beta) 10x high.
+    const double min_slope = ctx.options.min_slope / 100.0;
+    bool min_slope_kw_sf = false;
+    if (min_slope > 0.0 && slope < min_slope) {
+        slope = min_slope;
+        if (warn)
+            ctx.warnings.push_back(format_warning(WARN_MIN_SLOPE, ctx.link_names.name_of(j)));
+        min_slope_kw_sf = (ctx.options.routing_model == RoutingModel::STEADY ||
+                           ctx.options.routing_model == RoutingModel::KINWAVE);
+    }
+
+    // Negative slope for adverse gradient
+    if (elev1 < elev2 && !min_slope_kw_sf)
+        slope = -slope;
+    return slope;
+}
+
+void refresh_conduit_slope(SimulationContext& ctx, int j) {
+    if (ctx.state != EngineState::OPENED || j < 0 || j >= ctx.n_links())
+        return;
+    const auto uj = static_cast<std::size_t>(j);
+    const int n1 = ctx.links.node1[uj];
+    const int n2 = ctx.links.node2[uj];
+    const int cr = ctx.link_subtypes.conduit_row(j);
+    if (ctx.links.type[uj] != LinkType::CONDUIT || cr < 0 || n1 < 0 || n2 < 0 ||
+        n1 >= ctx.n_nodes() || n2 >= ctx.n_nodes())
+        return;
+    // The open's guards: a conduit without a length gets no slope.
+    const auto ucr = static_cast<std::size_t>(cr);
+    if (ctx.link_subtypes.conduits.length[ucr] <= 0.0)
+        return;
+    const double length = conduit_true_length(ctx, j);
+    if (length <= 0.0)
+        return;
+    ctx.link_subtypes.conduits.slope[ucr] = conduit_slope(ctx, j, length, false);
+    recompute_conduit_flow_properties(ctx, j);
+}
+
+void refresh_node_conduit_slopes(SimulationContext& ctx, int node) {
+    if (ctx.state != EngineState::OPENED)
+        return;
+    for (int j = 0; j < ctx.n_links(); ++j) {
+        const auto uj = static_cast<std::size_t>(j);
+        if (ctx.links.node1[uj] == node || ctx.links.node2[uj] == node)
+            refresh_conduit_slope(ctx, j);
+    }
+}
+
+void refresh_transect_conduit_slopes(SimulationContext& ctx, int transect) {
+    if (ctx.state != EngineState::OPENED)
+        return;
+    for (int j = 0; j < ctx.n_links(); ++j)
+        if (conduit_transect(ctx, j) == transect)
+            refresh_conduit_slope(ctx, j);
+}
+
 void recompute_conduit_flow_properties(SimulationContext& ctx, int j) {
     using constants::GRAVITY;
     using constants::PHI;
@@ -4231,7 +4323,6 @@ void resolve_cross_references(SimulationContext& ctx) {
     using constants::PI;
     using constants::GRAVITY;
     using constants::PHI;
-    using constants::MIN_DELTA_Z;
 
     // Compute full-flow properties from cross-section geometry
     // (matches legacy xsect_setParams in xsect.c)
@@ -4496,48 +4587,9 @@ void resolve_cross_references(SimulationContext& ctx) {
         // before the slope, as in legacy; see bump_filled above.
         bump_filled();
 
-        double elev1 = ctx.links.offset1[uj] + ctx.nodes.invert_elev[n1];
-        double elev2 = ctx.links.offset2[uj] + ctx.nodes.invert_elev[n2];
-        double delta = std::fabs(elev1 - elev2);
-
-        // Enforce minimum elevation change (matches legacy WARNING 04)
-        if (delta < MIN_DELTA_Z) {
-            delta = MIN_DELTA_Z;
-            ctx.warnings.push_back(format_warning(WARN_MIN_ELEV_DROP, ctx.link_names.name_of(j)));
-        }
-
-        double slope;
-        if (delta >= length) {
-            // Elevation drop meets or exceeds the conduit length (legacy WARNING 08)
-            slope = delta / length;
-            ctx.warnings.push_back(
-                format_warning(WARN_ELEV_DROP_EXCEEDS, ctx.link_names.name_of(j)));
-        } else {
-            // slope = elev drop / horizontal distance
-            slope = delta / std::sqrt(length * length - delta * delta);
-        }
-
-        // Apply minimum slope (legacy WARNING 05). Legacy conduit_getSlope
-        // (link.c:1291-1298) RETURNS the positive MinSlope for SF/KW routing
-        // before the adverse-sign flip — a sub-MinSlope adverse conduit is
-        // sanitized to a positive slope under those models.
-        // MIN_SLOPE is written in PERCENT (legacy project.c:737 `MinSlope
-        // /= 100.0` at read; the option keeps the percent here so the
-        // writers echo it): a deck's `MIN_SLOPE 0.1` is a slope of 0.001.
-        // Applied as 0.1 it clamped force-main-reynolds' 0.03 conduits to
-        // 0.1 and put the normal-flow limit (beta) 10x high.
-        const double min_slope = ctx.options.min_slope / 100.0;
-        bool min_slope_kw_sf = false;
-        if (min_slope > 0.0 && slope < min_slope) {
-            slope = min_slope;
-            ctx.warnings.push_back(format_warning(WARN_MIN_SLOPE, ctx.link_names.name_of(j)));
-            min_slope_kw_sf = (ctx.options.routing_model == RoutingModel::STEADY ||
-                               ctx.options.routing_model == RoutingModel::KINWAVE);
-        }
-
-        // Negative slope for adverse gradient
-        if (elev1 < elev2 && !min_slope_kw_sf)
-            slope = -slope;
+        // The drop over the routing length, with the open's warnings; an edit in
+        // an opened model gets the same slope through refresh_conduit_slope (#354).
+        const double slope = conduit_slope(ctx, j, length, true);
 
         if (cr >= 0)
             ctx.link_subtypes.conduits.slope[ucr] = slope;

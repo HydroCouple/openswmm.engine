@@ -222,6 +222,7 @@ SWMM_ENGINE_API int swmm_link_set_nodes(SWMM_Engine engine, int idx, int from_no
     CHECK_INDEX(idx >= 0 && idx < ctx.n_links());
     ctx.links.node1[static_cast<std::size_t>(idx)] = from_node_idx;
     ctx.links.node2[static_cast<std::size_t>(idx)] = to_node_idx;
+    openswmm::input::refresh_conduit_slope(ctx, idx); // the drop is between the new ends (#354)
     return SWMM_OK;
 }
 
@@ -269,6 +270,7 @@ SWMM_ENGINE_API int swmm_link_set_length(SWMM_Engine engine, int idx, double len
     // units: display LENGTH -> internal ft
     ctx.link_subtypes.conduits.length[static_cast<std::size_t>(cr)] =
         to_internal(ctx, openswmm::ucf::LENGTH, length);
+    openswmm::input::refresh_conduit_slope(ctx, idx); // the slope is over the length (#354)
     return SWMM_OK;
 }
 
@@ -324,6 +326,7 @@ SWMM_ENGINE_API int swmm_link_set_offset_up(SWMM_Engine engine, int idx, double 
         ctx.links.offset1[idx] = ctx.links.offset2[idx] = internal;
     } else
         ctx.links.offset1[idx] = internal + offsetBump(ctx, idx);
+    openswmm::input::refresh_conduit_slope(ctx, idx); // an offset moves the drop (#354)
     return SWMM_OK;
 }
 
@@ -336,6 +339,7 @@ SWMM_ENGINE_API int swmm_link_set_offset_dn(SWMM_Engine engine, int idx, double 
     if (ctx.link_subtypes.weir_row(idx) >= 0 || ctx.link_subtypes.outlet_row(idx) >= 0)
         return SWMM_ERR_BADPARAM;
     ctx.links.offset2[idx] = to_internal(ctx, openswmm::ucf::LENGTH, offset) + offsetBump(ctx, idx);
+    openswmm::input::refresh_conduit_slope(ctx, idx); // an offset moves the drop (#354)
     return SWMM_OK;
 }
 

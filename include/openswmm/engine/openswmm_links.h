@@ -1249,6 +1249,9 @@ SWMM_ENGINE_API int swmm_link_get_barrels(SWMM_Engine engine, int idx, int* n);
  *
  * @note slope may be NULL to suppress that output. A null engine returns SWMM_ERR_BADHANDLE. A
  *     failed link/pollutant index check returns SWMM_ERR_BADINDEX.
+ * @note In an opened model, a length, offset, end-node, node invert or transect length-factor
+ *     edit gives the conduit the slope of its new ends and length. An adverse conduit's slope is
+ *     then negative: the edit keeps its ends, and only a model opened again reverses it.
  */
 SWMM_ENGINE_API int swmm_link_get_slope(SWMM_Engine engine, int idx, double* slope);
 

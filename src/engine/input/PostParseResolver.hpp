@@ -393,6 +393,42 @@ double conduit_manning_n(const SimulationContext& ctx, int j);
  */
 double conduit_true_length(const SimulationContext& ctx, int j);
 
+/**
+ * @brief The slope legacy conduit_getSlope gives a conduit over its routing length.
+ *
+ * Reads the stored offsets (depths, any sediment bump included) and the end nodes' inverts. The
+ * drop is at least MIN_DELTA_Z; a drop at least as long as the conduit gives drop / length;
+ * MIN_SLOPE (percent) is the floor; an adverse conduit's slope is negative unless KINWAVE or
+ * STEADY routing raised it to MIN_SLOPE. Converts, bumps and reverses nothing, so the open and an
+ * edit in an opened model get the same slope from the same ends (#354).
+ *
+ * @param[in,out] ctx Model; WARNING 04, 08 and 05 go to ctx.warnings when @p warn is set.
+ * @param[in] j Conduit index whose two end nodes exist.
+ * @param[in] length Positive routing length (ft): conduit_true_length.
+ * @param[in] warn Push the open's warnings; an edit passes false.
+ * @return The slope (ft/ft), negative for an adverse conduit.
+ */
+double conduit_slope(SimulationContext& ctx, int j, double length, bool warn);
+
+/**
+ * @brief Give a conduit of an opened model the slope and flow scalars of its current ends and
+ *        routing length, after an edit (#354).
+ *
+ * Does nothing unless the model is OPENED (a BUILDING model gets its slopes at finalize) or for a
+ * link that is not a connected conduit with a positive length, as the open skips those. An
+ * adverse result keeps the conduit's ends: only a model opened again reverses it.
+ *
+ * @param[in,out] ctx Model.
+ * @param[in] j Link index; any value.
+ */
+void refresh_conduit_slope(SimulationContext& ctx, int j);
+
+/// refresh_conduit_slope for every link ending at @p node; nothing unless OPENED.
+void refresh_node_conduit_slopes(SimulationContext& ctx, int node);
+
+/// refresh_conduit_slope for every IRREGULAR conduit on transect @p transect; nothing unless OPENED.
+void refresh_transect_conduit_slopes(SimulationContext& ctx, int transect);
+
 } /* namespace openswmm::input */
 
 #endif /* OPENSWMM_ENGINE_POST_PARSE_RESOLVER_HPP */
