@@ -281,8 +281,8 @@ inline void removeLink(sqlite3* db, const std::string& id) {
 inline std::vector<fs::path> corpusModels() {
     std::vector<fs::path> out;
     std::error_code ec;
-    for (const fs::path dir : {fs::path("provenance"), fs::path("container_roundtrip"),
-                               fs::path("inp_roundtrip"), fs::path("../../../../examples")}) {
+    for (const fs::path& dir : {fs::path("provenance"), fs::path("container_roundtrip"),
+                                fs::path("inp_roundtrip"), fs::path("../../../../examples")}) {
         for (auto it = fs::recursive_directory_iterator(dir, ec);
              !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
             const std::string text = it->path().generic_string();

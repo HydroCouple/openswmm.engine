@@ -35,6 +35,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <set>
@@ -159,7 +160,8 @@ inline std::string_view wkbPayload(std::string_view blob) {
     return header <= blob.size() ? blob.substr(header) : blob;
 }
 
-/// A typed value as a reader sees it: null, the text, the number, or a short blob digest.
+/// A typed value as a reader sees it: null, the text, the number, or a short blob digest. A
+/// REAL is written with the fewest digits that read back as the same number.
 inline std::string display(const std::string& typed_value) {
     if (typed_value == "N")
         return "null";
@@ -167,6 +169,15 @@ inline std::string display(const std::string& typed_value) {
         return typed_value.substr(typed_value.find(':') + 1);
     if (typed_value[0] == 'B')
         return "<blob " + typed_value.substr(1, 12) + ">";
+    if (typed_value[0] == 'R') {
+        const double value = std::strtod(typed_value.c_str() + 1, nullptr);
+        char shorter[40];
+        for (const int digits : {15, 16}) {
+            std::snprintf(shorter, sizeof shorter, "%.*g", digits, value);
+            if (std::strtod(shorter, nullptr) == value)
+                return shorter;
+        }
+    }
     return typed_value.substr(1);
 }
 

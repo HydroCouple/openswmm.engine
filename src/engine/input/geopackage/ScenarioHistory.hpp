@@ -35,6 +35,7 @@
 #ifndef OPENSWMM_GEOPACKAGE_SCENARIO_HISTORY_HPP
 #define OPENSWMM_GEOPACKAGE_SCENARIO_HISTORY_HPP
 
+#include "ScenarioCompare.hpp"
 #include "ScenarioHash.hpp"
 
 #include <sqlite3.h>
@@ -96,6 +97,7 @@ struct Status {
     bool has_working_copy = false;
     bool dirty = false; ///< The working copy differs from its base, or has no base.
     int objects = 0;    ///< Objects in the working copy.
+    ChangeCounts changes; ///< Objects that differ from the base, from their hashes.
 };
 
 /// One revision with what points at it.

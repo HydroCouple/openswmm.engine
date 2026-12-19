@@ -35,6 +35,8 @@
 #include "input/geopackage/ScenarioHistory.hpp"
 #include "input/geopackage/ScenarioRegistry.hpp"
 
+#include <cstdlib>
+#include <fstream>
 #include <map>
 #include <string>
 #include <vector>
@@ -397,6 +399,57 @@ TEST(ScenarioHistory, SwitchRefusesASnapshotThatLostItsHash) {
               code(scn::Error::Corrupt));
     EXPECT_EQ(hashOf(db), r2.model_hash) << "the working copy is as it was";
     EXPECT_EQ(scn::status(db.get()).base_revision_id, r2.revision_id);
+}
+
+// Opt-in: time commit, compare and switch on the model the environment variable
+// OPENSWMM_SCENARIO_MEASURE names, and record the size a revision adds to the file.
+TEST(ScenarioHistory, MeasuresALargeModel) {
+    const char* model = std::getenv("OPENSWMM_SCENARIO_MEASURE");
+    if (model == nullptr)
+        GTEST_SKIP() << "set OPENSWMM_SCENARIO_MEASURE to a model file";
+    const fs::path dir = kOut / "measure";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const fs::path gpkg = dir / "project.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(model, gpkg, fs::path(model).extension() == ".gpkg"), "");
+    auto megabytes = [&] {
+        Db db(gpkg);
+        exec(db.get(), "PRAGMA wal_checkpoint(TRUNCATE)");
+        return static_cast<double>(fs::file_size(gpkg)) / 1.0e6;
+    };
+    std::ofstream out(dir / "measure.txt");
+    const double working_copy = megabytes();
+    out << "model " << model << "\nworking copy " << working_copy << " MB\n";
+    scn::CommitResult r1, r2;
+    {
+        Db db(gpkg);
+        out << "hash " << seconds([&] { hashOf(db); }) << " s\n";
+        out << "first commit " << seconds([&] { r1 = scn::commit(db.get(), "Import", kAda); })
+            << " s, " << r1.rows << " rows\n";
+    }
+    const double one = megabytes();
+    out << "after one revision " << one << " MB (" << one / working_copy << " x)\n";
+    {
+        Db db(gpkg);
+        const std::string node = db.scalar("SELECT node_id FROM nodes WHERE simulation_id = "
+                                           "'default' AND geom IS NOT NULL ORDER BY fid LIMIT 1");
+        if (!node.empty())
+            moveNode(db.get(), node, 1.0, 1.0);
+        flipPonding(db.get());
+        out << "status " << seconds([&] { scn::status(db.get()); }) << " s\n";
+        std::size_t changes = 0;
+        out << "compare " << seconds([&] { changes = scn::compare(db.get(), "", "").size(); })
+            << " s, " << changes << " changes\n";
+        out << "second commit " << seconds([&] { r2 = scn::commit(db.get(), "Edit", kAda); })
+            << " s, " << r2.rows << " rows\n";
+        out << "switch "
+            << seconds([&] { scn::switchTo(db.get(), r1.revision_id, scn::OnDirty::Refuse); })
+            << " s\n";
+        EXPECT_EQ(hashOf(db), r1.model_hash);
+    }
+    const double two = megabytes();
+    out << "after two revisions " << two << " MB (" << two / working_copy << " x)\n";
 }
 
 namespace {

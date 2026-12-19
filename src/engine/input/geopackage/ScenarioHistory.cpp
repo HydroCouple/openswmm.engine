@@ -26,6 +26,7 @@
 
 #include "ScenarioHistory.hpp"
 #include "ProvenanceSchema.hpp"
+#include "ScenarioCompare.hpp"
 #include "ScenarioDetail.hpp"
 #include "ScenarioRegistry.hpp"
 
@@ -233,6 +234,14 @@ std::string writeRevision(sqlite3* db, const CommitResult& snapshot, const std::
             gpkg::bind_int(parent.get(), 2, static_cast<int>(i));
             bind_text(parent.get(), 3, parents[i]);
             checked_model_step(db, parent.get());
+            // What the revision changed, for the history list and the map overlay.
+            storeChanges(db, id, parents[i],
+                         comparePartitions(db,
+                                           scalar(db,
+                                                  "SELECT snapshot_id FROM prov_revisions WHERE "
+                                                  "revision_id = ?1",
+                                                  parents[i]),
+                                           snapshot.snapshot_id));
         }
     }
     if (!move_head)
@@ -331,6 +340,8 @@ Status status(sqlite3* db) {
         out.model_hash = modelHash(objects);
         out.objects = static_cast<int>(objects.size());
         out.dirty = out.model_hash != out.base_model_hash;
+        if (out.dirty && !head.base_model_hash.empty())
+            out.changes = countChanges(storedHashes(db, "m:" + head.base_model_hash), objects);
     }
     return out;
 }
