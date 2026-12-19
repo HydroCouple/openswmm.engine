@@ -537,3 +537,24 @@ class History:
         """A commit message drafted from the standing uncommitted entries."""
         ...
 
+    def patch_text(self, from_ref: Optional[str] = None, to_ref: Optional[str] = None,
+                   kinds: Optional[List[str]] = None, ids: Optional[List[str]] = None,
+                   title: Optional[str] = None, author: Optional[str] = None,
+                   agent_session: Optional[str] = None, app: Optional[str] = None) -> str:
+        """The patch from one state of the project to another, as text."""
+        ...
+
+    def patch_create(self, path: str, from_ref: Optional[str] = None,
+                     to_ref: Optional[str] = None, kinds: Optional[List[str]] = None,
+                     ids: Optional[List[str]] = None, title: Optional[str] = None,
+                     author: Optional[str] = None, agent_session: Optional[str] = None,
+                     app: Optional[str] = None) -> None:
+        """Write the patch from one state of the project to another."""
+        ...
+
+
+def inspect_patch(path: str) -> Dict[str, Any]:
+    """Read a patch file without a model: its header, whether its patch-id
+    verifies, and its blocks by change."""
+    ...
+

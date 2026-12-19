@@ -17,7 +17,7 @@ import unittest
 from openswmm.engine import HAS_GEOPACKAGE
 
 if HAS_GEOPACKAGE:
-    from openswmm.engine import GeoPackage, History, HistoryError, GeoPackageError
+    from openswmm.engine import GeoPackage, History, HistoryError, GeoPackageError, inspect_patch
 
 from tests._paths import TESTS_DIR, artifact_dir
 from tests.engine._solver_cases import EngineSolverCase
@@ -219,6 +219,54 @@ class TestJournal(HistoryCase):
         self.assertEqual(history.journal_draft(), "")
         self.assertEqual(gpkg.query_int(
             f"SELECT count(*) FROM prov_journal WHERE revision_id = '{second}'"), 2)
+
+
+class TestPatches(HistoryCase):
+
+    def test_text_file_inspect_and_filters(self):
+        path = self.project()
+        gpkg, history = self.open(path)
+        first = history.commit("Imported", author="Ada Modeler")
+        self.edit(gpkg, path, self.ALLOW_PONDING)
+        gpkg, history = self.open(path)
+        text = history.patch_text()
+        self.assertTrue(text.startswith("SWMMPATCH 1\npatch-id:  "))
+        self.assertIn("\n@ option ALLOW_PONDING modify\n", text)
+        self.assertIn("\n  options.value        NO -> YES\n", text)
+        second = history.commit("Allowed ponding", author="Ben Reviewer")
+
+        patch = os.path.join(artifact_dir(self), "ponding.swmmpatch")
+        history.patch_create(patch, first, "Baseline")
+        info = inspect_patch(patch)
+        self.assertTrue(info["verified"])
+        self.assertEqual(info["patch_id"], text[23:87],
+                         "the working copy's patch and the revision's patch have one body")
+        self.assertEqual((info["title"], info["author"], info["agent"]),
+                         ("Allowed ponding", "Ben Reviewer", ""))
+        self.assertEqual((info["from_revision"], info["to_revision"]), (first, second))
+        self.assertEqual((info["schema"], info["hash_version"], info["units"]), ("1.3.0", 1, "US"))
+        self.assertEqual((info["changes"], info["modified"], info["added"]), (1, 1, 0))
+
+        # Filters, and a title and author of the caller's.
+        self.assertIn("\nchanges:   0\n", history.patch_text(first, second, kinds=["node", "link"]))
+        text = history.patch_text(first, second, ids=["ALLOW_PONDING"], title="Ponding only",
+                                  author="Cy Checker", agent_session="mcp-2")
+        self.assertIn("\ntitle:     Ponding only\nauthor:    Cy Checker\nagent:     mcp-2\n", text)
+        self.assertIn("\nchanges:   1\n", text)
+
+        with self.assertRaises(HistoryError) as caught:
+            history.patch_text(first, "nowhere")
+        self.assertEqual(caught.exception.reason, "not_found")
+        bad = os.path.join(artifact_dir(self), "bad.swmmpatch")
+        with open(bad, "w", encoding="utf-8") as f:
+            f.write("SWMMPATCH 1\nmood:      calm\n")
+        with self.assertRaises(HistoryError) as caught:
+            inspect_patch(bad)
+        self.assertEqual(caught.exception.reason, "invalid")
+        self.assertIn("line 2: ", str(caught.exception))
+        with self.assertRaises(HistoryError) as caught:
+            inspect_patch(os.path.join(artifact_dir(self), "missing.swmmpatch"))
+        self.assertEqual(caught.exception.reason, "error")
 
 
 @unittest.skipUnless(os.path.exists(PRE_PROVENANCE_GPKG), "engine test data not present")

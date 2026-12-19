@@ -51,30 +51,6 @@ const fs::path kOut = "scenario_compare_out";
 const fs::path kData = "provenance";
 const scn::Actor kAda{"Ada Modeler", "", "test_scenario_compare"};
 
-std::string readFile(const fs::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    std::ostringstream text;
-    text << in.rdbuf();
-    return text.str();
-}
-
-/// One replacement in the model text: a regular expression and what replaces each match.
-struct Edit {
-    std::string pattern, replacement;
-};
-
-/// The base model with the edits applied; each edit must match.
-std::string edited(const std::vector<Edit>& edits) {
-    std::string text = readFile(kData / "base.inp");
-    for (const auto& edit : edits) {
-        const std::regex pattern(edit.pattern, std::regex::ECMAScript | std::regex::multiline);
-        if (!std::regex_search(text, pattern))
-            throw std::runtime_error("the edit matches nothing: " + edit.pattern);
-        text = std::regex_replace(text, pattern, edit.replacement);
-    }
-    return text;
-}
-
 std::string jsonText(const std::string& text) {
     std::string out = "\"";
     for (const char c : text) {
@@ -146,13 +122,9 @@ fs::path project(const std::string& name) {
     return gpkg;
 }
 
-/// Save an edited model text over the project's working copy.
+/// Save the base model, edited, over the project's working copy.
 void reimport(const fs::path& gpkg, const std::vector<Edit>& edits) {
-    const fs::path inp = gpkg.parent_path() / "edited.inp";
-    std::ofstream(inp, std::ios::binary) << edited(edits);
-    const std::string error = saveAsGeoPackage(inp, gpkg, false);
-    if (!error.empty())
-        throw std::runtime_error(error);
+    reimportEdited(gpkg, kData / "base.inp", edits);
 }
 
 /// Compare the working copy with its base, check it against the golden file, commit and check

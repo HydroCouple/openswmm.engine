@@ -456,6 +456,88 @@ SWMM_ENGINE_API int swmm_scn_journal_redo(SWMM_Gpkg g, const char* session);
  */
 SWMM_ENGINE_API int swmm_scn_journal_draft(SWMM_Gpkg g, char* buf, int bufsz);
 
+/* =========================================================================
+ * Patches
+ * ========================================================================= */
+
+/**
+ * @brief Which objects a patch holds, and who it is from. Every field may be NULL.
+ */
+typedef struct SWMM_ScnPatchFilter {
+    const char* kinds;        /**< Comma-separated object kinds ("node,link"); NULL for all. */
+    const char* const* ids;   /**< Object IDs, old or new for a rename; NULL for all. */
+    int id_count;             /**< Entries in @p ids. */
+    const char* title;        /**< NULL: the newest revision's message. */
+    const SWMM_ScnActor* who; /**< NULL: the newest revision's author. */
+} SWMM_ScnPatchFilter;
+
+/**
+ * @brief The header of a patch file and what its blocks do. Text is truncated to fit.
+ */
+typedef struct SWMM_ScnPatchInfo {
+    char patch_id[SWMM_SCN_ID_SIZE];      /**< As written in the header. */
+    int verified;                         /**< 1 when patch_id is the SHA-256 of the body. */
+    char title[SWMM_SCN_NAME_SIZE];       /**< Title. */
+    char author[SWMM_SCN_NAME_SIZE];      /**< Person responsible. */
+    char agent[SWMM_SCN_NAME_SIZE];       /**< Script or AI agent; "" when none. */
+    char created[32];                     /**< UTC, ISO 8601. */
+    char source[SWMM_SCN_NAME_SIZE];      /**< File name of the project it came from. */
+    char from_revision[SWMM_SCN_ID_SIZE]; /**< "" for none. */
+    char from_model[SWMM_SCN_ID_SIZE];    /**< Model hash before. */
+    char to_revision[SWMM_SCN_ID_SIZE];   /**< "" for a working copy. */
+    char to_model[SWMM_SCN_ID_SIZE];      /**< Model hash after. */
+    char schema[16];                      /**< Schema version, such as "1.3.0". */
+    int hash_version;                     /**< Canonical hash version. */
+    char units[8];                        /**< "US" or "SI". */
+    char crs[64];                         /**< Such as "EPSG:2229"; "" when undefined. */
+    char omitted[64];                     /**< What the patch leaves out, such as "mesh". */
+    int changes;                          /**< Blocks: one per object. */
+    int added, removed, modified, renamed, moved, replaced; /**< Blocks by change. */
+    char error[SWMM_SCN_NAME_SIZE]; /**< Why the file is not a patch ("line 7: ..."). */
+} SWMM_ScnPatchInfo;
+
+/**
+ * @brief Write the patch from one state of the project to another.
+ *
+ * @details The file is plain UTF-8 text, one block per changed object; each changed value
+ *          carries the value it replaces, and added or removed objects carry their whole rows.
+ *          A changed 2D mesh is left out and named in the header.
+ *
+ * @param[in] g Open GeoPackage.
+ * @param[in] from_ref Older state; NULL or "" for the working copy's base.
+ * @param[in] to_ref Newer state; NULL or "" for the working copy.
+ * @param[in] filter Objects to keep, title and author; NULL for everything.
+ * @param[in] path File to write; it is replaced.
+ * @return SWMM_SCN_OK, or a negative error code.
+ */
+SWMM_ENGINE_API int swmm_scn_patch_create(SWMM_Gpkg g, const char* from_ref, const char* to_ref,
+                                          const SWMM_ScnPatchFilter* filter, const char* path);
+
+/**
+ * @brief The text swmm_scn_patch_create() would write, for display (`openswmm diff`).
+ *
+ * @param[in] g Open GeoPackage.
+ * @param[in] from_ref Older state; NULL or "" for the working copy's base.
+ * @param[in] to_ref Newer state; NULL or "" for the working copy.
+ * @param[in] filter Objects to keep, title and author; NULL for everything.
+ * @param[out] buf The text, truncated to fit; may be NULL.
+ * @param[in] bufsz Size of @p buf.
+ * @return The length of the whole text without its terminator, or a negative error code.
+ */
+SWMM_ENGINE_API int swmm_scn_patch_text(SWMM_Gpkg g, const char* from_ref, const char* to_ref,
+                                        const SWMM_ScnPatchFilter* filter, char* buf, int bufsz);
+
+/**
+ * @brief Read a patch file without a model: its header, whether its patch-id verifies, and how
+ *        many blocks of each change it has.
+ *
+ * @param[in] path The patch file.
+ * @param[out] out The header and counts; on SWMM_SCN_ERR_INVALID, out->error says why.
+ * @return SWMM_SCN_OK; SWMM_SCN_ERR_INVALID when the file is not a patch; SWMM_SCN_ERR when it
+ *     cannot be read.
+ */
+SWMM_ENGINE_API int swmm_scn_patch_inspect(const char* path, SWMM_ScnPatchInfo* out);
+
 #ifdef __cplusplus
 }
 #endif

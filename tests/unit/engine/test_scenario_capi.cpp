@@ -427,3 +427,108 @@ TEST(ScenarioCApi, Journal) {
     EXPECT_EQ(swmm_scn_journal_draft(p.g(), draft, sizeof(draft)), 0);
     EXPECT_EQ(swmm_scn_journal_undo(p.g(), "s1"), 0) << "committed entries are not flagged";
 }
+
+TEST(ScenarioCApi, Patches) {
+    Project p("patches");
+    const std::string r1 = p.commit("Base");
+    p.edit([](sqlite3* db) {
+        moveNode(db, "J1", 20.0, 10.0);
+        flipPonding(db);
+        removeLink(db, "C2");
+    });
+
+    // The working copy against its base, as text; the whole length comes back whatever the buffer.
+    const int length = swmm_scn_patch_text(p.g(), nullptr, nullptr, nullptr, nullptr, 0);
+    ASSERT_GT(length, 0) << swmm_gpkg_last_error(p.g());
+    std::string text(static_cast<std::size_t>(length) + 1, '\0');
+    EXPECT_EQ(swmm_scn_patch_text(p.g(), nullptr, nullptr, nullptr, text.data(), length + 1),
+              length);
+    text.resize(static_cast<std::size_t>(length));
+    EXPECT_EQ(text.rfind("SWMMPATCH 1\npatch-id:  ", 0), 0u);
+    char cut[12] = "";
+    EXPECT_EQ(swmm_scn_patch_text(p.g(), "", "", nullptr, cut, sizeof(cut)), length);
+    EXPECT_STREQ(cut, "SWMMPATCH 1");
+
+    const std::string r2 = p.commit("Edits");
+    const fs::path dir = kOut / "patches";
+    const std::string path = (dir / "edits.swmmpatch").string();
+    ASSERT_EQ(swmm_scn_patch_create(p.g(), r1.c_str(), "Baseline", nullptr, path.c_str()),
+              SWMM_SCN_OK)
+        << swmm_gpkg_last_error(p.g());
+    SWMM_ScnPatchInfo info;
+    ASSERT_EQ(swmm_scn_patch_inspect(path.c_str(), &info), SWMM_SCN_OK) << info.error;
+    EXPECT_EQ(info.verified, 1);
+    EXPECT_EQ(text.substr(23, 64), info.patch_id)
+        << "the working copy's patch and the revision's patch have one body";
+    EXPECT_STREQ(info.title, "Edits");
+    EXPECT_STREQ(info.author, "Ada Modeler");
+    EXPECT_STREQ(info.agent, "");
+    EXPECT_EQ(std::string(info.created).size(), 20u);
+    EXPECT_STREQ(info.source, "project.gpkg");
+    EXPECT_EQ(info.from_revision, r1);
+    EXPECT_EQ(info.to_revision, r2);
+    EXPECT_EQ(std::string(info.from_model).size(), 64u);
+    EXPECT_EQ(std::string(info.to_model).size(), 64u);
+    EXPECT_STREQ(info.schema, "1.3.0");
+    EXPECT_EQ(info.hash_version, 1);
+    EXPECT_STREQ(info.units, "US");
+    EXPECT_STREQ(info.omitted, "");
+    EXPECT_STREQ(info.error, "");
+    EXPECT_EQ(info.changes, 3);
+    EXPECT_EQ(info.removed, 1);
+    EXPECT_EQ(info.moved, 1);
+    EXPECT_EQ(info.modified, 1);
+    EXPECT_EQ(info.added + info.renamed + info.replaced, 0);
+
+    // Filters: object kinds, object IDs, and a title and author of the caller's.
+    const SWMM_ScnActor ben = {"Ben Reviewer", "mcp-7", nullptr};
+    SWMM_ScnPatchFilter nodes = {"node, option", nullptr, 0, "Only J1 and options", &ben};
+    const std::string some = (dir / "nodes.swmmpatch").string();
+    ASSERT_EQ(swmm_scn_patch_create(p.g(), r1.c_str(), r2.c_str(), &nodes, some.c_str()),
+              SWMM_SCN_OK);
+    ASSERT_EQ(swmm_scn_patch_inspect(some.c_str(), &info), SWMM_SCN_OK) << info.error;
+    EXPECT_EQ(info.changes, 2);
+    EXPECT_EQ(info.removed, 0);
+    EXPECT_STREQ(info.title, "Only J1 and options");
+    EXPECT_STREQ(info.author, "Ben Reviewer");
+    EXPECT_STREQ(info.agent, "mcp-7");
+    const char* const ids[] = {"C2"};
+    SWMM_ScnPatchFilter c2 = {nullptr, ids, 1, nullptr, nullptr};
+    ASSERT_EQ(swmm_scn_patch_create(p.g(), r1.c_str(), r2.c_str(), &c2, some.c_str()), SWMM_SCN_OK);
+    ASSERT_EQ(swmm_scn_patch_inspect(some.c_str(), &info), SWMM_SCN_OK) << info.error;
+    EXPECT_EQ(info.changes, 1);
+    EXPECT_EQ(info.removed, 1);
+
+    // A patch the other way removes nothing and adds C2 back.
+    ASSERT_EQ(swmm_scn_patch_create(p.g(), "Baseline", r1.c_str(), nullptr, some.c_str()),
+              SWMM_SCN_OK);
+    ASSERT_EQ(swmm_scn_patch_inspect(some.c_str(), &info), SWMM_SCN_OK) << info.error;
+    EXPECT_EQ(info.added, 1);
+    EXPECT_EQ(info.removed, 0);
+
+    // Errors.
+    EXPECT_EQ(swmm_scn_patch_create(p.g(), r1.c_str(), "no such ref", nullptr, some.c_str()),
+              SWMM_SCN_ERR_NOT_FOUND);
+    EXPECT_EQ(swmm_scn_patch_create(p.g(), nullptr, nullptr, nullptr, nullptr),
+              SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_patch_create(p.g(), nullptr, nullptr, nullptr,
+                                    (dir / "no such folder" / "x.swmmpatch").string().c_str()),
+              SWMM_SCN_ERR);
+    EXPECT_EQ(std::string(swmm_gpkg_last_error(p.g())).rfind("cannot write ", 0), 0u);
+    EXPECT_EQ(swmm_scn_patch_text(nullptr, nullptr, nullptr, nullptr, nullptr, 0),
+              SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_patch_inspect((dir / "missing.swmmpatch").string().c_str(), &info),
+              SWMM_SCN_ERR);
+    EXPECT_EQ(std::string(info.error).rfind("cannot read ", 0), 0u);
+    EXPECT_EQ(swmm_scn_patch_inspect(nullptr, &info), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_patch_inspect(path.c_str(), nullptr), SWMM_SCN_ERR_INVALID);
+
+    // A file that is not a patch says which line is wrong; an edited body no longer verifies.
+    const std::string bad = (dir / "bad.swmmpatch").string();
+    std::ofstream(bad, std::ios::binary) << "SWMMPATCH 1\nmood:      calm\n";
+    EXPECT_EQ(swmm_scn_patch_inspect(bad.c_str(), &info), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(std::string(info.error).rfind("line 2: ", 0), 0u) << info.error;
+    std::ofstream(bad, std::ios::binary) << readFile(path) << "# a note added by hand\n";
+    ASSERT_EQ(swmm_scn_patch_inspect(bad.c_str(), &info), SWMM_SCN_OK) << info.error;
+    EXPECT_EQ(info.verified, 0);
+}

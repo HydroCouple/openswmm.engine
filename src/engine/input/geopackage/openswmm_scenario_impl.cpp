@@ -29,8 +29,12 @@
 #include "GpkgHandle.hpp"
 #include "ScenarioCompare.hpp"
 #include "ScenarioHistory.hpp"
+#include "ScenarioPatch.hpp"
 
 #include <cstring>
+#include <fstream>
+#include <iterator>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -117,6 +121,25 @@ const std::vector<std::string>* listOf(SWMM_ScnLog log, int index,
         return nullptr;
     const auto& rows = static_cast<RevisionList*>(log)->rows;
     return static_cast<std::size_t>(index) < rows.size() ? &(rows[index].*member) : nullptr;
+}
+
+scn::PatchFilter filterOf(const SWMM_ScnPatchFilter* filter) {
+    scn::PatchFilter out;
+    if (!filter)
+        return out;
+    std::stringstream kinds(text(filter->kinds));
+    for (std::string kind; std::getline(kinds, kind, ',');) {
+        kind.erase(0, kind.find_first_not_of(' '));
+        kind.erase(kind.find_last_not_of(' ') + 1);
+        if (!kind.empty())
+            out.kinds.insert(kind);
+    }
+    for (int i = 0; filter->ids && i < filter->id_count; ++i)
+        if (filter->ids[i])
+            out.ids.insert(filter->ids[i]);
+    out.title = text(filter->title);
+    out.who = actorOf(filter->who);
+    return out;
 }
 
 const char* itemOf(const std::vector<std::string>* list, int k) {
@@ -362,6 +385,79 @@ SWMM_ENGINE_API int swmm_scn_journal_draft(SWMM_Gpkg g, char* buf, int bufsz) {
         copyOut(draft, buf, bufsz);
         return static_cast<int>(draft.size());
     });
+}
+
+SWMM_ENGINE_API int swmm_scn_patch_create(SWMM_Gpkg g, const char* from_ref, const char* to_ref,
+                                          const SWMM_ScnPatchFilter* filter, const char* path) {
+    if (!path || !*path)
+        return SWMM_SCN_ERR_INVALID;
+    return guarded(g, [&](sqlite3* db) {
+        const std::string patch =
+            scn::writePatch(scn::createPatch(db, text(from_ref), text(to_ref), filterOf(filter)));
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << patch;
+        out.close();
+        if (!out)
+            throw std::runtime_error(std::string("cannot write ") + path);
+        return SWMM_SCN_OK;
+    });
+}
+
+SWMM_ENGINE_API int swmm_scn_patch_text(SWMM_Gpkg g, const char* from_ref, const char* to_ref,
+                                        const SWMM_ScnPatchFilter* filter, char* buf, int bufsz) {
+    return guarded(g, [&](sqlite3* db) {
+        const std::string patch =
+            scn::writePatch(scn::createPatch(db, text(from_ref), text(to_ref), filterOf(filter)));
+        copyOut(patch, buf, bufsz);
+        return static_cast<int>(patch.size());
+    });
+}
+
+SWMM_ENGINE_API int swmm_scn_patch_inspect(const char* path, SWMM_ScnPatchInfo* out) {
+    if (!path || !out)
+        return SWMM_SCN_ERR_INVALID;
+    std::memset(out, 0, sizeof(*out));
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        copyOut(std::string("cannot read ") + path, out->error, sizeof(out->error));
+        return SWMM_SCN_ERR;
+    }
+    const std::string content((std::istreambuf_iterator<char>(in)),
+                              std::istreambuf_iterator<char>());
+    try {
+        const scn::Patch patch = scn::readPatch(content);
+        const scn::PatchHeader& h = patch.header;
+        copyOut(h.patch_id, out->patch_id, sizeof(out->patch_id));
+        out->verified = scn::patchIdVerifies(content) ? 1 : 0;
+        copyOut(h.title, out->title, sizeof(out->title));
+        copyOut(h.author, out->author, sizeof(out->author));
+        copyOut(h.agent, out->agent, sizeof(out->agent));
+        copyOut(h.created, out->created, sizeof(out->created));
+        copyOut(h.source, out->source, sizeof(out->source));
+        copyOut(h.from_revision, out->from_revision, sizeof(out->from_revision));
+        copyOut(h.from_model, out->from_model, sizeof(out->from_model));
+        copyOut(h.to_revision, out->to_revision, sizeof(out->to_revision));
+        copyOut(h.to_model, out->to_model, sizeof(out->to_model));
+        copyOut(h.schema, out->schema, sizeof(out->schema));
+        out->hash_version = h.hash_version;
+        copyOut(h.units, out->units, sizeof(out->units));
+        copyOut(h.crs, out->crs, sizeof(out->crs));
+        copyOut(h.omitted, out->omitted, sizeof(out->omitted));
+        out->changes = static_cast<int>(patch.blocks.size());
+        for (const auto& b : patch.blocks) {
+            int* count = b.change == "add"      ? &out->added
+                         : b.change == "remove" ? &out->removed
+                         : b.change == "modify" ? &out->modified
+                         : b.change == "rename" ? &out->renamed
+                         : b.change == "move"   ? &out->moved
+                                                : &out->replaced;
+            ++*count;
+        }
+        return SWMM_SCN_OK;
+    } catch (const std::exception& e) {
+        copyOut(e.what(), out->error, sizeof(out->error));
+        return SWMM_SCN_ERR_INVALID;
+    }
 }
 
 } // extern "C"

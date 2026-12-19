@@ -44,6 +44,8 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <regex>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -206,6 +208,41 @@ template <class F> double seconds(F&& work) {
     const auto start = std::chrono::steady_clock::now();
     work();
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+}
+
+/// A file's bytes.
+inline std::string readFile(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream text;
+    text << in.rdbuf();
+    return text.str();
+}
+
+/// One replacement in a model's text: a regular expression and what replaces each match.
+struct Edit {
+    std::string pattern, replacement;
+};
+
+/// A model's text with the edits applied in order; each edit must match.
+inline std::string editedModel(const fs::path& model, const std::vector<Edit>& edits) {
+    std::string text = readFile(model);
+    for (const auto& edit : edits) {
+        const std::regex pattern(edit.pattern, std::regex::ECMAScript | std::regex::multiline);
+        if (!std::regex_search(text, pattern))
+            throw std::runtime_error("the edit matches nothing: " + edit.pattern);
+        text = std::regex_replace(text, pattern, edit.replacement);
+    }
+    return text;
+}
+
+/// Save a model, edited, over a project's working copy, as SWMMVis saves an edit.
+inline void reimportEdited(const fs::path& gpkg, const fs::path& model,
+                           const std::vector<Edit>& edits) {
+    const fs::path inp = gpkg.parent_path() / "edited.inp";
+    std::ofstream(inp, std::ios::binary) << editedModel(model, edits);
+    const std::string error = saveAsGeoPackage(inp, gpkg, false);
+    if (!error.empty())
+        throw std::runtime_error(error);
 }
 
 /// Shift a node's point geometry in the working copy, as a GIS edit would.

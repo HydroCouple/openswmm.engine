@@ -93,13 +93,15 @@ TEST(ScenarioCli, ThePositionalFormStillRuns) {
     EXPECT_TRUE(fs::exists(dir / "base.out"));
 }
 
-TEST(ScenarioCli, AnInputFileNamedScenarioStillRuns) {
-    const fs::path dir = freshDir("file_named_scenario");
-    fs::copy_file(fs::path("provenance") / "base.inp", dir / "scenario");
-    const Result r = cli("scenario scenario.rpt", dir);
-    EXPECT_EQ(r.code, 0) << r.output;
-    EXPECT_NE(r.output.find("... Input: scenario"), std::string::npos) << r.output;
-    EXPECT_TRUE(fs::exists(dir / "scenario.rpt"));
+TEST(ScenarioCli, InputFilesNamedLikeSubcommandsStillRun) {
+    for (const std::string word : {"scenario", "diff", "patch"}) {
+        const fs::path dir = freshDir("file_named_" + word);
+        fs::copy_file(fs::path("provenance") / "base.inp", dir / word);
+        const Result r = cli(word + " " + word + ".rpt", dir);
+        EXPECT_EQ(r.code, 0) << r.output;
+        EXPECT_NE(r.output.find("... Input: " + word), std::string::npos) << r.output;
+        EXPECT_TRUE(fs::exists(dir / (word + ".rpt"))) << word;
+    }
 }
 
 TEST(ScenarioCli, HelpListsTheVerbs) {
@@ -108,6 +110,8 @@ TEST(ScenarioCli, HelpListsTheVerbs) {
     for (const char* verb : {"status", "commit", "create", "switch", "tag", "list", "log", "adopt"})
         EXPECT_NE(r.output.find(std::string("openswmm scenario ") + verb), std::string::npos)
             << verb;
+    for (const char* line : {"openswmm diff ", "openswmm patch create ", "openswmm patch show "})
+        EXPECT_NE(r.output.find(line), std::string::npos) << line;
 }
 
 TEST(ScenarioCli, TheVerbsWorkOnAProject) {
@@ -205,4 +209,75 @@ TEST(ScenarioCli, UsageErrors) {
     const Result r = cli("scenario switch " + p + " nowhere");
     EXPECT_EQ(r.code, 1);
     EXPECT_NE(r.output.find("Error: switch"), std::string::npos) << r.output;
+}
+
+TEST(ScenarioCli, DiffAndPatch) {
+    const fs::path dir = freshDir("patch");
+    const fs::path gpkg = dir / "project.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(fs::path("provenance") / "base.inp", gpkg, false), "");
+    const std::string p = q(gpkg);
+    ASSERT_EQ(cli("scenario commit " + p + " -m Base").code, 0);
+    Result r = cli("diff " + p);
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("\nchanges:   0\n"), std::string::npos) << r.output;
+    EXPECT_EQ(r.output.substr(r.output.size() - 11), "\n0 objects\n") << r.output;
+
+    {
+        Db db(gpkg);
+        moveNode(db.get(), "J1", 20.0, 10.0);
+        removeLink(db.get(), "C2");
+    }
+    setPonding(gpkg, "YES");
+    const std::string tail = "\n3 objects: 1 removed, 1 modified, 1 moved\n";
+    r = cli("diff " + p);
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_EQ(r.output.rfind("SWMMPATCH 1\n", 0), 0u) << r.output;
+    EXPECT_NE(r.output.find("\n@ link C2 remove\n"), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find("\n@ node J1 move\n"), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find("\n@ option ALLOW_PONDING modify\n"), std::string::npos) << r.output;
+    EXPECT_EQ(r.output.substr(r.output.size() - tail.size()), tail) << r.output;
+    ASSERT_EQ(cli("scenario commit " + p + " -m Edits --author 'Ben Reviewer'").code, 0);
+    r = cli("diff " + p + " Baseline");
+    EXPECT_NE(r.output.find("\n0 objects\n"), std::string::npos) << r.output;
+
+    // FROM and TO by revision prefix and scenario name; a patch written and shown.
+    const std::string log = cli("scenario log " + p).output;
+    const std::string first = log.substr(log.rfind("revision ") + 9, 12);
+    r = cli("diff " + p + " " + first + " Baseline");
+    EXPECT_EQ(r.output.substr(r.output.size() - tail.size()), tail) << r.output;
+    EXPECT_NE(r.output.find("\ntitle:     Edits\nauthor:    Ben Reviewer\n"), std::string::npos)
+        << r.output;
+    r = cli("patch create " + p + " --from " + first +
+            " --kinds node,option --title 'J1 and "
+            "ponding' -o " +
+            q(dir / "j1.swmmpatch"));
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_EQ(r.output,
+              "Wrote " + (dir / "j1.swmmpatch").string() + ": 2 objects: 1 modified, 1 moved.\n");
+    r = cli("patch show " + q(dir / "j1.swmmpatch"));
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find(" (verified)\ntitle: J1 and ponding\nauthor: Ben Reviewer\n"),
+              std::string::npos)
+        << r.output;
+    EXPECT_NE(r.output.find("\nchanges: 2 objects: 1 modified, 1 moved\n"), std::string::npos)
+        << r.output;
+    r = cli("patch create " + p + " --from " + first + " --ids C2 --author 'Cy Checker' -o " +
+            q(dir / "c2.swmmpatch"));
+    EXPECT_EQ(r.output, "Wrote " + (dir / "c2.swmmpatch").string() + ": 1 object: 1 removed.\n");
+    EXPECT_NE(cli("patch show " + q(dir / "c2.swmmpatch")).output.find("\nauthor: Cy Checker\n"),
+              std::string::npos);
+
+    // Errors and usage errors.
+    r = cli("patch show " + p);
+    EXPECT_EQ(r.code, 1);
+    EXPECT_NE(r.output.find("Error: not a patch: line 1: "), std::string::npos) << r.output;
+    EXPECT_EQ(cli("patch show " + q(dir / "missing.swmmpatch")).code, 1);
+    EXPECT_EQ(cli("diff " + p + " nowhere").code, 1);
+    EXPECT_EQ(cli("diff").code, 2);
+    EXPECT_EQ(cli("diff " + p + " a b c").code, 2);
+    EXPECT_EQ(cli("patch").code, 2);
+    EXPECT_EQ(cli("patch apply " + p).code, 2) << "apply comes in a later phase";
+    EXPECT_EQ(cli("patch create " + p).code, 2) << "-o is required";
+    EXPECT_EQ(cli("patch create " + p + " -o x --bogus").code, 2);
+    EXPECT_FALSE(fs::exists(dir / "x"));
 }

@@ -149,6 +149,7 @@ from ._2d import Infil2DCell as Infil2DCell
 from ._geopackage import GeoPackage as GeoPackage
 from ._geopackage import History as History
 from ._geopackage import HistoryError as HistoryError
+from ._geopackage import inspect_patch as inspect_patch
 
 # =============================================================================
 # DateTime conversion (SWMM DateTime double <-> Python datetime / calendar parts)

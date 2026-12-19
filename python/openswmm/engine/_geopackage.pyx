@@ -751,6 +751,37 @@ cdef extern from "openswmm_scenario.h":
         const char* description
         const char* created_at
         const char* updated_at
+    ctypedef struct SWMM_ScnPatchFilter:
+        const char* kinds
+        const char* const* ids
+        int id_count
+        const char* title
+        const SWMM_ScnActor* who
+    ctypedef struct SWMM_ScnPatchInfo:
+        char patch_id[65]
+        int verified
+        char title[256]
+        char author[256]
+        char agent[256]
+        char created[32]
+        char source[256]
+        char from_revision[65]
+        char from_model[65]
+        char to_revision[65]
+        char to_model[65]
+        char schema[16]
+        int hash_version
+        char units[8]
+        char crs[64]
+        char omitted[64]
+        int changes
+        int added
+        int removed
+        int modified
+        int renamed
+        int moved
+        int replaced
+        char error[256]
 
     int swmm_scn_enable(SWMM_Gpkg g) nogil
     int swmm_scn_adopt_history(SWMM_Gpkg g) nogil
@@ -784,6 +815,11 @@ cdef extern from "openswmm_scenario.h":
     int swmm_scn_journal_undo(SWMM_Gpkg g, const char* session) nogil
     int swmm_scn_journal_redo(SWMM_Gpkg g, const char* session) nogil
     int swmm_scn_journal_draft(SWMM_Gpkg g, char* buf, int bufsz) nogil
+    int swmm_scn_patch_create(SWMM_Gpkg g, const char* from_ref, const char* to_ref,
+                              const SWMM_ScnPatchFilter* filter, const char* path) nogil
+    int swmm_scn_patch_text(SWMM_Gpkg g, const char* from_ref, const char* to_ref,
+                            const SWMM_ScnPatchFilter* filter, char* buf, int bufsz) nogil
+    int swmm_scn_patch_inspect(const char* path, SWMM_ScnPatchInfo* out) nogil
 
 
 # Return codes of openswmm_scenario.h, by name.
@@ -1110,6 +1146,115 @@ cdef class History:
         cdef bytearray buf = bytearray(n + 1)
         self._check(swmm_scn_journal_draft(g, <char*>buf, n + 1), "Journal draft failed")
         return bytes(buf[:n]).decode('utf-8')
+
+    def patch_text(self, from_ref=None, to_ref=None, kinds=None, ids=None, title=None,
+                   author=None, agent_session=None, app=None) -> str:
+        """The patch from one state of the project to another, as text.
+
+        @param from_ref: Older state; C{None} for the working copy's base.
+        @param to_ref: Newer state; C{None} for the working copy.
+        @param kinds: Object kinds to keep, such as C{["node", "link"]};
+            C{None} for all.
+        @param ids: Object IDs to keep, old or new for a rename; C{None} for
+            all.
+        @param title: C{None}: the newest revision's message.
+        @param author: C{None}: the newest revision's author.
+        @param agent_session: Script or AI agent acting for C{author}.
+        @param app: Application name and version.
+        @return: The text C{patch_create} writes.
+        @rtype: str
+        """
+        return self._patch(None, from_ref, to_ref, kinds, ids, title, author, agent_session, app)
+
+    def patch_create(self, str path, from_ref=None, to_ref=None, kinds=None, ids=None,
+                     title=None, author=None, agent_session=None, app=None):
+        """Write the patch from one state of the project to another.
+
+        @param path: File to write; it is replaced.
+        @param from_ref: Older state; C{None} for the working copy's base.
+        @param to_ref: Newer state; C{None} for the working copy.
+        @param kinds: Object kinds to keep; C{None} for all.
+        @param ids: Object IDs to keep; C{None} for all.
+        @param title: C{None}: the newest revision's message.
+        @param author: C{None}: the newest revision's author.
+        @param agent_session: Script or AI agent acting for C{author}.
+        @param app: Application name and version.
+        """
+        self._patch(path, from_ref, to_ref, kinds, ids, title, author, agent_session, app)
+
+    def _patch(self, path, from_ref, to_ref, kinds, ids, title, author, agent_session, app):
+        cdef bytes b_path = _enc(path), b_from = _enc(from_ref), b_to = _enc(to_ref)
+        cdef bytes b_kinds = _enc(",".join(kinds) if kinds else None)
+        cdef bytes b_title = _enc(title), b_author = _enc(author)
+        cdef bytes b_session = _enc(agent_session), b_app = _enc(app)
+        cdef list b_ids = [_enc(i) for i in ids] if ids else []
+        cdef SWMM_ScnActor who
+        who.author = _ptr(b_author)
+        who.agent_session = _ptr(b_session)
+        who.app = _ptr(b_app)
+        cdef SWMM_ScnPatchFilter f
+        f.kinds = _ptr(b_kinds)
+        f.id_count = len(b_ids)
+        f.title = _ptr(b_title)
+        f.who = &who if author is not None else NULL
+        cdef const char** id_ptrs = <const char**>malloc(max(1, len(b_ids)) * sizeof(char*))
+        if id_ptrs == NULL:
+            raise MemoryError()
+        cdef SWMM_Gpkg g = self._gpkg._h()
+        cdef int n
+        cdef bytearray buf
+        try:
+            for k in range(len(b_ids)):
+                id_ptrs[k] = _ptr(b_ids[k])
+            f.ids = id_ptrs if b_ids else NULL
+            if path is not None:
+                self._check(swmm_scn_patch_create(g, _ptr(b_from), _ptr(b_to), &f, _ptr(b_path)),
+                            f"Writing patch {path} failed")
+                return None
+            buf = bytearray(64 * 1024)
+            n = self._check(swmm_scn_patch_text(g, _ptr(b_from), _ptr(b_to), &f, <char*>buf,
+                                                len(buf)), "Patch failed")
+            if n >= len(buf):
+                buf = bytearray(n + 1)
+                n = self._check(swmm_scn_patch_text(g, _ptr(b_from), _ptr(b_to), &f, <char*>buf,
+                                                    n + 1), "Patch failed")
+            return bytes(buf[:n]).decode('utf-8')
+        finally:
+            free(id_ptrs)
+
+
+def inspect_patch(str path) -> dict:
+    """Read a patch file without a model.
+
+    @param path: The patch file.
+    @return: Its header (C{patch_id}, C{title}, C{author}, C{agent},
+        C{created}, C{source}, C{from_revision}, C{from_model},
+        C{to_revision}, C{to_model}, C{schema}, C{hash_version}, C{units},
+        C{crs}, C{omitted}); C{verified}, true when the patch-id is the
+        SHA-256 of the body; C{changes}, the number of blocks; and blocks by
+        change: C{added}, C{removed}, C{modified}, C{renamed}, C{moved},
+        C{replaced}. Absent text is C{""}.
+    @rtype: dict
+    @raise HistoryError: Reason C{invalid} when the file is not a patch (the
+        message names the line), C{error} when it cannot be read.
+    """
+    cdef bytes b_path = _enc(path)
+    cdef SWMM_ScnPatchInfo info
+    cdef int rc = swmm_scn_patch_inspect(_ptr(b_path), &info)
+    if rc != 0:
+        raise HistoryError(_SCN_REASONS.get(rc, "error"), info.error.decode('utf-8', 'replace'))
+    text = {name: value.decode('utf-8') for name, value in (
+        ("patch_id", info.patch_id), ("title", info.title), ("author", info.author),
+        ("agent", info.agent), ("created", info.created), ("source", info.source),
+        ("from_revision", info.from_revision), ("from_model", info.from_model),
+        ("to_revision", info.to_revision), ("to_model", info.to_model),
+        ("schema", info.schema), ("units", info.units), ("crs", info.crs),
+        ("omitted", info.omitted))}
+    text.update(verified=bool(info.verified), hash_version=info.hash_version,
+                changes=info.changes, added=info.added, removed=info.removed,
+                modified=info.modified, renamed=info.renamed, moved=info.moved,
+                replaced=info.replaced)
+    return text
 
 
 # C memory management (for bulk write)
