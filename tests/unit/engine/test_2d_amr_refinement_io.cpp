@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "2d/data/MeshData.hpp"
+#include "2d/data/Serialize2D.hpp"
 #include "2d/input/SectionHandlers2D.hpp"
 #include <openswmm/engine/openswmm_2d.h>
 #include <openswmm/engine/openswmm_engine.h>

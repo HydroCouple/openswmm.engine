@@ -583,27 +583,6 @@ std::string parse2DRefinementLine(const std::vector<std::string>& tokens, MeshDa
     return {};
 }
 
-std::string format2DRefinementSection(std::span<const int> base, std::span<const int> split) {
-    std::string out = "[2D_REFINEMENT]\n";
-    char buf[96];
-    std::snprintf(buf, sizeof buf, ";;%-6s %-8s %-8s %s\n", "BASE", "V1", "V2", "V3");
-    out += buf;
-    std::snprintf(buf, sizeof buf, ";;%-6s %-8s %-8s %-8s %s\n", "SPLIT", "Node", "M12", "M23",
-                  "M31");
-    out += buf;
-    for (std::size_t i = 0; i + 2 < base.size(); i += 3) {
-        std::snprintf(buf, sizeof buf, "%-8s %-8d %-8d %d\n", "BASE", base[i], base[i + 1],
-                      base[i + 2]);
-        out += buf;
-    }
-    for (std::size_t i = 0; i + 3 < split.size(); i += 4) {
-        std::snprintf(buf, sizeof buf, "%-8s %-8d %-8d %-8d %d\n", "SPLIT", split[i], split[i + 1],
-                      split[i + 2], split[i + 3]);
-        out += buf;
-    }
-    return out;
-}
-
 // [2D_INITIAL_VELOCITY] — optional per-triangle initial velocity (m/s):
 //   TRI  U  V
 // Default is (0, 0); rows may cover any subset of triangles. The explicit

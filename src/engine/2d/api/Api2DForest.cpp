@@ -20,7 +20,7 @@
 #include <openswmm/engine/openswmm_2d.h>
 #include "../../core/SWMMEngine.hpp"
 #include "../SurfaceRouter2D.hpp"
-#include "../input/SectionHandlers2D.hpp"
+#include "../data/Serialize2D.hpp"
 #include "../mesh/RefinementForest.hpp"
 
 #include <algorithm>

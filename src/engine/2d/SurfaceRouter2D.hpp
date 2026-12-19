@@ -61,9 +61,7 @@
 #include <unordered_set>
 #include <string>
 #include <vector>
-#ifdef OPENSWMM_HAS_2D
 #include "solver/ISurfaceSolver.hpp"
-#endif
 
 namespace openswmm::runoff {
 class SourceWaterDriver;
@@ -2264,12 +2262,10 @@ private:
     /// Applied once to constant flows after drainPendingRows() and at every
     /// TS / rating-curve lookup.
     double bc_flow_scale_ = 1.0;
-#ifdef OPENSWMM_HAS_2D
     /// Time integrator, chosen at runtime: the serial ExplicitInertialSolver,
     /// or the Kokkos marcher plugin when installed/eligible (constructed in
-    /// initialize() via makeSurfaceSolver).
+    /// initialize() via makeSurfaceSolver). Always null in a build without 2D.
     std::unique_ptr<ISurfaceSolver> solver_;
-#endif
 
     /**
      * @brief Update rainfall from the rain gages (natural-neighbour interpolation or the uniform

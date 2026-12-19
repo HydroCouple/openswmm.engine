@@ -81,7 +81,6 @@
 #include "../2d/data/BoundaryData.hpp"
 #include "../2d/data/PendingRows2D.hpp"
 #include "../2d/data/Serialize2D.hpp"
-#include "../2d/input/SectionHandlers2D.hpp" // AMR A2': [2D_REFINEMENT]
 
 #ifdef OPENSWMM_HAS_2D
 // Unlike the 2D data headers above, Infil2D's grammar helpers

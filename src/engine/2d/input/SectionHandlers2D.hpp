@@ -46,7 +46,6 @@
 #include "../../input/SectionRegistry.hpp"
 #include "../../input/handlers/Options2DHandler.hpp"
 
-#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -127,13 +126,6 @@ std::string parse2DQuadLine(const std::vector<std::string>& tokens, MeshData& me
  * @return Empty on a parsed row, otherwise the keyword, arity or number diagnostic.
  */
 std::string parse2DRefinementLine(const std::vector<std::string>& tokens, MeshData& mesh);
-
-/**
- * @brief The [2D_REFINEMENT] section text for the given rows: the header, two comment lines
- * and one line per row. `base` holds 3 ints per BASE row, `split` 4 per SPLIT row.
- * Empty rows give the header alone. parse2DRefinementLine reads the lines back.
- */
-std::string format2DRefinementSection(std::span<const int> base, std::span<const int> split);
 
 /**
  * @brief Parse a single line from the [2D_INITIAL_VELOCITY] section.
