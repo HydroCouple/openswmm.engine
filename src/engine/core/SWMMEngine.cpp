@@ -5983,8 +5983,15 @@ void SWMMEngine::stepRouting(double dt_routing) {
     const auto& nc_idx = hydstruct_.nonConduitIndices();
     auto& dw = router_.dwSolver();
     std::exception_ptr split_error;
-    auto non_conduit_fn = [this, &nc_idx, &dw, &split_error](SimulationContext& ctx, double dt,
-                                                             int step) {
+    // With no LID cells and no Richards column on any storage node, lidnode::active is false
+    // for every node and lidnode::exchangePorts returns the flow it is given, so the callback
+    // skips those calls. Read once per step: the cells are built at initialization.
+    const auto& lid_states = ctx_.node_subtypes.storages.lid_state;
+    const bool any_lid_node =
+        std::any_of(lid_states.begin(), lid_states.end(),
+                    [](const auto& s) { return !s.cells.empty() || s.richards; });
+    auto non_conduit_fn = [this, &nc_idx, &dw, &split_error,
+                           any_lid_node](SimulationContext& ctx, double dt, int step) {
         if (split_error)
             return;
         auto& links = ctx.links;
@@ -6021,7 +6028,8 @@ void SWMMEngine::stepRouting(double dt_routing) {
                 // Surface ponding can be perched above an unsaturated profile.
                 // Each ordinary structure sees the head at its own layer port.
                 const int a = links.node1[uj], b = links.node2[uj];
-                if (a >= 0 && b >= 0 && (lidnode::active(ctx, a) || lidnode::active(ctx, b))) {
+                if (any_lid_node && a >= 0 && b >= 0 &&
+                    (lidnode::active(ctx, a) || lidnode::active(ctx, b))) {
                     const double da = ctx.nodes.depth[a], db = ctx.nodes.depth[b];
                     const double ha = ctx.nodes.head[a], hb = ctx.nodes.head[b];
                     const double va = ctx.nodes.old_volume[a], vb = ctx.nodes.old_volume[b];
@@ -6066,7 +6074,8 @@ void SWMMEngine::stepRouting(double dt_routing) {
                 links.dqdh[uj] = 0.0;
 
             const double before_port = links.flow[uj];
-            links.flow[uj] = lidnode::exchangePorts(ctx, j, before_port, dt);
+            if (any_lid_node)
+                links.flow[uj] = lidnode::exchangePorts(ctx, j, before_port, dt);
             if (before_port != 0.0 && links.flow[uj] != before_port)
                 links.dqdh[uj] *= links.flow[uj] / before_port;
 
