@@ -11944,6 +11944,23 @@ void SWMMEngine::initHydraulics() noexcept {
                            surface_router_.checkpoint_owned_initialization_};
         if (split_ && split_->spatial_sources)
             surface_router_.checkpoint_owned_initialization_ = true;
+        {
+            // #386: a run that keeps engine checkpoints runs the mesh as authored, so AMR
+            // DYNAMIC stands down before the router attaches it: a checkpoint session, a hot
+            // start or [RESTART] source that carries the checkpoint, and what start() records
+            // with one (wants_native_hotstart, read here before the groundwater solver exists).
+            const auto& o = surface_router_.options();
+            const auto& aquifer = surface_router_.aquiferConfig();
+            const bool gw = o.groundwater < 0 ? !aquifer.empty() : o.groundwater > 0;
+            const bool date_native = ctx_.options.heat_transport ||
+                                     !ctx_.frozen_ground.rows.empty() ||
+                                     (gw && aquifer.options.independent_clock);
+            surface_router_.amr_checkpointed_ =
+                checkpoint_session_initializing_ || !pending_hotstart_checkpoint_.empty() ||
+                (!ctx_.restart.record_file.empty() &&
+                 (ctx_.restart.record_continuation || date_native)) ||
+                (date_native && !ctx_.files.hotstart_saves.empty());
+        }
         surface_router_.initialize(ctx_);
         // Under AMR DYNAMIC the router's mesh() is the authored mesh from here on, while the run
         // mesh changes size at each adapt: the report, the writers and the API read the former.

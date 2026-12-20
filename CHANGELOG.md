@@ -153,6 +153,13 @@ retroactive.
   until the first adapt; a DYNAMIC run that coarsens nothing resumes exactly as `AMR OFF` does, and a file
   saved by a coarse run restores its water. `AMR OFF` runs are unchanged. Refs #383.
 
+- **`AMR DYNAMIC` runs the mesh as authored when the run keeps engine checkpoints.** An engine checkpoint of a
+  2D surface needs a 2D aquifer, a local heat bed or RK2, and DYNAMIC refuses all three, so a checkpoint
+  session or a `[RESTART]` continuation of a DYNAMIC model stopped at initialize. A checkpoint session, a
+  `[RESTART]` record with `RECORD_CONTINUATION YES`, a run continued from one and a Hot Start file that
+  carries the engine checkpoint now stand DYNAMIC down, with a notice in the report, and give the results of
+  `AMR OFF` on the CPU marcher. DYNAMIC runs without engine checkpoints are unchanged. Refs #386.
+
 - **`AMR DYNAMIC` stops joining families that split again at the next check.** A wet family joined when the
   free-surface spread inside it was within `AMR_SURFACE_TOL`, but the coarse cell refines when it differs from
   a wet neighbor by more than that, so on a gently sloping surface a family joined, split and joined again all

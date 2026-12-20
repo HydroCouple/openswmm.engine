@@ -18,6 +18,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -38,6 +39,7 @@
 #include "core/SimulationContext.hpp"
 #include "platform_test_support.hpp"
 #include <openswmm/engine/openswmm_2d.h>
+#include <openswmm/engine/openswmm_checkpoint.h>
 #include <openswmm/engine/openswmm_coupling.h>
 #include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_output2d.h>
@@ -847,8 +849,8 @@ TEST(AmrDynamic, Rk2IsRefusedUnderDynamic) {
 }
 
 // The run-time edits that would address a cell or a slot of the authored mesh are refused
-// while the run mesh may differ from it; checkpoints are refused too.
-TEST(AmrDynamic, RuntimeEditsAndCheckpointsAreRefused) {
+// while the run mesh may differ from it.
+TEST(AmrDynamic, RuntimeEditsAreRefused) {
     const Deck dyn = deck(Momentum2D::FULL_SWE, CellClosure2D::FLAT, "AMR DYNAMIC\n", "00:01:00");
     fs::create_directories(kDir);
     const auto inp = kDir / "refusals.inp";
@@ -877,6 +879,94 @@ TEST(AmrDynamic, RuntimeEditsAndCheckpointsAreRefused) {
     swmm_engine_end(e);
     swmm_engine_close(e);
     swmm_engine_destroy(e);
+}
+
+namespace {
+// deck() over a 2D aquifer beneath the whole mesh, with the gage rain read by the system and walls
+// all round (no stage edge): the mesh aquifer profile a managed checkpoint session needs.
+Deck aquiferDeck(const std::string& amr) {
+    Deck d = deck(Momentum2D::FULL_SWE, CellClosure2D::FLAT,
+                  amr + "RAINFALL_MODE SYSTEM\nGROUNDWATER YES\n", "00:01:00");
+    d.text.erase(d.text.find("\n[2D_BOUNDARY_CONDITIONS]\n")); // the deck ends in that section
+    d.text += "\n[2D_AQUIFER_OPTIONS]\n"
+              "MODE MESH\nSOIL_CHAR GARDNER\nCLOSURE CLOSED_FORM\nNODE_ENROLMENT ROWS\n"
+              "GW_ET NONE\nGW_CLOCK SHARED\nGW_BASE_STEP .125\nGW_MAX_STEP 8\nLINK_SEEPAGE NONE\n"
+              "\n[2D_AQUIFER]\n*  0.36  8  .45  .1  2  HG0 2\n";
+    return d;
+}
+} // namespace
+
+// #386: engine checkpoints run the mesh as authored. Every checkpoint profile of a 2D model needs
+// what DYNAMIC refuses at initialize (here the mesh aquifer of a managed session), so a run that
+// keeps checkpoints stands DYNAMIC down before the router attaches it, and gives the AMR OFF
+// session's results bit for bit; a checkpoint saved mid-run and loaded into a third session
+// continues as the saving session does. Outside a session the same deck is refused under DYNAMIC.
+TEST(AmrDynamic, ACheckpointSessionRunsTheAuthoredMesh) {
+    using openswmm::SWMMEngine;
+    fs::create_directories(kDir);
+    const auto start = [](SWMMEngine& e, const std::string& name, const Deck& d) {
+        const auto inp = kDir / (name + ".inp"), rpt = kDir / (name + ".rpt");
+        std::ofstream(inp) << d.text;
+        std::error_code ec;
+        fs::remove(rpt, ec); // a managed session wants a fresh report destination
+        if (e.open(inp.string().c_str(), rpt.string().c_str(), nullptr) != SWMM_OK)
+            return name + ": open failed: " + e.context().error_message;
+        return e.startCheckpointSession(SWMM_CHECKPOINT_OUTPUT_NONE, "", false, "");
+    };
+    const Deck off = aquiferDeck("AMR OFF\n"), dyn = aquiferDeck("AMR DYNAMIC\n");
+    const RunResult control = run("session_control_dynamic", dyn);
+    EXPECT_NE(control.rc, SWMM_OK);
+    EXPECT_NE((control.why + control.rpt).find("2D groundwater"), std::string::npos)
+        << control.why << control.rpt;
+    SWMMEngine a, b, c;
+    ASSERT_EQ(start(a, "session_off", off), "");
+    ASSERT_EQ(start(b, "session_dynamic", dyn), "");
+    ASSERT_EQ(start(c, "session_dynamic_restored", dyn), "");
+    EXPECT_FALSE(b.surfaceRouter2D().amrDynamic());
+    EXPECT_EQ(b.surfaceRouter2D().options().amr, 1); // what the writers save
+    const auto& notes = b.context().warnings;
+    EXPECT_TRUE(std::any_of(notes.begin(), notes.end(), [](const std::string& w) {
+        return w.find("AMR DYNAMIC stands down") != std::string::npos;
+    }));
+    const auto stepped = [](SWMMEngine& e) {
+        double elapsed = 0.0;
+        return e.step(&elapsed) == SWMM_OK ? elapsed : -1.0;
+    };
+    double t = 0.0;
+    while ((t = stepped(a)) > 0.0 && t * 86400.0 < 600.0) {
+        ASSERT_EQ(stepped(b), t);
+        ASSERT_EQ(a.surfaceRouter2D().state().depth, b.surfaceRouter2D().state().depth);
+    }
+    ASSERT_GT(t, 0.0);
+    ASSERT_EQ(stepped(b), t);
+    const auto bin = fs::absolute(kDir / "session_dynamic.bin");
+    ASSERT_EQ(b.saveCheckpoint(bin.string()), "");
+    ASSERT_EQ(c.loadCheckpoint(bin.string()), "");
+    for (;;) {
+        const double ta = stepped(a), tb = stepped(b), tc = stepped(c);
+        ASSERT_EQ(ta, tb);
+        ASSERT_EQ(tb, tc);
+        ASSERT_EQ(a.surfaceRouter2D().state().depth, b.surfaceRouter2D().state().depth);
+        ASSERT_EQ(b.surfaceRouter2D().state().depth, c.surfaceRouter2D().state().depth);
+        if (ta <= 0.0)
+            break;
+    }
+    const auto& ma = a.context().mass_balance_2d;
+    const auto& mb = b.context().mass_balance_2d;
+    const auto& mc = c.context().mass_balance_2d;
+    EXPECT_GT(ma.rainfall_in, 0.0);
+    EXPECT_EQ(ma.rainfall_in, mb.rainfall_in);
+    EXPECT_EQ(mb.rainfall_in, mc.rainfall_in);
+    EXPECT_EQ(ma.infil_out, mb.infil_out);
+    EXPECT_EQ(mb.infil_out, mc.infil_out);
+    std::printf("[AMR-386] DYNAMIC outside a session: refused; in a session it stood down and "
+                "matched the OFF session to the end (rain %.17g m3, infiltration %.17g m3); the "
+                "restored session matched the saving one\n",
+                mb.rainfall_in, mb.infil_out);
+    for (SWMMEngine* e : {&a, &b, &c}) {
+        e->end();
+        e->close();
+    }
 }
 
 // A5': 1,000 forced adapts with species, for each infiltration method. Every species keeps its

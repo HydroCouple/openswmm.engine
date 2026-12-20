@@ -1880,6 +1880,9 @@ private:
     // AMR DYNAMIC (plan §3.2–3.3, A3'). mesh_ and state_ are the RUN mesh and state while
     // amr_dynamic_; the authored mesh and the publication onto it live here.
     bool amr_dynamic_ = false;
+    /// #386: set by the engine before initialize() when the run keeps engine checkpoints. Their
+    /// source stage is tied to one mesh, so AMR DYNAMIC then stands down: the run is AMR OFF's.
+    bool amr_checkpointed_ = false;
     std::unique_ptr<RefinementForest> forest_;
     MeshData authored_mesh_;
     RunMesh run_;                               ///< the current run mesh

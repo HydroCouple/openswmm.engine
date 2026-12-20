@@ -673,7 +673,11 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     amr_applied_run_.clear();
     published_stale_ = false;
     solver_announced_ = false;
-    if (options_.amr != 0) {
+    if (options_.amr != 0 && amr_checkpointed_)
+        ctx.warnings.push_back("[2D_OPTIONS] AMR DYNAMIC stands down: this run keeps engine "
+                               "checkpoints, which run the mesh as authored, so it runs as AMR "
+                               "OFF does.");
+    if (options_.amr != 0 && !amr_checkpointed_) {
         if (!refinement_valid_)
             throw std::runtime_error(
                 "[2D_OPTIONS] AMR DYNAMIC needs a [2D_REFINEMENT] tree whose closure is "
@@ -849,7 +853,7 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
 
     // AMR DYNAMIC: attach the forest and the identity run mesh here, after every authored
     // column, row and boundary slot has landed and before the water is seeded.
-    if (options_.amr != 0)
+    if (options_.amr != 0 && !amr_checkpointed_)
         amrAttach(ctx, mesh_to_si);
 
     // Set initial heads from ground elevation plus the per-triangle

@@ -1247,6 +1247,8 @@ private:
     std::string checkpoint_model_;
     std::string pending_hotstart_checkpoint_;
     std::string hotstart_checkpoint_error_;
+    /// #386: true while startCheckpointSession() initializes, so AMR DYNAMIC stands down.
+    bool checkpoint_session_initializing_ = false;
 
     // End-of-run saves that need the engine checkpoint are written once per run.
     bool end_checkpoint_saves_done_ = false;
