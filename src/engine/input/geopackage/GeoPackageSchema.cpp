@@ -1774,6 +1774,8 @@ void populate_default_variables(sqlite3* db) {
         {"storage", "SYSTEM", "STATE", "m3", "Total storage volume"},
         {"evap", "SYSTEM", "STATE", "mm/day", "Total evaporation rate"},
         {"pet", "SYSTEM", "STATE", "mm/day", "Potential evapotranspiration"},
+        // Added after the list above, so the IDs it gives a new file stay as they were.
+        {"volume_flooded", "NODE", "STAT", "m3", "Volume of flooding"},
     };
 
     for (const auto& v : defs) {

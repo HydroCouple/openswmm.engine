@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -21,6 +22,7 @@
 #include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_geopackage.h>
 #include <openswmm/engine/openswmm_model.h>
+#include <openswmm/engine/openswmm_nodes.h>
 #include <openswmm/engine/openswmm_scenario.h>
 
 #include "ScenarioTestSupport.hpp"
@@ -763,4 +765,117 @@ TEST(GeoPackageRunLifecycle, CurrentViewsShowTheSavedModelOnce) {
     EXPECT_EQ(db.scalar("SELECT count(*) FROM nodes"), "6") << "two snapshots hold copies";
     EXPECT_EQ(db.scalar("SELECT invert_elev FROM nodes_current WHERE node_id = 'J1'"), "9.0");
     EXPECT_EQ(db.scalar("PRAGMA foreign_key_check"), "");
+}
+
+// ---- Run summaries (#375) ---------------------------------------------------
+
+namespace {
+
+/// A model whose junction floods: 10 cfs into a 0.5 ft pipe, results and report into @p gpkg.
+fs::path writeFloodingModel(const fs::path& dir, const fs::path& gpkg) {
+    const fs::path inp = dir / "flooding.inp";
+    std::ofstream o(inp);
+    o << "[TITLE]\nflooding junction\n\n"
+         "[OPTIONS]\nFLOW_UNITS CFS\nINFILTRATION HORTON\nFLOW_ROUTING DYNWAVE\n"
+         "START_DATE 01/01/2020\nSTART_TIME 00:00:00\nREPORT_START_DATE 01/01/2020\n"
+         "REPORT_START_TIME 00:00:00\nEND_DATE 01/01/2020\nEND_TIME 01:00:00\n"
+         "REPORT_STEP 00:05:00\nWET_STEP 00:05:00\nDRY_STEP 01:00:00\nROUTING_STEP 10\n"
+         "IO_OUTPUT_WRITER "
+      << kGeoPackagePlugin << "\nIO_REPORT_WRITER " << kGeoPackagePlugin
+      << "\nIO_SINGLE_CONTAINER YES\nIO_OUTPUT_PATH " << gpkg.string()
+      << "\n\n[JUNCTIONS]\nJ1 10 1 0 0 0\n\n[OUTFALLS]\nO1 0 FREE\n\n"
+         "[CONDUITS]\nC1 J1 O1 400 0.013 0 0 0 0\n\n[XSECTIONS]\nC1 CIRCULAR 0.5 0 0 0 1\n\n"
+         "[INFLOWS]\nJ1 FLOW \"\" FLOW 1.0 1.0 10.0\n\n[REPORT]\nNODES ALL\nLINKS ALL\n\n"
+         "[COORDINATES]\nJ1 0 0\nO1 400 0\n";
+    return inp;
+}
+
+/**
+ * @brief Run @p input through its report, as SWMMVis does, and read J1's flood volume from the
+ *        engine before it closes.
+ * @return The first nonzero lifecycle code.
+ */
+int runWithReport(const fs::path& input, const char* plugin, double* j1Volume, std::string* why) {
+    SWMM_Engine e = swmm_engine_create();
+    const std::string rpt = (input.parent_path() / "flooding.rpt").string();
+    const std::string out = (input.parent_path() / "flooding.out").string();
+    int rc = swmm_engine_open(e, input.string().c_str(), rpt.c_str(), out.c_str(), plugin);
+    if (rc == SWMM_OK)
+        rc = swmm_engine_initialize(e);
+    if (rc == SWMM_OK)
+        rc = swmm_engine_start(e, 1);
+    double elapsed = 0.0;
+    while (rc == SWMM_OK) {
+        rc = swmm_engine_step(e, &elapsed);
+        if (rc != SWMM_OK || elapsed <= 0.0)
+            break;
+    }
+    if (rc == SWMM_OK)
+        rc = swmm_engine_end(e);
+    if (rc == SWMM_OK)
+        rc = swmm_engine_report(e);
+    if (rc == SWMM_OK)
+        rc = swmm_node_get_stat_vol_flooded(e, swmm_node_index(e, "J1"), j1Volume);
+    if (rc != SWMM_OK) {
+        const char* msg = swmm_get_last_error_msg(e);
+        *why = msg ? msg : "";
+    }
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+    return rc;
+}
+
+/// The newest run's summary value; NaN when it has none.
+double summaryOf(const fs::path& gpkg, const char* type, const char* id, const char* variable) {
+    SWMM_Gpkg db = swmm_gpkg_open(gpkg.string().c_str());
+    double value = std::nan("");
+    char run[128] = {};
+    const int n = db ? swmm_gpkg_simulation_count(db) : 0;
+    if (n > 0 && swmm_gpkg_simulation_id(db, n - 1, run, sizeof run) == SWMM_GPKG_OK &&
+        swmm_gpkg_read_summary(db, run, type, id, variable, &value) != SWMM_GPKG_OK)
+        value = std::nan("");
+    if (db)
+        swmm_gpkg_close(db);
+    return value;
+}
+
+} // namespace
+
+// A run's report stores each node's flood volume next to its flooding hours, as the engine
+// counted it (internal units, as the other summary values; a CFS model's volume is in ft3).
+TEST(GeoPackageRunLifecycle, AReportStoresEachNodesFloodVolume) {
+    const fs::path dir = caseDir("flood_volume");
+    const fs::path gpkg = dir / "results.gpkg";
+    const fs::path inp = writeFloodingModel(dir, gpkg);
+    double engineVolume = 0.0;
+    std::string why;
+    ASSERT_EQ(runWithReport(inp, nullptr, &engineVolume, &why), SWMM_OK) << why;
+
+    ASSERT_GT(engineVolume, 1000.0) << "the junction should flood";
+    EXPECT_GT(summaryOf(gpkg, "NODE", "J1", "time_flooded"), 0.0);
+    EXPECT_NEAR(summaryOf(gpkg, "NODE", "J1", "volume_flooded"), engineVolume, 1e-9 * engineVolume);
+    EXPECT_EQ(summaryOf(gpkg, "NODE", "O1", "volume_flooded"), 0.0);
+    EXPECT_EQ(scalar(gpkg, "SELECT count(*) FROM variables WHERE name = 'volume_flooded' AND "
+                           "object_type = 'NODE' AND category = 'STAT'"),
+              1);
+}
+
+// A file written before the catalog had the flood volume gains it at its next run, and that run
+// stores the volume.
+TEST(GeoPackageRunLifecycle, AnOlderFileGainsTheFloodVolumeAtItsNextRun) {
+    const fs::path dir = caseDir("flood_volume_older_file");
+    const fs::path gpkg = dir / "project.gpkg";
+    const fs::path inp = writeFloodingModel(dir, gpkg);
+    ASSERT_EQ(openswmm::scn_test::saveAsGeoPackage(inp, gpkg, false), "");
+    {
+        Db db(gpkg);
+        openswmm::scn_test::exec(db.get(), "DELETE FROM variables WHERE name = 'volume_flooded'");
+    }
+    ASSERT_EQ(scalar(gpkg, "SELECT count(*) FROM variables WHERE name = 'volume_flooded'"), 0);
+
+    double engineVolume = 0.0;
+    std::string why;
+    ASSERT_EQ(runWithReport(gpkg, kGeoPackagePlugin, &engineVolume, &why), SWMM_OK) << why;
+    ASSERT_GT(engineVolume, 1000.0);
+    EXPECT_NEAR(summaryOf(gpkg, "NODE", "J1", "volume_flooded"), engineVolume, 1e-9 * engineVolume);
 }

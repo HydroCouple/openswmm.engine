@@ -685,6 +685,7 @@ Pre-populated with the engine's known output variables:
 | NODE | max_depth | STAT | m or ft |
 | NODE | max_overflow | STAT | CFS or CMS |
 | NODE | time_flooded | STAT | hours |
+| NODE | volume_flooded | STAT | m3 or ft3 |
 | LINK | flow | STATE | CFS or CMS |
 | LINK | depth | STATE | m or ft |
 | LINK | velocity | STATE | ft/s or m/s |
