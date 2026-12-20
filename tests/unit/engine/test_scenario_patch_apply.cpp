@@ -36,6 +36,7 @@
 #include "ScenarioTestSupport.hpp"
 #include "core/FileIO.hpp"
 #include "input/geopackage/ScenarioApply.hpp"
+#include "input/geopackage/ScenarioCompare.hpp"
 #include "input/geopackage/ScenarioHash.hpp"
 #include "input/geopackage/ScenarioHistory.hpp"
 #include "input/geopackage/ScenarioPatch.hpp"
@@ -43,8 +44,10 @@
 
 #include <openswmm/engine/openswmm_scenario.h>
 
+#include <algorithm>
 #include <cmath>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -740,6 +743,91 @@ TEST(ScenarioPatchApply, FilesMayHaveNonAsciiNames) {
     EXPECT_NE(readFile(at(".inp")), readFile(kBase));
     for (const char* left : {".inp.apply", ".inp.apply.gpkg"})
         EXPECT_FALSE(fs::exists(at(left))) << left;
+}
+
+// ---- Control rules --------------------------------------------------------------------------
+
+/// The base model's rules PUMP_ON and PUMP_OFF become PUMP_HIGH (added, first) and PUMP_ON
+/// (edited); PUMP_OFF is removed, so the order changes too.
+const std::vector<Edit> kRuleEdits = {
+    {R"(RULE PUMP_ON\n[^\[]*)",
+     "RULE PUMP_HIGH\nIF NODE ST1 DEPTH > 8\nTHEN PUMP P1 SETTING = 1.2\nPRIORITY 2\n\n"
+     "RULE PUMP_ON\nIF NODE ST1 DEPTH > 4.5\nTHEN PUMP P1 STATUS = ON\nPRIORITY 1\n\n"}};
+
+/// The base model's two rules in the other order, their text unchanged.
+const std::vector<Edit> kRulesSwapped = {
+    {R"(RULE PUMP_ON\n[^\[]*)",
+     "RULE PUMP_OFF\nIF NODE ST1 DEPTH < 1\nTHEN PUMP P1 STATUS = OFF\nPRIORITY 1\n\n"
+     "RULE PUMP_ON\nIF NODE ST1 DEPTH > 4\nTHEN PUMP P1 STATUS = ON\nPRIORITY 1\n\n"}};
+
+/// The rule IDs a report names, in its order.
+std::vector<std::string> ruleIds(const Report& report) {
+    std::vector<std::string> ids;
+    for (const auto& c : report.changes)
+        if (c.kind == "rule")
+            ids.push_back(c.id);
+    return ids;
+}
+
+// Rules added, removed, edited and put in another order travel in a patch, and back out.
+TEST(ScenarioPatchApply, RuleChangesApplyAndReverse) {
+    const std::pair<const char*, std::vector<Edit>> sets[] = {{"rules", kRuleEdits},
+                                                              {"rule_order", kRulesSwapped}};
+    for (const auto& [name, edits] : sets) {
+        SCOPED_TRACE(name);
+        const fs::path dir = freshDir(kOut / name);
+        const fs::path patch = patchOf(dir, edits, name);
+        const fs::path target = model(dir / "target.gpkg");
+        const scn::Patch p = scn::readPatch(readFile(patch));
+        ASSERT_EQ(hashOf(target), p.header.from_model);
+
+        const Report a = apply(target, patch);
+        ASSERT_EQ(a.rc, SWMM_SCN_OK) << a.error << firstOf(a.model_errors);
+        EXPECT_EQ(a.summary.conflicts + a.summary.skipped, 0);
+        const std::vector<std::string> ids = ruleIds(a);
+        const auto names = [&ids](const char* id) {
+            return std::find(ids.begin(), ids.end(), id) != ids.end();
+        };
+        EXPECT_TRUE(names("#order"));
+        if (std::string(name) == "rules") {
+            EXPECT_TRUE(names("PUMP_HIGH") && names("PUMP_OFF") && names("PUMP_ON"));
+        } else {
+            EXPECT_EQ(ids.size(), 1u) << "only the order changed";
+        }
+        EXPECT_EQ(hashOf(target), p.header.to_model);
+
+        SWMM_ScnApplyOptions o = {};
+        o.reverse = 1;
+        const Report back = apply(target, patch, &o);
+        ASSERT_EQ(back.rc, SWMM_SCN_OK) << back.error << firstOf(back.model_errors);
+        EXPECT_EQ(back.summary.conflicts + back.summary.skipped, 0);
+        EXPECT_EQ(hashOf(target), p.header.from_model);
+    }
+}
+
+// Undoing a revision that changed rules, or only their order, gives the rules back.
+TEST(ScenarioPatchApply, RevertTakesRuleChangesBack) {
+    const fs::path dir = freshDir(kOut / "rule_revert");
+    const fs::path gpkg = model(dir / "project.gpkg");
+    std::string base;
+    {
+        Db db(gpkg);
+        base = scn::commit(db.get(), "Base", kAda).revision_id;
+    }
+    const std::pair<const char*, std::vector<Edit>> sets[] = {{"rules", kRuleEdits},
+                                                              {"rule_order", kRulesSwapped}};
+    for (const auto& [name, edits] : sets) {
+        SCOPED_TRACE(name);
+        reimportEdited(gpkg, kBase, edits);
+        Db db(gpkg);
+        const scn::CommitResult edited = scn::commit(db.get(), std::string("Edit: ") + name, kAda);
+        ASSERT_TRUE(edited.created);
+        const scn::ApplyReport undo = scn::revert(db.get(), edited.revision_id, "", kAda);
+        ASSERT_FALSE(undo.revision_id.empty()) << undo.refused << " " << firstOf(undo.model_errors);
+        EXPECT_EQ(undo.conflicts + undo.skipped, 0);
+        EXPECT_TRUE(scn::compare(db.get(), base, undo.revision_id).empty())
+            << "the rules are as they were";
+    }
 }
 
 // ---- Every test model -----------------------------------------------------------------------

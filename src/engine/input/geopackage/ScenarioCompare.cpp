@@ -490,8 +490,14 @@ std::vector<Change> comparePartitions(sqlite3* db, const std::string& from_id,
     for (const auto& spec : registry()) {
         if (delta.modified.empty() || !tables.count(spec.table))
             continue;
-        const TableQuery q = tableQuery(db, spec);
+        TableQuery q = tableQuery(db, spec);
         const std::set<std::string> sub_key = splitList(spec.order_by);
+        // A list whose row text leaves its order out (the order of the rules) is compared by
+        // position too: rows put in another order would otherwise pair with themselves.
+        if (std::string(spec.compare) == "ordered")
+            for (const auto& c : splitList(spec.exclude))
+                if (sub_key.count(c))
+                    q.columns.push_back(c);
         std::string columns;
         for (const auto& c : q.columns)
             columns += ", \"" + c + "\"";
