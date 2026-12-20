@@ -1586,7 +1586,7 @@ private:
         bool carries_u = false; ///< a far cell, and both node-face signs non-zero
         double ufac = 0.0;      ///< -s_this * s_far * dir: far cell velocity into this face's frame
     };
-    std::vector<FaceFar> face_far_; ///< per face; default-valued off those junctions
+    std::vector<FaceFar> face_far_;       ///< per face; default-valued off those junctions
     std::vector<uint8_t> tpa_scratch_;    ///< previous-flag snapshot (sweep)
     std::vector<double> tpa_eta_scratch_; ///< previous-level snapshot (sweep's vent test)
     std::vector<uint8_t> save_tpa_;       ///< step-rejection snapshot

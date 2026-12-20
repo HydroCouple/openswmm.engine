@@ -400,8 +400,8 @@ private:
     /// (rule, premise) pairs evaluated by the scalar path (expression LHS or variable RHS),
     /// in rule then premise order. Rebuilt by buildPremiseSoA().
     std::vector<std::pair<int, int>> scalar_premises_;
-    int total_premises_ = 0;               ///< Sum of premises across all rules
-    bool premise_index_stale_ = false;     ///< Rules were appended since buildPremiseSoA()
+    int total_premises_ = 0;           ///< Sum of premises across all rules
+    bool premise_index_stale_ = false; ///< Rules were appended since buildPremiseSoA()
 
     // Per-rule premise result tracking (for combining AND/OR)
     std::vector<bool> rule_results_; ///< [rule_idx] → current result

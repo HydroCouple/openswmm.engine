@@ -5987,11 +5987,11 @@ void SWMMEngine::stepRouting(double dt_routing) {
     // for every node and lidnode::exchangePorts returns the flow it is given, so the callback
     // skips those calls. Read once per step: the cells are built at initialization.
     const auto& lid_states = ctx_.node_subtypes.storages.lid_state;
-    const bool any_lid_node =
-        std::any_of(lid_states.begin(), lid_states.end(),
-                    [](const auto& s) { return !s.cells.empty() || s.richards; });
-    auto non_conduit_fn = [this, &nc_idx, &dw, &split_error,
-                           any_lid_node](SimulationContext& ctx, double dt, int step) {
+    const bool any_lid_node = std::any_of(lid_states.begin(), lid_states.end(), [](const auto& s) {
+        return !s.cells.empty() || s.richards;
+    });
+    auto non_conduit_fn = [this, &nc_idx, &dw, &split_error, any_lid_node](SimulationContext& ctx,
+                                                                           double dt, int step) {
         if (split_error)
             return;
         auto& links = ctx.links;

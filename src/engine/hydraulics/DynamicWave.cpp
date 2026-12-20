@@ -1695,10 +1695,9 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
     {
         const auto& CD = ctx.link_subtypes.conduits;
         const auto nonzero = [](double r) { return r != 0.0; };
-        gather_losses_ =
-            !losses_all_zero_ ||
-            std::any_of(CD.evap_loss_rate.begin(), CD.evap_loss_rate.end(), nonzero) ||
-            std::any_of(CD.seep_loss_rate.begin(), CD.seep_loss_rate.end(), nonzero);
+        gather_losses_ = !losses_all_zero_ ||
+                         std::any_of(CD.evap_loss_rate.begin(), CD.evap_loss_rate.end(), nonzero) ||
+                         std::any_of(CD.seep_loss_rate.begin(), CD.seep_loss_rate.end(), nonzero);
     }
 
     // Save area_mid from PREVIOUS TIMESTEP for the unsteady momentum term.
@@ -2495,12 +2494,12 @@ void DWSolver::computeLinkGeometry(SimulationContext& ctx) {
         const double inv2 = tile_inv2_elev_[uci];
         const double z1 = inv1 + tile_z1_off_[uci];
         const double z2 = inv2 + tile_z2_off_[uci];
-        const double d1 =
-            any_lid_active_ ? lidnode::portDepth(ctx, static_cast<int>(un1), tile_z1_off_[uci])
-                            : ctx.nodes.depth[un1];
-        const double d2 =
-            any_lid_active_ ? lidnode::portDepth(ctx, static_cast<int>(un2), tile_z2_off_[uci])
-                            : ctx.nodes.depth[un2];
+        const double d1 = any_lid_active_
+                              ? lidnode::portDepth(ctx, static_cast<int>(un1), tile_z1_off_[uci])
+                              : ctx.nodes.depth[un1];
+        const double d2 = any_lid_active_
+                              ? lidnode::portDepth(ctx, static_cast<int>(un2), tile_z2_off_[uci])
+                              : ctx.nodes.depth[un2];
         const double h1 = std::max(d1 + inv1, z1);
         const double h2 = std::max(d2 + inv2, z2);
 
@@ -3525,13 +3524,11 @@ void DWSolver::applyFlowLimits(SimulationContext& ctx, double dt, int step, std:
     }
 
     // Dry node check
-    if (q > FUDGE &&
-        (any_lid_active_ ? lidnode::portDepth(ctx, n1, tile_z1_off_[uci]) : nodes.depth[un1]) <=
-            FUDGE)
+    if (q > FUDGE && (any_lid_active_ ? lidnode::portDepth(ctx, n1, tile_z1_off_[uci])
+                                      : nodes.depth[un1]) <= FUDGE)
         q = FUDGE;
-    if (q < -FUDGE &&
-        (any_lid_active_ ? lidnode::portDepth(ctx, n2, tile_z2_off_[uci]) : nodes.depth[un2]) <=
-            FUDGE)
+    if (q < -FUDGE && (any_lid_active_ ? lidnode::portDepth(ctx, n2, tile_z2_off_[uci])
+                                       : nodes.depth[un2]) <= FUDGE)
         q = -FUDGE;
 
     // Save new flow
@@ -5178,8 +5175,8 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
                               surcharge_method == SurchargeMethod::DYNAMIC_SLOT) &&
                              !is_storage && t.is_virtual == 0 && (ncls & kNodeNoArea) &&
                              nodes.type[ui] == NodeType::JUNCTION && !is_capture &&
-                             !(ncls & kNodeInlet) &&
-                             !is_ponded && yCrown > 0.0 && y_old > yCrown && y_last > yCrown &&
+                             !(ncls & kNodeInlet) && !is_ponded && yCrown > 0.0 && y_old > yCrown &&
+                             y_last > yCrown &&
                              !(ui < regulator_node_.size() && regulator_node_[ui] != 0);
 
     double y_new;
