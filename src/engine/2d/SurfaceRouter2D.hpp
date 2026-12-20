@@ -1353,6 +1353,12 @@ public:
         ledgersChangedOnHost(ISurfaceSolver::kLedgerCumulative);
     }
     /**
+     * @brief The surface state a hot start writes: the run state.
+     * @return state_. Under AMR DYNAMIC the run mesh is the authored mesh until the first adapt,
+     * and a hot start applies before the run starts, so the file's authored rows fit it.
+     */
+    SurfaceStateData& hotstartState() noexcept { return state_; }
+    /**
      * @brief Take the surface arrays a hot start rewrote on the host.
      * @param[in,out] ctx The 2D mass balance is re-seeded from the restored storage.
      * @note Called after a hot start assigned volume, head, depth, face fluxes, infiltration and

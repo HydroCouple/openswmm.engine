@@ -4952,6 +4952,11 @@ void SurfaceRouter2D::surfaceRestoredFromHotstart(SimulationContext& ctx) {
     solver_->resyncFromVolumes(sim_time_);
     ledgersChangedOnHost(ISurfaceSolver::kLedgerAll | ISurfaceSolver::kHostTransport |
                          ISurfaceSolver::kHostEdgeFlux);
+    if (amr_dynamic_) { // the restore wrote the run state (hotstartState): republish from it
+        if (!amr_infil_rate_.empty())
+            amr_infil_rate_ = state_.infil_rate;
+        published_stale_ = true;
+    }
     ctx.mass_balance_2d.init_storage = totalVolume();
     ctx.mass_balance_2d.final_storage = ctx.mass_balance_2d.init_storage;
     render_dirty_ = true;

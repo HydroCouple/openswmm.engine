@@ -642,6 +642,72 @@ TEST(AmrDynamic, DynamicThatCoarsensNothingIsTheOffRun) {
     }
 }
 
+// A native hot start under DYNAMIC lands in the run state (the run mesh is the authored mesh
+// until the first adapt, and a hot start applies before the run starts): a DYNAMIC run that
+// coarsens nothing resumes from the file exactly as the OFF run does, and a coarsening run starts
+// from the same water. A coarse run saves its publication: the run's water per authored cell.
+TEST(AmrDynamic, HotStartResumesTheSurface) {
+    const auto hsf = fs::absolute(kDir / "hotstart_surface.hsf");
+    const auto hsf_coarse = fs::absolute(kDir / "hotstart_surface_coarse.hsf");
+    std::error_code ec;
+    fs::create_directories(kDir);
+    fs::remove(hsf, ec);
+    fs::remove(hsf_coarse, ec);
+    const auto withFiles = [](Deck d, const char* verb, const fs::path& file) {
+        d.text += std::string("\n[FILES]\n") + verb + " HOTSTART \"" + file.string() + "\"\n";
+        return d;
+    };
+    const RunResult saved =
+        run("hotstart_save_off",
+            withFiles(deck(Momentum2D::FULL_SWE, CellClosure2D::FLAT, "AMR OFF\n", "00:01:00"),
+                      "SAVE", hsf));
+    ASSERT_EQ(saved.rc, SWMM_OK) << saved.why << saved.rpt;
+    ASSERT_TRUE(fs::exists(hsf));
+    const RunResult fresh = run("hotstart_none_off", deck(Momentum2D::FULL_SWE, CellClosure2D::FLAT,
+                                                          "AMR OFF\n", "00:01:00"));
+    const RunResult a =
+        run("hotstart_use_off",
+            withFiles(deck(Momentum2D::FULL_SWE, CellClosure2D::FLAT, "AMR OFF\n", "00:01:00"),
+                      "USE", hsf));
+    const RunResult b = run("hotstart_use_dynamic_minlevel",
+                            withFiles(deck(Momentum2D::FULL_SWE, CellClosure2D::FLAT,
+                                           "AMR DYNAMIC\nAMR_MIN_LEVEL 99\n", "00:01:00"),
+                                      "USE", hsf));
+    const RunResult c =
+        run("hotstart_use_dynamic",
+            withFiles(deck(Momentum2D::FULL_SWE, CellClosure2D::FLAT, "AMR DYNAMIC\n", "00:01:00"),
+                      "USE", hsf));
+    for (const RunResult* r : {&fresh, &a, &b, &c})
+        ASSERT_EQ(r->rc, SWMM_OK) << r->why << r->rpt;
+    EXPECT_NE(a.mb[0], fresh.mb[0]); // the file changed the starting water
+    EXPECT_EQ(b.mb[0], a.mb[0]);
+    EXPECT_EQ(c.mb[0], a.mb[0]);
+    EXPECT_EQ(b.continuity, a.continuity);
+    EXPECT_EQ(b.depths, a.depths);
+    EXPECT_EQ(b.run_depths, a.run_depths);
+    if (kResultsFile)
+        EXPECT_EQ(frames(b.h5, "Mesh2_face_depth"), frames(a.h5, "Mesh2_face_depth"));
+    EXPECT_LE(std::abs(c.continuity), 1e-10) << c.continuity;
+    plattest::setEnvVar("OPENSWMM_2D_AMR_FORCE", "COARSEN");
+    const RunResult coarse =
+        run("hotstart_save_dynamic_coarse",
+            withFiles(deck(Momentum2D::FULL_SWE, CellClosure2D::FLAT, "AMR DYNAMIC\n", "00:01:00"),
+                      "SAVE", hsf_coarse));
+    plattest::unsetEnvVar("OPENSWMM_2D_AMR_FORCE");
+    ASSERT_EQ(coarse.rc, SWMM_OK) << coarse.why << coarse.rpt;
+    EXPECT_TRUE(coarse.coarse_at_end);
+    const RunResult d =
+        run("hotstart_use_off_from_coarse",
+            withFiles(deck(Momentum2D::FULL_SWE, CellClosure2D::FLAT, "AMR OFF\n", "00:01:00"),
+                      "USE", hsf_coarse));
+    ASSERT_EQ(d.rc, SWMM_OK) << d.why << d.rpt;
+    EXPECT_NEAR(d.mb[0], coarse.total_volume, 1e-12 * coarse.total_volume);
+    std::printf("[AMR-A6'] hot start: initial storage fresh %.17g, OFF %.17g, DYNAMIC %.17g / "
+                "%.17g; %ld adapts after the restore; coarse save %.17g, restored %.17g\n",
+                fresh.mb[0], a.mb[0], b.mb[0], c.mb[0], rptStat(c.rpt, "AMR Adapts"),
+                coarse.total_volume, d.mb[0]);
+}
+
 // The gate's 1,000 forced coarsen/refine cycles: OPENSWMM_2D_AMR_FORCE=ALTERNATE makes every
 // batch an adapt (coarsen all allowed, refine all back, in turn) under rain, a stage boundary
 // and a coupled node, for the three momentum equations and both closures. The water is kept

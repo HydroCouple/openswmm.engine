@@ -147,6 +147,12 @@ retroactive.
   under DYNAMIC: the surface temperature row, surface heat, 2D groundwater, mesh snow and frozen ground.
   `AMR OFF` runs are byte-identical. Refs #382.
 
+- **`AMR DYNAMIC` resumes the 2D surface from a hot start file.** `USE HOTSTART` restored the surface into
+  the authored-mesh copy the engine shows, not into the run state, so a DYNAMIC run started from its
+  initial surface with no warning. The surface now lands in the run state, which is the authored mesh
+  until the first adapt; a DYNAMIC run that coarsens nothing resumes exactly as `AMR OFF` does, and a file
+  saved by a coarse run restores its water. `AMR OFF` runs are unchanged. Refs #383.
+
 - **The per-step spill cap is reported.** The live junction exchange caps a coupled node's 1D -> 2D spill within
   one routing step at the pond it held above its rim when the step began (hydraulics reference eq. 9-30b), so a
   node refilled within the step spills at most its pond per step and its steady spill scales with `ROUTING_STEP`.
