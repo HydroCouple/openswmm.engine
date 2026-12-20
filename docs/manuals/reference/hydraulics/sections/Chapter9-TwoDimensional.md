@@ -3245,8 +3245,12 @@ behaviour it once configured is now described.
   inlet models of §7.6 on the 1D side.
 - **Geometry is planimetric.** Areas, lengths and normals are computed
   in plan (§9.3).
-- **The mesh is fixed.** There is no adaptive refinement; adaptivity is
-  in time (§9.5.6), never in space. Mesh quality is the modeller's
+- **The mesh is never refined beyond its authored cells.** Under the
+  default `AMR OFF` it is fixed and adaptivity is in time (§9.5.6).
+  `[2D_OPTIONS] AMR DYNAMIC` coarsens it toward the base triangles of its
+  `[2D_REFINEMENT]` tree where the water is flat and refines it back toward
+  the authored mesh at the wet/dry front, so the authored cells are the
+  finest the run uses (Engine Manual, Chapter 2). Mesh quality is the modeller's
   responsibility, and it is not a cosmetic one: cell size enters the
   stable step through (9-4), so a handful of tiny cells at a coupling
   point can set the substep for the entire mesh — and under
@@ -3264,9 +3268,13 @@ behaviour it once configured is now described.
 - **Frozen 1D heads within a batch.** With `COUPLING_SYNC` > 0 the 1D
   heads a 2D advance sees are held for the batch. The error grows with
   the span.
-- **Hot start files do not carry 2D state.** Neither the native nor EPA
-  SWMM5 hot start format stores mesh water, aquifer columns, bed or soil heat,
-  or queued surface–groundwater exchange. When coupled mesh/ground heat is
+- **Hot start files carry only part of the 2D state.** The EPA SWMM5
+  format stores none of it. The native format stores the surface water
+  (volumes, heads, depths, face fluxes, infiltration state and species
+  masses, per authored cell under `AMR DYNAMIC`) and the 2D aquifer with
+  its species; FULL_SWE momentum starts at rest (Engine Manual, Chapter 3,
+  Hot Start Files). Neither stores bed or soil heat or queued
+  surface–groundwater exchange. When coupled mesh/ground heat is
   active, the engine refuses hot start save and restore so a partial restart
   cannot silently discard that state.
 - **Coupled thermal continuation uses an engine checkpoint.** The available
