@@ -1480,15 +1480,16 @@ xarray as a supplementary group.
    row in `[DWF]` was added to the node's dry-weather flow instead of loading the
    pollutant. Both were already fixed upstream and arrived with the rebase.
 
-10. **Storage nodes, surcharged sewers and some 2D cells are rankings; other 1D bands are calibrated on the fixtures and on Bellinge.**
+10. **Surcharged sewers and some 2D cells are rankings; other 1D bands, storage nodes included, are calibrated on the fixtures and on Bellinge.**
     Measured against Monte Carlo (member coverage / median width ratio, `NODE_CONTINUITY SEMI_IMPLICIT` unless noted):
     front passage 0.919 / 1.061; surcharged zero-storage chain 0.739 / 0.684 (ranking only since swmm6_rel ab848c45; 0.866 / 0.988 before); EPA Example 8 0.882 / 0.997; Bellinge
-    (10 members, 05:00–10:00, merged engine with the rain-side outfall-pond store, 5f8cc46d): all 1D manholes 0.942 / 1.045,
-    lateral cluster 0.919 / 1.052 with 10 of 10 within 1.5×. The trunk transect is calibrated as a set (0.861 / 1.017);
-    its individual bands at surcharged junctions are rankings (see 10c). Storage nodes (0.768 / 0.805) and 2D street cells
-    (0.457 / 0.140) are rankings, not calibrated bands. At two Bellinge storages (G71F04R, G71F05R) the roughness field reaches 147 ft per unit
-    roughness deviation, so their bands are too wide; this is an open item. The rain planes carry the outfall-pond store since 5f8cc46d. A few nodes next to coupled outfall ponds are too
-    wide, which is conservative: G80O010. G60O220 was fixed by e33fad0c (dry outfalls have no store). At G80O010 the cause is water passed through a weir that is shut in the deterministic run into a closed pond store; it is recorded, not fixed. See
+    (10 members, 05:00–10:00, merged engine at 0c58fb8f): all 1D manholes 0.947 / 1.050,
+    lateral cluster 0.919 / 1.053 with 10 of 10 within 1.5×. The trunk transect is calibrated as a set (0.848 / 0.983);
+    its individual bands at surcharged junctions are rankings (see 10c). Storage nodes are calibrated (0.825 / 0.861).
+    2D street cells (0.456 / 0.140) are rankings, not calibrated bands. At two Bellinge storages (G71F04R, G71F05R) the roughness field reaches 147 ft per unit
+    roughness deviation, so their bands are too wide; this is an open item. The rain planes carry the outfall-pond store since 5f8cc46d. Two nodes next to coupled outfall ponds were too
+    wide, which is conservative. G60O220 was fixed by e33fad0c (dry outfalls have no store). G80O010 was fixed by 0c58fb8f
+    (a drowned weir or orifice gets a two-way rain line). G71R050 and the tied G70F manholes at 08:00–09:00 are still too wide; their causes are recorded in VALIDATION.md. Drowned outlets (flow brakes) still use the one-sided line. See
     `docs/uncertainty/VALIDATION.md`, "L-8/L-9 joint law" and "Bellinge on the merged engine (mc_v5)".
 
 10a. **Under `FLOW_ROUTING FV`, front timing and pumped networks are not calibrated.** The

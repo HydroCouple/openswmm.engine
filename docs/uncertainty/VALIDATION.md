@@ -4307,9 +4307,9 @@ The Brier score (mean squared error of the forecast probability) rises. It stays
 
 **Trunk by window.** Lower trunk coverage over the whole window rises from 0.730 to 0.860. In the two bins between 05:30 and 06:30, it rises from 0.44 and 0.38 to 0.82 and 0.87. Upper trunk coverage at 08:30–09:30 rises from 0.49 to 0.70.
 
-**Known costs.** These bands are too wide, so they are conservative. They were diagnosed after this commit: each comes from a pond store whose level is wrong. G60O220 sat next to a store on a dry outfall (fixed by e33fad0c, below). G80O010 and G71R050 receive water through structures that are shut in the deterministic run, which before this commit left at the outfall; at G71R050 the store also loses its outlet edge. The tied G70F manholes follow the flowing pond at G70U01F, whose store area is far smaller than the area the members' water covers. These three are recorded, not fixed. The data are in `data/merge_dec/rain_store_nodes/` (outside the repository; measured, not diagnosed).
+**Known costs.** These bands are too wide, so they are conservative. They were diagnosed after this commit: each comes from a pond store whose level is wrong. G60O220 sat next to a store on a dry outfall (fixed by e33fad0c, below). G80O010 and G71R050 receive water through structures that are shut in the deterministic run, which before this commit left at the outfall; at G71R050 the store also loses its outlet edge. The tied G70F manholes follow the flowing pond at G70U01F, whose store area is far smaller than the area the members' water covers. G80O010 was fixed by 0c58fb8f (see below); G71R050 and the tied G70F manholes are recorded, not fixed. The data are in `data/merge_dec/rain_store_nodes/` (outside the repository; measured, not diagnosed).
 
-- G80O010: band 1.8 to 2.5 m between 07:00 and 09:00, against a member spread of about 0.5 m. Coverage rises from 0.41 to 0.91.
+- G80O010: band 1.8 to 2.5 m between 07:00 and 09:00, against a member spread of about 0.5 m. Coverage rises from 0.41 to 0.91. Fixed by 0c58fb8f (see below); no longer on this list.
 - G60O220: band 1.2 to 2.0 m, against a member spread of 0.01 to 0.05 m. The band was already 0.42 to 0.74 m before this commit. Fixed by e33fad0c (see below); no longer on this list.
 - G71R050 (storage node): band 5.67 m, against a member spread of 1.66 m at 07:21. The band was 1.10 m before.
 - Manholes tied to a pond (G70F11P, G70F62X, G70F300, G70F301, G70F105, G70F120 and neighbours): between 08:00 and 09:00 the band is 0.3 to 2.5 m, against a member spread of 0.07 to 0.44 m. Over the whole window their coverage rises from 0.64–0.76 to 0.82–0.87.
@@ -4333,6 +4333,35 @@ The table uses the same 10 members as mc_v5, run demo_dry. Each cell is member c
 G60O220 median band: 1.229 m before, 0.024 m after (member span 0.051 m). It is also below its value before the rain-side store change (0.42 to 0.74 m), so G60O220 is fixed.
 
 Not changed by this rule (other causes, still recorded as too wide): G80O010 (median band 1.21 m against a member span of 0.59 m; 2.3 to 2.5 m at 07 to 09 h against about 0.5 m), G71R050, and the tied G70F manholes at 08 to 09 h.
+
+#### Drowned weirs and orifices get a two-way rain line (0c58fb8f)
+
+In the rain planes only, a weir or orifice that is drowned in the deterministic run gets a two-way line instead of a one-sided one. A structure is drowned when it is open and both its upstream and downstream heads are above its crest. The line is Q' = a·Ψ_up + b·Ψ_dn. Here a is the secant of the rating when only the upstream head moves (a ≥ 0), c is the secant when both heads move together, and b = min(c − a, 0). The step is the larger member range of the two nodes. Both terms enter the plane as one-way lines with non-negative weights, so the plane keeps its M-matrix. Free structures keep the shipped secant. Outlets (flow brakes) are excluded and keep the shipped line. There is no option, key or switch.
+
+Why: the weir G80F11Bw1 into G80O010 is under water in every run. As a one-way line it delivered 186 m³ per unit of rain into the outfall pond, against 21 m³ in the members, and drained the G80 chain upstream. The members move the whole G80 chain with one shared level.
+
+Why outlets are excluded: with outlets included, the lateral cluster lost coverage in the 07:00–08:00 hour only (0.937 → 0.783 on all 10 nodes; whole window 0.919 → 0.889). Member data at the main outlet on that path (G60F60Y_G60F070_l1) show that the members' flow follows the head difference, with the same coefficients the rule uses (fit 0.12–0.13 against the rule's 0.125, R² 0.99–1.00). So the loss lies downstream of the rule and is not explained. Outlets wait until it is.
+
+The table uses the same 10 members as mc_v5. Each cell is member coverage / median width ratio. Before is e33fad0c; after is 0c58fb8f.
+
+| Set | Before (e33fad0c) | After (0c58fb8f) |
+|---|---|---|
+| 1D, all nodes | 0.941 / 1.045 | 0.947 / 1.050 |
+| Trunk transect | 0.848 / 0.985 (calibrated) | 0.848 / 0.983 (calibrated) |
+| Storage nodes | 0.765 / 0.805 (ranking only) | 0.825 / 0.861 (calibrated) |
+| Near-rim nodes | 0.925 / 1.040 | 0.927 / 1.042 |
+| Far from rim | 0.947 / 1.047 | 0.953 / 1.053 |
+| Lateral cluster | 0.919 / 1.053 (10 of 10 within 1.5) | 0.919 / 1.053 (10 of 10 within 1.5) |
+| 2D street depth | 0.457 / 0.140 | 0.456 / 0.140 |
+| Brier score, depth above 20 cm (no-skill 0.1162) | 0.0180 | 0.0166 |
+
+The storage class is calibrated after this commit. Fixture gates are identical at every printed digit.
+
+G80O010: the median band is now 0.50 to 0.63 m, against a member spread of 0.47 to 0.51 m (before: 2.3 to 2.45 m). The G80 chain nodes now sit within the member spread; before they were near zero.
+
+Cost: the tied manhole G70F62Y has a median band of 0.578 m against a member spread of 0.392 m (before: 0.059 m). Its weir G70F62Yw1 is drowned, so the manhole now passes the level of the G70U01F pond. That pond's store level is still wrong: the members' bowl is full and passes its inflow on, while the sidecar store has no outlet. Other G70F tied manholes are also wider between 08:00 and 09:00.
+
+Still recorded as too wide after this commit: G71R050 (its cause is the G71F320 spill and the loss of its outlet edge), the tied G70F manholes at 08:00–09:00 (the G70U01F pond level).
 
 Gates: `data/gate_1d.sh` output is identical to the previous gate at every printed digit, because the 1D fixtures have no 2D surface and so no stores. Unit tests `DrySeedCellsGiveNoStore`, `OneWetSeedCellKeepsTheStore` and `WetAndDryOutfallGiveOneStore` cover the rule; the first and third fail when the rule is removed.
 
