@@ -31,6 +31,7 @@
 #include "amr_fixtures.hpp"
 #include "core/SWMMEngine.hpp"
 #include "core/SimulationContext.hpp"
+#include "platform_test_support.hpp"
 #include <openswmm/engine/openswmm_2d.h>
 #include <openswmm/engine/openswmm_coupling.h>
 #include <openswmm/engine/openswmm_engine.h>
@@ -507,9 +508,9 @@ TEST(AmrDynamic, AThousandForcedAdaptsKeepTheWater) {
         const Deck dyn = deck(c.momentum, c.closure, "AMR DYNAMIC\n", "00:01:01");
         const RunResult a = run("forced_off_" + tag, off);
         ASSERT_EQ(a.rc, SWMM_OK) << a.why << a.rpt;
-        setenv("OPENSWMM_2D_AMR_FORCE", "ALTERNATE", 1);
+        plattest::setEnvVar("OPENSWMM_2D_AMR_FORCE", "ALTERNATE");
         const RunResult b = run("forced_dynamic_" + tag, dyn);
-        unsetenv("OPENSWMM_2D_AMR_FORCE");
+        plattest::unsetEnvVar("OPENSWMM_2D_AMR_FORCE");
         ASSERT_EQ(b.rc, SWMM_OK) << b.why << b.rpt;
         EXPECT_LE(std::abs(b.continuity), 1e-10) << b.continuity;
         EXPECT_LE(std::abs(b.continuity), std::max(1e-10, 10.0 * std::abs(a.continuity)));
