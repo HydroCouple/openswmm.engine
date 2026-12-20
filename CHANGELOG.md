@@ -28,6 +28,9 @@ retroactive.
   instead of raising `BadParamError`, because the engine keeps those rows when it refuses the code. The
   description of `Solver.is_between_events` now says what it reports: whether the model has any `[EVENTS]`
   window, not whether routing is being skipped at the current time.
+- **An unknown inlet placement word no longer makes the legacy reader run past its word list.** The list of
+  `[INLET_USAGE]` placements had no end marker, so a word other than `AUTOMATIC`, `ON_GRADE` or `ON_SAG` was
+  compared with whatever followed it in memory before the row was refused. EPA SWMM has the same defect.
 - **A running simulation can be asked to stop.** `swmm_engine_request_cancel()` sets a flag the next
   `swmm_engine_step()` consumes: that step (also one inside `swmm_engine_stride()`, `swmm_engine_advance_to()`
   or the `swmm_engine_run*()` loop) returns `SWMM_ERR_CANCELLED` before advancing. The lifecycle and error
