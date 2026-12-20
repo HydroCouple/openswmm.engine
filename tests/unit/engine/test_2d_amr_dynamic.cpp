@@ -131,7 +131,8 @@ struct Harness {
     openswmm::SimulationContext ctx;
     double t = 0.0, dt = 1.0;
 
-    void start(MeshData authored, Momentum2D momentum, CellClosure2D closure, double step) {
+    void start(MeshData authored, Momentum2D momentum, CellClosure2D closure, double step,
+               int order = 1) {
         dt = step;
         router.mesh() = std::move(authored);
         auto& o = router.options();
@@ -139,6 +140,8 @@ struct Harness {
         o.momentum = momentum;
         o.cell_closure = closure;
         o.backend = Backend2D::CPU;
+        o.reconstruction_order = order;
+        o.order2_time_scheme = 1; // HANCOCK: the order-2 scheme DYNAMIC runs (A4' D3)
         ctx.options.flow_units = openswmm::FlowUnits::CMS;
         ctx.options.routing_step = dt; // every step is one sync batch
         router.initialize(ctx);
@@ -170,15 +173,22 @@ struct Harness {
 // exact through it, the lake stops adapting once settled, and a forced refinement back is
 // exact too (η* = η when e_T = 0).
 TEST(AmrDynamic, LakeAtRestIsExactThroughFlatFamiliesAndSettles) {
-    for (const auto closure : {CellClosure2D::FLAT, CellClosure2D::VFR}) {
-        SCOPED_TRACE(closure == CellClosure2D::VFR ? "VFR" : "FLAT");
+    struct Case {
+        CellClosure2D closure;
+        int order;
+    };
+    for (const Case cs : {Case{CellClosure2D::FLAT, 1}, Case{CellClosure2D::VFR, 1},
+                          Case{CellClosure2D::FLAT, 2}, Case{CellClosure2D::VFR, 2}}) {
+        const auto closure = cs.closure;
+        SCOPED_TRACE(std::string(closure == CellClosure2D::VFR ? "VFR" : "FLAT") + " order " +
+                     std::to_string(cs.order));
         const RefinementForest f = attachedMesherForest(grid(6, 4, 1.5), &averageZ);
         MeshData a = authoredFor(f, 0.03);
         const double eta0 = 6.0; // the bed is z = 0.02x - 0.01y + 3 <= 4.2
         a.tri_init_hgl.fill(eta0);
         const int n_authored = a.n_triangles();
         Harness h;
-        h.start(std::move(a), Momentum2D::FULL_SWE, closure, 1.0);
+        h.start(std::move(a), Momentum2D::FULL_SWE, closure, 1.0, cs.order);
         const double dry = h.router.options().dry_depth;
         auto exact = [&](const char* what) {
             const auto& pub = h.router.state();
@@ -216,12 +226,12 @@ TEST(AmrDynamic, LakeAtRestIsExactThroughFlatFamiliesAndSettles) {
         EXPECT_GT(h.router.amrStats().families_split, 0);
         EXPECT_TRUE(h.router.runMesh()->identity);
         EXPECT_EQ(h.router.amrStats().cells_now, n_authored);
-        std::printf("[AMR-A3'] lake %s: %ld adapts, %ld joined, %ld split, min %d of %d cells, "
-                    "max eta shift %.3e, volume drift %.3e\n",
-                    closure == CellClosure2D::VFR ? "VFR" : "FLAT", h.router.amrStats().adapts,
-                    h.router.amrStats().families_joined, h.router.amrStats().families_split,
-                    h.router.amrStats().cells_min, n_authored, h.router.amrStats().max_eta_shift,
-                    h.router.amrStats().volume_drift);
+        std::printf("[AMR-A3'] lake %s order %d: %ld adapts, %ld joined, %ld split, min %d of %d "
+                    "cells, max eta shift %.3e, volume drift %.3e\n",
+                    closure == CellClosure2D::VFR ? "VFR" : "FLAT", cs.order,
+                    h.router.amrStats().adapts, h.router.amrStats().families_joined,
+                    h.router.amrStats().families_split, h.router.amrStats().cells_min, n_authored,
+                    h.router.amrStats().max_eta_shift, h.router.amrStats().volume_drift);
         h.router.finalize(h.ctx);
     }
 }
@@ -229,16 +239,21 @@ TEST(AmrDynamic, LakeAtRestIsExactThroughFlatFamiliesAndSettles) {
 // A dam break down a planar slope: the dry country ahead coarsens, the halo ahead of the front
 // refines back before the water arrives, and no cell at the front is ever coarse.
 TEST(AmrDynamic, DamBreakFrontNeverMeetsACoarseCell) {
-    for (const auto momentum :
-         {Momentum2D::FULL_SWE, Momentum2D::LOCAL_INERTIAL, Momentum2D::DIFFUSIVE_WAVE}) {
-        SCOPED_TRACE(momentumKey(momentum));
+    struct Case {
+        Momentum2D momentum;
+        int order;
+    };
+    for (const Case cs : {Case{Momentum2D::FULL_SWE, 1}, Case{Momentum2D::LOCAL_INERTIAL, 1},
+                          Case{Momentum2D::DIFFUSIVE_WAVE, 1}, Case{Momentum2D::FULL_SWE, 2}}) {
+        const auto momentum = cs.momentum;
+        SCOPED_TRACE(momentumKey(momentum) + " order " + std::to_string(cs.order));
         const RefinementForest f = attachedMesherForest(grid(8, 4, 1.0), &averageZ);
         MeshData a = authoredFor(f, 0.03);
         buildMeshTopology(a); // for the centroids; the router rebuilds it
         for (int c = 0; c < a.n_triangles(); ++c)
             a.tri_init_depth[static_cast<std::size_t>(c)] = a.tri_cx[c] > 60.0 ? 1.0 : 0.0;
         Harness h;
-        h.start(std::move(a), momentum, CellClosure2D::FLAT, 0.5);
+        h.start(std::move(a), momentum, CellClosure2D::FLAT, 0.5, cs.order);
         const double dry = h.router.options().dry_depth;
         int coarse_fronts = 0, fronts_seen = 0;
         for (int k = 0; k < 80; ++k) {
@@ -266,9 +281,9 @@ TEST(AmrDynamic, DamBreakFrontNeverMeetsACoarseCell) {
         EXPECT_EQ(coarse_fronts, 0);
         EXPECT_GT(h.router.amrStats().families_joined, 0);
         EXPECT_GT(h.router.amrStats().families_split, 0);
-        std::printf("[AMR-A3'] dam break %s: %ld adapts, %ld joined, %ld split, cells %d..%d, "
-                    "%d front cells seen, %d coarse\n",
-                    momentumKey(momentum).c_str(), h.router.amrStats().adapts,
+        std::printf("[AMR-A3'] dam break %s order %d: %ld adapts, %ld joined, %ld split, cells "
+                    "%d..%d, %d front cells seen, %d coarse\n",
+                    momentumKey(momentum).c_str(), cs.order, h.router.amrStats().adapts,
                     h.router.amrStats().families_joined, h.router.amrStats().families_split,
                     h.router.amrStats().cells_min, h.router.amrStats().cells_max, fronts_seen,
                     coarse_fronts);
@@ -424,6 +439,14 @@ long rptStat(const std::string& rpt, const char* label) {
     return std::regex_search(rpt, m, re) ? std::stol(m[1]) : -999;
 }
 
+/// The "LTS Tier k Occupancy (%)" row of the report; 0 when absent.
+double tierOccupancy(const std::string& rpt, int tier) {
+    const std::regex re("LTS Tier " + std::to_string(tier) +
+                        " Occupancy \\(%\\) \\.+\\s*(-?[0-9.]+)");
+    std::smatch m;
+    return std::regex_search(rpt, m, re) ? std::stod(m[1]) : 0.0;
+}
+
 /// All frames of a 2D dataset as doubles; empty if it is not there.
 std::vector<double> frames(const fs::path& h5, const char* dataset, uint64_t* n_time = nullptr,
                            uint64_t* n_face = nullptr) {
@@ -455,41 +478,50 @@ std::vector<double> frames(const fs::path& h5, const char* dataset, uint64_t* n_
 // run: every depth frame byte for byte, the continuity error, the final depths; the dynamic
 // file alone carries Mesh2_face_level, and its report says zero adapts.
 TEST(AmrDynamic, DynamicThatCoarsensNothingIsTheOffRun) {
-    const Deck off = deck(Momentum2D::FULL_SWE, CellClosure2D::FLAT, "AMR OFF\n", "00:01:00");
-    const Deck dyn = deck(Momentum2D::FULL_SWE, CellClosure2D::FLAT,
-                          "AMR DYNAMIC\nAMR_MIN_LEVEL 99\n", "00:01:00");
-    const RunResult a = run("r1_off", off), b = run("r1_dynamic_minlevel", dyn);
-    ASSERT_EQ(a.rc, SWMM_OK) << a.why << a.rpt;
-    ASSERT_EQ(b.rc, SWMM_OK) << b.why << b.rpt;
-    EXPECT_EQ(a.continuity, b.continuity);
-    EXPECT_EQ(a.total_volume, b.total_volume);
-    ASSERT_EQ(a.depths.size(), static_cast<std::size_t>(off.n_cells));
-    EXPECT_EQ(a.run_depths, b.run_depths);
-    EXPECT_EQ(b.run_depths, b.published_depths);
-    EXPECT_EQ(a.depths, b.depths);
-    for (int i = 0; i < 4; ++i)
-        std::printf(
-            "[AMR-A3'] cell %d: OFF api %.17g run %.17g | DYN api %.17g run %.17g pub %.17g\n", i,
-            a.depths[i], a.run_depths[i], b.depths[i], b.run_depths[i], b.published_depths[i]);
-    EXPECT_EQ(rptStat(a.rpt, "AMR Adapts"), -999L);
-    EXPECT_EQ(rptStat(b.rpt, "AMR Adapts"), 0L);
-    if (!kResultsFile)
-        return;
-    uint64_t nt_a = 0, nf_a = 0, nt_b = 0, nf_b = 0;
-    const auto da = frames(a.h5, "Mesh2_face_depth", &nt_a, &nf_a);
-    const auto db = frames(b.h5, "Mesh2_face_depth", &nt_b, &nf_b);
-    ASSERT_GT(da.size(), 0u) << a.h5;
-    EXPECT_EQ(nt_a, nt_b);
-    EXPECT_EQ(nf_a, static_cast<uint64_t>(off.n_cells));
-    EXPECT_EQ(da, db);
-    EXPECT_TRUE(frames(a.h5, "Mesh2_face_level").empty());
-    uint64_t nt_l = 0, nf_l = 0;
-    const auto levels = frames(b.h5, "Mesh2_face_level", &nt_l, &nf_l);
-    EXPECT_EQ(nt_l, nt_b);
-    EXPECT_EQ(nf_l, nf_b);
-    std::printf("[AMR-A3'] R1': %llu frames x %llu faces %s; continuity %.3e\n",
-                static_cast<unsigned long long>(nt_a), static_cast<unsigned long long>(nf_a),
-                da == db ? "identical" : "DIFFER", a.continuity);
+    for (const int order : {1, 2}) {
+        SCOPED_TRACE("order " + std::to_string(order));
+        const std::string o2 =
+            order == 2 ? "RECONSTRUCTION_ORDER 2\nORDER2_TIME_SCHEME HANCOCK\n" : "";
+        const std::string suffix = order == 2 ? "_o2" : "";
+        const Deck off =
+            deck(Momentum2D::FULL_SWE, CellClosure2D::FLAT, o2 + "AMR OFF\n", "00:01:00");
+        const Deck dyn = deck(Momentum2D::FULL_SWE, CellClosure2D::FLAT,
+                              o2 + "AMR DYNAMIC\nAMR_MIN_LEVEL 99\n", "00:01:00");
+        const RunResult a = run("r1_off" + suffix, off),
+                        b = run("r1_dynamic_minlevel" + suffix, dyn);
+        ASSERT_EQ(a.rc, SWMM_OK) << a.why << a.rpt;
+        ASSERT_EQ(b.rc, SWMM_OK) << b.why << b.rpt;
+        EXPECT_EQ(a.continuity, b.continuity);
+        EXPECT_EQ(a.total_volume, b.total_volume);
+        ASSERT_EQ(a.depths.size(), static_cast<std::size_t>(off.n_cells));
+        EXPECT_EQ(a.run_depths, b.run_depths);
+        EXPECT_EQ(b.run_depths, b.published_depths);
+        EXPECT_EQ(a.depths, b.depths);
+        for (int i = 0; i < 4; ++i)
+            std::printf(
+                "[AMR-A3'] cell %d: OFF api %.17g run %.17g | DYN api %.17g run %.17g pub %.17g\n",
+                i, a.depths[i], a.run_depths[i], b.depths[i], b.run_depths[i],
+                b.published_depths[i]);
+        EXPECT_EQ(rptStat(a.rpt, "AMR Adapts"), -999L);
+        EXPECT_EQ(rptStat(b.rpt, "AMR Adapts"), 0L);
+        if (!kResultsFile)
+            continue;
+        uint64_t nt_a = 0, nf_a = 0, nt_b = 0, nf_b = 0;
+        const auto da = frames(a.h5, "Mesh2_face_depth", &nt_a, &nf_a);
+        const auto db = frames(b.h5, "Mesh2_face_depth", &nt_b, &nf_b);
+        ASSERT_GT(da.size(), 0u) << a.h5;
+        EXPECT_EQ(nt_a, nt_b);
+        EXPECT_EQ(nf_a, static_cast<uint64_t>(off.n_cells));
+        EXPECT_EQ(da, db);
+        EXPECT_TRUE(frames(a.h5, "Mesh2_face_level").empty());
+        uint64_t nt_l = 0, nf_l = 0;
+        const auto levels = frames(b.h5, "Mesh2_face_level", &nt_l, &nf_l);
+        EXPECT_EQ(nt_l, nt_b);
+        EXPECT_EQ(nf_l, nf_b);
+        std::printf("[AMR-A3'] R1' order %d: %llu frames x %llu faces %s; continuity %.3e\n", order,
+                    static_cast<unsigned long long>(nt_a), static_cast<unsigned long long>(nf_a),
+                    da == db ? "identical" : "DIFFER", a.continuity);
+    }
 }
 
 // The gate's 1,000 forced coarsen/refine cycles: OPENSWMM_2D_AMR_FORCE=ALTERNATE makes every
@@ -501,20 +533,26 @@ TEST(AmrDynamic, AThousandForcedAdaptsKeepTheWater) {
     struct Case {
         Momentum2D momentum;
         CellClosure2D closure;
+        int order;
     };
-    const Case cases[] = {{Momentum2D::FULL_SWE, CellClosure2D::FLAT},
-                          {Momentum2D::FULL_SWE, CellClosure2D::VFR},
-                          {Momentum2D::LOCAL_INERTIAL, CellClosure2D::FLAT},
-                          {Momentum2D::LOCAL_INERTIAL, CellClosure2D::VFR},
-                          {Momentum2D::DIFFUSIVE_WAVE, CellClosure2D::FLAT},
-                          {Momentum2D::DIFFUSIVE_WAVE, CellClosure2D::VFR}};
+    const Case cases[] = {{Momentum2D::FULL_SWE, CellClosure2D::FLAT, 1},
+                          {Momentum2D::FULL_SWE, CellClosure2D::VFR, 1},
+                          {Momentum2D::LOCAL_INERTIAL, CellClosure2D::FLAT, 1},
+                          {Momentum2D::LOCAL_INERTIAL, CellClosure2D::VFR, 1},
+                          {Momentum2D::DIFFUSIVE_WAVE, CellClosure2D::FLAT, 1},
+                          {Momentum2D::DIFFUSIVE_WAVE, CellClosure2D::VFR, 1},
+                          {Momentum2D::FULL_SWE, CellClosure2D::FLAT, 2},
+                          {Momentum2D::FULL_SWE, CellClosure2D::VFR, 2}};
     for (const auto& c : cases) {
-        const std::string tag =
-            momentumKey(c.momentum) + (c.closure == CellClosure2D::VFR ? "_vfr" : "_flat");
+        const std::string tag = momentumKey(c.momentum) +
+                                (c.closure == CellClosure2D::VFR ? "_vfr" : "_flat") +
+                                (c.order == 2 ? "_o2" : "");
         SCOPED_TRACE(tag);
+        const std::string o2 =
+            c.order == 2 ? "RECONSTRUCTION_ORDER 2\nORDER2_TIME_SCHEME HANCOCK\n" : "";
         // The report step is odd so that half the frames fall after a coarsening batch.
-        const Deck off = deck(c.momentum, c.closure, "AMR OFF\n", "00:01:01");
-        const Deck dyn = deck(c.momentum, c.closure, "AMR DYNAMIC\n", "00:01:01");
+        const Deck off = deck(c.momentum, c.closure, o2 + "AMR OFF\n", "00:01:01");
+        const Deck dyn = deck(c.momentum, c.closure, o2 + "AMR DYNAMIC\n", "00:01:01");
         const RunResult a = run("forced_off_" + tag, off);
         ASSERT_EQ(a.rc, SWMM_OK) << a.why << a.rpt;
         plattest::setEnvVar("OPENSWMM_2D_AMR_FORCE", "ALTERNATE");
@@ -527,6 +565,11 @@ TEST(AmrDynamic, AThousandForcedAdaptsKeepTheWater) {
         EXPECT_GE(adapts, 1000L) << b.rpt;
         EXPECT_GT(rptStat(b.rpt, "AMR Families Joined"), 0L);
         EXPECT_GT(rptStat(b.rpt, "AMR Leaves Split"), 0L);
+        // A4' D1: the coarse leaves ride the LTS tiers (the deck runs the default four).
+        double coarse_tiers = 0.0;
+        for (int k = 1; k < 4; ++k)
+            coarse_tiers += tierOccupancy(b.rpt, k);
+        EXPECT_GT(coarse_tiers, 0.0) << b.rpt;
         uint64_t nt = 1, nf = 0;
         std::vector<double> levels;
         if (kResultsFile) {
@@ -558,6 +601,17 @@ TEST(AmrDynamic, AThousandForcedAdaptsKeepTheWater) {
                         r == &a ? "OFF    " : "DYNAMIC", r->mb[0], r->mb[1], r->mb[2], r->mb[3],
                         r->mb[4], r->mb[7], r->mb[8], r->mb[9], r->volume_drift, r->max_eta_shift);
     }
+}
+
+// RK2's two-stage bookkeeping is not carried across an adapt: order 2 runs under DYNAMIC with
+// HANCOCK only (A4' D3), and the refusal names the key to set.
+TEST(AmrDynamic, Rk2IsRefusedUnderDynamic) {
+    const Deck rk2 =
+        deck(Momentum2D::FULL_SWE, CellClosure2D::FLAT,
+             "RECONSTRUCTION_ORDER 2\nORDER2_TIME_SCHEME RK2\nAMR DYNAMIC\n", "00:01:00");
+    const RunResult r = run("rk2_refused", rk2);
+    EXPECT_NE(r.rc, SWMM_OK);
+    EXPECT_NE((r.why + r.rpt).find("HANCOCK"), std::string::npos) << r.why << r.rpt;
 }
 
 // The run-time edits that would address a cell or a slot of the authored mesh are refused

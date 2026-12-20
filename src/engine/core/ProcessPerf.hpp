@@ -116,6 +116,14 @@ enum class ProcessPhase : std::size_t {
     surface_tail_settle,
     surface_tail_steps,
     surface_swe_scan,
+    // AMR DYNAMIC (A4'): the adapt check's marking and the four parts of an adapt (forest
+    // refine/coarsen and run mesh build, the state transfer, the rebuild of what hangs on the
+    // cells, and the marcher's re-initialize); their sum is the adapt overhead (plan R8).
+    surface_amr_mark,
+    surface_amr_forest,
+    surface_amr_transfer,
+    surface_amr_rebuild,
+    surface_amr_attach,
     // Routing-step scopes around the hydraulic solve: control-rule evaluation, the link
     // setting transitions, the inflow and RDII passes. Then the dynamic-wave Picard phases
     // as the master thread sees them (each includes its team barrier).
@@ -208,6 +216,11 @@ inline constexpr std::array<ProcessPhaseName, std::size_t(ProcessPhase::count)> 
      {"2D", "tail_settle"},
      {"2D", "tail_steps"},
      {"2D", "swe_scan"},
+     {"2D", "amr_mark"},
+     {"2D", "amr_forest"},
+     {"2D", "amr_transfer"},
+     {"2D", "amr_rebuild"},
+     {"2D", "amr_attach"},
      {"HYD", "step_controls"},
      {"HYD", "step_settings"},
      {"HYD", "step_inflows"},

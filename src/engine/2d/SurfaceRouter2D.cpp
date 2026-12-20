@@ -53,6 +53,7 @@
 #include "subsurface/SubsurfaceSections.hpp" // G1
 
 #include <stdexcept>
+#include <chrono>
 #include <cmath>
 #include <algorithm>
 #include <limits>
@@ -654,9 +655,9 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
             ctx.warnings.push_back("WARNING: [2D_REFINEMENT] ignored: " + refinement_why);
     }
     // AMR DYNAMIC (plan §3.2): the authored mesh is the finest, the run coarsens from it by the
-    // tree, so the tree must be there and match. Quads and the second-order scheme are outside
-    // the first release; the optional momentum physics hold per-cell state the transfer does
-    // not carry.
+    // tree, so the tree must be there and match. Quads and the two-stage RK2 scheme are outside
+    // this release (HANCOCK order 2 runs: a fresh marcher recomputes its gradients); the
+    // optional momentum physics hold per-cell state the transfer does not carry.
     amr_dynamic_ = false;
     forest_.reset();
     run_ = RunMesh{};
@@ -679,9 +680,11 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
                 ". Mesh with the hierarchical refinement method, or set AMR OFF.");
         if (mesh_.n_quads() != 0)
             throw std::runtime_error("[2D_OPTIONS] AMR DYNAMIC runs on all-triangle meshes.");
-        if (options_.reconstruction_order == 2)
+        if (options_.rk2Stages())
             throw std::runtime_error(
-                "[2D_OPTIONS] AMR DYNAMIC requires RECONSTRUCTION_ORDER 1 in this release.");
+                "[2D_OPTIONS] AMR DYNAMIC runs RECONSTRUCTION_ORDER 2 with ORDER2_TIME_SCHEME "
+                "HANCOCK only: RK2's two-stage bookkeeping is not carried across an adapt. Set "
+                "ORDER2_TIME_SCHEME HANCOCK or RECONSTRUCTION_ORDER 1.");
         if (options_.momentumPhysics())
             throw std::runtime_error("[2D_OPTIONS] AMR DYNAMIC does not run with Coriolis, "
                                      "turbulence or wall drag.");
@@ -6064,18 +6067,23 @@ void SurfaceRouter2D::amrAdaptIfDue(SimulationContext& ctx, double dt, bool fina
     const int interval = std::max(1, options_.amr_interval);
     if (amr_batches_ % interval != 0)
         return;
+    const auto t0 = std::chrono::steady_clock::now();
     std::vector<int> to_join, to_split;
-    amrMark(dt * interval, to_join, to_split);
-    if (to_join.empty() && to_split.empty())
-        return;
-    amrApply(ctx, to_join, to_split);
+    {
+        perf::ProcessTimer t_mark(perf::ProcessPhase::surface_amr_mark);
+        amrMark(dt * interval, to_join, to_split);
+    }
+    if (!to_join.empty() || !to_split.empty())
+        amrApply(ctx, to_join, to_split);
+    amr_stats_.adapt_seconds +=
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
 
 /**
  * @brief Mark the families to coarsen and the coarse leaves to refine (plan §4.1, §4.2).
  * @details The front is every wet cell with a dry neighbor and every dry cell with a wet one;
- * the halo is the rings around it a wave can cross in one adapt interval (max |u| + √(gh) over
- * the wet cells, over the smallest cell length, at least one ring, at most sixteen). A coarse
+ * the halo is every cell a wave can reach from it in one adapt interval (max |u| + √(gh) over
+ * the wet cells; each cell crossed counts for its own length) and the front's first ring. A coarse
  * leaf refines in the halo, or wet with a free surface its neighbors disagree with by more than
  * AMR_SURFACE_TOL, or with hidden terrain above AMR_TERRAIN_TOL or AMR_TERRAIN_RATIO of its
  * depth. A family coarsens when the forest can join it, familyMayCoarsen() allows it (the pins
@@ -6113,50 +6121,32 @@ void SurfaceRouter2D::amrMark(double dt_interval, std::vector<int>& to_join,
         return;
     }
 
-    // Wet cells, the front and the halo.
+    // Wet cells, the front and the halo (plan §4.2; A4' D2: the halo is the distance a wave
+    // crosses in one interval, each cell counting for its own size, plus the front's first
+    // ring, so a sliver somewhere in the mesh does not set the reach everywhere).
     const double dry = options_.dry_depth;
     std::vector<std::uint8_t> wet(static_cast<std::size_t>(nc), 0),
-        guard(static_cast<std::size_t>(nc), 0);
-    double speed = 0.0, min_len = std::numeric_limits<double>::infinity();
+        front(static_cast<std::size_t>(nc), 0);
+    double speed = 0.0;
     for (int c = 0; c < nc; ++c) {
         const auto uc = static_cast<std::size_t>(c);
         const double h = state_.depth[uc];
-        min_len = std::min(min_len, std::sqrt(mesh_.tri_area[uc]));
         if (h > dry) {
             wet[uc] = 1;
             speed = std::max(speed, std::hypot(state_.face_vx[uc], state_.face_vy[uc]) +
                                         std::sqrt(constants::GRAVITY_SI * h));
         }
     }
-    int rings = 1;
-    if (std::isfinite(min_len) && min_len > 0.0 && dt_interval > 0.0)
-        rings = std::clamp(1 + static_cast<int>(std::ceil(speed * dt_interval / min_len)), 1, 16);
-    std::vector<int> layer, next;
     for (int c = 0; c < nc; ++c) {
         const auto uc = static_cast<std::size_t>(c);
-        bool front = false;
-        for (int k = 0; k < mesh_.cell_vertex_count(c) && !front; ++k) {
+        for (int k = 0; k < mesh_.cell_vertex_count(c) && !front[uc]; ++k) {
             const int nb = mesh_.cell_neighbour(c, k);
             if (nb >= 0 && wet[static_cast<std::size_t>(nb)] != wet[uc])
-                front = true;
-        }
-        if (front) {
-            guard[uc] = 1;
-            layer.push_back(c);
+                front[uc] = 1;
         }
     }
-    for (int r = 1; r < rings && !layer.empty(); ++r) {
-        next.clear();
-        for (const int c : layer)
-            for (int k = 0; k < mesh_.cell_vertex_count(c); ++k) {
-                const int nb = mesh_.cell_neighbour(c, k);
-                if (nb >= 0 && !guard[static_cast<std::size_t>(nb)]) {
-                    guard[static_cast<std::size_t>(nb)] = 1;
-                    next.push_back(nb);
-                }
-            }
-        layer.swap(next);
-    }
+    const std::vector<std::uint8_t> guard =
+        haloByDistance(mesh_, front, dt_interval > 0.0 ? speed * dt_interval : 0.0);
 
     // §4.2: coarse leaves that refine back.
     for (int c = 0; c < nc; ++c) {
@@ -6232,6 +6222,7 @@ void SurfaceRouter2D::amrMark(double dt_interval, std::vector<int>& to_join,
  */
 void SurfaceRouter2D::amrApply(SimulationContext& ctx, const std::vector<int>& to_join,
                                const std::vector<int>& to_split) {
+    perf::ProcessTimer t_forest(perf::ProcessPhase::surface_amr_forest);
     int split = 0, joined = 0;
     if (!to_split.empty())
         split = forest_->refine(to_split);
@@ -6244,6 +6235,8 @@ void SurfaceRouter2D::amrApply(SimulationContext& ctx, const std::vector<int>& t
         amr_streak_[static_cast<std::size_t>(p)] = 0;
 
     RunMesh next = buildRunMesh(*forest_, authored_mesh_, pinned_authored_);
+    t_forest.stop();
+    perf::ProcessTimer t_transfer(perf::ProcessPhase::surface_amr_transfer);
     auto* marcher = dynamic_cast<ExplicitInertialSolver*>(solver_.get());
     if (marcher == nullptr)
         throw std::logic_error("AMR DYNAMIC runs on the CPU explicit marcher only");
@@ -6255,6 +6248,8 @@ void SurfaceRouter2D::amrApply(SimulationContext& ctx, const std::vector<int>& t
     SurfaceStateData transferred = state_; // the scalars, pointers and sub-objects carry over
     const TransferReport rep =
         transferRunState(*forest_, run_, state_, from, next, transferred, to, options_);
+    t_transfer.stop();
+    perf::ProcessTimer t_rebuild(perf::ProcessPhase::surface_amr_rebuild);
 
     // Boundary slots: a cell with a boundary edge is pinned, so it is the same triangle in
     // both meshes; its edges are matched by their vertex ids (the run mesh keeps the authored
@@ -6309,9 +6304,11 @@ void SurfaceRouter2D::amrApply(SimulationContext& ctx, const std::vector<int>& t
     rain_gage_last_.clear(); // the next batch maps the gage rates onto the new cells
     reconstructVertexHeads(mesh_, state_, options_.num_threads);
     refreshOutputGradients(mesh_, state_, options_);
+    t_rebuild.stop();
 
     // The marcher: a fresh initialize on the new mesh (edges, tiers, pins, readers), then the
     // transferred momentum and the volumes it reconstructs from.
+    perf::ProcessTimer t_attach(perf::ProcessPhase::surface_amr_attach);
     amr_prior_stats_ = foldRunStats(amr_prior_stats_, solver_->run_stats());
     solver_.reset();
     attachSolver(ctx);
@@ -6324,6 +6321,7 @@ void SurfaceRouter2D::amrApply(SimulationContext& ctx, const std::vector<int>& t
     if (!to.qcx.empty())
         marcher->setCellDischarge(to.qcx, to.qcy);
     marcher->resyncFromVolumes(sim_time_);
+    t_attach.stop();
     render_dirty_ = true;
     published_stale_ = true;
 

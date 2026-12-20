@@ -367,3 +367,68 @@ TEST(AmrRunMesh, FamilyRulesRefusePinnedNeighborsMixedColumnsAndTheMinimumLevel)
     other.resize_vertices(a.n_vertices() + 1);
     EXPECT_THROW((void)buildRunMesh(f, other, pinned), std::invalid_argument);
 }
+
+// A4' D2: the halo counts each cell for its own size. On the attached mesher forest (10 m base
+// cells, three levels of local refinement down to about 1.25 m) a front on one coarse cell with
+// a 25 m reach takes the cells within that distance and no more, where rings counted from the
+// smallest cell would have taken most of the mesh; reach zero is the front and its first ring
+// exactly; a larger reach takes a superset.
+TEST(AmrRunMesh, HaloByDistanceCountsEachCellForItsOwnSize) {
+    const RefinementForest f = attachedMesherForest(grid(6, 5, 1.5));
+    const MeshData a = authoredOf(f);
+    const int nc = a.n_cells();
+    int c0 = 0;
+    double amax = 0.0, amin = std::numeric_limits<double>::infinity();
+    for (int c = 0; c < nc; ++c) {
+        amin = std::min(amin, a.tri_area[static_cast<std::size_t>(c)]);
+        if (a.tri_area[static_cast<std::size_t>(c)] > amax) {
+            amax = a.tri_area[static_cast<std::size_t>(c)];
+            c0 = c;
+        }
+    }
+    ASSERT_GT(amax, 10.0 * amin) << "the fixture needs a level jump";
+    std::vector<std::uint8_t> front(static_cast<std::size_t>(nc), 0);
+    front[static_cast<std::size_t>(c0)] = 1;
+
+    const auto ring = haloByDistance(a, front, 0.0);
+    int in_ring = 0;
+    for (int c = 0; c < nc; ++c) {
+        bool expect = c == c0;
+        for (int k = 0; k < 3 && !expect; ++k)
+            expect = a.cell_neighbour(c0, k) == c;
+        EXPECT_EQ(ring[static_cast<std::size_t>(c)] != 0, expect) << "cell " << c;
+        in_ring += ring[static_cast<std::size_t>(c)];
+    }
+    EXPECT_GE(in_ring, 2);
+
+    const double reach = 25.0;
+    const auto halo = haloByDistance(a, front, reach);
+    const auto wider = haloByDistance(a, front, 2.0 * reach);
+    int in_halo = 0, in_wider = 0;
+    const double lmax = std::sqrt(amax);
+    for (int c = 0; c < nc; ++c) {
+        const auto uc = static_cast<std::size_t>(c);
+        in_halo += halo[uc];
+        in_wider += wider[uc];
+        if (ring[uc])
+            EXPECT_TRUE(halo[uc]) << c;
+        if (halo[uc])
+            EXPECT_TRUE(wider[uc]) << c;
+        if (halo[uc] && !ring[uc]) {
+            // reached across cells whose lengths sum to at most the reach: the centroid is
+            // within the reach plus the entering cell's and the front cell's own extents
+            const double d = std::hypot(a.tri_cx[c] - a.tri_cx[c0], a.tri_cy[c] - a.tri_cy[c0]);
+            EXPECT_LE(d, reach + 2.0 * lmax) << "cell " << c << " at " << d;
+        }
+    }
+    EXPECT_GT(in_halo, in_ring);
+    EXPECT_GT(in_wider, in_halo);
+    // Rings counted from the smallest cell would reach 1 + ceil(25 / sqrt(amin)) deep: most of
+    // this 60 m x 50 m mesh. The distance halo stays local.
+    const int rings_by_smallest = 1 + static_cast<int>(std::ceil(reach / std::sqrt(amin)));
+    EXPECT_GE(rings_by_smallest, 20);
+    EXPECT_LT(in_halo, nc / 2) << in_halo << " of " << nc;
+    std::printf("[AMR-A4'] halo: front cell %d (area %.1f), ring %d, reach %.0f m -> %d cells, "
+                "reach %.0f m -> %d cells, of %d (rings by the smallest cell: %d)\n",
+                c0, amax, in_ring, reach, in_halo, 2.0 * reach, in_wider, nc, rings_by_smallest);
+}

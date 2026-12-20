@@ -92,6 +92,20 @@ RunMesh buildRunMesh(const RefinementForest& forest, const MeshData& authored,
 bool familyMayCoarsen(const RefinementForest& forest, const RunMesh& run, const MeshData& authored,
                       int parent, int min_level, std::string* why = nullptr);
 
+/**
+ * @brief The cells a wave can reach from the front within one adapt interval (plan §4.2; A4'):
+ * a shortest-path sweep from the front that charges each cell crossed its own length (√area)
+ * and takes every cell whose near side lies within `reach`. The front cells and their first
+ * ring are always taken, so the halo never shrinks below one ring and a coarse cell counts for
+ * its size instead of the smallest cell in the mesh setting the reach everywhere.
+ * @param[in] mesh Mesh with topology built.
+ * @param[in] front One flag per cell: the wet/dry front.
+ * @param[in] reach Distance in the mesh's length unit; at or below zero takes the ring only.
+ * @return One flag per cell.
+ */
+std::vector<std::uint8_t> haloByDistance(const MeshData& mesh, std::span<const std::uint8_t> front,
+                                         double reach);
+
 } // namespace openswmm::twoD
 
 #endif // OPENSWMM_ENGINE_2D_MESH_RUN_MESH_HPP

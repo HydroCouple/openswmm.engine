@@ -7,10 +7,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <numeric>
+#include <queue>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include "../data/BoundaryData.hpp"
 #include "MeshBuilder.hpp"
@@ -375,6 +378,59 @@ bool familyMayCoarsen(const RefinementForest& f, const RunMesh& run, const MeshD
     if (why)
         why->clear();
     return true;
+}
+
+std::vector<std::uint8_t> haloByDistance(const MeshData& mesh, std::span<const std::uint8_t> front,
+                                         double reach) {
+    const int nc = mesh.n_cells();
+    std::vector<std::uint8_t> in(static_cast<std::size_t>(nc), 0);
+    // near[c]: the distance from the front to the side of c the wave enters by; the front and
+    // its first ring start at zero.
+    std::vector<double> near(static_cast<std::size_t>(nc), std::numeric_limits<double>::infinity());
+    using Item = std::pair<double, int>;
+    std::priority_queue<Item, std::vector<Item>, std::greater<Item>> heap;
+    for (int c = 0; c < nc; ++c) {
+        if (c >= static_cast<int>(front.size()) || !front[static_cast<std::size_t>(c)])
+            continue;
+        in[static_cast<std::size_t>(c)] = 1;
+        near[static_cast<std::size_t>(c)] = 0.0;
+        heap.emplace(0.0, c);
+        for (int k = 0; k < mesh.cell_vertex_count(c); ++k) {
+            const int nb = mesh.cell_neighbour(c, k);
+            if (nb < 0)
+                continue;
+            const auto unb = static_cast<std::size_t>(nb);
+            if (!in[unb]) {
+                in[unb] = 1;
+                near[unb] = 0.0;
+                heap.emplace(0.0, nb);
+            }
+        }
+    }
+    if (!(reach > 0.0))
+        return in;
+    while (!heap.empty()) {
+        const auto [d, c] = heap.top();
+        heap.pop();
+        const auto uc = static_cast<std::size_t>(c);
+        if (d > near[uc])
+            continue; // a shorter way to c was found after this entry was queued
+        const double through = d + std::sqrt(mesh.tri_area[uc]);
+        if (through > reach)
+            continue;
+        for (int k = 0; k < mesh.cell_vertex_count(c); ++k) {
+            const int nb = mesh.cell_neighbour(c, k);
+            if (nb < 0)
+                continue;
+            const auto unb = static_cast<std::size_t>(nb);
+            if (through < near[unb]) {
+                near[unb] = through;
+                in[unb] = 1;
+                heap.emplace(through, nb);
+            }
+        }
+    }
+    return in;
 }
 
 } // namespace openswmm::twoD

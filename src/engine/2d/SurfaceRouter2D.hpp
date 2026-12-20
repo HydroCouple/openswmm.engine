@@ -707,6 +707,7 @@ public:
         int cells_now = 0;          ///< run cells after the last adapt
         double max_eta_shift = 0.0; ///< largest |η* − η| of any transfer (m)
         double volume_drift = 0.0;  ///< largest |ΣV_after − ΣV_before| of any transfer (m³)
+        double adapt_seconds = 0.0; ///< wall seconds in the adapt checks and adapts (A4')
     };
     const AmrStats& amrStats() const noexcept { return amr_stats_; }
     /// The run mesh under AMR DYNAMIC, null when AMR is OFF.

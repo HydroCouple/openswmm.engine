@@ -116,6 +116,16 @@ retroactive.
   put an authored cell through the coarse-cell path. The clip is computed relative to the cell now, and a
   regression test moves the test mesh to those coordinates. Refs #378.
 
+- **2D adaptive mesh refinement, release 3: the dynamic run mesh takes order 2 and sizes its front halo by
+  distance.** `[2D_OPTIONS] AMR DYNAMIC` now accepts `RECONSTRUCTION_ORDER 2` with `ORDER2_TIME_SCHEME HANCOCK`
+  (RK2 is refused: its two stages are not carried across an adapt), and the coarse run cells take the
+  local-time-stepping tier their own size allows, as authored by `LTS_TIERS`. The refinement halo around the
+  wet/dry front is walked by distance, each crossed cell charging its own size, instead of counting rings of
+  the smallest cell anywhere, so a front next to fine cells no longer drags sixteen rings of them along on a
+  mesh that is fine elsewhere. `OPENSWMM_PERF=1` reports the adapt in five `[PERF-2D]` phases
+  (`amr_mark`, `amr_forest`, `amr_transfer`, `amr_rebuild`, `amr_attach`). Order-1 DYNAMIC results change
+  where the halo's shape changed; `AMR OFF` runs are byte-identical. Refs #379.
+
 - **The per-step spill cap is reported.** The live junction exchange caps a coupled node's 1D -> 2D spill within
   one routing step at the pond it held above its rim when the step began (hydraulics reference eq. 9-30b), so a
   node refilled within the step spills at most its pond per step and its steady spill scales with `ROUTING_STEP`.
