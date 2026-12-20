@@ -390,7 +390,7 @@ TEST(PortGraph, PortGraphLinearReducesToPlane) {
     for (int t = 0; t < n; ++t) { g.S[static_cast<std::size_t>(t)] = 50.0 + 500.0 * U(rng); g.b[static_cast<std::size_t>(t)] = U(rng) - 0.3; g.z_prev[static_cast<std::size_t>(t)] = U(rng) - 0.5; }
     for (int t = 1; t < n; ++t) {
         FlowEdge e; e.up = t - 1; e.dn = t; e.conduit = (t % 3 != 0);
-        e.ju = 2.0 * U(rng); e.jd = -e.ju * U(rng); e.d = U(rng);
+        e.ju = 2.0 * U(rng); e.jd = e.conduit ? -e.ju * U(rng) : 0.0; e.d = U(rng);   // a structure line has no downstream term here (PortGraph does not model it)
         g.edges.push_back(e);
     }
     FlowEdge out; out.up = n - 1; out.dn = -1; out.conduit = false; out.d = 3.0; g.edges.push_back(out);

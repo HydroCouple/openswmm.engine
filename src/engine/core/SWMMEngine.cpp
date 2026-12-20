@@ -15272,7 +15272,51 @@ bool SWMMEngine::computeRom1dFlowSource() noexcept {
                 ep.d = std::max(tangent, dp);
                 em.d = (q < 1.0e-6) ? 0.0 : std::max(tangent, dm);
             }
-            if ((q >= 1.0e-6 || ep.d > 0.0 || em.d > 0.0) && (rated || q >= 1.0e-6)) {
+            // Drowned structure (PD-1 law 1; weirs and orifices only, rain planes only):
+            // both heads above the crest, so the engine's submerged rating depends on both.
+            // The line is two-way: a = dQ/dH_up >= 0 and b = dQ/dH_dn <= 0, with ONE step
+            // sigma = the larger member range of its two nodes; b is read from the response
+            // to a common shift of both heads (c = a + b), so a head-difference rating gives
+            // b = -a. Free structures keep the one-sided secants above.
+            if (is_struct && act(dn) >= 0 && links.setting[uj] > 0.0 &&
+                (links.type[uj] == LinkType::WEIR || links.type[uj] == LinkType::ORIFICE)) {
+                const int n1 = links.node1[uj], n2 = links.node2[uj];
+                double hcrest = nodes.invert_elev[static_cast<std::size_t>(n1)];
+                if (links.type[uj] == LinkType::WEIR) {
+                    const int r = ctx_.link_subtypes.weir_row(j);
+                    if (r >= 0) hcrest += ctx_.link_subtypes.weirs.crest_height[static_cast<std::size_t>(r)]
+                                        + (1.0 - links.setting[uj]) * links.xsect_y_full[uj];
+                } else {
+                    hcrest += links.offset1[uj];
+                }
+                const double hmin = std::min(nodes.head[static_cast<std::size_t>(n1)], nodes.head[static_cast<std::size_t>(n2)]);
+                if (hmin > hcrest) {
+                    const int adn = act(dn);
+                    const double sig = std::max(memberRange(e.up), memberRange(adn));
+                    if (sig > 1.0e-6) {
+                        const double sg = (up == n1) ? 1.0 : -1.0;
+                        const double qup = sg * hydstruct_.flowAtShiftedDepth(ctx_, j, up, +sig);
+                        const double qum = sg * hydstruct_.flowAtShiftedDepth(ctx_, j, up, -sig);
+                        auto& dd = ctx_.nodes.depth;
+                        const auto udn = static_cast<std::size_t>(dn);
+                        const double d0 = dd[udn];
+                        dd[udn] = std::max(d0 + sig, 0.0);
+                        const double qcp = sg * hydstruct_.flowAtShiftedDepth(ctx_, j, up, +sig);
+                        dd[udn] = std::max(d0 - sig, 0.0);
+                        const double qcm = sg * hydstruct_.flowAtShiftedDepth(ctx_, j, up, -sig);
+                        dd[udn] = d0;
+                        if (std::isfinite(qup) && std::isfinite(qum) && std::isfinite(qcp) && std::isfinite(qcm)) {
+                            const double a = std::max((qup - qum) / (2.0 * sig), 0.0);
+                            const double c = (qcp - qcm) / (2.0 * sig);
+                            const double b = std::min(c - a, 0.0);
+                            ep.d = em.d = a;
+                            ep.jd = em.jd = b;
+                            rated = true;
+                        }
+                    }
+                }
+            }
+            if ((q >= 1.0e-6 || ep.d > 0.0 || em.d > 0.0 || ep.jd < 0.0) && (rated || q >= 1.0e-6)) {
                 rom1d_rain_pos_.push_back(ep);
                 rom1d_rain_neg_.push_back(em);
             }

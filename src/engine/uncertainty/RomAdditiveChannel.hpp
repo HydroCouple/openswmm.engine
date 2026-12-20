@@ -84,6 +84,8 @@ struct AdditiveSystem {
                 if (dn_ok) op.one_way.push_back({e.dn, e.up, -e.jd});   // ...and falls as the downstream head rises
             } else {
                 op.one_way.push_back({e.up, to, e.d});
+                // A drowned structure (rain planes): its rating also falls as the downstream head rises.
+                if (dn_ok && e.jd < 0.0) op.one_way.push_back({e.dn, e.up, -e.jd});
             }
         }
         pinned_scratch_.assign(un, 0);

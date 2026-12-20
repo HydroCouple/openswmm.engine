@@ -435,3 +435,120 @@ TEST(RomL9Engine, Example8ChordFiresAndLeavesTheDeterministicRunAlone) {
     for (std::size_t i = 0; i < off.head.size(); ++i) ASSERT_EQ(off.head[i], on.head[i]) << "node head sample " << i;
     for (std::size_t i = 0; i < off.flow.size(); ++i) ASSERT_EQ(off.flow[i], on.flow[i]) << "link flow sample " << i;
 }
+
+// ---------------------------------------------------------------------------------------------
+// PD-1 law 1: a structure DROWNED in the main run (both heads above its crest) gets a two-way rain
+// line (a = dQ/dH_up >= 0, b = dQ/dH_dn <= 0); free structures and head-rated outlets keep the one-sided line.
+// ---------------------------------------------------------------------------------------------
+namespace {
+
+struct DrownRun {
+    bool ok = false;
+    bool seen = false;          ///< the structure edge appeared in the rain list
+    bool two_way = false;       ///< ... with jd < 0 at some step
+    double a_max = 0.0, b_min = 0.0, ratio_dev = 0.0;   ///< largest a, most negative b, worst |a+b| / a on drowned steps
+    double ep_d = -1.0;         ///< last forward line weight of a free structure
+    double up_dev = 0.0;        ///< max |rain deviation| at the node upstream of the structure
+    bool reverse_term = false;  ///< the rain list's reverse (dn -> up) term was non-negative on every step
+};
+
+// J0 -C0-> J1 =structure=> J2 -C1-> J3 -C2-> O1; the stage at O1 decides whether the structure is drowned.
+DrownRun runDrown(const fs::path& dir, const std::string& tag, const std::string& structure_kind, bool drowned) {
+    DrownRun r;
+    const fs::path inp = dir / (tag + ".inp"), rpt = dir / (tag + ".rpt"), out = dir / (tag + ".out");
+    {
+        std::ofstream f(inp);
+        f << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nSTART_DATE 01/01/2026\nSTART_TIME 00:00:00\n"
+             "END_DATE 01/01/2026\nEND_TIME 00:40:00\nREPORT_STEP 00:01:00\nROUTING_STEP 5\n\n"
+             "[JUNCTIONS]\nJ0 1.0 3.0 0 0 0\nJ1 0.8 3.0 0 0 0\nJ2 0.7 3.0 0 0 0\nJ3 "
+          << (drowned ? "0.6" : "-1.0") << " 3.0 0 0 0\n\n[OUTFALLS]\n";
+        if (drowned) f << "O1 0.5 FIXED 2.0 NO\n\n"; else f << "O1 -2.5 FREE NO\n\n";
+        f << "[CONDUITS]\nC0 J0 J1 30.0 0.013 0 0 0\nC1 J2 J3 30.0 0.013 0 0 0\nC2 J3 O1 30.0 0.013 0 0 0\n\n";
+        if (structure_kind == "WEIR")
+            f << "[WEIRS]\nS1 J1 J2 TRANSVERSE 0.3 1.8 NO 0 0\n\n";
+        else
+            f << "[OUTLETS]\nS1 J1 J2 0.3 FUNCTIONAL/HEAD 0.5 1.0 NO\n\n";
+        f << "[XSECTIONS]\nC0 CIRCULAR 0.5 0 0 0 1\nC1 CIRCULAR 0.5 0 0 0 1\nC2 CIRCULAR 0.5 0 0 0 1\n";
+        if (structure_kind == "WEIR") f << "S1 RECT_OPEN 1.0 2.0 0 0\n";
+        f << "\n[INFLOWS]\nJ0 FLOW TS_IN FLOW 1.0 1.0\nJ2 FLOW TS_IN FLOW 1.0 1.0\n\n"
+             "[TIMESERIES]\nTS_IN 0:00 0.06\nTS_IN 2:00 0.06\n\n"
+             "[UNCERTAINTY]\n1D MANNINGS_N 0.20\n1D INFLOW 0.30 LOGNORMAL FORCING_VECTOR\n";
+    }
+    SWMM_Engine eng = swmm_engine_create();
+    if (swmm_engine_open(eng, inp.string().c_str(), rpt.string().c_str(), out.string().c_str(), nullptr) != SWMM_OK ||
+        swmm_engine_initialize(eng) != SWMM_OK || swmm_engine_start(eng, 1) != SWMM_OK) {
+        swmm_engine_destroy(eng);
+        return r;
+    }
+    auto* impl = static_cast<openswmm::SWMMEngine*>(eng);
+    int sj = -1;
+    for (int j = 0; j < impl->context().n_links(); ++j)
+        if (impl->context().link_names.name_of(j) == "S1") sj = j;
+    double el = 0.0;
+    r.reverse_term = true;
+    while (swmm_engine_step(eng, &el) == SWMM_OK && el > 0.0) {
+        const auto& pos = impl->rom1dAdditiveEdges();
+        const std::size_t na = impl->rom1dAdditiveState().size() / std::max(impl->rom1dAdditivePlanes(), 1);
+        for (const auto& e : pos) {
+            if (e.link != sj) continue;
+            r.seen = true;
+            if (e.jd < 0.0) {
+                r.two_way = true;
+                r.a_max = std::max(r.a_max, e.d);
+                r.b_min = std::min(r.b_min, e.jd);
+                if (e.d > 0.0) r.ratio_dev = std::max(r.ratio_dev, std::fabs(e.d + e.jd) / e.d);
+            } else {
+                r.ep_d = e.d;
+            }
+            if (na > 0 && e.up >= 0 && static_cast<std::size_t>(e.up) < na)
+                for (int p = 0; p < impl->rom1dAdditivePlanes(); ++p)
+                    r.up_dev = std::max(r.up_dev, std::fabs(impl->rom1dAdditiveState()[static_cast<std::size_t>(p) * na + static_cast<std::size_t>(e.up)]));
+        }
+    }
+    swmm_engine_end(eng);
+    swmm_engine_report(eng);
+    swmm_engine_close(eng);
+    swmm_engine_destroy(eng);
+    r.ok = true;
+    return r;
+}
+
+}  // namespace
+
+// (a) A weir drowned in the main run: two-way line, a > 0, b < 0, and for a head-difference rating a ~ -b.
+TEST(RomL9Engine, DrownedWeirGetsATwoWayRainLine) {
+    const fs::path dir = fs::current_path() / "rom_l9_out";
+    fs::create_directories(dir);
+    const DrownRun r = runDrown(dir, "pd1_weir_drowned", "WEIR", true);
+    ASSERT_TRUE(r.ok);
+    ASSERT_TRUE(r.seen) << "the weir never reached the rain list";
+    ASSERT_TRUE(r.two_way) << "a drowned weir kept the one-sided line";
+    EXPECT_GT(r.a_max, 0.0);
+    EXPECT_LT(r.b_min, 0.0);
+    // Villemonte-free submergence of a flap-less weir: the rating moves with the head difference to
+    // first order, so a common shift of both heads changes Q little: |a + b| << a.
+    EXPECT_LT(r.ratio_dev, 0.5) << "a and b are not (nearly) opposite";
+    // (d) the rain deviation reaches the node upstream of the drowned weir.
+    EXPECT_GT(r.up_dev, 0.0);
+}
+
+// (b) A free weir keeps the shipped one-sided line exactly: no downstream term.
+TEST(RomL9Engine, FreeWeirKeepsTheOneSidedRainLine) {
+    const fs::path dir = fs::current_path() / "rom_l9_out";
+    fs::create_directories(dir);
+    const DrownRun r = runDrown(dir, "pd1_weir_free", "WEIR", false);
+    ASSERT_TRUE(r.ok);
+    ASSERT_TRUE(r.seen) << "the free weir never reached the rain list";
+    EXPECT_FALSE(r.two_way) << "a free weir got a downstream term";
+    EXPECT_GT(r.ep_d, 0.0);
+}
+
+// (c) A head-rated outlet keeps the shipped line even when both heads are above its crest.
+TEST(RomL9Engine, DrownedOutletKeepsTheShippedRainLine) {
+    const fs::path dir = fs::current_path() / "rom_l9_out";
+    fs::create_directories(dir);
+    const DrownRun r = runDrown(dir, "pd1_outlet_drowned", "OUTLET", true);
+    ASSERT_TRUE(r.ok);
+    ASSERT_TRUE(r.seen) << "the outlet never reached the rain list";
+    EXPECT_FALSE(r.two_way) << "an outlet got the drowned-structure line";
+}
