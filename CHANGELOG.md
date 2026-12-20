@@ -33,6 +33,11 @@ retroactive.
   compared with whatever followed it in memory before the row was refused. EPA SWMM has the same defect.
 - **The temporary model file written when flow units change and values are kept is not world-writable.** It is
   created as the engine's other output files are.
+- **On Windows, patches, ID maps and PROV documents may have names in any alphabet.** The scenario functions
+  opened them in the system code page, so a name with other characters was not found or was written
+  misspelled, and a patch could not replace such an `.inp` file. The `openswmm` command now receives its
+  arguments as UTF-8 too, so a model with such a name also runs from the command line (Windows 10 version
+  1903 or later).
 - **A running simulation can be asked to stop.** `swmm_engine_request_cancel()` sets a flag the next
   `swmm_engine_step()` consumes: that step (also one inside `swmm_engine_stride()`, `swmm_engine_advance_to()`
   or the `swmm_engine_run*()` loop) returns `SWMM_ERR_CANCELLED` before advancing. The lifecycle and error

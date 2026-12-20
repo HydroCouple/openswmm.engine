@@ -31,6 +31,7 @@
 #include "ScenarioDetail.hpp"
 #include "ScenarioRegistry.hpp"
 #include "ScenarioRows.hpp"
+#include "core/FileIO.hpp"
 #include "core/SimulationOptions.hpp"
 
 #include <algorithm>
@@ -891,7 +892,7 @@ Patch createPatch(sqlite3* db, const std::string& from_ref, const std::string& t
     h.hash_version = gpkg::kHashVersion;
     h.created = scalarText(db, "SELECT strftime('%Y-%m-%dT%H:%M:%SZ','now')");
     const char* file = sqlite3_db_filename(db, "main");
-    h.source = file && *file ? std::filesystem::path(file).filename().string() : std::string();
+    h.source = file && *file ? io::path_utf8(io::utf8_path(file).filename()) : std::string();
     // The store keeps FLOW_UNITS as the FlowUnits enum value; CMS, LPS and MLD are SI.
     const std::string flow_units = scalarText(
         db, "SELECT value FROM options WHERE simulation_id = ?1 AND key = 'FLOW_UNITS'", to_part);

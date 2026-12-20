@@ -34,6 +34,7 @@
 #include <gtest/gtest.h>
 
 #include "ScenarioTestSupport.hpp"
+#include "core/FileIO.hpp"
 #include "input/geopackage/ScenarioApply.hpp"
 #include "input/geopackage/ScenarioHash.hpp"
 #include "input/geopackage/ScenarioHistory.hpp"
@@ -689,6 +690,56 @@ TEST(ScenarioPatchApply, InpTargetIsRewrittenAndKept) {
     const Report b = copied(bad, r);
     EXPECT_EQ(b.rc, SWMM_SCN_ERR_INVALID);
     EXPECT_NE(b.error.find("cannot be read"), std::string::npos) << b.error;
+}
+
+// ---- File names -----------------------------------------------------------------------------
+
+// Paths are UTF-8. Windows' narrow file calls read them in the ANSI code page, so a plain open
+// misses or misnames these files there; on POSIX the bytes pass through either way.
+TEST(ScenarioPatchApply, FilesMayHaveNonAsciiNames) {
+    const fs::path dir = freshDir(kOut / "utf8");
+    const fs::path source = patchOf(dir, kEdits, "edits");
+    const scn::PatchHeader made = scn::readPatch(readFile(source)).header;
+    const std::string stem = dir.generic_string() + "/模拟情景";
+    auto at = [&](const char* end) { return openswmm::io::utf8_path(stem + end); };
+    fs::copy_file(dir / "edits_source.gpkg", at(".gpkg"));
+    fs::copy_file(kBase, at(".inp"));
+    std::ofstream(at(".csv")) << "source_id,target_id\n";
+
+    // Written from a project: a patch, which names the project's file, and a PROV document.
+    SWMM_Gpkg g = swmm_gpkg_open((stem + ".gpkg").c_str());
+    ASSERT_NE(g, nullptr);
+    EXPECT_EQ(swmm_scn_patch_create(g, made.from_revision.c_str(), made.to_revision.c_str(),
+                                    nullptr, (stem + ".swmmpatch").c_str()),
+              SWMM_SCN_OK)
+        << swmm_gpkg_last_error(g);
+    EXPECT_EQ(swmm_scn_export_prov(g, nullptr, (stem + ".json").c_str()), SWMM_SCN_OK)
+        << swmm_gpkg_last_error(g);
+    swmm_gpkg_close(g);
+    ASSERT_TRUE(fs::exists(at(".swmmpatch")));
+    EXPECT_TRUE(fs::exists(at(".json")));
+    EXPECT_NE(readFile(at(".json")).find("模拟情景.gpkg"), std::string::npos);
+
+    SWMM_ScnPatchInfo info;
+    ASSERT_EQ(swmm_scn_patch_inspect((stem + ".swmmpatch").c_str(), &info), SWMM_SCN_OK)
+        << info.error;
+    EXPECT_STREQ(info.source, "模拟情景.gpkg");
+
+    // Read with an ID map, applied to an .inp in place, with the old file kept.
+    SWMM_ScnApplyOptions o = {};
+    const std::string map = stem + ".csv";
+    o.id_map_path = map.c_str();
+    SWMM_ScnApplyReport r = nullptr;
+    const int rc = swmm_scn_patch_apply_inp((stem + ".inp").c_str(), (stem + ".swmmpatch").c_str(),
+                                            (stem + ".inp").c_str(), &o, &r);
+    const Report a = copied(rc, r);
+    ASSERT_EQ(a.rc, SWMM_SCN_OK) << a.error << firstOf(a.model_errors);
+    EXPECT_EQ(a.summary.applied, 1);
+    ASSERT_TRUE(fs::exists(at(".inp.orig")));
+    EXPECT_EQ(readFile(at(".inp.orig")), readFile(kBase));
+    EXPECT_NE(readFile(at(".inp")), readFile(kBase));
+    for (const char* left : {".inp.apply", ".inp.apply.gpkg"})
+        EXPECT_FALSE(fs::exists(at(left))) << left;
 }
 
 // ---- Every test model -----------------------------------------------------------------------

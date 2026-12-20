@@ -32,6 +32,7 @@
 #include "ScenarioDetail.hpp"
 #include "ScenarioRegistry.hpp"
 #include "ScenarioRows.hpp"
+#include "core/FileIO.hpp"
 #include "core/InputPluginPreload.hpp"
 #include "core/SimulationOptions.hpp"
 #include "core/UnitConversion.hpp"
@@ -1714,7 +1715,7 @@ Patch reversePatch(const Patch& patch) {
 }
 
 std::map<std::string, std::string> readIdMap(const std::string& path) {
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(io::utf8_path(path), std::ios::binary);
     if (!in)
         throw HistoryError(Error::Invalid, "cannot read the ID map " + path);
     auto trim = [](std::string s) {
@@ -1806,7 +1807,7 @@ ApplyReport applyPatchToInp(const std::string& inp_in, std::string_view text,
     auto removeWork = [&] {
         std::error_code ec;
         for (const char* end : {"", "-wal", "-shm", "-journal"})
-            fs::remove(work + end, ec);
+            fs::remove(io::utf8_path(work + end), ec);
     };
     removeWork();
     {
@@ -1845,16 +1846,16 @@ ApplyReport applyPatchToInp(const std::string& inp_in, std::string_view text,
                 throw HistoryError(Error::Invalid,
                                    "the patched model cannot be written: " + h.why(rc));
             // Keep the file it replaces, then move each written file into place.
-            if (fs::exists(inp_out))
-                fs::rename(inp_out, inp_out + ".orig");
+            if (fs::exists(io::utf8_path(inp_out)))
+                fs::rename(io::utf8_path(inp_out), io::utf8_path(inp_out + ".orig"));
             for (const auto& [final_path, staged_path] : staged.files)
-                fs::rename(staged_path, final_path);
+                fs::rename(io::utf8_path(staged_path), io::utf8_path(final_path));
             staged.files.clear();
         }
     } catch (...) {
         std::error_code ec;
         for (const auto& f : staged.files)
-            fs::remove(f.second, ec);
+            fs::remove(io::utf8_path(f.second), ec);
         removeWork();
         throw;
     }

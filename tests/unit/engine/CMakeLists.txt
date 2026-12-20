@@ -2033,6 +2033,15 @@ if(OPENSWMM_WITH_GEOPACKAGE)
             PRIVATE OPENSWMM_CLI_PATH="$<TARGET_FILE:openswmm>")
         add_dependencies(test_engine_scenario_cli openswmm)
     endif()
+    # The CLI's own arguments outside the ANSI code page, on every platform.
+    add_test(NAME test_engine_cli_utf8_names
+        COMMAND ${CMAKE_COMMAND}
+            -DCLI=$<TARGET_FILE:openswmm>
+            -DMODEL=provenance/base.inp
+            -DOUT=cli_utf8_names_out
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cli_utf8_names.cmake
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(test_engine_cli_utf8_names PROPERTIES LABELS "unit")
 
     add_executable(test_engine_geopackage test_geopackage.cpp)
     target_link_libraries(test_engine_geopackage

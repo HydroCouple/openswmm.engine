@@ -32,6 +32,7 @@
 #include "ScenarioHistory.hpp"
 #include "ScenarioPatch.hpp"
 #include "ScenarioProv.hpp"
+#include "core/FileIO.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -202,7 +203,7 @@ scn::ApplyOptions applyOptionsOf(const SWMM_ScnApplyOptions* options) {
 
 /// A patch file's text.
 std::string patchText(const char* path) {
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(io::utf8_path(path), std::ios::binary);
     if (!in)
         throw scn::HistoryError(scn::Error::Invalid, std::string("cannot read ") + path);
     return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
@@ -504,7 +505,7 @@ SWMM_ENGINE_API int swmm_scn_patch_create(SWMM_Gpkg g, const char* from_ref, con
     return guarded(g, [&](sqlite3* db) {
         const std::string patch =
             scn::writePatch(scn::createPatch(db, text(from_ref), text(to_ref), filterOf(filter)));
-        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        std::ofstream out(io::utf8_path(path), std::ios::binary | std::ios::trunc);
         out << patch;
         out.close();
         if (!out)
@@ -527,14 +528,14 @@ SWMM_ENGINE_API int swmm_scn_patch_inspect(const char* path, SWMM_ScnPatchInfo* 
     if (!path || !out)
         return SWMM_SCN_ERR_INVALID;
     std::memset(out, 0, sizeof(*out));
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
-        copyOut(std::string("cannot read ") + path, out->error, sizeof(out->error));
-        return SWMM_SCN_ERR;
-    }
-    const std::string content((std::istreambuf_iterator<char>(in)),
-                              std::istreambuf_iterator<char>());
     try {
+        std::ifstream in(io::utf8_path(path), std::ios::binary);
+        if (!in) {
+            copyOut(std::string("cannot read ") + path, out->error, sizeof(out->error));
+            return SWMM_SCN_ERR;
+        }
+        const std::string content((std::istreambuf_iterator<char>(in)),
+                                  std::istreambuf_iterator<char>());
         const scn::Patch patch = scn::readPatch(content);
         const scn::PatchHeader& h = patch.header;
         copyOut(h.patch_id, out->patch_id, sizeof(out->patch_id));
@@ -726,7 +727,7 @@ SWMM_ENGINE_API int swmm_scn_export_prov(SWMM_Gpkg g, const char* simulation_id,
     return guarded(g, [&](sqlite3* db) {
         const std::string doc =
             simulation_id && *simulation_id ? scn::runProv(db, simulation_id) : scn::headProv(db);
-        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        std::ofstream out(io::utf8_path(path), std::ios::binary | std::ios::trunc);
         out << doc;
         out.close();
         if (!out)

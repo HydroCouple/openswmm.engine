@@ -28,6 +28,7 @@
 #include "ScenarioProv.hpp"
 #include "ScenarioDetail.hpp"
 #include "ScenarioHistory.hpp"
+#include "core/FileIO.hpp"
 
 #include <cctype>
 #include <cstdio>
@@ -157,7 +158,7 @@ std::string encoded(const std::string& name) {
 
 std::string fileName(sqlite3* db) {
     const char* file = sqlite3_db_filename(db, "main");
-    return file && *file ? std::filesystem::path(file).filename().string() : std::string();
+    return file && *file ? io::path_utf8(io::utf8_path(file).filename()) : std::string();
 }
 
 /// The relations a document fills in, each numbered from 0 in the order it was added.
