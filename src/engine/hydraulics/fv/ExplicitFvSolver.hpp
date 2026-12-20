@@ -542,16 +542,19 @@ private:
      *
      * Reads initialized active lists/current geometry, velocities, node heads, forcing and regime.
      * Includes ghost/far pass-through wave speeds, local cell lengths and applicable algebraic-feedback
-     * or node-storage accuracy bounds. Tiered LTS (K > 1) supplies separate node cadence, so
-     * its global census omits node accuracy bounds. Const numerical state is preserved, but mutable
+     * or node-storage accuracy bounds. A macro cycle supplies separate node cadence, so a census
+     * that bounds one omits node accuracy bounds. Const numerical state is preserved, but mutable
      * argmin/performance telemetry and optional OPENSWMM_FV_DT_TRACE diagnostics update. No minimum
      * timestep floor or time advance is applied here.
      *
      * @param[in] press_edit True only when the synchronous pressure pass will run: full eligible
      *     pressure faces lose their acoustic bound and folded nodes lose explicit feedback limits.
+     * @param[in] tiered True only for a census that bounds a local-stepping macro cycle, in which
+     *     every node steps on its own tier; it omits the node bounds. Every global substep,
+     *     including those the local path falls back to, passes false.
      * @return Stable/accuracy interval in seconds; 1e30 when no finite constraint is found.
      */
-    double censusDt(bool press_edit = false) const;
+    double censusDt(bool press_edit = false, bool tiered = false) const;
     /**
      * @brief Count the last census's dt-argmin once more.
      *

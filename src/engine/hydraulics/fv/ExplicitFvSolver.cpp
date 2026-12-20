@@ -1402,7 +1402,7 @@ int ExplicitFvSolver::passThroughFarCell(int face, int nd) const noexcept {
     return face_far_[static_cast<std::size_t>(face)].cell;
 }
 
-double ExplicitFvSolver::censusDt(bool press_edit) const {
+double ExplicitFvSolver::censusDt(bool press_edit, bool tiered) const {
     perf::GatedTimer _pt(perf::sec_fv_census);
     perf::count(perf::n_fv_census);
     perf::count(perf::n_fv_census_face, static_cast<long>(active_faces_.size()));
@@ -1609,22 +1609,21 @@ double ExplicitFvSolver::censusDt(bool press_edit) const {
     // Δx = 20 ft, dropping it without tiering moved mean peak-flow agreement
     // from 7.2 % to 18.8 % and the worst conduit from 18.7 % to 128 %.
     //
-    // The skip is gated on tiering RUNNING, not on the FV_LTS option alone.
-    // An earlier gate tested `opts_.lts` — but the option being on does not
-    // mean tiering runs: RK2 disables the LTS path outright, and a
-    // water-quality run (species FCT needs a synchronous sweep) degenerates
-    // assignTiers() to K = 1. Both fall through to the global path, and
-    // skipping the node term there silently dropped the bound — with its
-    // measured 10-50× accuracy loss — while nothing had asked for that.
-    // Eligibility alone let the same happen whenever the last re-tier found
-    // one tier (FV_LTS_MAX_TIERS 1, or nothing to separate): every substep is
-    // then global, and tunnelmh's 10 ft² regulator went 115 % off global
-    // stepping in peak flow (2026-12-20).
+    // The skip belongs to the census that bounds a macro cycle, where every
+    // node does fire on its own tier, and to nothing else. Gates on the option
+    // (`opts_.lts`), on eligibility (`ltsEligible()`) and on the tier count
+    // each let it reach global substeps — RK2 and species runs, one tier
+    // (FV_LTS_MAX_TIERS 1, or a re-tier that finds nothing to separate), the
+    // tail of a routing step that a whole cycle no longer fits, a rejected
+    // cycle — and each dropped the bound, with its measured 10-50× accuracy
+    // loss, where a node steps with everything else. tunnelmh's 10 ft²
+    // regulator went 115 % off global stepping with one tier, and the
+    // routing-step tails rang the pid-extran structure junctions (2026-12-20).
     //
     // The relaxation was swept rather than assumed: with tiering on, 1×, 4×,
     // 16×, 64× and unbounded gave 14.7 / 7.3 / 5.1 / 5.1 / 5.0 s at 7.2 / 7.2 /
     // 7.1 / 7.2 / 7.2 % mean agreement.
-    if (ltsEligible() && lts_tiers_ > 1) {
+    if (tiered) {
         if (dt >= std::numeric_limits<double>::max() * 0.5)
             dt = 1.0e30;
         count_argmin();
@@ -5978,6 +5977,7 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
     // Only bounds taken without the pressurized edit are carried.
     double dt_reached = 0.0;
     bool reached_valid = false;
+    bool reached_tiered = false; // dt_reached bounds a macro cycle (no node term)
 
     // With a device marcher attached the whole substep loop of this routing
     // step runs there; the CPU loop below is then skipped.
@@ -5997,10 +5997,11 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
     while (!on_device && t < t_target) {
         bool reuse_census = reached_valid;
         reached_valid = false;
-        // The same bound and the same argmin count a census here would give.
-        auto census = [&](bool press_edit) {
-            if (!reuse_census)
-                return censusDt(press_edit);
+        // The same bound and the same argmin count a census here would give,
+        // when the cached one is of the same kind (cycle or global substep).
+        auto census = [&](bool press_edit, bool tiered) {
+            if (!reuse_census || reached_tiered != tiered)
+                return censusDt(press_edit, tiered);
             recountCensusArgmin();
             return dt_reached;
         };
@@ -6086,12 +6087,10 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
             // matters just as much — pinning it at an old small value for the
             // whole countdown was measurably slower than not tiering at all.
             // The census is already needed to bound dt₀, so the test is free.
-            const double now = (lts_valid_ && lts_tiers_ > 1) ? census(false) : 0.0;
+            const double now = (lts_valid_ && lts_tiers_ > 1) ? census(false, true) : 0.0;
             const bool stiffness_moved =
                 lts_valid_ && lts_tiers_ > 1 && (now < 0.9 * lts_dt0_ || now > 2.0 * lts_dt0_);
-            bool retiered = false;
             if (!lts_valid_ || lts_countdown_ <= 0 || stiffness_moved) {
-                retiered = true;
                 reuse_census = false;
                 settleAccumulators();
                 lts_tiers_ = assignTiers(lts_dt0_);
@@ -6120,7 +6119,7 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
                 // the same post-step rejection applies — with the accumulators
                 // cleared on rollback, since the fluxes that produced them are
                 // being discarded with the state that produced them.
-                const double dt_cycle = censusDt();
+                const double dt_cycle = censusDt(false, true);
                 if (!stepAdmissible(dt_cycle, dt0) || !macroCycleCellsAdmissible(dt0)) {
                     ++n_macro_rejected_;
                     perf::count(perf::n_fv_macro_rejected);
@@ -6153,6 +6152,7 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
                     census_count_ = 0;
                     dt_reached = dt_cycle;
                     reached_valid = true;
+                    reached_tiered = true;
                     continue;
                 }
             } else if (K > 1 && lts_fit_ && (t_target - t) >= 2.0 * dt0) {
@@ -6180,7 +6180,8 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
                             reconstructState();
                         saveState();
                         runMacroCycle(dt0f, nsubf, forcing, t - t_current);
-                        if (!stepAdmissible(censusDt(), dt0f) || !macroCycleCellsAdmissible(dt0f)) {
+                        if (!stepAdmissible(censusDt(false, true), dt0f) ||
+                            !macroCycleCellsAdmissible(dt0f)) {
                             ++n_macro_rejected_;
                             perf::count(perf::n_fv_macro_rejected);
                             restoreState();
@@ -6206,22 +6207,13 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
                     }
                 }
             }
-            // Fell through to the global path without settling, re-tiering
-            // or moving the state: the census taken above for the stiffness
-            // test read this same state through this same function (press
-            // is false on this path), so it IS the global path's census.
-            // Reusing it removes the second full face sweep every substep
-            // paid on the LTS path — 2.5 censuses per substep against the
-            // global path's 2.0 in the 2026-08-20 verification. A rejected
-            // cycle leaves lts_valid_ false and takes the fresh census.
-            if (!retiered && lts_valid_ && now > 0.0) {
-                dt_census_ = now;
-                census_count_ = std::max(1, opts_.cfl_census_interval);
-            }
+            // Fell through to the global path. The census taken above for the
+            // stiffness test bounds a cycle and leaves the nodes out, so it is
+            // not this substep's bound: the global census below is taken.
         }
 
         if (census_count_ <= 0) {
-            dt_census_ = census(press);
+            dt_census_ = census(press, false);
             census_count_ = std::max(1, opts_.cfl_census_interval);
         }
         --census_count_;
@@ -6301,6 +6293,7 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
             if (stepAdmissible(dt_post, dt)) {
                 dt_reached = dt_post;
                 reached_valid = !press_post;
+                reached_tiered = false;
                 break; // admissible
             }
             restoreState();

@@ -1491,15 +1491,27 @@ TEST(FvEngine, StructureCouplingSubstepTracksTheMovingHead) {
     ASSERT_TRUE(frozen.parsed && substep.parsed && dw.parsed);
 
     // A junction at a structure holds real storage, so its head is integrated
-    // and a frozen weir keeps spending a head difference that has already gone
-    // (22.8 cfs against DW's 3.9). Re-evaluating it is what brings the peak back.
+    // and a frozen weir keeps spending a head difference that has already gone.
+    // Until 2026-12-20 the frozen weir peaked at 22.8 cfs (SUBSTEP 11.5, DW 3.9)
+    // in the first minutes: under local stepping the junctions at its ends
+    // stepped past their storage limit at the end of every routing step. With
+    // that limit kept, as global stepping always kept it, both modes peak at
+    // 5.3 cfs here and the peak no longer separates them: SUBSTEP must be no
+    // farther from DW than frozen, and the two runs must differ.
     ASSERT_TRUE(frozen.peak_flow.count("W1") && substep.peak_flow.count("W1") &&
                 dw.peak_flow.count("W1"));
     const double dw_peak = dw.peak_flow.at("W1");
-    EXPECT_LT(std::fabs(substep.peak_flow.at("W1") - dw_peak),
-              0.5 * std::fabs(frozen.peak_flow.at("W1") - dw_peak))
+    EXPECT_LE(std::fabs(substep.peak_flow.at("W1") - dw_peak),
+              std::fabs(frozen.peak_flow.at("W1") - dw_peak))
         << "weir peak " << substep.peak_flow.at("W1") << " cfs under SUBSTEP, "
         << frozen.peak_flow.at("W1") << " frozen, " << dw_peak << " DW";
+    auto bytes = [](const char* tag) {
+        std::ifstream in(outDir() + "/coupling_" + tag + ".out", std::ios::binary);
+        std::stringstream ss;
+        ss << in.rdbuf();
+        return ss.str();
+    };
+    EXPECT_NE(bytes("substep"), bytes("frozen")) << "FV_STRUCTURE_COUPLING is not read";
     EXPECT_LT(std::fabs(substep.continuity_pct), 0.5)
         << "routing continuity " << substep.continuity_pct << " %";
     EXPECT_LT(std::fabs(frozen.continuity_pct), 0.5)
@@ -2142,6 +2154,42 @@ TEST(FvEngine, ASingleLtsTierKeepsTheNodeStepLimit) {
     }
     ASSERT_FALSE(bytes[0].empty());
     EXPECT_TRUE(bytes[1] == bytes[0]) << "the one-tier output differs from global stepping";
+}
+
+// With several tiers, the substeps that end a routing step where a whole macro
+// cycle no longer fits are global substeps too, and they dropped the node's
+// limit the same way: the regulator took an oversized step before each routing
+// step ended and its depth came 0.047 ft off global stepping, 0.008 ft with the
+// limit kept. The same tails rang the pid-extran structure junctions.
+TEST(FvEngine, TheTailOfALtsRoutingStepKeepsTheNodeStepLimit) {
+    std::vector<double> depth[2];
+    for (const bool lts : {false, true}) {
+        const std::string name = lts ? "regulator_lts" : "regulator_global_steps";
+        const std::string inp = writeRegulatorModel(
+            name, lts ? "FV_LTS               YES\n" : "FV_LTS               NO\n");
+        const std::string rpt = outDir() + "/" + name + ".rpt";
+        const std::string out = outDir() + "/" + name + ".out";
+        SWMM_Engine e = swmm_engine_create();
+        ASSERT_EQ(swmm_engine_open(e, inp.c_str(), rpt.c_str(), out.c_str(), nullptr), 0);
+        ASSERT_EQ(swmm_engine_initialize(e), 0);
+        ASSERT_EQ(swmm_engine_start(e, 1), 0);
+        const int node = swmm_node_index(e, "Regulator");
+        ASSERT_GE(node, 0);
+        double elapsed = 0.0;
+        while (swmm_engine_step(e, &elapsed) == 0 && elapsed > 0.0) {
+            double d = 0.0;
+            swmm_node_get_depth(e, node, &d);
+            depth[lts ? 1 : 0].push_back(d);
+        }
+        swmm_engine_end(e);
+        swmm_engine_destroy(e);
+    }
+    ASSERT_EQ(depth[1].size(), depth[0].size());
+    ASSERT_FALSE(depth[0].empty());
+    double worst = 0.0;
+    for (std::size_t i = 0; i < depth[0].size(); ++i)
+        worst = std::max(worst, std::fabs(depth[1][i] - depth[0][i]));
+    EXPECT_LT(worst, 0.02) << "largest regulator depth difference from global stepping, ft";
 }
 
 // A structure's published flow is the routing-step mean of the water it moved.
