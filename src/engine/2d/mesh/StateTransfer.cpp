@@ -48,6 +48,23 @@ double lowestBed(const MeshData& m, int c) {
     return z;
 }
 
+/// Spread `total` over cells by `share` (summing to one): each cell takes its share and the
+/// cell with the largest share what the others leave, so the parts add up to the total.
+void spread(double total, const std::vector<double>& share, std::vector<double>& out) {
+    out.resize(share.size());
+    std::size_t big = 0;
+    for (std::size_t i = 1; i < share.size(); ++i)
+        if (share[i] > share[big])
+            big = i;
+    double given = 0.0;
+    for (std::size_t i = 0; i < share.size(); ++i)
+        if (i != big) {
+            out[i] = total * share[i];
+            given += out[i];
+        }
+    out[big] = total - given;
+}
+
 } // namespace
 
 void assignTransferredFields(SurfaceStateData& dst, const SurfaceStateData& src) {
@@ -83,6 +100,7 @@ void assignTransferredFields(SurfaceStateData& dst, const SurfaceStateData& src)
     dst.old_depth = src.old_depth;
     dst.old_volume = src.old_volume;
     dst.evap_loss_total = src.evap_loss_total;
+    dst.transport = src.transport;
 }
 
 double sharedFreeSurface(const MeshData& mesh, const SolverOptions2D& opts,
@@ -133,6 +151,15 @@ TransferReport transferRunState(const RefinementForest& f, const RunMesh& from,
         throw std::invalid_argument("transferRunState: q_out does not fit the old mesh");
     if (has_qc && (mf.qcx.size() != uo || mf.qcy.size() != uo))
         throw std::invalid_argument("transferRunState: cell discharge does not fit the old mesh");
+    const SurfaceTransportState& tf = sf.transport;
+    const bool has_tr = tf.active();
+    const auto ns = static_cast<std::size_t>(has_tr ? tf.n_species : 0);
+    const bool has_runoff = has_tr && !tf.cell_runoff_vol.empty();
+    const bool has_src = has_tr && !tf.coupling_src.empty();
+    if (has_tr && (tf.n_cells != no || tf.cell_mass.size() != ns * uo ||
+                   (has_runoff && tf.cell_runoff_vol.size() != uo) ||
+                   (has_src && tf.coupling_src.size() != ns * uo)))
+        throw std::invalid_argument("transferRunState: the transport does not fit the old mesh");
 
     TransferReport rep;
     for (const double v : sf.volume)
@@ -146,6 +173,17 @@ TransferReport transferRunState(const RefinementForest& f, const RunMesh& from,
     mt.q_out.assign(has_q ? un * kMaxCellVerts : 0, 0.0);
     mt.qcx.assign(has_qc ? un : 0, 0.0);
     mt.qcy.assign(has_qc ? un : 0, 0.0);
+    // The transport carries over whole; its cell arrays are rebuilt on the new cells below.
+    st.transport = tf;
+    SurfaceTransportState& tt = st.transport;
+    if (has_tr) {
+        tt.n_cells = nn;
+        tt.cell_mass.assign(ns * un, 0.0);
+        if (has_runoff)
+            tt.cell_runoff_vol.assign(un, 0.0);
+        if (has_src)
+            tt.coupling_src.assign(ns * un, 0.0);
+    }
 
     // Groups by key.
     std::unordered_map<int, Group> groups;
@@ -219,7 +257,17 @@ TransferReport transferRunState(const RefinementForest& f, const RunMesh& from,
             }
         group_ux[ni] = sf.face_vx[oi];
         group_uy[ni] = sf.face_vy[oi];
+        if (has_tr) {
+            for (int sp = 0; sp < tf.n_species; ++sp)
+                tt.cell_mass[tt.idx(sp, n)] = tf.cell_mass[tf.idx(sp, o)];
+            if (has_runoff)
+                tt.cell_runoff_vol[ni] = tf.cell_runoff_vol[oi];
+            if (has_src)
+                for (int sp = 0; sp < tf.n_species; ++sp)
+                    tt.coupling_src[tt.idx(sp, n)] = tf.coupling_src[tf.idx(sp, o)];
+        }
     };
+    std::vector<double> by_water, by_area, part; // the transport's shares, per changed group
 
     for (auto& [key, g] : groups) {
         (void)key;
@@ -319,6 +367,38 @@ TransferReport transferRunState(const RefinementForest& f, const RunMesh& from,
                         rep.max_eta_shift =
                             std::max(rep.max_eta_shift,
                                      std::abs(eta - sf.head[static_cast<std::size_t>(o)]));
+        }
+
+        // The species mass by the new cells' share of the group's water (by area when the
+        // group is dry, as a dry cell keeps what it held), the runoff volume by area. The
+        // coupling species rate stays zero here: only pinned cells carry it, and they are copied.
+        if (has_tr) {
+            const std::size_t m = g.new_cells.size();
+            double A_new = 0.0;
+            for (const int n : g.new_cells)
+                A_new += mn.tri_area[static_cast<std::size_t>(n)];
+            by_area.resize(m);
+            by_water.resize(m);
+            for (std::size_t i = 0; i < m; ++i) {
+                by_area[i] = mn.tri_area[static_cast<std::size_t>(g.new_cells[i])] / A_new;
+                by_water[i] = wet ? vols[i] / V : by_area[i];
+            }
+            for (int sp = 0; sp < tf.n_species; ++sp) {
+                double M = 0.0;
+                for (const int o : g.old_cells)
+                    M += tf.cell_mass[tf.idx(sp, o)];
+                spread(M, by_water, part);
+                for (std::size_t i = 0; i < m; ++i)
+                    tt.cell_mass[tt.idx(sp, g.new_cells[i])] = part[i];
+            }
+            if (has_runoff) {
+                double R = 0.0;
+                for (const int o : g.old_cells)
+                    R += tf.cell_runoff_vol[static_cast<std::size_t>(o)];
+                spread(R, by_area, part);
+                for (std::size_t i = 0; i < m; ++i)
+                    tt.cell_runoff_vol[static_cast<std::size_t>(g.new_cells[i])] = part[i];
+            }
         }
     }
 

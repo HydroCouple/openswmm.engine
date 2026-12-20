@@ -16,7 +16,9 @@
  * cell (same vertices) is copied bit for bit. Momentum follows the parent plan: cell discharge
  * at the group's momentum-weighted velocity, face discharge inherited along old faces, taken
  * as the length-weighted mean on union faces and projected from the group velocity on faces
- * that did not exist.
+ * that did not exist. The transported species are mass (A5′): within a group each species'
+ * total goes to the new cells by their share of the group's water, by area when the group is
+ * dry, so the total is exact and a uniform concentration stays uniform.
  */
 #include <vector>
 
@@ -52,10 +54,15 @@ struct TransferReport {
  * @param[in] to The new run mesh.
  * @param[out] s_to Resized to the new mesh and filled; its pointers (boundary, node coupling,
  * ...) are left null for the owner to set. Statistics arrays start fresh (under AMR the
- * published view keeps them).
+ * published view keeps them). The transport carries over whole (row layout, ledgers, source
+ * concentrations, boundary rows with their slots unchanged); its cell arrays are rebuilt on
+ * the new cells: the species mass by the water's share (by area in a dry group), the runoff
+ * volume by area, the coupling species rate copied on the cells that are unchanged and zero
+ * elsewhere (only pinned cells, which never change, carry it).
  * @param[out] m_to Momentum on the new mesh; a field is filled only where `m_from` has it.
  * @param[in] opts Closure options (cell closure, VFR regularization, dry depth).
- * @throws std::invalid_argument when the sizes of `s_from` or `m_from` do not match `from`.
+ * @throws std::invalid_argument when the sizes of `s_from`, its transport or `m_from` do not
+ * match `from`.
  */
 TransferReport transferRunState(const RefinementForest& forest, const RunMesh& from,
                                 const SurfaceStateData& s_from, const MomentumFields& m_from,
@@ -64,9 +71,9 @@ TransferReport transferRunState(const RefinementForest& forest, const RunMesh& f
 
 /**
  * @brief Copy into `dst` exactly the per-cell and per-vertex fields transferRunState() fills,
- * leaving everything else of `dst` (statistics, ledgers, pointers, scalars) as it is. The
- * publication of a run state onto the authored mesh uses it so the authored statistics keep
- * accumulating.
+ * and the transport it carries, leaving everything else of `dst` (statistics, ledgers,
+ * pointers, scalars) as it is. The publication of a run state onto the authored mesh uses it so
+ * the authored statistics keep accumulating.
  * @param[in,out] dst Receives the transferred fields; its other members are untouched.
  * @param[in] src The state to copy from.
  */

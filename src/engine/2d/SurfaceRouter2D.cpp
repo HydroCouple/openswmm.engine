@@ -669,6 +669,8 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     amr_force_ = 0;
     amr_force_alternate_ = false;
     amr_force_coarsen_ = false;
+    amr_infil_rate_.clear();
+    amr_applied_run_.clear();
     published_stale_ = false;
     solver_announced_ = false;
     if (options_.amr != 0) {
@@ -2146,9 +2148,12 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
         // exactly as they do for Infil2D::cumulative().
         infil_cum_applied_.clear();
     }
-    if (amr_dynamic_ && (infil_.active() || state_.snow.active() || !state_.frost_enthalpy.empty()))
-        throw std::runtime_error("[2D_OPTIONS] AMR DYNAMIC does not run with 2D infiltration, "
-                                 "mesh snow or frozen ground in this release.");
+    if (amr_dynamic_ && (state_.snow.active() || !state_.frost_enthalpy.empty()))
+        throw std::runtime_error("[2D_OPTIONS] AMR DYNAMIC does not run with mesh snow or frozen "
+                                 "ground in this release.");
+    // A5' D4: the infiltration state stays on the authored cells; the run starts on them.
+    if (amr_dynamic_ && infil_.active())
+        amr_infil_rate_ = state_.infil_rate;
     rain_cum_.assign(static_cast<std::size_t>(mesh_.n_triangles()), 0.0);
     // C1: always sized (unlike infil_cum_applied_, which is empty when no
     // model resolved). Coupling has no "not configured" state — a mesh with
@@ -3023,9 +3028,23 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
             }
             ensureHostSurface(
                 ISurfaceSolver::kHostDepth); // the capacity ramps on every cell's depth
-            infil_.updateRates(mesh_, state_, infil_elapsed_, surface::infiltrationFactors(ctx, t),
-                               options_.num_threads,
-                               state_.frost_open.empty() ? nullptr : &state_.frost_open);
+            if (amr_dynamic_) {
+                // A5' D4: the rates come from the authored cells, on a fresh publication of
+                // their depths and rainfall; the run cells take the area-weighted sum.
+                published_stale_ = true;
+                publishIfStale();
+                if (!amr_publish_error_.empty())
+                    throw std::runtime_error("AMR DYNAMIC publication failed: " +
+                                             amr_publish_error_);
+                infil_.updateRates(authored_mesh_, published_, infil_elapsed_,
+                                   surface::infiltrationFactors(ctx, t), options_.num_threads);
+                amr_infil_rate_ = published_.infil_rate;
+                amrInfilRatesToRun();
+            } else {
+                infil_.updateRates(mesh_, state_, infil_elapsed_,
+                                   surface::infiltrationFactors(ctx, t), options_.num_threads,
+                                   state_.frost_open.empty() ? nullptr : &state_.frost_open);
+            }
             if (subsurface_.active())
                 subsurface_.publishInfiltration(state_, infil_.stepSeconds(),
                                                 common_stage_ ? sim_time_ : t);
@@ -5321,11 +5340,16 @@ void SurfaceRouter2D::accumulateMassBalance(SimulationContext& ctx, double dt) {
     // Each term is summed in ascending cell order. Applied evaporation is
     // already accumulated by the solver and needs no cell pass here.
     const bool do_infil = infil_.active() || common_stage_;
-    const bool track_cum = do_infil && infil_cum_applied_.size() == static_cast<std::size_t>(nt);
+    // Under AMR DYNAMIC on a coarse run mesh the infiltration ledgers are per authored cell (A5'
+    // D4): the pass keeps each run cell's applied depth and amrBookInfiltration() books it.
+    const bool amr_coarse = amr_dynamic_ && !run_.identity;
+    const bool track_cum =
+        do_infil && !amr_coarse && infil_cum_applied_.size() == static_cast<std::size_t>(nt);
     double rain_vol = 0.0, infil_vol = 0.0, storage = 0.0;
     const bool split_snow = subsurface_.active() && options_.rk2Stages() && state_.snow.active();
     double snow_rain_total = 0;
-    const bool route_aq = do_infil && cell_subcatch_.size() == static_cast<std::size_t>(nt) &&
+    const bool route_aq = do_infil && !amr_coarse &&
+                          cell_subcatch_.size() == static_cast<std::size_t>(nt) &&
                           !subcatch_recharge_.empty();
     // Under AMR DYNAMIC the coupling ledger is per authored cell (booked through the overlaps
     // below), so it is sized by the authored mesh, not by the run.
@@ -5333,9 +5357,11 @@ void SurfaceRouter2D::accumulateMassBalance(SimulationContext& ctx, double dt) {
         coupling_cum_applied_.size() ==
         static_cast<std::size_t>(amr_dynamic_ ? authored_mesh_.n_triangles() : nt);
     const bool track_memory =
-        do_infil && infil_applied_since_.size() == static_cast<std::size_t>(nt);
-    if (track_memory)
+        do_infil && !amr_coarse && infil_applied_since_.size() == static_cast<std::size_t>(nt);
+    if (track_memory || (amr_coarse && do_infil && !infil_applied_since_.empty()))
         infil_span_since_ += dt;
+    if (amr_coarse && do_infil)
+        amr_applied_run_.assign(static_cast<std::size_t>(nt), 0.0);
     // Track 3D (2026-11-27): the cells are visited in fixed blocks. Each cell writes only its
     // own rows, so the blocks run in parallel; the four domain totals are formed as block
     // partials summed in cell order, then added in block order, so the result does not depend
@@ -5404,6 +5430,8 @@ void SurfaceRouter2D::accumulateMassBalance(SimulationContext& ctx, double dt) {
                     infil_b += applied * area;
                     if (track_cum)
                         infil_cum_applied_[ui] += applied;
+                    if (amr_coarse)
+                        amr_applied_run_[ui] = applied;
                     // U3: the SUBCATCH_AQUIFER share is booked to its subcatchment
                     // here, from the same applied depth, so the recharge and the
                     // 2D ledger can never disagree.
@@ -5460,6 +5488,8 @@ void SurfaceRouter2D::accumulateMassBalance(SimulationContext& ctx, double dt) {
             rain_cum_[a] += state_.rainfall[static_cast<std::size_t>(run_.run_of_authored[a])] *
                             authored_mesh_.tri_area[a] * dt;
     }
+    if (amr_coarse && do_infil)
+        amrBookInfiltration(dt);
 
     // Rainfall inflow (m³): rainfall is m/s after forcings are applied.
     if (split_snow)
@@ -5645,12 +5675,14 @@ void SurfaceRouter2D::attachSolver(SimulationContext& ctx) {
         // The condition initializeMeshHeat() enables surface heat exchange on.
         const bool surface_heat_requested =
             options_.coupled_heat && ctx.options.heat_transport && state_.transport.temp_row >= 0;
-        // AMR DYNAMIC (A3'): the transfer carries water and momentum only.
+        // AMR DYNAMIC (A5'): the transfer carries the water, the momentum and the species
+        // mass; the temperature row, surface heat and 2D groundwater stay outside it.
         if (amr_dynamic_ &&
-            (state_.transport.active() || surface_heat_requested || groundwater_requested ||
+            (state_.transport.temp_row >= 0 || surface_heat_requested || groundwater_requested ||
              porous_heat_requested || (options_.coupled_heat && ctx.options.heat_transport)))
-            throw std::runtime_error("[2D_OPTIONS] AMR DYNAMIC does not run with overland "
-                                     "transport, surface heat or 2D groundwater in this release.");
+            throw std::runtime_error("[2D_OPTIONS] AMR DYNAMIC does not run with the overland "
+                                     "temperature row, surface heat or 2D groundwater in this "
+                                     "release.");
         const std::uint64_t required =
             requiredSurfaceCapabilities(options_, mesh_.n_quads() != 0, state_.transport.active(),
                                         groundwater_requested, porous_heat_requested,
@@ -6064,6 +6096,8 @@ void SurfaceRouter2D::publishIfStale() const noexcept {
         transferRunState(*forest_, run_, state_, none, authored_run_, publish_scratch_, out,
                          options_);
         assignTransferredFields(published_, publish_scratch_);
+        if (!amr_infil_rate_.empty())
+            published_.infil_rate = amr_infil_rate_; // A5' D4: the authored cells' own rates
         reconstructVertexHeads(authored_mesh_, published_, options_.num_threads);
         refreshOutputGradients(authored_mesh_, published_, options_);
         reconstructVertexRenderDepths(authored_mesh_, published_, options_.dry_depth,
@@ -6071,6 +6105,110 @@ void SurfaceRouter2D::publishIfStale() const noexcept {
     } catch (const std::exception& e) {
         amr_publish_error_ = e.what();
     }
+}
+
+/**
+ * @brief A5' D4: the run cells' held infiltration rates from the authored cells' rates: each run
+ * cell takes the area-weighted sum over the authored area it holds, so it offers what its
+ * authored cells offer.
+ */
+void SurfaceRouter2D::amrInfilRatesToRun() {
+    if (run_.identity) {
+        state_.infil_rate = amr_infil_rate_;
+    } else {
+        const auto& ov = run_.overlaps;
+        for (int c = 0; c < mesh_.n_cells(); ++c) {
+            const auto uc = static_cast<std::size_t>(c);
+            double offered = 0.0;
+            for (int p = ov.offset[uc]; p < ov.offset[uc + 1]; ++p) {
+                const auto up = static_cast<std::size_t>(p);
+                const auto a = static_cast<std::size_t>(ov.authored[up]);
+                offered += amr_infil_rate_[a] * ov.fraction[up] * authored_mesh_.tri_area[a];
+            }
+            state_.infil_rate[uc] = offered / mesh_.tri_area[uc];
+        }
+    }
+    ++state_.infil_epoch;
+}
+
+/**
+ * @brief A5' D4: book a routing step's infiltration per authored cell on a coarse run mesh. Each
+ * run cell's applied volume goes to its authored cells in proportion to what each offered there
+ * (by area where none offered), into the cumulative ledger, the INFIL_MEMORY ledgers and the
+ * SUBCATCH_AQUIFER recharge; the offer of the memory is each authored cell's own held rate.
+ * @param[in] dt The routing step, s.
+ */
+void SurfaceRouter2D::amrBookInfiltration(double dt) {
+    const auto na = static_cast<std::size_t>(authored_mesh_.n_triangles());
+    const bool cum = infil_cum_applied_.size() == na;
+    const bool memory = infil_applied_since_.size() == na && infil_offered_since_.size() == na;
+    const bool to_aquifer = cell_subcatch_.size() == na && !subcatch_recharge_.empty();
+    if (memory)
+        for (std::size_t a = 0; a < na; ++a)
+            infil_offered_since_[a] += amr_infil_rate_[a] * dt;
+    const auto& ov = run_.overlaps;
+    for (int c = 0; c < mesh_.n_cells(); ++c) {
+        const auto uc = static_cast<std::size_t>(c);
+        const double applied = amr_applied_run_[uc];
+        if (applied == 0.0)
+            continue;
+        const double volume = applied * mesh_.tri_area[uc];
+        double offered = 0.0;
+        for (int p = ov.offset[uc]; p < ov.offset[uc + 1]; ++p) {
+            const auto up = static_cast<std::size_t>(p);
+            const auto a = static_cast<std::size_t>(ov.authored[up]);
+            offered += amr_infil_rate_[a] * ov.fraction[up] * authored_mesh_.tri_area[a];
+        }
+        for (int p = ov.offset[uc]; p < ov.offset[uc + 1]; ++p) {
+            const auto up = static_cast<std::size_t>(p);
+            const auto a = static_cast<std::size_t>(ov.authored[up]);
+            const double held = ov.fraction[up] * authored_mesh_.tri_area[a];
+            const double v = volume * (offered > 0.0 ? amr_infil_rate_[a] * held / offered
+                                                     : held / mesh_.tri_area[uc]);
+            const double depth = v / authored_mesh_.tri_area[a];
+            if (cum)
+                infil_cum_applied_[a] += depth;
+            if (memory)
+                infil_applied_since_[a] += depth;
+            if (to_aquifer && cell_subcatch_[a] >= 0 &&
+                static_cast<std::size_t>(cell_subcatch_[a]) < subcatch_recharge_.size())
+                subcatch_recharge_[static_cast<std::size_t>(cell_subcatch_[a])] += v;
+        }
+    }
+}
+
+void SurfaceRouter2D::stepSurfaceQuality(const SimulationContext& ctx, double dt_runoff,
+                                         double abs_time, bool is_raining) {
+    if (!amr_dynamic_) {
+        surface_quality_.step(ctx, mesh_, state_, dt_runoff, abs_time, is_raining);
+        return;
+    }
+    // A5' D3: the step adds to the species rows and the washoff ledger and never reads them, so
+    // on a fresh publication with both zeroed it leaves exactly what it washed off.
+    published_stale_ = true;
+    publishIfStale();
+    if (!amr_publish_error_.empty())
+        throw std::runtime_error("AMR DYNAMIC publication failed: " + amr_publish_error_);
+    auto& pub = published_.transport;
+    std::fill(pub.cell_mass.begin(), pub.cell_mass.end(), 0.0);
+    std::fill(pub.gained_washoff.begin(), pub.gained_washoff.end(), 0.0);
+    surface_quality_.step(ctx, authored_mesh_, published_, dt_runoff, abs_time, is_raining);
+    auto& tr = state_.transport;
+    for (std::size_t s = 0; s < pub.gained_washoff.size() && s < tr.gained_washoff.size(); ++s)
+        tr.gained_washoff[s] += pub.gained_washoff[s];
+    const auto& ov = run_.overlaps;
+    for (int s = 0; s < tr.n_species; ++s)
+        for (int c = 0; c < mesh_.n_cells(); ++c) {
+            const auto uc = static_cast<std::size_t>(c);
+            for (int p = ov.offset[uc]; p < ov.offset[uc + 1]; ++p) {
+                const auto up = static_cast<std::size_t>(p);
+                const double washed = pub.cell_mass[pub.idx(s, ov.authored[up])];
+                if (washed != 0.0)
+                    tr.cell_mass[tr.idx(s, c)] += washed * ov.fraction[up];
+            }
+        }
+    std::fill(tr.cell_runoff_vol.begin(), tr.cell_runoff_vol.end(), 0.0);
+    published_stale_ = true; // the next reader publishes the run state again
 }
 
 void SurfaceRouter2D::amrAdaptIfDue(SimulationContext& ctx, double dt, bool final_batch) {
@@ -6293,6 +6431,21 @@ void SurfaceRouter2D::amrApply(SimulationContext& ctx, const std::vector<int>& t
     }
     boundary_.remapSlots(new_slot_of_old, next.mesh.n_edge_slots());
     bc_nonwall_dirty_ = true;
+    // The [2D_BOUNDARY_QUALITY] rows follow their edges the same way (A5' D5); the marcher
+    // resolves them against its boundary edges when it attaches. Runtime boundary concentrations
+    // are refused under AMR DYNAMIC, so there are none to move.
+    if (!transferred.transport.runtime_bc_conc.empty())
+        throw std::logic_error("AMR DYNAMIC: runtime boundary concentrations are set");
+    for (auto& row : transferred.transport.bc_quality_rows) {
+        const int slot =
+            row.slot >= 0 && static_cast<std::size_t>(row.slot) < new_slot_of_old.size()
+                ? new_slot_of_old[static_cast<std::size_t>(row.slot)]
+                : -1;
+        if (slot < 0)
+            throw std::logic_error("AMR DYNAMIC: a [2D_BOUNDARY_QUALITY] edge is not on a "
+                                   "pinned cell");
+        row.slot = slot;
+    }
 
     // Swap in the new run mesh and state.
     run_ = std::move(next);
@@ -6300,6 +6453,8 @@ void SurfaceRouter2D::amrApply(SimulationContext& ctx, const std::vector<int>& t
     state_ = std::move(transferred);
     state_.boundary = &boundary_;
     amrRefreshLevels();
+    if (!amr_infil_rate_.empty())
+        amrInfilRatesToRun(); // the held rates on the new run cells, from the authored cells
 
     // Everything built on the cells.
     coupling_points_ = buildCouplingPoints(mesh_, ctx);
@@ -6312,6 +6467,9 @@ void SurfaceRouter2D::amrApply(SimulationContext& ctx, const std::vector<int>& t
     outfall_exchange_.initialize(mesh_, coupling_points_, ctx);
     if (auto error = subcatch_cells_.build(ctx, mesh_, options_.mesh_to_si_factor); !error.empty())
         throw std::runtime_error(error);
+    // build() turns the washoff off; it held nothing (each batch begins by injecting it).
+    if (subcatch_cells_.active() && ctx.n_pollutants() > 0 && !ctx.options.ignore_quality)
+        subcatch_cells_.enableWashoff(state_.transport.n_pollut);
     interp_.build(mesh_.tri_cx, mesh_.tri_cy, ctx.spatial.gage_x, ctx.spatial.gage_y, ctx.n_gages(),
                   amr_gage_to_si_,
                   options_.rainfall_mode == RainfallMode::NEAREST_NEIGHBOUR

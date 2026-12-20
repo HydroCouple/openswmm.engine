@@ -7,6 +7,11 @@
  * equations and both closures, keep the water; the lake at rest is exact through the
  * coarsening of flat families and back; the coarse region never reaches a dam-break front; a
  * settled lake stops adapting; the publication's volume is the run's volume after every step.
+ * A5': 1,000 forced adapts with species (rain concentration, a boundary concentration, the
+ * coupling, infiltration by each method, land-surface washoff) keep every species' mass, keep a
+ * uniform concentration uniform, close the washoff and infiltration ledgers per authored cell;
+ * a roof subcatchment mapped to a cell delivers its washoff as it does with AMR OFF; the
+ * temperature row stays refused.
  *
  * The working directory is tests/unit/engine/data; files go to ./amr_dynamic_out/.
  */
@@ -298,6 +303,7 @@ namespace {
 struct Deck {
     std::string text;
     int n_cells = 0;
+    int stage_tri = -1, stage_edge = -1; ///< the SPECIFIED_STAGE edge
 };
 
 /// A 60 m x 40 m mesh with a mesher's tree, rain on every cell, a SPECIFIED_STAGE edge on the
@@ -323,6 +329,8 @@ Deck deck(Momentum2D momentum, CellClosure2D closure, const std::string& amr,
     const int coupled_vertex = 2 * 7 + 3; // grid(6, 4): vertex (3, 2), interior
     Deck d;
     d.n_cells = a.n_triangles();
+    d.stage_tri = stage_tri;
+    d.stage_edge = stage_edge;
     d.text = "[OPTIONS]\n"
              "FLOW_UNITS           CMS\n"
              "FLOW_ROUTING         DYNWAVE\n"
@@ -374,6 +382,15 @@ struct RunResult {
     double coupling_cells = 0.0; ///< Σ per-cell coupling volume (m³, + into the surface)
     bool coarse_at_end = false;  ///< the run mesh was not the authored mesh at the end
     fs::path h5;
+    // A5': the transport and the infiltration at the end (empty without them).
+    std::vector<double> mass_start;        ///< per species: surface mass + ledgers at the start
+    SurfaceTransportState pub_tr, run_tr;  ///< the published and the run transport
+    std::vector<double> pub_volume, areas; ///< per authored cell
+    double dry_depth = 0.0;
+    std::vector<double> infil_cum;   ///< applied infiltration per authored cell (m)
+    double infil_out = 0.0;          ///< the 2D ledger's infiltration (m³)
+    std::vector<double> led_washoff; ///< the land surface's washoff per quality species
+    bool io_mesh_authored = false;   ///< the report's 2D mesh was the router's mesh() at the end
 };
 
 std::string slurp(const fs::path& path) {
@@ -398,6 +415,13 @@ RunResult run(const std::string& name, const Deck& d) {
         r.rc = swmm_engine_initialize(e);
     if (r.rc == SWMM_OK)
         r.rc = swmm_engine_start(e, 0);
+    if (r.rc == SWMM_OK) {
+        const auto& tr0 =
+            reinterpret_cast<openswmm::SWMMEngine*>(e)->surfaceRouter2D().runState().transport;
+        if (tr0.active())
+            for (int sp = 0; sp < tr0.n_species; ++sp)
+                r.mass_start.push_back(tr0.totalIncludingLedgers(sp));
+    }
     if (r.rc == SWMM_OK) {
         double elapsed = 1.0;
         while ((r.rc = swmm_engine_step(e, &elapsed)) == SWMM_OK && elapsed > 0.0) {
@@ -426,6 +450,18 @@ RunResult run(const std::string& name, const Deck& d) {
                 r.volume_drift = router.amrStats().volume_drift;
                 r.max_eta_shift = router.amrStats().max_eta_shift;
                 r.coarse_at_end = router.runMesh() && !router.runMesh()->identity;
+                r.pub_tr = router.state().transport;
+                r.run_tr = router.runState().transport;
+                r.pub_volume = router.state().volume;
+                r.areas = router.mesh().tri_area;
+                r.dry_depth = router.options().dry_depth;
+                r.infil_cum = router.infilCumulative();
+                r.infil_out =
+                    reinterpret_cast<openswmm::SWMMEngine*>(e)->context().mass_balance_2d.infil_out;
+                r.led_washoff = router.surfaceQuality().ledWashoff();
+                r.io_mesh_authored =
+                    reinterpret_cast<openswmm::SWMMEngine*>(e)->context().twod_io.mesh ==
+                    &router.mesh();
             }
         }
         const int end_rc = swmm_engine_end(e);
@@ -446,6 +482,23 @@ long rptStat(const std::string& rpt, const char* label) {
     const std::regex re(std::string(label) + " \\.+\\s*(-?\\d+)");
     std::smatch m;
     return std::regex_search(rpt, m, re) ? std::stol(m[1]) : -999;
+}
+
+/// A species row of the "2D Surface Washoff Summary": initial + net buildup - washed off - swept -
+/// BMP removed - left on the mesh (zero to the table's 3 decimals); NaN when the row is absent.
+double washoffSummaryBalance(const std::string& rpt, const std::string& species) {
+    const auto at = rpt.find("2D Surface Washoff Summary");
+    const std::regex re("\\n  " + species +
+                        " +(-?[0-9.]+) +(-?[0-9.]+) +(-?[0-9.]+) +(-?[0-9.]+) " +
+                        "+(-?[0-9.]+) +(-?[0-9.]+)");
+    std::smatch m;
+    if (at == std::string::npos)
+        return std::nan("");
+    const std::string block = rpt.substr(at);
+    if (!std::regex_search(block, m, re))
+        return std::nan("");
+    return std::stod(m[1]) + std::stod(m[2]) - std::stod(m[3]) - std::stod(m[4]) - std::stod(m[5]) -
+           std::stod(m[6]);
 }
 
 /// The "LTS Tier k Occupancy (%)" row of the report; 0 when absent.
@@ -479,6 +532,62 @@ std::vector<double> frames(const fs::path& h5, const char* dataset, uint64_t* n_
     }
     swmm_output2d_close(o);
     return out;
+}
+
+/// The engine-level deck with species: the low strip starts wet (HGL 3.1 m) with U at 5 mg/L and
+/// TSS at 1 mg/L; U rains in, enters through the two stage edges and starts in the node and the
+/// conduit at 5 mg/L, so with no other source its concentration stays 5; TSS also comes off the
+/// land surface of every cell (five dry days of buildup). The second stage edge,
+/// on the high side, is on the last cell along it, so its slot moves as the families before it
+/// coarsen. Every cell infiltrates by `method`; one interior cell, in a family that coarsens,
+/// takes a CONSTANT override.
+Deck speciesDeck(const std::string& method, const std::string& amr) {
+    Deck d = deck(Momentum2D::FULL_SWE, CellClosure2D::FLAT, amr, "00:01:01");
+    const std::string opts = "[OPTIONS]\n";
+    d.text.insert(d.text.find(opts) + opts.size(), "DRY_DAYS             5\n");
+    // The interior cell nearest (42, 28): no exterior edge, away from the coupled vertex.
+    const RefinementForest f = attachedMesherForest(grid(6, 4, 1.5), &bumpyZ);
+    const MeshData a = authoredOf(f);
+    int inner = 0, high_tri = -1, high_edge = -1;
+    double best = 1e300;
+    for (int c = 0; c < a.n_triangles(); ++c) {
+        const auto uc = static_cast<std::size_t>(c);
+        const double dd = std::hypot(a.tri_cx[uc] - 42.0, a.tri_cy[uc] - 28.0);
+        if (dd < best) {
+            best = dd;
+            inner = c;
+        }
+        for (int e = 0; e < 3; ++e) {
+            int va, vb;
+            a.cell_edge_vertices(c, e, va, vb);
+            if (a.cell_neighbour(c, e) < 0 && a.vx[va] == 60.0 && a.vx[vb] == 60.0) {
+                high_tri = c;
+                high_edge = e;
+            }
+        }
+    }
+    EXPECT_GT(high_tri, d.stage_tri);
+    // The deck ends inside [2D_BOUNDARY_CONDITIONS]: the high-side stage edge joins it.
+    d.text +=
+        std::to_string(high_tri) + " " + std::to_string(high_edge) + " SPECIFIED_STAGE 4.4 *\n";
+    d.text += "\n[POLLUTANTS]\nU    MG/L  5  0  0  0  NO  *  0.0  0  5\n"
+              "TSS  MG/L  0  0  0  0  NO  *  0.0  0  0\n"
+              "\n[LANDUSES]\nLU1  0  0  0\n"
+              "\n[BUILDUP]\nLU1  TSS  POW  100  2  1  AREA\n"
+              "\n[WASHOFF]\nLU1  TSS  EXP  0.1  1.0  0  0\n"
+              "\n[2D_COVERAGES]\n*  LU1  100\n"
+              "\n[2D_INITIAL_HGL]\n*  3.1\n"
+              "\n[2D_INITIAL_QUALITY]\n*  U  5\n*  TSS  1\n"
+              "\n[2D_BOUNDARY_QUALITY]\n" +
+              std::to_string(d.stage_tri) + " " + std::to_string(d.stage_edge) + " U 5\n" +
+              std::to_string(high_tri) + " " + std::to_string(high_edge) +
+              " U 5\n"
+              "\n[2D_INFILTRATION_DEFAULTS]\n* " +
+              method +
+              " LOST\n"
+              "\n[2D_INFILTRATION]\n" +
+              std::to_string(inner) + "  CONSTANT  1.0  -  -  -  -  LOST\n";
+    return d;
 }
 
 } // namespace
@@ -702,4 +811,179 @@ TEST(AmrDynamic, RuntimeEditsAndCheckpointsAreRefused) {
     swmm_engine_end(e);
     swmm_engine_close(e);
     swmm_engine_destroy(e);
+}
+
+// A5': 1,000 forced adapts with species, for each infiltration method. Every species keeps its
+// mass (surface plus ledgers, against the start) to 1e-10 of what passed through; U, which
+// enters everywhere at 5 mg/L, stays at 5 mg/L on every wet authored cell; the washoff the land
+// surface lost is the washoff the water gained, in the OFF run's ratio; and the applied
+// infiltration kept per authored cell sums to the 2D ledger's.
+TEST(AmrDynamic, SpeciesWashoffAndInfiltrationThroughAThousandForcedAdapts) {
+    struct Case {
+        const char* tag;
+        const char* method;
+        const char* extra; ///< further [2D_OPTIONS]
+    };
+    const Case cases[] = {{"horton", "HORTON 3.0 0.5 4.14 7.0 0", "INFIL_MEMORY APPLIED\n"},
+                          {"green_ampt", "GREEN_AMPT 100 5 0.3", "INFIL_MEMORY OFFER\n"},
+                          {"curve_number", "CURVE_NUMBER 85 - 7.0", ""}};
+    const auto closure = [](const RunResult& r, int sp) {
+        const auto& t = r.run_tr;
+        const auto us = static_cast<std::size_t>(sp);
+        double surface = 0.0;
+        for (int c = 0; c < t.n_cells; ++c)
+            surface += t.cell_mass[t.idx(sp, c)];
+        const double through = surface + t.lost_infiltration[us] + t.lost_boundary[us] +
+                               t.lost_coupling[us] + t.gained_rainfall[us] + t.gained_boundary[us] +
+                               t.gained_coupling[us] +
+                               (us < t.gained_washoff.size() ? t.gained_washoff[us] : 0.0);
+        return std::abs(t.totalIncludingLedgers(sp) - r.mass_start[us]) / std::max(1e-300, through);
+    };
+    // The worst |c - 5| / 5 of U over the cells clear of the dry threshold, and how many.
+    const auto uniformWorst = [](const RunResult& r, int& wet) {
+        double worst = 0.0;
+        wet = 0;
+        for (std::size_t c = 0; c < r.pub_volume.size(); ++c)
+            if (r.pub_volume[c] > 10.0 * r.dry_depth * r.areas[c]) {
+                ++wet;
+                worst = std::max(worst,
+                                 std::abs(r.pub_tr.cell_mass[r.pub_tr.idx(0, static_cast<int>(c))] /
+                                              r.pub_volume[c] -
+                                          5.0) /
+                                     5.0);
+            }
+        return worst;
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.tag);
+        const Deck off = speciesDeck(c.method, std::string("AMR OFF\n") + c.extra);
+        const Deck dyn = speciesDeck(c.method, std::string("AMR DYNAMIC\n") + c.extra);
+        const RunResult a = run(std::string("species_off_") + c.tag, off);
+        ASSERT_EQ(a.rc, SWMM_OK) << a.why << a.rpt;
+        plattest::setEnvVar("OPENSWMM_2D_AMR_FORCE", "ALTERNATE");
+        const RunResult b = run(std::string("species_dynamic_") + c.tag, dyn);
+        plattest::unsetEnvVar("OPENSWMM_2D_AMR_FORCE");
+        ASSERT_EQ(b.rc, SWMM_OK) << b.why << b.rpt;
+        EXPECT_GE(rptStat(b.rpt, "AMR Adapts"), 1000L);
+        EXPECT_LE(std::abs(b.continuity), 1e-10) << b.continuity;
+        ASSERT_EQ(b.run_tr.n_species, 2);
+        ASSERT_EQ(b.pub_tr.n_cells, dyn.n_cells);
+        ASSERT_EQ(b.mass_start.size(), 2u);
+        EXPECT_GT(b.mass_start[0], 0.0); // the initial water carries both species
+        EXPECT_GT(b.mass_start[1], 0.0);
+        // Every species keeps its mass, and the publication holds the run's.
+        double worst_closure = 0.0;
+        for (int sp = 0; sp < 2; ++sp) {
+            const double run_mass = [&] {
+                double m = 0.0;
+                for (int k = 0; k < b.run_tr.n_cells; ++k)
+                    m += b.run_tr.cell_mass[b.run_tr.idx(sp, k)];
+                return m;
+            }();
+            double pub_mass = 0.0;
+            for (int k = 0; k < b.pub_tr.n_cells; ++k)
+                pub_mass += b.pub_tr.cell_mass[b.pub_tr.idx(sp, k)];
+            EXPECT_NEAR(pub_mass, run_mass, 1e-12 * std::max(1.0, run_mass)) << sp;
+            worst_closure = std::max(worst_closure, closure(b, sp));
+        }
+        EXPECT_LE(worst_closure, 1e-10);
+        EXPECT_GT(b.run_tr.gained_rainfall[0], 0.0);
+        EXPECT_GT(b.run_tr.gained_boundary[0], 0.0);
+        EXPECT_GT(b.run_tr.lost_infiltration[0], 0.0);
+        // U stays uniform.
+        int wet_off = 0, wet_dyn = 0;
+        const double u_off = uniformWorst(a, wet_off), u_dyn = uniformWorst(b, wet_dyn);
+        EXPECT_GE(wet_dyn, dyn.n_cells / 10); // the check is not empty
+        EXPECT_LE(u_dyn, std::max(1e-10, 10.0 * u_off));
+        // The washoff the land lost is the washoff the water gained.
+        ASSERT_EQ(b.led_washoff.size(), 2u); // per pollutant, U and TSS
+        ASSERT_GT(b.run_tr.gained_washoff[1], 0.0);
+        const double ratio_off = a.led_washoff[1] / a.run_tr.gained_washoff[1];
+        EXPECT_NEAR(b.led_washoff[1] / b.run_tr.gained_washoff[1], ratio_off, 1e-10 * ratio_off);
+        // The report sums the buildup left over the authored cells, not the run cells.
+        EXPECT_TRUE(b.io_mesh_authored);
+        EXPECT_NEAR(washoffSummaryBalance(b.rpt, "TSS"), 0.0, 2e-3) << b.rpt;
+        // The applied infiltration per authored cell sums to the ledger's.
+        ASSERT_EQ(b.infil_cum.size(), static_cast<std::size_t>(dyn.n_cells));
+        double booked = 0.0;
+        for (std::size_t k = 0; k < b.infil_cum.size(); ++k)
+            booked += b.infil_cum[k] * b.areas[k];
+        ASSERT_GT(b.infil_out, 0.0);
+        EXPECT_NEAR(booked, b.infil_out, 1e-10 * b.infil_out);
+        std::printf("[AMR-A5'] %s: %ld adapts; continuity OFF %.3e DYNAMIC %.3e; species closure "
+                    "OFF %.2e/%.2e DYNAMIC %.2e/%.2e; U uniform OFF %.2e DYNAMIC %.2e on %d/%d "
+                    "wet cells; washoff "
+                    "OFF %.6g DYNAMIC %.6g; infiltration OFF %.6f DYNAMIC %.6f m3 (per cell "
+                    "%.3e)\n",
+                    c.tag, rptStat(b.rpt, "AMR Adapts"), a.continuity, b.continuity, closure(a, 0),
+                    closure(a, 1), closure(b, 0), closure(b, 1), u_off, u_dyn, wet_off, wet_dyn,
+                    a.run_tr.gained_washoff[1], b.run_tr.gained_washoff[1], a.infil_out,
+                    b.infil_out, std::abs(booked - b.infil_out) / b.infil_out);
+    }
+}
+
+// The temperature row is not carried across an adapt in this release: a model that transports
+// temperature on the mesh is refused under DYNAMIC, and the refusal says so.
+TEST(AmrDynamic, TemperatureRowIsRefusedUnderDynamic) {
+    Deck d =
+        deck(Momentum2D::FULL_SWE, CellClosure2D::FLAT,
+             "AMR DYNAMIC\nHEAT_MODEL TRANSPORT_ONLY\nTRANSPORT_TEMPERATURE YES\n", "00:01:00");
+    const std::string opts = "[OPTIONS]\n";
+    d.text.insert(d.text.find(opts) + opts.size(),
+                  "HEAT_TRANSPORT YES\nWATER_DENSITY 1000\nWATER_SPECIFIC_HEAT_CAPACITY 4186\n");
+    const RunResult r = run("temperature_refused", d);
+    EXPECT_NE(r.rc, SWMM_OK);
+    EXPECT_NE((r.why + r.rpt).find("temperature row"), std::string::npos) << r.why << r.rpt;
+}
+
+// A roof subcatchment mapped to a cell washes its TSS (and its rain's U) onto the mesh through
+// every adapt, exactly as with AMR OFF: the 1D washoff does not depend on the mesh, and with no
+// node coupling the 2D coupling ledger holds the deliveries alone.
+TEST(AmrDynamic, RoofWashoffReachesItsCellThroughForcedAdapts) {
+    const auto roofDeck = [](const std::string& amr) {
+        Deck d = speciesDeck("HORTON 3.0 0.5 4.14 7.0 0", amr);
+        const std::string node_map =
+            "\n[2D_VERTEX_NODE_MAP]\n" + std::to_string(2 * 7 + 3) + " J1 0.7 1.0\n";
+        const auto at = d.text.find(node_map);
+        EXPECT_NE(at, std::string::npos);
+        d.text.erase(at, node_map.size());
+        const RefinementForest f = attachedMesherForest(grid(6, 4, 1.5), &bumpyZ);
+        const MeshData a = authoredOf(f);
+        int roof = 0;
+        double best = 1e300;
+        for (int c = 0; c < a.n_triangles(); ++c) {
+            const auto uc = static_cast<std::size_t>(c);
+            const double dd = std::hypot(a.tri_cx[uc] - 15.0, a.tri_cy[uc] - 25.0);
+            if (dd < best) {
+                best = dd;
+                roof = c;
+            }
+        }
+        d.text += "\n[SUBCATCHMENTS]\nR1  RG1  *  0.05  100  20  1  0\n"
+                  "\n[SUBAREAS]\nR1  0.012  0.1  1.0  2.5  25  OUTLET\n"
+                  "\n[INFILTRATION]\nR1  75  12  4  7  0\n"
+                  "\n[COVERAGES]\nR1  LU1  100\n"
+                  "\n[2D_SUBCATCHMENT_CELL_MAP]\nR1  " +
+                  std::to_string(roof) + "  1\n";
+        return d;
+    };
+    const RunResult a = run("roof_off", roofDeck("AMR OFF\n"));
+    ASSERT_EQ(a.rc, SWMM_OK) << a.why << a.rpt;
+    plattest::setEnvVar("OPENSWMM_2D_AMR_FORCE", "ALTERNATE");
+    const RunResult b = run("roof_dynamic", roofDeck("AMR DYNAMIC\n"));
+    plattest::unsetEnvVar("OPENSWMM_2D_AMR_FORCE");
+    ASSERT_EQ(b.rc, SWMM_OK) << b.why << b.rpt;
+    EXPECT_GE(rptStat(b.rpt, "AMR Adapts"), 1000L);
+    ASSERT_EQ(b.run_tr.gained_coupling.size(), 2u);
+    for (int sp = 0; sp < 2; ++sp) {
+        const auto us = static_cast<std::size_t>(sp);
+        ASSERT_GT(a.run_tr.gained_coupling[us], 0.0) << sp;
+        EXPECT_NEAR(b.run_tr.gained_coupling[us], a.run_tr.gained_coupling[us],
+                    1e-10 * a.run_tr.gained_coupling[us])
+            << sp;
+    }
+    std::printf("[AMR-A5'] roof washoff onto its cell: TSS OFF %.9g DYNAMIC %.9g, U OFF %.9g "
+                "DYNAMIC %.9g\n",
+                a.run_tr.gained_coupling[1], b.run_tr.gained_coupling[1],
+                a.run_tr.gained_coupling[0], b.run_tr.gained_coupling[0]);
 }

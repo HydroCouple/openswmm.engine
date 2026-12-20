@@ -133,6 +133,18 @@ retroactive.
   that frame. Both are kept per authored cell now. Water ledgers and `AMR OFF` runs are unchanged.
   Refs #381.
 
+- **2D adaptive mesh refinement, release 4: `AMR DYNAMIC` carries surface transport, infiltration and
+  washoff.** Each transported species' mass moves with the water at every adapt: a family's mass goes to its
+  new cells by their share of its water (by area when dry), so a uniform concentration stays uniform and the
+  total is exact. 2D infiltration and the land surface's buildup, washoff and sweeping stay on the authored
+  cells. Their rates come from each authored cell's depth and rain, a coarse run cell removes the
+  area-weighted sum of its cells' infiltration and books what it removed back to them (cumulative
+  infiltration, `INFIL_MEMORY`, subcatchment aquifer recharge), and washoff enters the run cell that holds
+  the authored cell. `[2D_BOUNDARY_QUALITY]` edges follow their cells through each adapt. What reads the 2D model
+  during a DYNAMIC run (the report, the input writers) sees the authored mesh, not the run mesh. Still refused
+  under DYNAMIC: the surface temperature row, surface heat, 2D groundwater, mesh snow and frozen ground.
+  `AMR OFF` runs are byte-identical. Refs #382.
+
 - **The per-step spill cap is reported.** The live junction exchange caps a coupled node's 1D -> 2D spill within
   one routing step at the pond it held above its rim when the step began (hydraulics reference eq. 9-30b), so a
   node refilled within the step spills at most its pond per step and its steady spill scales with `ROUTING_STEP`.

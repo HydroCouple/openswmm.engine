@@ -4179,8 +4179,8 @@ void SWMMEngine::stepRunoff(double dt_routing) {
             // cadence, on the runoff calendar (dry days, sweep season).
             if (surface_router_.surfaceQuality().active()) {
                 surface_router_.ensureHostSurface(twoD::ISurfaceSolver::kHostAll);
-                surface_router_.surfaceQuality().step(
-                    ctx_, surface_router_.mesh(), surface_router_.state(), dt_runoff,
+                surface_router_.stepSurfaceQuality(
+                    ctx_, dt_runoff,
                     datetime::addSeconds(ctx_.options.start_date, old_runoff_time_), is_raining);
                 // Plan R1.1: the washoff wrote the cell rows and consumed (zeroed) the runoff
                 // volumes on the host; a device backend takes both at the next advance.
@@ -11945,6 +11945,9 @@ void SWMMEngine::initHydraulics() noexcept {
         if (split_ && split_->spatial_sources)
             surface_router_.checkpoint_owned_initialization_ = true;
         surface_router_.initialize(ctx_);
+        // Under AMR DYNAMIC the router's mesh() is the authored mesh from here on, while the run
+        // mesh changes size at each adapt: the report, the writers and the API read the former.
+        ctx_.twod_io.mesh = &surface_router_.mesh();
         // Runoff mapped to cells ([2D_SUBCATCHMENT_CELL_MAP]) has no other destination.
         if (!surface_router_.mesh().subcatch_cells.empty()) {
             if (!surface_router_.isActive() || ctx_.options.ignore_2d)

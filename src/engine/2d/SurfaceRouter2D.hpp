@@ -1148,6 +1148,20 @@ public:
     const SurfaceQuality2D& surfaceQuality() const noexcept { return surface_quality_; }
 
     /**
+     * @brief Run the cells' buildup, sweeping and washoff for one runoff step (S7). Under AMR
+     * DYNAMIC (A5' D3) the quality state stays on the authored cells: the step runs on a fresh
+     * publication, what it washed off goes to the run cells holding each authored cell (by the
+     * share of the authored cell's area each holds) and the run cells' runoff volumes it
+     * consumed are cleared.
+     * @param[in] ctx Context of the runoff step (land uses, calendar, tables).
+     * @param[in] dt_runoff Runoff step, s.
+     * @param[in] abs_time Absolute date of the step's start.
+     * @param[in] is_raining Whether rain falls in the step (sweeping waits for a dry one).
+     */
+    void stepSurfaceQuality(const SimulationContext& ctx, double dt_runoff, double abs_time,
+                            bool is_raining);
+
+    /**
      * @brief G1: the authored `[2D_AQUIFER*]` rows, in the user's own units. Reached by the
      * section handlers and the InpWriter through `SimulationContext::twod_io.aquifer`.
      *
@@ -1880,6 +1894,9 @@ private:
     long amr_batches_ = 0;
     std::vector<std::int8_t> amr_streak_; ///< per forest node: consecutive eligible checks
     double amr_gage_to_si_ = 1.0;         ///< the gage-coordinate factor interp_ was built with
+    /// A5' D4: the held infiltration rate per authored cell (the run cells hold its area-weighted
+    /// sum), and per run cell the applied depth of the routing step being booked.
+    std::vector<double> amr_infil_rate_, amr_applied_run_;
     RainfallInterpolator authored_interp_;
     bool solver_announced_ = false;
     void amrAttach(SimulationContext& ctx, double mesh_to_si);
@@ -1888,6 +1905,8 @@ private:
     void amrApply(SimulationContext& ctx, const std::vector<int>& to_join,
                   const std::vector<int>& to_split);
     void amrRefreshLevels();
+    void amrInfilRatesToRun();
+    void amrBookInfiltration(double dt);
     void publishIfStale() const noexcept;
     void attachSolver(SimulationContext& ctx);
     void buildNodeCoupling(SimulationContext& ctx, bool announce);
