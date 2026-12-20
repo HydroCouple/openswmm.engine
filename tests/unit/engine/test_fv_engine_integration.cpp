@@ -2316,6 +2316,69 @@ TEST(FvEngine, AStorageNodeWithNoAreaRoutesLikeAJunction) {
     }
 }
 
+// A storage's SurDepth is a pressure allowance above its rim, not more shaft.
+// The depth-volume table spread its samples over rim + SurDepth while the volume
+// stopped at the rim, so the first water above the rim put the head at the limit,
+// and a deep allowance left no samples to describe the storage below the rim.
+TEST(FvEngine, AStorageNodesSurchargeDepthIsNotShaftHeight) {
+    const auto run = [](const std::string& name, const std::string& options,
+                        const std::string& node, double peak, double outlet) {
+        const std::string path = outDir() + "/" + name + ".inp";
+        {
+            std::ofstream os(path);
+            os << "[OPTIONS]\nFLOW_UNITS           CFS\nFLOW_ROUTING         FV\n"
+               << options
+               << "START_DATE           01/01/2026\nSTART_TIME           00:00:00\n"
+                  "END_DATE             01/01/2026\nEND_TIME             02:00:00\n"
+                  "REPORT_STEP          00:01:00\nROUTING_STEP         5\n\n"
+                  "[JUNCTIONS]\nJU  12  20  0  100  0\n"
+               << node
+               << "\n[OUTFALLS]\nOUT  0  FREE  NO\n\n"
+                  "[CONDUITS]\nC1  JU  NS   400  0.013  0  0  0  0\n"
+                  "C2  NS  OUT  400  0.013  0  0  0  0\n\n"
+                  "[XSECTIONS]\nC1  CIRCULAR  2.5   0  0  0  1\n"
+               << "C2  CIRCULAR  " << outlet << "  0  0  0  1\n\n"
+               << "[TIMESERIES]\nHYD  0:00  0\nHYD  0:30  " << peak << "\nHYD  2:00  " << peak
+               << "\n\n[INFLOWS]\nJU  FLOW  HYD  FLOW  1.0  1.0  0\n\n"
+                  "[REPORT]\nINPUT  NO\nCONTROLS  NO\nNODES ALL\nLINKS ALL\n";
+        }
+        const RunResult r = runModel(path);
+        EXPECT_TRUE(r.parsed) << name;
+        EXPECT_LT(std::fabs(r.continuity_pct), 0.1) << name;
+        return r;
+    };
+
+    // Filled past its rim, the storage rises as the same node without storage does.
+    for (const std::string closure : {"SLOT", "TPA"})
+        for (const std::string lts : {"YES", "NO"}) {
+            const std::string name = "sealed_storage_" + closure + "_lts_" + lts;
+            const std::string options =
+                "FV_PRESSURE_CLOSURE  " + closure + "\nFV_LTS               " + lts + "\n";
+            const RunResult junction =
+                run(name + "_junction", options, "NS  0  10  0  100  0\n", 12.0, 1.0);
+            const RunResult storage =
+                run(name + "_storage", options,
+                    "\n[STORAGE]\nNS  0  10  0  FUNCTIONAL  0  0  100  100  0\n", 12.0, 1.0);
+            EXPECT_GT(junction.max_depth.at("NS"), 40.0) << name;
+            EXPECT_NEAR(storage.max_depth.at("NS"), junction.max_depth.at("NS"), 5.0) << name;
+            EXPECT_NEAR(storage.avg_depth.at("NS"), junction.avg_depth.at("NS"), 2.0) << name;
+            EXPECT_NEAR(storage.outflow_volume, junction.outflow_volume,
+                        0.05 * junction.outflow_volume)
+                << name;
+        }
+
+    // Water that stays below the rim does not know how large the allowance is.
+    const RunResult modest =
+        run("storage_below_rim_sur100", "",
+            "\n[STORAGE]\nNS  0  10  0  FUNCTIONAL  0  0  1000  100  0\n", 5.0, 1.25);
+    const RunResult huge =
+        run("storage_below_rim_sur10000", "",
+            "\n[STORAGE]\nNS  0  10  0  FUNCTIONAL  0  0  1000  10000  0\n", 5.0, 1.25);
+    EXPECT_LT(modest.max_depth.at("NS"), 10.0);
+    EXPECT_NEAR(huge.avg_depth.at("NS"), modest.avg_depth.at("NS"), 0.01);
+    EXPECT_NEAR(huge.outflow_volume, modest.outflow_volume, 0.001 * modest.outflow_volume);
+}
+
 // A structure's published flow is the routing-step mean of the water it moved.
 // Refreshed inside macro cycles, a discharge the router banked for itself would
 // hold each cycle's last sample over the whole cycle and keep what a rejected

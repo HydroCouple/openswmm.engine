@@ -346,10 +346,13 @@ MeshBuildReport buildNetworkMesh(SimulationContext& ctx, const FvOptions& opts,
             const auto ui = static_cast<std::size_t>(i);
             if (mesh.node_kind[ui] != kNodeStorage)
                 continue;
-            double dmax = ctx.nodes.full_depth[ui] +
-                          (ctx.nodes.storage_area[ui] > 0.0 ? 0.0 : ctx.nodes.sur_depth[ui]);
-            if (!(dmax > 0.0))
-                dmax = std::max(ctx.nodes.full_depth[ui], 1.0);
+            // SurDepth is a pressure allowance, not shaft height: a sealed node's table
+            // ends at its rim, and above it the node holds next to nothing. A node
+            // with no MaxDepth and no pipe to give it one is as deep as its SurDepth.
+            const double full = ctx.nodes.full_depth[ui];
+            const double sur = ctx.nodes.sur_depth[ui];
+            const bool sealed = full > 0.0 && sur > 0.0;
+            const double dmax = full > 0.0 ? full : sur > 0.0 ? sur : 1.0;
             // A curve with no area at any depth has no depth for a volume: the
             // table is zero throughout, and the first water to arrive reads as
             // dmax. Such a node stores nothing, so it is a junction here.
@@ -366,11 +369,11 @@ MeshBuildReport buildNetworkMesh(SimulationContext& ctx, const FvOptions& opts,
                     node::getVolume(ctx.nodes, i, d, &ctx.tables, us, &ctx.node_subtypes));
             }
             mesh.node_vol_atop[ui] =
-                ctx.nodes.storage_area[ui] > 0.0
-                    ? 0.0
-                    : std::max(node::getSurfArea(ctx.nodes, i, dmax, &ctx.tables, us,
-                                                 &ctx.node_subtypes),
-                               constants::MIN_SURFAREA);
+                ctx.nodes.storage_area[ui] > 0.0 ? 0.0
+                : sealed                         ? constants::MIN_SURFAREA
+                         : std::max(node::getSurfArea(ctx.nodes, i, dmax, &ctx.tables, us,
+                                                      &ctx.node_subtypes),
+                                    constants::MIN_SURFAREA);
         }
     }
 
