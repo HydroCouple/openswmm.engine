@@ -205,8 +205,8 @@ Every value that has a natural Python type now returns it:
      - CRS string from ``[OPTIONS]`` (or raises :class:`CRSError`).
    * - :attr:`is_between_events`
      - ``bool``
-     - ``True`` when the current time falls outside any ``[EVENTS]``
-       window.
+     - ``True`` when the model has at least one ``[EVENTS]`` window. It
+       does not look at the simulation clock.
    * - :attr:`steady_state_skip`
      - ``bool``
      - Read/write; toggles ``SKIP_STEADY_STATE``.

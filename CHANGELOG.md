@@ -23,6 +23,11 @@ retroactive.
 
 ## [Unreleased]
 
+- **Python's `change_flow_units()` raises for an unknown units code every time.** After another units change
+  or a dry run on the same model, an unknown code returned a result that listed the earlier change's sections
+  instead of raising `BadParamError`, because the engine keeps those rows when it refuses the code. The
+  description of `Solver.is_between_events` now says what it reports: whether the model has any `[EVENTS]`
+  window, not whether routing is being skipped at the current time.
 - **A running simulation can be asked to stop.** `swmm_engine_request_cancel()` sets a flag the next
   `swmm_engine_step()` consumes: that step (also one inside `swmm_engine_stride()`, `swmm_engine_advance_to()`
   or the `swmm_engine_run*()` loop) returns `SWMM_ERR_CANCELLED` before advancing. The lifecycle and error

@@ -749,8 +749,9 @@ class ModelEditor:
         @type dry_run: bool
         @return: The summary and the detail rows.
         @rtype: L{UnitsChange}
-        @raise EngineError: For a bad handle, state, units code, or a failed
-            keep rewrite; a refused change is returned with a nonzero status.
+        @raise BadParamError: For an unknown units code; nothing changes.
+        @raise EngineError: For a bad handle or state, or a failed keep
+            rewrite; a refused change is returned with a nonzero status.
         """
         ...
 

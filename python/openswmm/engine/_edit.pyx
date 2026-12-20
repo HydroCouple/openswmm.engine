@@ -70,7 +70,7 @@ The editor works with both :class:`ModelBuilder` (BUILDING state) and
 # cython: language_level=3
 
 from ._exceptions import ElementNotFoundError
-from ._enums import UnitsChangeMode, UnitsChangeDetailKind
+from ._enums import ErrorCode, FlowUnits, UnitsChangeMode, UnitsChangeDetailKind
 from datetime import datetime
 
 from ._common cimport *
@@ -1846,8 +1846,9 @@ cdef class ModelEditor:
         @type dry_run: bool
         @return: The summary and the detail rows.
         @rtype: L{UnitsChange}
-        @raise EngineError: For a bad handle, state, units code, or a keep
-            rewrite that fails. A refused change is returned with a nonzero
+        @raise BadParamError: For an unknown units code; nothing changes.
+        @raise EngineError: For a bad handle or state, or a keep rewrite
+            that fails. A refused change is returned with a nonzero
             L{UnitsChange.status}, not raised.
         """
         cdef SWMM_UnitsChangeSummary summary
@@ -1860,6 +1861,10 @@ cdef class ModelEditor:
         cdef list sections = [], rules = [], reviews = []
         summary.blocked = summary.values_changed = summary.sections_changed = 0
         summary.rules_changed = summary.review_items = summary.reloaded = 0
+        # The engine refuses an unknown code without clearing the detail rows of the
+        # change before it, so the refusal would read below as a blocked change.
+        if not FlowUnits.CFS <= new_units <= FlowUnits.MLD:
+            _check(<int>ErrorCode.BADPARAM)
         if not dry_run:
             self._owner._bump_generation()
         rc = swmm_model_change_flow_units(

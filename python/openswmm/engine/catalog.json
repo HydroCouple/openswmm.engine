@@ -14203,7 +14203,7 @@
    "name": "is_between_events",
    "form": "property",
    "python": "Solver.is_between_events",
-   "doc": "True when the current routing time falls outside any [EVENTS] window (i.e. routing is being skipped).",
+   "doc": "True when the model has at least one [EVENTS] window.",
    "c": [
     "swmm_is_between_events"
    ],

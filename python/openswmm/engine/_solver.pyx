@@ -1154,8 +1154,10 @@ cdef class Solver:
 
     @property
     def is_between_events(self) -> bool:
-        """``True`` when the current routing time falls outside any
-        ``[EVENTS]`` window (i.e. routing is being skipped)."""
+        """``True`` when the model has at least one ``[EVENTS]`` window.
+
+        Despite its name it does not look at the simulation clock, so it does
+        not say whether routing is being skipped now."""
         cdef int v = 0
         _check(swmm_is_between_events(<SWMM_Engine><size_t>self.handle, &v))
         return v != 0

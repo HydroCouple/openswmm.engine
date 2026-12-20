@@ -210,7 +210,7 @@ class BackendInfo(NamedTuple):
 
 class GpuDevice(NamedTuple):
     """One device a GPU backend's plugin can run on; from ``gpu_devices()``."""
-    index: int
+    index: int  # type: ignore[assignment]  # hides tuple.index()
     usable: bool
     name: str
     mem_bytes: int
