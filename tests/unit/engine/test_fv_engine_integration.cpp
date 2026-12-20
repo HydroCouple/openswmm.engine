@@ -2269,6 +2269,53 @@ TEST(FvEngine, AFloodingStorageSpillsTheSameVolumeAtAnyStep) {
     EXPECT_NEAR(flooded[2], flooded[0], 0.01 * flooded[0]) << "S's flood volume under LTS";
 }
 
+// A storage curve with no area at any depth (EPA edsyphon, K4.3) has no depth for a
+// volume: the first water to reach NS put its head at the rim plus the surcharge
+// depth. All of it flooded and OUT got nothing under either closure; edsyphon, with
+// a surcharge depth of 13591 m, stopped with ERROR 14. Such a node is a junction.
+TEST(FvEngine, AStorageNodeWithNoAreaRoutesLikeAJunction) {
+    for (const std::string variant : {"SLOT_lts", "SLOT_global", "TPA_lts", "TPA_global"}) {
+        const std::string closure = variant.substr(0, variant.find('_'));
+        const bool lts = variant.find("_lts") != std::string::npos;
+        RunResult run[2];
+        for (const bool storage : {false, true}) {
+            const std::string name = "no_area_" + variant + (storage ? "_storage" : "_junction");
+            const std::string path = outDir() + "/" + name + ".inp";
+            {
+                std::ofstream os(path);
+                os << "[OPTIONS]\nFLOW_UNITS           CFS\nFLOW_ROUTING         FV\n"
+                   << "FV_PRESSURE_CLOSURE  " << closure << "\n"
+                   << "FV_LTS               " << (lts ? "YES" : "NO") << "\n"
+                   << "START_DATE           01/01/2026\nSTART_TIME           00:00:00\n"
+                      "END_DATE             01/01/2026\nEND_TIME             01:00:00\n"
+                      "REPORT_STEP          00:01:00\nROUTING_STEP         5\n\n"
+                      "[JUNCTIONS]\nJU  12  20  0  0  0\n"
+                   << (storage ? "\n[STORAGE]\nNS  0  25  0  TABULAR  NOAREA  100  0\n\n"
+                                 "[CURVES]\nNOAREA  STORAGE  0  0\nNOAREA  1  0\n"
+                               : "NS  0  25  0  100  0\n")
+                   << "\n[OUTFALLS]\nOUT  0  FREE  NO\n\n"
+                      "[CONDUITS]\nC1  JU  NS   400  0.013  0  0  0  0\n"
+                      "C2  NS  OUT  400  0.013  0  0  0  0\n\n"
+                      "[XSECTIONS]\nC1  CIRCULAR  2.5   0  0  0  1\n"
+                      "C2  CIRCULAR  1.25  0  0  0  1\n\n"
+                      "[TIMESERIES]\nHYD  0:00  0\nHYD  0:10  8\nHYD  1:00  8\n\n"
+                      "[INFLOWS]\nJU  FLOW  HYD  FLOW  1.0  1.0  0\n\n"
+                      "[REPORT]\nINPUT  NO\nCONTROLS  NO\nNODES ALL\nLINKS ALL\n";
+            }
+            run[storage] = runModel(path);
+            ASSERT_TRUE(run[storage].parsed) << name;
+            EXPECT_LT(std::fabs(run[storage].continuity_pct), 0.1) << name;
+        }
+        ASSERT_GT(run[0].outflow_volume, 0.0) << variant;
+        EXPECT_NEAR(run[1].outflow_volume, run[0].outflow_volume, 0.01 * run[0].outflow_volume)
+            << variant;
+        EXPECT_NEAR(run[1].peak_flow.at("C2"), run[0].peak_flow.at("C2"),
+                    0.01 * run[0].peak_flow.at("C2"))
+            << variant;
+        EXPECT_NEAR(run[1].max_depth.at("NS"), run[0].max_depth.at("NS"), 0.1) << variant;
+    }
+}
+
 // A structure's published flow is the routing-step mean of the water it moved.
 // Refreshed inside macro cycles, a discharge the router banked for itself would
 // hold each cycle's last sample over the whole cycle and keep what a rejected

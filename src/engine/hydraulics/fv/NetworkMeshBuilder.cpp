@@ -350,6 +350,13 @@ MeshBuildReport buildNetworkMesh(SimulationContext& ctx, const FvOptions& opts,
                           (ctx.nodes.storage_area[ui] > 0.0 ? 0.0 : ctx.nodes.sur_depth[ui]);
             if (!(dmax > 0.0))
                 dmax = std::max(ctx.nodes.full_depth[ui], 1.0);
+            // A curve with no area at any depth has no depth for a volume: the
+            // table is zero throughout, and the first water to arrive reads as
+            // dmax. Such a node stores nothing, so it is a junction here.
+            if (node::getVolume(ctx.nodes, i, dmax, &ctx.tables, us, &ctx.node_subtypes) <= 0.0) {
+                mesh.node_kind[ui] = kNodeJunction;
+                continue;
+            }
             mesh.node_vol_off[ui] = static_cast<int>(mesh.node_vol_tbl.size());
             mesh.node_vol_dmax[ui] = dmax;
             const double dd = dmax / static_cast<double>(kNodeVolSamples - 1);
