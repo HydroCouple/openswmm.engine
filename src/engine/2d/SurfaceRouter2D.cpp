@@ -6245,10 +6245,11 @@ void SurfaceRouter2D::amrAdaptIfDue(SimulationContext& ctx, double dt, bool fina
  * depth. A family coarsens when the forest can join it, familyMayCoarsen() allows it (the pins
  * and the homogeneity of §4.1 item 1), the result stays at or above AMR_MIN_LEVEL, no child is
  * in the halo, the children are all dry, or all wet with the free surface within
- * AMR_SURFACE_TOL and the hidden terrain within both tolerances, and it has been eligible at
- * two consecutive checks (the thrash guard of §4.1 item 5). The forced modes of the test hook
- * and of OPENSWMM_2D_AMR_FORCE=ALTERNATE mark every allowed family or every coarse leaf;
- * OPENSWMM_2D_AMR_FORCE=COARSEN marks every allowed family at every check.
+ * AMR_SURFACE_TOL, every wet neighbor's within AMR_SURFACE_TOL of every child's (so the coarse
+ * leaf does not refine at the next check) and the hidden terrain within both tolerances, and it
+ * has been eligible at two consecutive checks (the thrash guard of §4.1 item 5). The forced
+ * modes of the test hook and of OPENSWMM_2D_AMR_FORCE=ALTERNATE mark every allowed family or
+ * every coarse leaf; OPENSWMM_2D_AMR_FORCE=COARSEN marks every allowed family at every check.
  */
 void SurfaceRouter2D::amrMark(double dt_interval, std::vector<int>& to_join,
                               std::vector<int>& to_split) {
@@ -6360,6 +6361,26 @@ void SurfaceRouter2D::amrMark(double dt_interval, std::vector<int>& to_join,
                            e_t <= options_.amr_terrain_tol &&
                            e_t <= options_.amr_terrain_ratio * h_min;
             }
+            // A wet neighbor outside the family must also agree with every family cell: the
+            // joined cell's free surface lies between the family's lowest and highest, so it
+            // then passes the split test above instead of refining at the next check.
+            if (eligible && n_wet != 0)
+                for (int ch = first; ch < first + 4 && eligible; ++ch)
+                    for (const int c : run_.cells_of_node[static_cast<std::size_t>(ch)]) {
+                        if (c < 0)
+                            continue;
+                        for (int k = 0; k < mesh_.cell_vertex_count(c) && eligible; ++k) {
+                            const int nb = mesh_.cell_neighbour(c, k);
+                            if (nb < 0 || !wet[static_cast<std::size_t>(nb)])
+                                continue;
+                            const int node = run_.leaf.node[static_cast<std::size_t>(nb)];
+                            if (node >= first && node < first + 4)
+                                continue;
+                            const double eta = state_.head[static_cast<std::size_t>(nb)];
+                            eligible = eta_hi - eta <= options_.amr_surface_tol &&
+                                       eta - eta_lo <= options_.amr_surface_tol;
+                        }
+                    }
         }
         if (!eligible) {
             amr_streak_[up] = 0;

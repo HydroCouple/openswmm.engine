@@ -988,6 +988,35 @@ TEST(AmrDynamic, SpeciesWashoffAndInfiltrationThroughAThousandForcedAdapts) {
     }
 }
 
+// A pond with a gently sloping free surface next to the drain (#384): under the old join rule a
+// family whose own spread was within AMR_SURFACE_TOL joined, failed the split test against its
+// neighbors at the next check, and rejoined two checks later, all run long (206 adapts, 106
+// joined / 106 split in 20 minutes). Each adapt moves water without a face flux, the next batch's
+// fluxes undo it, and the cell runoff read that as runoff: washoff rose 36 % over OFF. A family
+// now joins only when its wet neighbors agree with it too.
+TEST(AmrDynamic, ASlopingPondDoesNotThrash) {
+    const char* method = "HORTON 3.0 0.5 4.14 7.0 0";
+    const RunResult a = run("pond_off", speciesDeck(method, "AMR OFF\nINFIL_MEMORY APPLIED\n"));
+    const RunResult b =
+        run("pond_dynamic", speciesDeck(method, "AMR DYNAMIC\nINFIL_MEMORY APPLIED\n"));
+    ASSERT_EQ(a.rc, SWMM_OK) << a.why << a.rpt;
+    ASSERT_EQ(b.rc, SWMM_OK) << b.why << b.rpt;
+    const long adapts = rptStat(b.rpt, "AMR Adapts"),
+               joined = rptStat(b.rpt, "AMR Families Joined");
+    EXPECT_GT(joined, 0L); // the pond does coarsen
+    EXPECT_LE(adapts, 20L);
+    ASSERT_EQ(a.run_tr.gained_washoff.size(), 2u);
+    ASSERT_EQ(b.run_tr.gained_washoff.size(), 2u);
+    const double w_off = a.run_tr.gained_washoff[1], w_dyn = b.run_tr.gained_washoff[1];
+    ASSERT_GT(w_off, 0.0);
+    EXPECT_NEAR(w_dyn, w_off, 0.05 * w_off);
+    EXPECT_LE(std::abs(b.continuity), 1e-10) << b.continuity;
+    std::printf("[AMR-384] sloping pond: %ld adapts, %ld joined / %ld split; TSS washoff OFF %.6g "
+                "DYNAMIC %.6g (%+.2f %%)\n",
+                adapts, joined, rptStat(b.rpt, "AMR Leaves Split"), w_off, w_dyn,
+                100.0 * (w_dyn - w_off) / w_off);
+}
+
 // The temperature row is not carried across an adapt in this release: a model that transports
 // temperature on the mesh is refused under DYNAMIC, and the refusal says so.
 TEST(AmrDynamic, TemperatureRowIsRefusedUnderDynamic) {

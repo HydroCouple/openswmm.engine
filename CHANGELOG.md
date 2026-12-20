@@ -153,6 +153,14 @@ retroactive.
   until the first adapt; a DYNAMIC run that coarsens nothing resumes exactly as `AMR OFF` does, and a file
   saved by a coarse run restores its water. `AMR OFF` runs are unchanged. Refs #383.
 
+- **`AMR DYNAMIC` stops joining families that split again at the next check.** A wet family joined when the
+  free-surface spread inside it was within `AMR_SURFACE_TOL`, but the coarse cell refines when it differs from
+  a wet neighbor by more than that, so on a gently sloping surface a family joined, split and joined again all
+  run long (206 adapts in 20 minutes on a test pond). Each of those adapts moved water between cells without a
+  face flux, which the 2D washoff read as runoff (+36 % on the test pond). A family now joins only when every
+  wet neighbor's free surface is within `AMR_SURFACE_TOL` of each of its cells'. DYNAMIC results change
+  wherever a family used to flip; `AMR OFF` runs are unchanged. Refs #384.
+
 - **The per-step spill cap is reported.** The live junction exchange caps a coupled node's 1D -> 2D spill within
   one routing step at the pond it held above its rim when the step began (hydraulics reference eq. 9-30b), so a
   node refilled within the step spills at most its pond per step and its steady spill scales with `ROUTING_STEP`.
