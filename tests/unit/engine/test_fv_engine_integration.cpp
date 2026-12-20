@@ -1840,6 +1840,43 @@ std::string writeCsoChainModel(const std::string& name) {
     return path;
 }
 
+/**
+ * @brief Write a throttle fixture: a small steep pipe below a chamber that spills over a weir.
+ *
+ * Copy of Bellinge's G75F65Y chamber in CMS/metres: up to 0.2 m3/s into chamber JY, whose 104 mm
+ * throttle C_THR falls 8 % to OUT1 and runs full; the rest crosses transverse weir W_CSO into
+ * junction JX, which drains by a 0.3 m pipe to OUT2. FV_PRESSURE_CLOSURE is TPA. Truncates the
+ * destination input file and returns its path even when stream creation/write fails; does not run
+ * the model.
+ *
+ * @param[in] name Artifact basename, without extension, beneath outDir().
+ * @param[in] lts False writes FV_LTS NO; true leaves local time stepping at its default.
+ * @return Owned generated input path.
+ */
+std::string writeThrottleBelowWeirModel(const std::string& name, bool lts) {
+    const std::string path = outDir() + "/" + name + ".inp";
+    std::ofstream os(path);
+    os << "[OPTIONS]\nFLOW_UNITS           CMS\nFLOW_ROUTING         FV\n"
+          "LINK_OFFSETS         DEPTH\n"
+          "START_DATE           06/29/2012\nSTART_TIME           00:00:00\n"
+          "END_DATE             06/29/2012\nEND_TIME             03:00:00\n"
+          "REPORT_STEP          00:00:30\nROUTING_STEP         10\nMIN_SURFAREA         1.167\n"
+          "FV_PRESSURE_CLOSURE  TPA\n"
+       << (lts ? "" : "FV_LTS               NO\n")
+       << "\n[JUNCTIONS]\nJY  30.700  1.269  0 0 0\nJX  30.579  1.390  0 0 0\n\n"
+          "[OUTFALLS]\nOUT1  29.919  FREE NO\nOUT2  30.419  FREE NO\n\n"
+          "[CONDUITS]\nC_THR  JY  OUT1  9.449  0.013 0 0 0 0\n"
+          "C_OV   JX  OUT2  8.384  0.013 0 0 0 0\n\n"
+          "[WEIRS]\nW_CSO  JY  JX  TRANSVERSE  0.249  1.77  NO  0  0  NO\n\n"
+          "[XSECTIONS]\nC_THR  CIRCULAR  0.104 0 0 0 1\nC_OV   CIRCULAR  0.30  0 0 0 1\n"
+          "W_CSO  RECT_OPEN 1.01 2.8 0 0 1\n\n"
+          "[TIMESERIES]\nHYD 06/29/2012 00:00 0.0\nHYD 06/29/2012 00:30 0.2\n"
+          "HYD 06/29/2012 01:30 0.2\nHYD 06/29/2012 02:00 0.0\nHYD 06/29/2012 03:00 0.0\n\n"
+          "[INFLOWS]\nJY  FLOW  HYD  FLOW  1.0  1.0  0\n\n"
+          "[REPORT]\nINPUT  NO\nCONTROLS  NO\nNODES ALL\nLINKS ALL\n";
+    return path;
+}
+
 } // namespace
 
 // The weir's discharge is evaluated from the node heads and held across the
@@ -1892,6 +1929,35 @@ TEST(FvEngine, AManholeBelowACsoWeirFillsAndPushesTheSpillUphill) {
     EXPECT_LT(routingRow(rpt, "Flooding Loss"), 0.001 * inflow) << "the spill flooded JX";
     EXPECT_GT(routingRow(rpt, "External Outflow"), 0.95 * inflow);
     EXPECT_LT(std::fabs(fv.continuity_pct), 0.1);
+}
+
+// A TPA cell that falls below the column-separation floor leaves the pressurized
+// regime in the substep that crosses it. Inside a macro cycle nothing did that:
+// the flag was held to the next cycle, C_THR's top cell drained against a line
+// depth of -285 ft until its area was zero, and the cell update divided by it
+// (Bellinge G75F65Y_G75S541_l1, ERROR 14 "non-finite state nan", 2026-12-19).
+// With the division alone guarded the run finished 22 % over the peak that
+// global stepping gives, so the peak is asserted too.
+TEST(FvEngine, ATpaCellBelowTheColumnSeparationFloorLeavesTheRegimeInsideAMacroCycle) {
+    const RunResult global = runModel(writeThrottleBelowWeirModel("throttle_tpa_global", false));
+    ASSERT_TRUE(global.parsed);
+    const double peak = global.peak_flow.at("C_THR");
+    ASSERT_GT(peak, 0.0);
+
+    const RunResult lts = runModel(writeThrottleBelowWeirModel("throttle_tpa_lts", true));
+    ASSERT_TRUE(lts.parsed) << "the run under local time stepping wrote no routing balance";
+    EXPECT_LT(std::fabs(lts.continuity_pct), 0.1);
+    EXPECT_NEAR(lts.peak_flow.at("C_THR"), peak, 0.1 * peak);
+
+    std::ifstream in(outDir() + "/throttle_tpa_lts.rpt");
+    std::string line;
+    double cycles = -1.0;
+    while (std::getline(in, line)) {
+        const auto v = trailingNumbers(line);
+        if (line.find("LTS Macro Cycles Fired") != std::string::npos && !v.empty())
+            cycles = v.back();
+    }
+    EXPECT_GT(cycles, 0.0) << "LTS never ran a macro cycle, so this variant tests nothing";
 }
 
 // A structure's published flow is the routing-step mean of the water it moved.

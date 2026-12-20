@@ -5495,7 +5495,22 @@ void ExplicitFvSolver::fireCells(const std::vector<int>& cells, double dt0,
         cell_eta_[uc] = mesh_->cell_zb[uc] + h_new;
         double radius;
         cacheClosure(uc, g, h_new, &radius);
-        if (!tpa_cell && h_new <= k::kDryDepth) {
+        // Column-separation floor in the window that crosses it, as takeSubstep
+        // applies it per substep (#156 R4d). The flag is otherwise held to the
+        // next macro cycle, and the cell goes on draining against a line depth
+        // far below the floor (a copy of Bellinge's G75F65Y_G75S541_l1 throttle:
+        // -285 ft, then zero area). Same action: regime change with regime-true
+        // h, no mass touched.
+        if (tpa_cell && a_new < g.a_crown - g.t_slot * kCavHead) {
+            state_->cell_tpa[uc] = 0;
+            const double h2 = k::depthOfArea(g, a_new);
+            state_->cell_h[uc] = h2;
+            cell_eta_[uc] = mesh_->cell_zb[uc] + h2;
+            cacheClosure(uc, g, h2);
+        }
+        // Same cutoff as updateCells: a flagged cell whose area collapsed
+        // before its column-separation exit must not divide by ~zero area.
+        if ((!tpa_cell && h_new <= k::kDryDepth) || (tpa_cell && a_new <= k::kDryArea)) {
             state_->cell_q[uc] = 0.0;
             cell_u_[uc] = 0.0;
             return;
