@@ -225,7 +225,11 @@ inline std::string section_error(std::string_view section, std::string err) {
  *     #10 P9b slice d). "ERROR 211: invalid number abc in [2D_VERTICES] X." becomes "ERROR 211:
  *     invalid number abc in [2D_VERTICES] of mesh.2dm line 4: X."; a text without the tag gets
  *     " in [SECTION] of mesh.2dm line 4" before its final period.
+ * @param[in] err The error text, with or without its section tag.
+ * @param[in] section Section name without brackets.
  * @param[in] file The file as the .inp names it.
+ * @param[in] line The row's 1-based line in that file.
+ * @return The text naming the file and line.
  */
 inline std::string file_row_error(std::string err, std::string_view section, std::string_view file,
                                   int line) {

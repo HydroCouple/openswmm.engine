@@ -1602,7 +1602,7 @@ private:
     bool has_runoff_ = false; ///< Prev step generated runoff (legacy HasRunoff)
     bool has_snow_ = false;   ///< Prev step had snow cover   (legacy HasSnow)
 
-    EngineCallbacks callbacks_; ///< Registered callback bundle
+    EngineCallbacks callbacks_;                 ///< Registered callback bundle
     std::atomic<bool> cancel_requested_{false}; ///< Set by request_cancel()
     void tracePhase(int phase, double start, double duration) noexcept;
     std::unique_ptr<components::ProcessComponentHost> process_component_host_;

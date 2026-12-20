@@ -3073,6 +3073,7 @@ SWMM_ENGINE_API int swmm_2d_forest_counts(SWMM_2DForest forest, int* vertices, i
 /**
  * @brief The red leaves in leaf order (base cell order, then depth-first child order).
  *  @ingroup engine_2d
+ * @param[in] forest Live forest handle; NULL is refused.
  * @param[out] nodes Caller-owned array of at least cap ints; receives the leaf node ids.
  * @param[in] cap Capacity in ints; at least the leaf count.
  * @return SWMM_OK; SWMM_ERR_BADHANDLE for a null forest; SWMM_ERR_BADPARAM for a missing or too
@@ -3098,6 +3099,7 @@ SWMM_ENGINE_API int swmm_2d_forest_node(SWMM_2DForest forest, int node, int* v1,
  * swmm_2d_forest_set_vertex_z() afterwards. Ids out of range and nodes that are not leaves are
  * ignored.
  *
+ * @param[in] forest Live forest handle; NULL is refused.
  * @param[in] nodes Caller-owned array of count node ids; may be NULL when count is 0.
  * @param[in] count Number of ids.
  * @param[out] splits Optional destination for the number of red splits made, the listed ones
@@ -3120,6 +3122,7 @@ SWMM_ENGINE_API int swmm_2d_forest_vertex_get_xyz(SWMM_2DForest forest, int vert
 /**
  * @brief Coordinates of every vertex, base vertices first, then midpoints in creation order.
  *  @ingroup engine_2d
+ * @param[in] forest Live forest handle; NULL is refused.
  * @param[out] x, y, z Caller-owned arrays of at least cap doubles each.
  * @param[in] cap Capacity in doubles; at least the vertex count.
  * @return SWMM_OK; SWMM_ERR_BADHANDLE for a null forest; SWMM_ERR_BADPARAM for a missing or too
@@ -3166,6 +3169,7 @@ SWMM_ENGINE_API int swmm_2d_forest_closure_counts(SWMM_2DForest forest, int* ver
 /**
  * @brief Coordinates of the closure's vertices (the forest's vertices in the same numbering).
  *  @ingroup engine_2d
+ * @param[in] forest Live forest handle; NULL is refused.
  * @param[out] x, y, z Caller-owned arrays of at least cap doubles each.
  * @param[in] cap Capacity in doubles; at least the closure's vertex count.
  * @return SWMM_OK; SWMM_ERR_BADHANDLE for a null forest; SWMM_ERR_BADPARAM for a missing or too
@@ -3178,6 +3182,7 @@ SWMM_ENGINE_API int swmm_2d_forest_closure_vertices(SWMM_2DForest forest, double
  * @brief The closure's cells: three vertex ids each, counterclockwise, with the tree node each
  * cell comes from, its level, and 1 for a green half.
  *  @ingroup engine_2d
+ * @param[in] forest Live forest handle; NULL is refused.
  * @param[out] tri Caller-owned array of at least 3 * cap ints.
  * @param[out] node, level, green Optional caller-owned arrays of at least cap ints each.
  * @param[in] cap Capacity in cells; at least the closure's cell count.
@@ -3200,6 +3205,7 @@ SWMM_ENGINE_API int swmm_2d_forest_rows_counts(SWMM_2DForest forest, int* n_base
  * numbered as the closure is. Written after the closure, the rows and the mesh describe the
  * same tree; swmm_2d_refinement_set() stores them in a model.
  *  @ingroup engine_2d
+ * @param[in] forest Live forest handle; NULL is refused.
  * @param[out] base Caller-owned array of at least base_cap ints (3 per BASE row).
  * @param[in] base_cap Capacity in ints.
  * @param[out] split Caller-owned array of at least split_cap ints (4 per SPLIT row); may be
@@ -3214,6 +3220,7 @@ SWMM_ENGINE_API int swmm_2d_forest_rows(SWMM_2DForest forest, int* base, int bas
 /**
  * @brief The [2D_REFINEMENT] section as text, ready to append to a .inp or .2dm.
  *  @ingroup engine_2d
+ * @param[in] forest Live forest handle; NULL is refused.
  * @param[out] buf Optional caller-owned buffer of cap bytes; always terminated when written.
  * NULL to ask only for the size.
  * @param[in] cap Capacity of buf in bytes.

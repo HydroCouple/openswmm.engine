@@ -128,7 +128,7 @@ inline const std::map<std::string, const char*>& legacyNulls() {
     return map;
 }
 
-/// A value with its type: N, I<int>, R<%.17g>, T<bytes>:<text>, B<sha256 of the blob>.
+/// A value with its type: `N`, `I<int>`, `R<%.17g>`, `T<bytes>:<text>`, `B<sha256 of the blob>`.
 inline std::string typed(sqlite3_stmt* s, int i, const char* null_default) {
     char num[40];
     switch (sqlite3_column_type(s, i)) {

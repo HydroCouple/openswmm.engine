@@ -63,19 +63,25 @@ TransferReport transferRunState(const RefinementForest& forest, const RunMesh& f
                                 const SolverOptions2D& opts);
 
 /**
- * @brief The free surface η* at which the cells `cells` of `mesh` hold `volume` together,
- * through each cell's closure. Exposed for the tests.
- * @param[in] eta_hint A starting bracket end (an old free surface); any finite value works.
- * @return η*; for a nonpositive volume the lowest bed among the cells.
- */
-/**
  * @brief Copy into `dst` exactly the per-cell and per-vertex fields transferRunState() fills,
  * leaving everything else of `dst` (statistics, ledgers, pointers, scalars) as it is. The
  * publication of a run state onto the authored mesh uses it so the authored statistics keep
  * accumulating.
+ * @param[in,out] dst Receives the transferred fields; its other members are untouched.
+ * @param[in] src The state to copy from.
  */
 void assignTransferredFields(SurfaceStateData& dst, const SurfaceStateData& src);
 
+/**
+ * @brief The free surface η* at which the cells `cells` of `mesh` hold `volume` together,
+ * through each cell's closure. Exposed for the tests.
+ * @param[in] mesh The mesh the cells belong to.
+ * @param[in] opts Closure options (cell closure, VFR regularization, dry depth).
+ * @param[in] cells Zero-based cell indices that share the surface.
+ * @param[in] volume Their total volume (m³).
+ * @param[in] eta_hint A starting bracket end (an old free surface); any finite value works.
+ * @return η*; for a nonpositive volume the lowest bed among the cells.
+ */
 double sharedFreeSurface(const MeshData& mesh, const SolverOptions2D& opts,
                          const std::vector<int>& cells, double volume, double eta_hint);
 

@@ -168,9 +168,6 @@ static DividerType parse_divider_type(const std::string& s) {
  *
  * No error is recorded for an unknown token. DUMMY is not a recognized branch and therefore also
  * falls back to CIRCULAR.
- *
- * @param[in] s Borrowed uppercase schema token; no case folding or whitespace trimming.
- * @return Recognized internal enum, otherwise CIRCULAR.
  */
 XsectShape parse_xsect_shape(const std::string& s) {
     if (s == "CIRCULAR")

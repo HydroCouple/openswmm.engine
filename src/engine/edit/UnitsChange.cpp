@@ -36,6 +36,7 @@
 
 #include "../controls/Controls.hpp"
 #include "../core/Constants.hpp"
+#include "../core/FileIO.hpp"
 #include "../core/InpWriter.hpp"
 #include "../core/SWMMEngine.hpp"
 #include "../core/SimulationContext.hpp"
@@ -1854,7 +1855,7 @@ int keepValues(SWMMEngine& engine, int fn, bool dry_run, bool declare_mesh, Summ
     if (!replaceFlowUnitsLine(text, fn))
         return fail(SWMM_ERR_IO);
     {
-        std::FILE* f = std::fopen(rewrite.c_str(), "wb");
+        std::FILE* f = openswmm::io::fopen_write(rewrite.c_str(), "wb");
         if (!f)
             return fail(SWMM_ERR_IO);
         const bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();

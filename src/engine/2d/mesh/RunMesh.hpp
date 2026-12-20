@@ -81,7 +81,13 @@ RunMesh buildRunMesh(const RefinementForest& forest, const MeshData& authored,
  * parent edge is pinned (it would lose its green split: record D3), and the children's
  * authored cells agree in Manning n and tag. The water rules (§4.1 rules 2–5) are the
  * caller's.
+ * @param[in] forest The forest the run mesh was built from.
+ * @param[in] run The current run mesh.
+ * @param[in] authored The authored mesh with topology built.
+ * @param[in] parent Forest node whose children would be joined.
+ * @param[in] min_level Lowest level a joined cell may have.
  * @param[out] why Optional: the first failing condition, or empty.
+ * @return True when every mesh-side condition holds.
  */
 bool familyMayCoarsen(const RefinementForest& forest, const RunMesh& run, const MeshData& authored,
                       int parent, int min_level, std::string* why = nullptr);

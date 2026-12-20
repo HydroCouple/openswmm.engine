@@ -900,9 +900,9 @@ int nearestCell(const MeshData& mesh, double x, double y) {
  * sized.
  * @param[in,out] gw Authoring rows; invalidates caches, loads external initial quality and
  * updates XY source cell assignments while preserving authored location fields.
- * @return All collected file/grammar/cell/tag/species/series/duplicate-source/sign diagnostics;
- * empty when these checks succeed. Does not guarantee complete runtime thermal/native profile
- * qualification.
+ * @post ctx.errors holds every file/grammar/cell/tag/species/series/duplicate-source/sign
+ * diagnostic; none when these checks succeed. Does not guarantee complete runtime
+ * thermal/native profile qualification.
  * @note Resolves sidecar relative to INP directory; comma/semicolon/tab become separators.
  * Removes previous non-LAYER file rows marked -2, ignores malformed physical first line as
  * header, appends other valid rows while collecting errors. LAYER rows lack that marker and are
