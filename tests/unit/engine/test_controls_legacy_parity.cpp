@@ -406,6 +406,60 @@ TEST_F(ControlsParityTest, FailedAndStopsBeforeLaterOrCanStartPump) {
     EXPECT_DOUBLE_EQ(ctx.links.target_setting[0], 0.0);
 }
 
+// A model hands its rules over one parseRuleText() call each; the premise index is built once,
+// by the next evaluate().
+TEST_F(ControlsParityTest, RulesAppendedOneAtATimeAreAllEvaluated) {
+    ctx.nodes.depth[0] = 2.0;
+    ctx.nodes.depth[1] = 1.0;
+    ControlEngine eng;
+    ASSERT_EQ(eng.parseRuleText("RULE R1\nIF NODE J1 DEPTH > 1\nTHEN PUMP P1 SETTING = 0.5\n", ctx),
+              1);
+    ASSERT_EQ(eng.parseRuleText("RULE R2\nIF LINK P1 SETTING > 0\nAND NODE J2 DEPTH > 5\n"
+                                "THEN PUMP P1 SETTING = 0.25\nELSE CONDUIT C1 STATUS = CLOSED\n"
+                                "PRIORITY 2\n",
+                                ctx),
+              1);
+    ctx.links.setting[1] = ctx.links.target_setting[1] = 1.0;
+    eng.evaluate(ctx, ctx.current_date, 60.0);
+    EXPECT_DOUBLE_EQ(ctx.links.target_setting[0], 0.5);
+    EXPECT_DOUBLE_EQ(ctx.links.target_setting[1], 0.0);
+    ASSERT_EQ(eng.rules().size(), 2u);
+    EXPECT_EQ(eng.rules()[0].then_actions[0].rule_idx, 0);
+    EXPECT_EQ(eng.rules()[1].then_actions[0].rule_idx, 1);
+    EXPECT_EQ(eng.rules()[1].else_actions[0].rule_idx, 1);
+
+    // A rule added to a running model takes effect at the next evaluation.
+    ASSERT_EQ(eng.parseRuleText("RULE R3\nIF NODE J2 DEPTH < 5\nTHEN PUMP P1 SETTING = 0.75\n"
+                                "PRIORITY 3\n",
+                                ctx),
+              1);
+    eng.evaluate(ctx, ctx.current_date, 60.0);
+    EXPECT_DOUBLE_EQ(ctx.links.target_setting[0], 0.75);
+
+    // Cleared rules leave nothing behind.
+    eng.clearRules();
+    ctx.links.target_setting[0] = 1.0;
+    eng.evaluate(ctx, ctx.current_date, 60.0);
+    EXPECT_DOUBLE_EQ(ctx.links.target_setting[0], 1.0);
+}
+
+// A rejected append keeps the rules completed before the bad line; evaluating them must not read
+// past an index built for fewer rules.
+TEST_F(ControlsParityTest, RulesBeforeARejectedLineAreEvaluated) {
+    ctx.nodes.depth[0] = 2.0;
+    ControlEngine eng;
+    ASSERT_EQ(eng.parseRuleText("RULE R1\nIF NODE J1 DEPTH > 9\nTHEN PUMP P1 SETTING = 0.5\n", ctx),
+              1);
+    eng.evaluate(ctx, ctx.current_date, 60.0);
+    ASSERT_EQ(eng.parseRuleText("RULE R2\nIF NODE J1 DEPTH > 1\nTHEN PUMP P1 SETTING = 0.25\n"
+                                "RULE R3\nIF NODE Missing DEPTH > 1\n",
+                                ctx),
+              -1);
+    ASSERT_EQ(eng.rules().size(), 2u);
+    eng.evaluate(ctx, ctx.current_date, 60.0);
+    EXPECT_DOUBLE_EQ(ctx.links.target_setting[0], 0.25);
+}
+
 // ============================================================================
 // P0-C05 — expression-vs-direct premises reduce in declaration order
 // ============================================================================

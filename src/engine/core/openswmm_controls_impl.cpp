@@ -138,9 +138,8 @@ SWMM_ENGINE_API int swmm_control_add_rule(SWMM_Engine engine, const char* rule_t
     }
 
     // Parse into a throwaway engine first: parseRuleText() appends rules as it
-    // goes and only rebuilds the evaluation index once the whole block parses,
-    // so compiling straight into the live engine would leave it half-mutated
-    // on a mid-block rejection. Same trade-off as swmm_control_validate_rule —
+    // goes, so compiling straight into the live engine would leave it
+    // half-mutated on a mid-block rejection. Same trade-off as swmm_control_validate_rule —
     // a block referencing a VARIABLE / EXPRESSION declared in an *earlier*
     // block won't resolve here.
     openswmm::controls::ControlEngine sandbox;

@@ -256,9 +256,9 @@ public:
      * this method does not modify its hydraulic state.
      * @return Newly appended rule count, zero for blank input, or -1 with lastParseError().
      * Clears the prior diagnostic first. Completed rules/variables/expressions/PID
-     * states appended before rejection remain; failure does not rebuild caches, so
-     * clear/reparse before evaluation after a rejected append. Successful nonempty
-     * input reindexes all actions and rebuilds caches. Extra tokens and otherwise
+     * states appended before rejection remain, so clear/reparse to discard them. Actions
+     * are indexed as their rule is appended; the next evaluate() rebuilds the premise
+     * caches once for every rule appended since the last. Extra tokens and otherwise
      * unhandled lines can be ignored; this is not full structural model validation.
      * @param line_errors When given, a line that fails is recorded there and parsing goes on with
      * the next line, as legacy's input pass does (E3.3, benchmarks issue #7); the return value is
@@ -314,7 +314,8 @@ public:
     /**
      * @brief Pre-sorted premise index for batch evaluation.
      *
-     * @details Built at init() time. Groups all premises by their LHS
+     * @details Built at init() time, or by the first evaluate() after
+     *          parsing. Groups all premises by their LHS
      *          condition variable type into contiguous SoA arrays. At
      *          evaluation time, each variable-type group is processed
      *          in a single vectorisable pass:
@@ -400,6 +401,7 @@ private:
     /// in rule then premise order. Rebuilt by buildPremiseSoA().
     std::vector<std::pair<int, int>> scalar_premises_;
     int total_premises_ = 0;               ///< Sum of premises across all rules
+    bool premise_index_stale_ = false;     ///< Rules were appended since buildPremiseSoA()
 
     // Per-rule premise result tracking (for combining AND/OR)
     std::vector<bool> rule_results_; ///< [rule_idx] → current result

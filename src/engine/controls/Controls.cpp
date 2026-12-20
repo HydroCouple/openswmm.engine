@@ -159,6 +159,7 @@ void ControlEngine::buildPremiseSoA() {
 
     // Allocate per-rule result tracking
     rule_results_.resize(rules_.size(), true);
+    premise_index_stale_ = false;
 }
 
 // ============================================================================
@@ -292,6 +293,8 @@ int ControlEngine::evaluate(SimulationContext& ctx, double current_date, double 
     const double dt_days = interval / constants::SEC_PER_DAY;
     const double half_step = dt_days / 2.0;
     pending_actions_.clear();
+    if (premise_index_stale_)
+        buildPremiseSoA();
 
     // ---- Phase 1a: batch gather + compare each premise group ----
     //              Group-major; SIMD-friendly; writes results into both
@@ -1288,6 +1291,7 @@ void ControlEngine::clearRules() {
     premise_is_or_.clear();
     scalar_premises_.clear();
     total_premises_ = 0;
+    premise_index_stale_ = false;
     rule_results_.clear();
     pending_actions_.clear();
     action_slots_.clear();
@@ -1350,8 +1354,16 @@ int ControlEngine::parseRuleText(const std::string& text, SimulationContext& ctx
 
     auto finishRule = [&]() {
         if (!current_rule.name.empty()) {
+            const int r = static_cast<int>(rules_.size());
+            for (auto& a : current_rule.then_actions)
+                a.rule_idx = r;
+            for (auto& a : current_rule.else_actions)
+                a.rule_idx = r;
             rules_.push_back(std::move(current_rule));
             rules_parsed++;
+            // evaluate() rebuilds the index: a model's rules arrive one call each, so
+            // rebuilding here would cost the square of the rule count.
+            premise_index_stale_ = true;
         }
         current_rule = Rule{};
         state = ParseState::IDLE;
@@ -1778,17 +1790,6 @@ int ControlEngine::parseRuleText(const std::string& text, SimulationContext& ctx
 
     // Finish the last rule
     finishRule();
-
-    // Re-index rule_idx on all actions
-    for (int r = 0; r < static_cast<int>(rules_.size()); ++r) {
-        for (auto& a : rules_[static_cast<size_t>(r)].then_actions)
-            a.rule_idx = r;
-        for (auto& a : rules_[static_cast<size_t>(r)].else_actions)
-            a.rule_idx = r;
-    }
-
-    // Rebuild SoA index for batch evaluation
-    buildPremiseSoA();
 
     return rules_parsed;
 }
