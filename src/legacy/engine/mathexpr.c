@@ -503,8 +503,12 @@ ExprTree* getOp(int* lex) {
         *lex = getLex();
         right = getSingleOp(lex);
         node = newNode();
-        if (Err)
+        if (Err) {
+            deleteTree(left);
+            deleteTree(right);
+            deleteTree(node);
             return NULL;
+        }
         node->left = left;
         node->right = right;
         node->opcode = opcode;
@@ -512,8 +516,11 @@ ExprTree* getOp(int* lex) {
     }
     if (neg) {
         node = newNode();
-        if (Err)
+        if (Err) {
+            deleteTree(left);
+            deleteTree(node);
             return NULL;
+        }
         node->left = left;
         node->right = NULL;
         node->opcode = 9;
@@ -555,8 +562,11 @@ ExprTree* getTree() {
         opcode = lex;
         right = getOp(&lex);
         node = newNode();
-        if (Err)
+        if (Err) {
+            deleteTree(right);
+            deleteTree(node);
             break;
+        }
         node->left = left;
         node->right = right;
         node->opcode = opcode;

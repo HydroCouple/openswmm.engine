@@ -31,6 +31,8 @@ retroactive.
 - **An unknown inlet placement word no longer makes the legacy reader run past its word list.** The list of
   `[INLET_USAGE]` placements had no end marker, so a word other than `AUTOMATIC`, `ON_GRADE` or `ON_SAG` was
   compared with whatever followed it in memory before the row was refused. EPA SWMM has the same defect.
+- **The legacy reader frees a treatment expression it refuses.** A syntax error part of the way through left the
+  pieces already parsed allocated. What it accepts and what each expression evaluates to are unchanged.
 - **The temporary model file written when flow units change and values are kept is not world-writable.** It is
   created as the engine's other output files are.
 - **On Windows, patches, ID maps and PROV documents may have names in any alphabet.** The scenario functions
