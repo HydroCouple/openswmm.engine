@@ -31,6 +31,7 @@
 #include <gtest/gtest.h>
 
 #include "ScenarioTestSupport.hpp"
+#include "core/FileIO.hpp"
 #include "input/geopackage/GeoPackageSchema.hpp"
 #include "input/geopackage/ProvenanceSchema.hpp"
 
@@ -254,7 +255,8 @@ std::vector<fs::path> fixtures() {
     std::error_code ec;
     for (auto it = fs::recursive_directory_iterator(".", ec);
          !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-        const std::string text = it->path().generic_string();
+        // UTF-8: other tests leave names here that Windows' ANSI code page cannot hold.
+        const std::string text = io::path_utf8(it->path());
         if (it->is_directory(ec) && (text.find("_out") != std::string::npos ||
                                      text.find(".resources") != std::string::npos ||
                                      text.find(".scratch") != std::string::npos)) {
