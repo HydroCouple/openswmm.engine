@@ -110,6 +110,12 @@ retroactive.
   `SWMM_ERR_LIFECYCLE` while it runs. `AMR OFF` runs, and a DYNAMIC run that coarsens nothing, are byte-identical
   to before. Refs #373.
 
+- **`AMR DYNAMIC` runs on meshes in projected coordinates.** On a mesh with UTM-scale x and y (Bellinge,
+  EPSG:25832) the overlap clip of the refinement forest rounded a green half's share of its own authored cell
+  to 0.99999…, so a DYNAMIC run was refused at initialize ("run cell N covers coupled authored cell N") or
+  put an authored cell through the coarse-cell path. The clip is computed relative to the cell now, and a
+  regression test moves the test mesh to those coordinates. Refs #378.
+
 - **The per-step spill cap is reported.** The live junction exchange caps a coupled node's 1D -> 2D spill within
   one routing step at the pond it held above its rim when the step began (hydraulics reference eq. 9-30b), so a
   node refilled within the step spills at most its pond per step and its steady spill scales with `ROUTING_STEP`.

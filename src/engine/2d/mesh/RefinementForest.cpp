@@ -574,25 +574,33 @@ double RefinementForest::terrainError(int n) const {
 namespace {
 
 /// Area of the triangle (a, b, c) clipped to the side of the line through P and Q that holds S.
+/// Everything is computed relative to P: on a projected mesh (coordinates of 1e5–1e7 m) the
+/// shoelace sum and the clip intersections in absolute coordinates round at 1e-3 m², which on a
+/// cell of 1e-4 m² is noise, and the share of an authored cell under its own green half must come
+/// out as exactly 1 (see `overlaps`).
 double clippedArea(const double* ax, const double* ay, const int* abc, double px, double py,
                    double qx, double qy, double sx, double sy) {
     const double dx = qx - px, dy = qy - py;
     const double sign = (dx * (sy - py) - dy * (sx - px)) >= 0.0 ? 1.0 : -1.0;
-    const auto side = [&](double x, double y) { return sign * (dx * (y - py) - dy * (x - px)); };
+    const auto side = [&](double x, double y) { return sign * (dx * y - dy * x); };
+    double tx[3], ty[3];
+    for (int k = 0; k < 3; ++k) {
+        tx[k] = ax[static_cast<std::size_t>(abc[k])] - px;
+        ty[k] = ay[static_cast<std::size_t>(abc[k])] - py;
+    }
     double ox[4], oy[4];
     int n = 0;
     for (int k = 0; k < 3; ++k) {
-        const auto i = static_cast<std::size_t>(abc[k]),
-                   j = static_cast<std::size_t>(abc[(k + 1) % 3]);
-        const double si = side(ax[i], ay[i]), sj = side(ax[j], ay[j]);
+        const int i = k, j = (k + 1) % 3;
+        const double si = side(tx[i], ty[i]), sj = side(tx[j], ty[j]);
         if (si >= 0.0) {
-            ox[n] = ax[i];
-            oy[n++] = ay[i];
+            ox[n] = tx[i];
+            oy[n++] = ty[i];
         }
         if ((si >= 0.0) != (sj >= 0.0)) {
             const double f = si / (si - sj);
-            ox[n] = ax[i] + f * (ax[j] - ax[i]);
-            oy[n++] = ay[i] + f * (ay[j] - ay[i]);
+            ox[n] = tx[i] + f * (tx[j] - tx[i]);
+            oy[n++] = ty[i] + f * (ty[j] - ty[i]);
         }
     }
     double twice = 0.0;

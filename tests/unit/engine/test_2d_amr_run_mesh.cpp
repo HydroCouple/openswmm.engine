@@ -133,6 +133,41 @@ TEST(AmrRunMesh, FullRefinementIsTheAuthoredMeshColumnForColumn) {
     }
 }
 
+// Bellinge's mesh is in EPSG:25832 (x ≈ 5.8e5, y ≈ 6.1e6 m). The share of an authored cell
+// under its own green half must be exactly 1 there too, or buildRunMesh takes the coarse-cell
+// branch on the authored mesh itself; A4' found it refusing a coupled cell at initialize.
+TEST(AmrRunMesh, FullRefinementStaysTheIdentityOnProjectedCoordinates) {
+    // The fixture refines at spots given in local coordinates; move the finished mesh.
+    const RefinementForest local = attachedMesherForest(grid(6, 5, 1.5));
+    LeafMesh lm = local.leafMesh();
+    const RefinementRows rows = local.rows(lm);
+    for (double& x : lm.vx)
+        x += 582909.98773706215;
+    for (double& y : lm.vy)
+        y += 6132861.9736329485;
+    const RefinementForest f(lm.vx, lm.vy, lm.vz, rows.base, rows.split);
+    MeshData a = authoredOf(f);
+    BoundaryData bd;
+    decorate(a, bd);
+    const auto pinned = pinnedAuthoredCells(a, &bd, {});
+
+    const RunMesh run = buildRunMesh(f, a, pinned);
+    EXPECT_TRUE(run.identity);
+    ASSERT_EQ(run.mesh.n_cells(), a.n_cells());
+    int greens = 0, off_one = 0;
+    for (int c = 0; c < a.n_cells(); ++c) {
+        const auto ci = static_cast<std::size_t>(c);
+        EXPECT_EQ(run.overlaps.offset[ci], c) << c;
+        EXPECT_EQ(run.overlaps.authored[ci], c) << c;
+        EXPECT_EQ(run.overlaps.fraction[ci], 1.0) << c;
+        greens += run.leaf.green[ci];
+        off_one += run.overlaps.fraction[ci] != 1.0;
+    }
+    EXPECT_GT(greens, 0);
+    std::printf("[AMR-A4'] projected coordinates: %d green halves, %d shares off 1\n", greens,
+                off_one);
+}
+
 TEST(AmrRunMesh, CoarseningPartitionsTheAuthoredCellsAndKeepsPinnedOnesWhole) {
     const Base b = grid(6, 5, 1.5);
     RefinementForest f = attachedMesherForest(b);
