@@ -1599,9 +1599,12 @@ private:
      * cells enter at a_crown, and flagged cells exit below the 30-ft pressure bound or after hysteresis
      * plus an unsubmerged atmospheric connection. Transitions refresh regime-consistent
      * depth/stage/closure without changing conserved area. Called at each takeSubstep invocation,
-     * including each forward Euler stage of RK2. Snapshot allocation may throw.
+     * including each forward Euler stage of RK2, and by runMacroCycle for every cell at the cycle's
+     * start and then for the cells that fired in the last base step. Snapshot allocation may throw.
+     *
+     * @param[in] due Cells to update, each listed once; null updates every cell.
      */
-    void updateTpaFlags();
+    void updateTpaFlags(const std::vector<int>* due = nullptr);
 
     /**
      * @brief Test the current per-cell two-component-pressure regime.

@@ -1877,6 +1877,93 @@ std::string writeThrottleBelowWeirModel(const std::string& name, bool lts) {
     return path;
 }
 
+/**
+ * @brief Write a pumped force main fixture: a wet well lifted 60 ft through two 656 ft pipes.
+ *
+ * The small-pump-fm model of the extran set in GPM/feet: a pump switched by the wet well's depth
+ * feeds sealed junctions J1 and J2 (4 in. H-W mains C1, C2) and a free outfall at the top, where
+ * C2 runs part full between pump cycles. FV_PRESSURE_CLOSURE is TPA. Truncates the destination
+ * input file and returns its path even when stream creation/write fails; does not run the model.
+ *
+ * @param[in] name Artifact basename, without extension, beneath outDir().
+ * @param[in] lts FV_LTS YES or NO.
+ * @param[in] cfl FV_CFL value.
+ * @return Owned generated input path.
+ */
+std::string writePumpedForceMainModel(const std::string& name, bool lts, double cfl) {
+    const std::string path = outDir() + "/" + name + ".inp";
+    std::ofstream os(path);
+    os << "[OPTIONS]\nFLOW_UNITS           GPM\nFLOW_ROUTING         FV\n"
+       << "FV_PRESSURE_CLOSURE  TPA\nFV_LTS               " << (lts ? "YES" : "NO")
+       << "\nFV_CFL               " << cfl
+       << "\nLINK_OFFSETS         DEPTH\nFORCE_MAIN_EQUATION  H-W\nALLOW_PONDING        YES\n"
+          "START_DATE           01/03/2019\nSTART_TIME           00:00:00\n"
+          "END_DATE             01/03/2019\nEND_TIME             05:00:00\n"
+          "REPORT_STEP          00:01:00\nROUTING_STEP         10\nMIN_SURFAREA         12.557\n\n"
+          "[JUNCTIONS]\nJ1  20  0  0  3277.559055  0\nJ2  20  0  0  3277.559055  0\n\n"
+          "[OUTFALLS]\nTOP  80  FREE  NO\n\n"
+          "[STORAGE]\nWELL  0  10  0  FUNCTIONAL  12.6  0  0  0  0\n\n"
+          "[CONDUITS]\nC1  J1  J2   656.167979  0.0123    0 0 0 0\n"
+          "C2  J2  TOP  656.167979  0.009364  0 0 0 0\n\n"
+          "[PUMPS]\nP1  WELL  J1  LIFT  ON  4  2\n\n"
+          "[XSECTIONS]\nC1  FORCE_MAIN  0.333333  120 0 0 1\nC2  FORCE_MAIN  0.333333  120 0 0 1\n\n"
+          "[CONTROLS]\nRULE P1_ON\nIF NODE WELL HEAD >= 4\nTHEN PUMP P1 STATUS = ON\n"
+          "RULE P1_OFF\nIF NODE WELL HEAD <= 2\nTHEN PUMP P1 STATUS = OFF\n\n"
+          "[DWF]\nWELL  FLOW  30\n\n"
+          "[CURVES]\nLIFT  PUMP3  20 1000\nLIFT  40 800\nLIFT  60 600\nLIFT  80 400\nLIFT  100 200\n\n"
+          "[REPORT]\nINPUT  NO\nCONTROLS  NO\nNODES ALL\nLINKS ALL\n";
+    return path;
+}
+
+/**
+ * @brief Write an overloaded network fixture: the extran1 layout with every pipe a 1 ft egg.
+ *
+ * 40 to 50 cfs enter three manholes whose pipes carry a few cfs, so the whole network fills,
+ * floods and chatters between the part-full and pressurized regimes within minutes. CFS/feet,
+ * FV_PRESSURE_CLOSURE TPA, 40 minutes. Truncates the destination input file and returns its path
+ * even when stream creation/write fails; does not run the model.
+ *
+ * @param[in] name Artifact basename, without extension, beneath outDir().
+ * @param[in] lts FV_LTS YES or NO.
+ * @param[in] cfl FV_CFL value.
+ * @return Owned generated input path.
+ */
+std::string writeOverloadedEggNetworkModel(const std::string& name, bool lts, double cfl) {
+    const std::string path = outDir() + "/" + name + ".inp";
+    std::ofstream os(path);
+    os << "[OPTIONS]\nFLOW_UNITS           CFS\nFLOW_ROUTING         FV\n"
+       << "FV_PRESSURE_CLOSURE  TPA\nFV_LTS               " << (lts ? "YES" : "NO")
+       << "\nFV_CFL               " << cfl
+       << "\nLINK_OFFSETS         DEPTH\nALLOW_PONDING        NO\n"
+          "START_DATE           01/01/2002\nSTART_TIME           00:00:00\n"
+          "END_DATE             01/01/2002\nEND_TIME             00:40:00\n"
+          "REPORT_STEP          00:05:00\nROUTING_STEP         20\nVARIABLE_STEP        0\n"
+          "MIN_SURFAREA         12.557\n\n"
+          "[JUNCTIONS]\n80408  124.6  13.4  0 0 0\n80608  118.3  16.7  0 0 0\n"
+          "81009  128.2   8.8  0 0 0\n81309  117.5  12.5  0 0 0\n82309  112.3  42.7  0 0 0\n"
+          "10309  101.6   9.4  0 0 0\n15009  111.5  13.5  0 0 0\n16009  102.0  18.0  0 0 0\n"
+          "16109  102.8  22.2  0 0 0\n\n"
+          "[OUTFALLS]\n10208  89.9  FREE  NO\n\n"
+          "[CONDUITS]\n8040  80408  80608  1800  0.015   0  0    0 0\n"
+          "8060  80608  82309  2075  0.015   0  2.2  0 0\n"
+          "8100  81009  81309  5100  0.015   0  0    0 0\n"
+          "8130  81309  15009  3500  0.015   0  0    0 0\n"
+          "1030  10309  10208  4500  0.016   0  0    0 0\n"
+          "1570  15009  16009  5000  0.0154  0  0    0 0\n"
+          "1600  16109  16009   500  0.015   0  0    0 0\n"
+          "1630  16009  10309   300  0.015   0  0    0 0\n"
+          "1602  82309  16109  5000  0.034   0  0    0 0\n\n[XSECTIONS]\n";
+    for (const char* pipe :
+         {"8040", "8060", "8100", "8130", "1030", "1570", "1600", "1630", "1602"})
+        os << pipe << "  EGG  1 0 0 0 1\n";
+    os << "\n[INFLOWS]\n80408  FLOW  Q1  FLOW  1.0  1.0\n81009  FLOW  Q2  FLOW  1.0  1.0\n"
+          "82309  FLOW  Q3  FLOW  1.0  1.0\n\n"
+          "[TIMESERIES]\nQ1  0  0\nQ1  0.25  45\nQ1  3  45\nQ2  0  0\nQ2  0.25  50\nQ2  3  50\n"
+          "Q3  0  0\nQ3  0.25  40\nQ3  3  40\n\n"
+          "[REPORT]\nINPUT  NO\nCONTROLS  NO\nNODES ALL\nLINKS ALL\n";
+    return path;
+}
+
 } // namespace
 
 // The weir's discharge is evaluated from the node heads and held across the
@@ -1958,6 +2045,45 @@ TEST(FvEngine, ATpaCellBelowTheColumnSeparationFloorLeavesTheRegimeInsideAMacroC
             cycles = v.back();
     }
     EXPECT_GT(cycles, 0.0) << "LTS never ran a macro cycle, so this variant tests nothing";
+}
+
+// A part-full cell beside a TPA-flagged one took its own free-surface tier, one
+// level above the flagged cell's: it received the bore's inflow over twice the step
+// and overshot its crown by as much, and every pump stroke peaked C2 a third over
+// global stepping (49.7 gpm) at every FV_CFL (small-pump-fm, 2026-12-20).
+TEST(FvEngine, APartFullCellBesideAPressurizedOneStepsWithIt) {
+    for (const double cfl : {0.50, 0.40}) {
+        const std::string tag = "pumped_main_tpa_" + std::to_string(std::lround(100.0 * cfl));
+        const RunResult global = runModel(writePumpedForceMainModel(tag + "_global", false, cfl));
+        const RunResult lts = runModel(writePumpedForceMainModel(tag + "_lts", true, cfl));
+        ASSERT_TRUE(global.parsed && lts.parsed) << tag;
+        const double peak = global.peak_flow.at("C2");
+        ASSERT_GT(peak, 0.0);
+        EXPECT_NEAR(lts.peak_flow.at("C2"), peak, 0.05 * peak) << tag;
+        EXPECT_LT(std::fabs(lts.continuity_pct), 0.1) << tag;
+    }
+}
+
+// The regime flag is re-evaluated after each step a cell takes. Held for a whole
+// macro cycle, a cell past its crown kept the free-surface closure and a vented one
+// its seal, and the surges in 8100 and 8130 peaked 23 % over global stepping. These
+// pipes chatter and one run's peak moves by +-10 % with the step, so the means over
+// six FV_CFL limits are compared, not single runs.
+TEST(FvEngine, ATpaRegimeChangesInsideAMacroCycle) {
+    double global = 0.0, lts = 0.0;
+    for (const int pct : {50, 48, 46, 44, 42, 40}) {
+        const std::string tag = "egg_network_tpa_" + std::to_string(pct);
+        const RunResult g =
+            runModel(writeOverloadedEggNetworkModel(tag + "_global", false, 0.01 * pct));
+        const RunResult l =
+            runModel(writeOverloadedEggNetworkModel(tag + "_lts", true, 0.01 * pct));
+        ASSERT_TRUE(g.parsed && l.parsed) << tag;
+        EXPECT_LT(std::fabs(l.continuity_pct), 0.1) << tag;
+        global += (g.peak_flow.at("8100") + g.peak_flow.at("8130")) / 6.0;
+        lts += (l.peak_flow.at("8100") + l.peak_flow.at("8130")) / 6.0;
+    }
+    ASSERT_GT(global, 0.0);
+    EXPECT_NEAR(lts, global, 0.12 * global);
 }
 
 // A structure's published flow is the routing-step mean of the water it moved.

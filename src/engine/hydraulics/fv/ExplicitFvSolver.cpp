@@ -2791,15 +2791,16 @@ void ExplicitFvSolver::computeUfGradients(const std::vector<int>* cells) {
 // pass rewrites its own level, which the vent test must not see (it did before
 // 2026-12-04, so the serial order, and the thread split above kOmpMinCells,
 // decided some vent tests at a pressurization front).
-void ExplicitFvSolver::updateTpaFlags() {
-    const int nc = mesh_->n_cells();
+void ExplicitFvSolver::updateTpaFlags(const std::vector<int>* due) {
+    const int nc = due ? static_cast<int>(due->size()) : mesh_->n_cells();
     tpa_scratch_ = state_->cell_tpa;
     tpa_eta_scratch_ = cell_eta_;
     using k::kEpsHead; // ft — FUDGE-scale hysteresis (FvKernels.hpp)
 #ifdef SWMM_USE_OPENMP
 #pragma omp parallel for schedule(static) if (nc >= kOmpMinCells)
 #endif
-    for (int c = 0; c < nc; ++c) {
+    for (int i = 0; i < nc; ++i) {
+        const int c = due ? (*due)[static_cast<std::size_t>(i)] : i;
         const auto uc = static_cast<std::size_t>(c);
         // An inactive cell is SKIPPED, not mutated (issue #156 R4a): the old
         // `cell_tpa = 0` write here destroyed the seal of any flagged cell
@@ -5029,8 +5030,28 @@ int ExplicitFvSolver::assignTiers(double& dt0, int k_cap_override) {
     // One-level grading is the standard admissibility condition for LTS on an
     // unstructured mesh, and it is cheap: the sweep converges in at most K
     // passes because every pass either lowers a tier or terminates.
-    for (int pass = 0; pass < k_cap; ++pass) {
-        bool changed = false;
+    //
+    // TPA takes no level at all where a flagged cell meets a part-full one, or at a
+    // junction a flagged cell touches. The part-full cell takes the bore's inflow
+    // and its crossing overshoots in proportion to its step; the flagged cell's
+    // vent test reads its level. One tier coarser, it peaked a force main 40 %
+    // over global stepping (small-pump-fm, 2026-12-20). FV_LTS_CROWN_TIER does not
+    // reach it: that hold is for cells that HAVE crossed, and skips flagged ones.
+    // Equal tiers can chain along alternating cells, so the sweep runs until
+    // nothing changes; a pass only lowers tiers, and without TPA it still ends
+    // within K passes.
+    static thread_local std::vector<char> node_tpa;
+    node_tpa.assign(static_cast<std::size_t>(nn), 0);
+    if (tpa_) {
+        for (int f = 0; f < nf; ++f) {
+            const auto uf = static_cast<std::size_t>(f);
+            const int c = (mesh_->face_cl[uf] >= 0) ? mesh_->face_cl[uf] : mesh_->face_cr[uf];
+            if (mesh_->face_node[uf] >= 0 && c >= 0 && tpaCell(static_cast<std::size_t>(c)))
+                node_tpa[static_cast<std::size_t>(mesh_->face_node[uf])] = 1;
+        }
+    }
+    for (bool changed = true; changed;) {
+        changed = false;
         for (int f = 0; f < nf; ++f) {
             const auto uf = static_cast<std::size_t>(f);
             const int cl = mesh_->face_cl[uf];
@@ -5044,17 +5065,20 @@ int ExplicitFvSolver::assignTiers(double& dt0, int k_cap_override) {
                 b = &node_tier_[static_cast<std::size_t>(nd)];
             if (!a || !b)
                 continue;
-            if (*a > *b + 1) {
-                *a = static_cast<std::uint8_t>(*b + 1);
+            const bool same =
+                (cl >= 0 && cr >= 0)
+                    ? tpaCell(static_cast<std::size_t>(cl)) != tpaCell(static_cast<std::size_t>(cr))
+                    : node_tpa[static_cast<std::size_t>(nd)] != 0;
+            const int span = same ? 0 : 1;
+            if (*a > *b + span) {
+                *a = static_cast<std::uint8_t>(*b + span);
                 changed = true;
             }
-            if (*b > *a + 1) {
-                *b = static_cast<std::uint8_t>(*a + 1);
+            if (*b > *a + span) {
+                *b = static_cast<std::uint8_t>(*a + span);
                 changed = true;
             }
         }
-        if (!changed)
-            break;
     }
 
     // A volume with no wave speed at all — dry and still — carries the cap
@@ -5664,9 +5688,10 @@ void ExplicitFvSolver::runMacroCycle(double dt0, int nsub, const FvStepForcing& 
                                      double t_elapsed) {
     perf::GatedTimer _pt(perf::sec_fv_lts_cycle);
     if (tpa_)
-        updateTpaFlags(); // once per macro cycle (#156); the caller's
-                          // saveState precedes this, so rejection
-                          // restores the pre-cycle flags
+        updateTpaFlags(); // every cell at the cycle's start (#156), then each
+                          // cell after it fires; the caller's saveState
+                          // precedes this, so rejection restores the
+                          // pre-cycle flags
     const int K = static_cast<int>(cells_by_tier_.size());
 
     // A tier-k FACE opens its window at s ≡ 0 (mod 2^k); a tier-k VOLUME closes
@@ -5706,6 +5731,13 @@ void ExplicitFvSolver::runMacroCycle(double dt0, int nsub, const FvStepForcing& 
                                static_cast<long>(due_c_upto_[jv].size()),
                                static_cast<long>(due_n_upto_[jv].size()));
 
+        // A cell that fired at the end of the last base step enters or leaves the
+        // TPA regime here, as it does before each global substep (takeSubstep).
+        // Held to the next cycle, a cell past its crown kept the free-surface
+        // closure and a vented one its seal for up to 2^(K-1) base steps.
+        if (tpa_ && s > 0)
+            updateTpaFlags(
+                &due_c_upto_[static_cast<std::size_t>(std::min(trailing_zeros(s), K - 1))]);
         if (opts_.order >= 2)
             reconstructState();
         fireFaces(due_f_upto_[jf], dt0);
