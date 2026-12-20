@@ -7,6 +7,9 @@
  * is read through callbacks, the engine supplies seeds, omega and the coupled
  * manholes' stencils.
  *
+ *  - An outfall whose own seed cells are all no deeper than pond_depth (1 cm) has
+ *    no store: its 2D surface there is dry, so there is no water body to carry.
+ *    It gets store_of_outfall = -1, like an outfall with no seed cell.
  *  - Footprint F_p: the seed cells plus every cell reached from them across a
  *    face whose mean depth exceeds pond_depth (1 cm), at most pond_max_cells per
  *    outfall (shared constants, RomPondConstants.hpp). Outfalls whose footprints
@@ -53,7 +56,7 @@ struct StoreParams {
 
 struct OutfallStores {
     int n_stores = 0;
-    std::vector<int> store_of_outfall;               ///< per seed set; -1 when it has no seed
+    std::vector<int> store_of_outfall;               ///< per seed set; -1 when it has no seed cell deeper than pond_depth
     std::vector<double> S_ft2;                       ///< per store
     std::vector<int> fp;                             ///< per cell: store index or -1
     std::vector<int> shore;                          ///< per cell: store index or -1
@@ -88,6 +91,10 @@ inline void buildOutfallStores(OutfallStores& r, const StoreMesh& m, const Store
     std::vector<std::vector<int>> cells(no);
     for (std::size_t o = 0; o < no; ++o) {
         std::vector<int>& queue = cells[o];
+        bool wet = false;                            // a dry outfall (no seed deeper than pond_depth) has no store
+        for (int c : seeds[o])
+            if (c >= 0 && c < m.n_cells && m.mean_depth(c) > prm.pond_depth) { wet = true; break; }
+        if (!wet) continue;
         auto reach = [&](int c) {
             if (r.mark_[static_cast<std::size_t>(c)] == static_cast<int>(o)) return;
             r.mark_[static_cast<std::size_t>(c)] = static_cast<int>(o);
@@ -101,7 +108,7 @@ inline void buildOutfallStores(OutfallStores& r, const StoreMesh& m, const Store
                 const int nb = m.neighbour(c, e);
                 if (nb < 0 || nb >= m.n_cells) continue;
                 if (!(m.mean_depth(nb) > prm.pond_depth)) continue;
-                if (static_cast<int>(queue.size()) >= prm.max_cells) break;   // cap (seeds are always kept)
+                if (static_cast<int>(queue.size()) >= prm.max_cells) break;   // cap (the seed cells are always kept)
                 reach(nb);
             }
         }

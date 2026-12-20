@@ -45,7 +45,7 @@ FlowEdge conduit(int up, int dn, double q, double ju, double jd) {
 
 }  // namespace
 
-// T16: footprint = the connected part only; cap respected; a dry seed gives the seed area.
+// T16: footprint = the connected part only; cap respected; a single wet seed gives the seed area.
 TEST(RomOutfallStore, FootprintIsTheConnectedPartOnly) {
     Grid g;
     for (int x = 0; x < 3; ++x) g.wet(x, 0, 0.2);      // L-shaped pond
@@ -60,7 +60,8 @@ TEST(RomOutfallStore, FootprintIsTheConnectedPartOnly) {
     StoreParams cap = prm; cap.max_cells = 3;
     const auto sc = buildOutfallStores(g.mesh(), cap, {{g.id(0, 0)}});
     EXPECT_EQ(sc.cells_per_store[0], 3);
-    Grid dry;                                           // dry seed: the seed area
+    Grid dry;                                           // isolated wet seed cell: the seed area
+    dry.wet(2, 2, 0.02);
     const auto sd = buildOutfallStores(dry.mesh(), prm, {{dry.id(2, 2)}});
     ASSERT_EQ(sd.n_stores, 1);
     EXPECT_EQ(sd.cells_per_store[0], 1);
@@ -107,9 +108,10 @@ TEST(RomOutfallStore, ZeroOmegaIsolates) {
 TEST(RomOutfallStore, MergeSharedPond) {
     Grid g;
     for (int x = 0; x < 5; ++x) g.wet(x, 2, 0.2);
+    g.wet(2, 0, 0.2);                                   // a separate wet pond (not face-connected to the row)
     const auto s = buildOutfallStores(g.mesh(), StoreParams{}, {{g.id(0, 2)}, {g.id(4, 2)}, {g.id(2, 0)}});
     EXPECT_EQ(s.store_of_outfall[0], s.store_of_outfall[1]);
-    EXPECT_EQ(s.n_stores, 2) << "the third outfall's seed is its own (dry apart from the row) -- joined via the wet neighbour";
+    EXPECT_EQ(s.n_stores, 2) << "the third outfall's wet cell is its own pond";
 }
 
 // T20b: a manhole whose coupling cell is in the footprint is tied; a dry cell outside is not.
@@ -258,4 +260,41 @@ TEST(RomOutfallStore, TieSetChangeConservesVolume) {
         }
         if (!tied) EXPECT_NEAR(mp.psi[3], old[3], 1.0e-12) << "an untied store holds its head, step " << step;
     }
+}
+
+// Dry outfall rule: an outfall whose own seed cells are all no deeper than the pond depth has no store.
+TEST(RomOutfallStore, DrySeedCellsGiveNoStore) {
+    Grid g;
+    g.wet(3, 3, 0.2);                                   // water elsewhere, not touching the seed
+    g.wet(2, 2, 0.005);                                 // under pond_depth (1 cm): still dry for this rule
+    g.wet(2, 3, 0.005);
+    const StoreParams prm;
+    const auto s = buildOutfallStores(g.mesh(), prm, {{g.id(2, 2), g.id(2, 3)}});
+    EXPECT_EQ(s.n_stores, 0);
+    ASSERT_EQ(s.store_of_outfall.size(), 1u);
+    EXPECT_EQ(s.store_of_outfall[0], -1);
+    EXPECT_TRUE(s.fp_cells.empty());
+    EXPECT_TRUE(s.shore_cells.empty());
+    EXPECT_EQ(manholeStore(s, g.mesh(), prm, {g.id(2, 2)}), -1);   // wet by the marcher's test, on no store
+    EXPECT_EQ(manholeStore(s, g.mesh(), prm, {g.id(3, 3)}), -1);
+}
+
+TEST(RomOutfallStore, OneWetSeedCellKeepsTheStore) {
+    Grid g;
+    g.wet(2, 3, 0.02);                                  // deeper than 1 cm
+    const auto s = buildOutfallStores(g.mesh(), StoreParams{}, {{g.id(2, 2), g.id(2, 3)}});
+    ASSERT_EQ(s.n_stores, 1);
+    EXPECT_EQ(s.store_of_outfall[0], 0);
+    EXPECT_EQ(s.cells_per_store[0], 2);                 // the dry seed cell is kept with the wet one
+}
+
+TEST(RomOutfallStore, WetAndDryOutfallGiveOneStore) {
+    Grid g;
+    g.wet(0, 0, 0.3);
+    const StoreParams prm;
+    const auto s = buildOutfallStores(g.mesh(), prm, {{g.id(4, 4)}, {g.id(0, 0)}});
+    EXPECT_EQ(s.n_stores, 1);
+    EXPECT_EQ(s.store_of_outfall[0], -1);               // the dry one
+    EXPECT_EQ(s.store_of_outfall[1], 0);
+    EXPECT_EQ(s.fp[static_cast<std::size_t>(g.id(4, 4))], -1);
 }

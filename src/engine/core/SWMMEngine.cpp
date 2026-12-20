@@ -15427,7 +15427,9 @@ void SWMMEngine::computeRom1dStorage() noexcept {
 // in a pond to its store (and unpins them), and advances the Manning plane
 // S dPsi/dt = -J Psi + b (RomManningPlane.hpp). A slot exists for every coupled
 // outfall for the whole run; a slot that is not the root of a store is an
-// isolated unknown (S = 1, no edge) that stays 0. Without a 2D module there are
+// isolated unknown (S = 1, no edge) that stays 0. An outfall whose own seed cells
+// are all no deeper than the pond depth (dry surface) has no store this step, and
+// its slot is isolated in the same way (its conduit end stays grounded). Without a 2D module there are
 // no slots and the lists are the old ones bit for bit.
 void SWMMEngine::stepRom1dManningPlane(double dt) noexcept {
     rom1d_l9_ready_ = false;
