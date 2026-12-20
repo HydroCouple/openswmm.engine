@@ -167,6 +167,11 @@ fields by attribute, or call ``._asdict()`` for JSON. A refused call raises
 ``ambiguous``, ``dirty``, ``no_working_copy``, ``exists``, ``invalid``,
 ``corrupt``, ``conflict``, ``model`` or ``error``.
 
+:meth:`History.switch` with ``on_dirty="park"`` keeps uncommitted changes as a
+revision of their own. Name its ``author`` (and ``agent_session`` and ``app``)
+as for a commit; otherwise it is by the author of the newest uncommitted
+journal entry, or by ``openswmm.engine`` when there is none.
+
 **Patches** carry the changes between two states of a project to another
 model. :meth:`History.patch_text` returns one as text and
 :meth:`History.patch_create` writes it, optionally filtered by object kinds

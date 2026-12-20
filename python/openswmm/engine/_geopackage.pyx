@@ -873,6 +873,8 @@ cdef extern from "openswmm_scenario.h":
     int swmm_scn_commit(SWMM_Gpkg g, const char* message, const SWMM_ScnActor* who,
                         char* revision_id, int bufsz) nogil
     int swmm_scn_switch(SWMM_Gpkg g, const char* ref, int on_dirty) nogil
+    int swmm_scn_switch_as(SWMM_Gpkg g, const char* ref, int on_dirty,
+                           const SWMM_ScnActor* who) nogil
     int swmm_scn_revert(SWMM_Gpkg g, const char* ref, const char* message,
                         const SWMM_ScnActor* who, char* revision_id, int bufsz) nogil
     int swmm_scn_create(SWMM_Gpkg g, const char* name, const char* from_ref,
@@ -1245,23 +1247,39 @@ cdef class History:
         self._check(rc, f"Reverting {ref} failed")
         return buf.decode('utf-8')
 
-    def switch(self, str ref, str on_dirty="refuse"):
+    def switch(self, str ref, str on_dirty="refuse", author=None, agent_session=None, app=None):
         """Make a revision the working copy, and its scenario current.
 
         @param ref: Scenario, milestone, revision or run.
         @param on_dirty: What to do with uncommitted changes: C{"refuse"}
             raises L{HistoryError} with reason C{dirty}; C{"park"} keeps them
             as a revision no scenario points at; C{"discard"} drops them.
+        @param author: Person the parked revision is by; its journal entries
+            keep their own authors. C{None} for the author of the newest
+            uncommitted journal entry, or C{openswmm.engine} without one.
+        @param agent_session: Script or AI agent acting for the author, or C{None}.
+        @param app: Application name and version, or C{None}. Parking with
+            this or C{agent_session} but no author raises L{HistoryError}
+            with reason C{invalid}.
         """
         if on_dirty not in _ON_DIRTY:
             raise ValueError(f"on_dirty must be one of {sorted(_ON_DIRTY)}, not {on_dirty!r}")
-        cdef bytes b_ref = _enc(ref)
+        cdef bytes b_ref = _enc(ref), b_author = _enc(author)
+        cdef bytes b_session = _enc(agent_session), b_app = _enc(app)
+        cdef SWMM_ScnActor who
+        who.author = _ptr(b_author)
+        who.agent_session = _ptr(b_session)
+        who.app = _ptr(b_app)
+        cdef bint named = not (author is None and agent_session is None and app is None)
         cdef SWMM_Gpkg g = self._gpkg._h()
         cdef const char* c_ref = _ptr(b_ref)
         cdef int mode = _ON_DIRTY[on_dirty]
         cdef int rc
         with nogil:
-            rc = swmm_scn_switch(g, c_ref, mode)
+            if named:
+                rc = swmm_scn_switch_as(g, c_ref, mode, &who)
+            else:
+                rc = swmm_scn_switch(g, c_ref, mode)
         self._check(rc, f"Switch to {ref} failed")
 
     def create(self, str name, from_ref=None, description=None):

@@ -643,8 +643,11 @@ class History:
         """Record the working copy as a revision; return its ID (the base's when nothing changed)."""
         ...
 
-    def switch(self, ref: str, on_dirty: Literal["refuse", "park", "discard"] = "refuse") -> None:
-        """Make a revision the working copy, and its scenario current."""
+    def switch(self, ref: str, on_dirty: Literal["refuse", "park", "discard"] = "refuse",
+               author: Optional[str] = None, agent_session: Optional[str] = None,
+               app: Optional[str] = None) -> None:
+        """Make a revision the working copy, and its scenario current; parked changes are by
+        the author named, else by the newest uncommitted journal entry's."""
         ...
 
     def revert(self, ref: str, message: Optional[str], author: str,

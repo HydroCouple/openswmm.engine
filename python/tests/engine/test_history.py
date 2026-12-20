@@ -176,6 +176,43 @@ class TestScenarios(HistoryCase):
         self.assertEqual((status.base_revision_id, status.dirty), (first, False))
         self.assertEqual(gpkg.query_int("SELECT count(*) FROM prov_revisions"), 3)
 
+    def test_park_names_its_author(self):
+        path = self.project()
+        gpkg, history = self.open(path)
+        history.commit("Imported", author="Ada Modeler")
+        history.create("Alt A")
+        self.edit(gpkg, path, self.ALLOW_PONDING)
+        gpkg, history = self.open(path)
+        history.commit("Allowed ponding", author="Ada Modeler")
+
+        # The parked revision is by the author given; its journal entry keeps its own.
+        self.edit(gpkg, path, self.NO_PONDING)
+        gpkg, history = self.open(path)
+        history.journal_append("s1", "Stopped ponding", author="Ben Reviewer",
+                               agent_session="agent-7")
+        for nobody in ({"author": ""}, {"app": "test_history"}, {"agent_session": "script-1"}):
+            with self.assertRaises(HistoryError) as caught:
+                history.switch("Alt A", on_dirty="park", **nobody)
+            self.assertEqual(caught.exception.reason, "invalid")
+        self.assertTrue(history.status().dirty)
+        history.switch("Alt A", on_dirty="park", author="Ada Modeler",
+                       agent_session="script-1", app="test_history")
+        self.assertEqual((history.status().scenario, history.status().dirty), ("Alt A", False))
+        self.assertEqual(gpkg.query_int(
+            "SELECT count(*) FROM prov_revisions r JOIN prov_journal j "
+            "ON j.revision_id = r.revision_id WHERE r.message LIKE 'Parked%' "
+            "AND r.author = 'Ada Modeler' AND r.agent_session = 'script-1' "
+            "AND r.app = 'test_history' AND j.actor = 'Ben Reviewer' "
+            "AND j.agent_session = 'agent-7'"), 1)
+
+        # Without one it is by the newest entry's author, or the engine when there is none.
+        self.edit(gpkg, path, self.ALLOW_PONDING)
+        gpkg, history = self.open(path)
+        history.switch("Baseline", on_dirty="park")
+        self.assertEqual(gpkg.query_int(
+            "SELECT count(*) FROM prov_revisions WHERE message LIKE 'Parked%' "
+            "AND author = 'openswmm.engine'"), 1)
+
     def test_revert_and_description(self):
         path = self.project()
         gpkg, history = self.open(path)

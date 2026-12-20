@@ -23,6 +23,8 @@ retroactive.
 
 ## [Unreleased]
 
+- **Python's `History.switch()` can name the author of parked changes.** `author`, `agent_session` and `app`
+  are as for `commit()` and go to `swmm_scn_switch_as()`. Without them the rule is unchanged.
 - **Python's `change_flow_units()` raises for an unknown units code every time.** After another units change
   or a dry run on the same model, an unknown code returned a result that listed the earlier change's sections
   instead of raising `BadParamError`, because the engine keeps those rows when it refuses the code. The
