@@ -1875,6 +1875,7 @@ private:
     ISurfaceSolver::RunStats amr_prior_stats_; ///< counters of the marchers the adapts replaced
     int amr_force_ = 0;
     bool amr_force_alternate_ = false; ///< OPENSWMM_2D_AMR_FORCE=ALTERNATE
+    bool amr_force_coarsen_ = false;   ///< OPENSWMM_2D_AMR_FORCE=COARSEN
     bool amr_alternate_next_coarsen_ = true;
     long amr_batches_ = 0;
     std::vector<std::int8_t> amr_streak_; ///< per forest node: consecutive eligible checks

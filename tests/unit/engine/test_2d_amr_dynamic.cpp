@@ -371,6 +371,8 @@ struct RunResult {
     std::vector<double> run_depths, published_depths;
     double mb[10] = {}; ///< init, final, rain, cpl in, cpl out, outfall in/out, bnd in/out, evap
     double volume_drift = 0.0, max_eta_shift = 0.0; ///< the transfers' worst
+    double coupling_cells = 0.0; ///< Σ per-cell coupling volume (m³, + into the surface)
+    bool coarse_at_end = false;  ///< the run mesh was not the authored mesh at the end
     fs::path h5;
 };
 
@@ -407,6 +409,12 @@ RunResult run(const std::string& name, const Deck& d) {
                 if (swmm_2d_get_depths_bulk(e, r.depths.data()) != SWMM_OK)
                     r.depths.clear();
             }
+            if (n > 0) {
+                std::vector<double> cpl(static_cast<std::size_t>(n), 0.0);
+                if (swmm_2d_get_coupling_volume_bulk(e, cpl.data()) == SWMM_OK)
+                    for (const double v : cpl)
+                        r.coupling_cells += v;
+            }
             swmm_2d_get_total_volume(e, &r.total_volume);
             r.rc = swmm_2d_get_continuity_error(e, &r.continuity);
             swmm_2d_get_mass_balance(e, &r.mb[0], &r.mb[1], &r.mb[2], &r.mb[3], &r.mb[4], &r.mb[5],
@@ -417,6 +425,7 @@ RunResult run(const std::string& name, const Deck& d) {
                 r.published_depths = router.state().depth;
                 r.volume_drift = router.amrStats().volume_drift;
                 r.max_eta_shift = router.amrStats().max_eta_shift;
+                r.coarse_at_end = router.runMesh() && !router.runMesh()->identity;
             }
         }
         const int end_rc = swmm_engine_end(e);
@@ -601,6 +610,54 @@ TEST(AmrDynamic, AThousandForcedAdaptsKeepTheWater) {
                         r == &a ? "OFF    " : "DYNAMIC", r->mb[0], r->mb[1], r->mb[2], r->mb[3],
                         r->mb[4], r->mb[7], r->mb[8], r->mb[9], r->volume_drift, r->max_eta_shift);
     }
+}
+
+// The per-cell ledgers kept per authored cell under DYNAMIC keep counting while the run mesh is
+// coarse: the coupling volumes still sum to the spill in minus the drain out, and the cumulative
+// rainfall is the OFF run's, cell for cell, at every report time. The run coarsens at every check
+// and ends coarse; the 7 s routing step puts the report times inside batches, where the report's
+// rainfall is integrated to the report time.
+TEST(AmrDynamic, PerAuthoredCellLedgersCountWhileTheRunIsCoarse) {
+    const std::string one = "ROUTING_STEP         1\n", seven = "ROUTING_STEP         7\n";
+    Deck off = deck(Momentum2D::FULL_SWE, CellClosure2D::FLAT, "AMR OFF\n", "00:01:00");
+    Deck dyn = deck(Momentum2D::FULL_SWE, CellClosure2D::FLAT, "AMR DYNAMIC\n", "00:01:00");
+    for (Deck* d : {&off, &dyn}) {
+        const auto at = d->text.find(one);
+        ASSERT_NE(at, std::string::npos);
+        d->text.replace(at, one.size(), seven);
+    }
+    const RunResult a = run("ledgers_coarse_off", off);
+    ASSERT_EQ(a.rc, SWMM_OK) << a.why << a.rpt;
+    plattest::setEnvVar("OPENSWMM_2D_AMR_FORCE", "COARSEN");
+    const RunResult b = run("ledgers_coarse", dyn);
+    plattest::unsetEnvVar("OPENSWMM_2D_AMR_FORCE");
+    ASSERT_EQ(b.rc, SWMM_OK) << b.why << b.rpt;
+    EXPECT_TRUE(b.coarse_at_end);
+    EXPECT_GT(rptStat(b.rpt, "AMR Families Joined"), 0L);
+    EXPECT_GT(b.mb[4], 0.0); // the coupled node drained
+    const double net = b.mb[3] - b.mb[4];
+    EXPECT_NEAR(b.coupling_cells, net, 1e-9 * std::max(1.0, std::abs(net)));
+    uint64_t nt_d = 0, nf_d = 0, nt_r = 0, nf_r = 0, nt_o = 0, nf_o = 0;
+    double worst = 0.0;
+    if (kResultsFile) {
+        frames(b.h5, "Mesh2_face_depth", &nt_d, &nf_d);
+        const auto rain = frames(b.h5, "Mesh2_face_rain_cum", &nt_r, &nf_r);
+        const auto rain_off = frames(a.h5, "Mesh2_face_rain_cum", &nt_o, &nf_o);
+        ASSERT_FALSE(rain.empty()) << b.h5;
+        EXPECT_EQ(nt_r, nt_d);
+        EXPECT_EQ(nf_r, nf_d);
+        ASSERT_EQ(nt_r, nt_o);
+        ASSERT_EQ(nf_r, nf_o);
+        for (std::size_t k = 0; k < rain.size(); ++k)
+            worst = std::max(worst, std::abs(rain[k] - rain_off[k]) /
+                                        std::max(1e-12, std::abs(rain_off[k])));
+        EXPECT_LE(worst, 1e-12);
+    }
+    std::printf("[AMR-A3'] ledgers while coarse: coarse at end %d, coupling cells %.9f net %.9f "
+                "m3; rain_cum %llu of %llu frames, worst relative difference from OFF %.3e\n",
+                b.coarse_at_end ? 1 : 0, b.coupling_cells, net,
+                static_cast<unsigned long long>(nt_r), static_cast<unsigned long long>(nt_d),
+                worst);
 }
 
 // RK2's two-stage bookkeeping is not carried across an adapt: order 2 runs under DYNAMIC with

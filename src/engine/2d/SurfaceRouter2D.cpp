@@ -668,6 +668,7 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     amr_batches_ = 0;
     amr_force_ = 0;
     amr_force_alternate_ = false;
+    amr_force_coarsen_ = false;
     published_stale_ = false;
     solver_announced_ = false;
     if (options_.amr != 0) {
@@ -2969,12 +2970,16 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
         // The spatial mapping is linear: rate×seconds maps to depth (m).
         // Capture forcings before clear_reset_forcings expires one-shot API
         // prescriptions. They apply uniformly over this executed window.
-        gageRatesToCells(ctx, report_gage_depth, report_rain_cum_);
+        // Under AMR DYNAMIC, per authored cell like rain_cum_ (plan §3.3); the cell forcings
+        // are refused there, so their rows are skipped.
+        gageRatesToCells(ctx, report_gage_depth, report_rain_cum_, /*authored_view=*/true);
+        const MeshData& rain_mesh = amr_dynamic_ ? authored_mesh_ : mesh_;
+        const bool cell_forcings = !amr_dynamic_;
         const double span = std::clamp(report_s - sim_time_, 0.0, dt);
         for (std::size_t i = 0; i < report_rain_cum_.size(); ++i) {
-            if (state_.rainfall_forced[i] == 1)
+            if (cell_forcings && state_.rainfall_forced[i] == 1)
                 report_rain_cum_[i] = state_.rainfall_force_val[i] * span;
-            else if (state_.rainfall_forced[i] == 2)
+            else if (cell_forcings && state_.rainfall_forced[i] == 2)
                 report_rain_cum_[i] += state_.rainfall_force_val[i] * span;
             if (options_.rk2Stages() && subsurface_.active() &&
                 !state_.runtime_forcings.rows.empty())
@@ -2983,7 +2988,7 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
                                               ? report_rain_cum_[i] + forcing->rate * span
                                               : forcing->rate * span;
             const double area =
-                common_stage_ ? common_stage_->meshWeatherArea(int(i)) : mesh_.tri_area[i];
+                common_stage_ ? common_stage_->meshWeatherArea(int(i)) : rain_mesh.tri_area[i];
             if (common_stage_)
                 report_rain_cum_[i] = std::max(0.0, report_rain_cum_[i]);
             report_rain_cum_[i] = rain_cum_[i] + report_rain_cum_[i] * area;
@@ -5322,7 +5327,11 @@ void SurfaceRouter2D::accumulateMassBalance(SimulationContext& ctx, double dt) {
     double snow_rain_total = 0;
     const bool route_aq = do_infil && cell_subcatch_.size() == static_cast<std::size_t>(nt) &&
                           !subcatch_recharge_.empty();
-    const bool track_coupling = coupling_cum_applied_.size() == static_cast<std::size_t>(nt);
+    // Under AMR DYNAMIC the coupling ledger is per authored cell (booked through the overlaps
+    // below), so it is sized by the authored mesh, not by the run.
+    const bool track_coupling =
+        coupling_cum_applied_.size() ==
+        static_cast<std::size_t>(amr_dynamic_ ? authored_mesh_.n_triangles() : nt);
     const bool track_memory =
         do_infil && infil_applied_since_.size() == static_cast<std::size_t>(nt);
     if (track_memory)
@@ -5998,8 +6007,10 @@ void SurfaceRouter2D::amrAttach(SimulationContext& ctx, double mesh_to_si) {
     published_stale_ = true;
     const int n = mesh_.n_cells();
     amr_stats_.cells_min = amr_stats_.cells_max = amr_stats_.cells_now = n;
-    if (const char* force = std::getenv("OPENSWMM_2D_AMR_FORCE"))
+    if (const char* force = std::getenv("OPENSWMM_2D_AMR_FORCE")) {
         amr_force_alternate_ = std::strcmp(force, "ALTERNATE") == 0;
+        amr_force_coarsen_ = std::strcmp(force, "COARSEN") == 0;
+    }
     std::size_t pinned = 0;
     for (const auto p : pinned_authored_)
         pinned += p;
@@ -6011,7 +6022,9 @@ void SurfaceRouter2D::amrAttach(SimulationContext& ctx, double mesh_to_si) {
                   n, forest_->nodeCount(), pinned, options_.amr_terrain_tol,
                   options_.amr_terrain_ratio, options_.amr_surface_tol, options_.amr_interval,
                   options_.amr_min_level,
-                  amr_force_alternate_ ? "; OPENSWMM_2D_AMR_FORCE=ALTERNATE" : "");
+                  amr_force_alternate_ ? "; OPENSWMM_2D_AMR_FORCE=ALTERNATE"
+                  : amr_force_coarsen_ ? "; OPENSWMM_2D_AMR_FORCE=COARSEN"
+                                       : "");
     ctx.warnings.push_back(buf);
 }
 
@@ -6091,7 +6104,8 @@ void SurfaceRouter2D::amrAdaptIfDue(SimulationContext& ctx, double dt, bool fina
  * in the halo, the children are all dry, or all wet with the free surface within
  * AMR_SURFACE_TOL and the hidden terrain within both tolerances, and it has been eligible at
  * two consecutive checks (the thrash guard of §4.1 item 5). The forced modes of the test hook
- * and of OPENSWMM_2D_AMR_FORCE=ALTERNATE mark every allowed family or every coarse leaf.
+ * and of OPENSWMM_2D_AMR_FORCE=ALTERNATE mark every allowed family or every coarse leaf;
+ * OPENSWMM_2D_AMR_FORCE=COARSEN marks every allowed family at every check.
  */
 void SurfaceRouter2D::amrMark(double dt_interval, std::vector<int>& to_join,
                               std::vector<int>& to_split) {
@@ -6104,6 +6118,8 @@ void SurfaceRouter2D::amrMark(double dt_interval, std::vector<int>& to_join,
     if (amr_force_alternate_) {
         force = amr_alternate_next_coarsen_ ? 1 : 2;
         amr_alternate_next_coarsen_ = !amr_alternate_next_coarsen_;
+    } else if (amr_force_coarsen_) {
+        force = 1;
     }
     if (force == 2) {
         for (int c = 0; c < nc; ++c) {

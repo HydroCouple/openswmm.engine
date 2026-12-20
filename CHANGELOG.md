@@ -126,6 +126,13 @@ retroactive.
   (`amr_mark`, `amr_forest`, `amr_transfer`, `amr_rebuild`, `amr_attach`). Order-1 DYNAMIC results change
   where the halo's shape changed; `AMR OFF` runs are byte-identical. Refs #379.
 
+- **`AMR DYNAMIC` keeps the per-cell coupling volumes and the report's rainfall per authored cell
+  while the run is coarse.** Once an adapt changed the run mesh's cell count, the per-cell coupling
+  volumes (`swmm_2d_get_coupling_volume_bulk`) stopped counting, and the cumulative rainfall of a
+  report time that fell inside a batch was built on the run cells, so `Mesh2_face_rain_cum` dropped
+  that frame. Both are kept per authored cell now. Water ledgers and `AMR OFF` runs are unchanged.
+  Refs #381.
+
 - **The per-step spill cap is reported.** The live junction exchange caps a coupled node's 1D -> 2D spill within
   one routing step at the pond it held above its rim when the step began (hydraulics reference eq. 9-30b), so a
   node refilled within the step spills at most its pond per step and its steady spill scales with `ROUTING_STEP`.
