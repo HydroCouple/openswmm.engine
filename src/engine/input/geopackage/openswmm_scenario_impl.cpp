@@ -282,16 +282,24 @@ SWMM_ENGINE_API int swmm_scn_commit(SWMM_Gpkg g, const char* message, const SWMM
 }
 
 SWMM_ENGINE_API int swmm_scn_switch(SWMM_Gpkg g, const char* ref, int on_dirty) {
+    return swmm_scn_switch_as(g, ref, on_dirty, nullptr);
+}
+
+SWMM_ENGINE_API int swmm_scn_switch_as(SWMM_Gpkg g, const char* ref, int on_dirty,
+                                       const SWMM_ScnActor* who) {
     if (on_dirty < SWMM_SCN_REFUSE || on_dirty > SWMM_SCN_DISCARD)
         return SWMM_SCN_ERR_INVALID;
     return guarded(g, [&](sqlite3* db) {
-        // The signature names no actor: parked changes belong to whoever made the newest
-        // uncommitted edit the journal knows of.
-        scn::Actor who{scn::kEngineAuthor, "", ""};
-        for (const auto& entry : scn::journal(db, {}))
-            if (!entry.undone)
-                who = {entry.actor, entry.agent_session, ""};
-        scn::switchTo(db, text(ref), static_cast<scn::OnDirty>(on_dirty), who);
+        // No author named: parked changes belong to whoever made the newest uncommitted edit
+        // the journal knows of.
+        scn::Actor author = actorOf(who);
+        if (!who) {
+            author = {scn::kEngineAuthor, "", ""};
+            for (const auto& entry : scn::journal(db, {}))
+                if (!entry.undone)
+                    author = {entry.actor, entry.agent_session, ""};
+        }
+        scn::switchTo(db, text(ref), static_cast<scn::OnDirty>(on_dirty), author);
         return SWMM_SCN_OK;
     });
 }

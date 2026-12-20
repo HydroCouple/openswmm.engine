@@ -290,9 +290,9 @@ SWMM_ENGINE_API int swmm_scn_commit(SWMM_Gpkg g, const char* message, const SWMM
  * scenario and keeps uncommitted changes. Reload the model afterwards.
  *
  * Parked changes become a revision whose author is the author of the newest uncommitted
- * journal entry, or "openswmm.engine" when there is none. Uncommitted journal entries belong to
- * the parked revision; when the working copy is replaced and nothing is parked, they are flagged
- * undone, so they join no later commit.
+ * journal entry, or "openswmm.engine" when there is none; swmm_scn_switch_as names the author
+ * instead. Uncommitted journal entries belong to the parked revision; when the working copy is
+ * replaced and nothing is parked, they are flagged undone, so they join no later commit.
  *
  * @param[in] g Open GeoPackage.
  * @param[in] ref Revision, scenario, milestone or run.
@@ -300,6 +300,22 @@ SWMM_ENGINE_API int swmm_scn_commit(SWMM_Gpkg g, const char* message, const SWMM
  * @return SWMM_SCN_OK, or a negative error code (SWMM_SCN_ERR_DIRTY when refused).
  */
 SWMM_ENGINE_API int swmm_scn_switch(SWMM_Gpkg g, const char* ref, int on_dirty);
+
+/**
+ * @brief swmm_scn_switch, naming the author of parked changes.
+ *
+ * With @​p who, parked changes become a revision by @​p who, as a commit would; the journal
+ * entries they hold keep their own authors. With NULL, swmm_scn_switch's rule applies.
+ *
+ * @param[in] g Open GeoPackage.
+ * @param[in] ref Revision, scenario, milestone or run.
+ * @param[in] on_dirty SWMM_SCN_REFUSE, SWMM_SCN_PARK or SWMM_SCN_DISCARD.
+ * @param[in] who Author of parked changes, agent session and app; may be NULL.
+ * @return As swmm_scn_switch; SWMM_SCN_ERR_INVALID when changes are parked and @​p who names
+ *         no author.
+ */
+SWMM_ENGINE_API int swmm_scn_switch_as(SWMM_Gpkg g, const char* ref, int on_dirty,
+                                       const SWMM_ScnActor* who);
 
 /**
  * @brief Undo a revision: commit a revision of kind "revert" that takes its changes back out.

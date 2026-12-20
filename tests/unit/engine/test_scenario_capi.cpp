@@ -257,6 +257,52 @@ TEST(ScenarioCApi, Switch) {
     EXPECT_EQ(s.base_revision_id, r1);
 }
 
+TEST(ScenarioCApi, SwitchAs) {
+    Project p("switch_as");
+    p.commit("Base");
+    ASSERT_EQ(swmm_scn_create(p.g(), "Alt A", nullptr, nullptr), SWMM_SCN_OK);
+    p.edit(flipPonding);
+    p.commit("Allow ponding");
+    SWMM_ScnStatus s;
+
+    // An author given parks the changes as that author's, as a commit would; the journal
+    // entries they hold keep their own authors.
+    p.edit([](sqlite3* db) { moveNode(db, "J1", 3.0, 4.0); });
+    const SWMM_ScnActor ben = {"Ben Reviewer", "agent-7", nullptr};
+    ASSERT_EQ(swmm_scn_journal_append(p.g(), "s1", "Moved J1", nullptr, &ben), SWMM_SCN_OK);
+    const SWMM_ScnActor nobody = {"", nullptr, nullptr};
+    EXPECT_EQ(swmm_scn_switch_as(p.g(), "Alt A", SWMM_SCN_PARK, &nobody), SWMM_SCN_ERR_INVALID)
+        << "parked changes need an author";
+    EXPECT_EQ(swmm_scn_switch_as(p.g(), "Alt A", 7, &kAda), SWMM_SCN_ERR_INVALID);
+    ASSERT_EQ(swmm_scn_status(p.g(), &s), SWMM_SCN_OK);
+    EXPECT_STREQ(s.scenario, "Baseline");
+    EXPECT_EQ(s.dirty, 1);
+    ASSERT_EQ(swmm_scn_switch_as(p.g(), "Alt A", SWMM_SCN_PARK, &kAda), SWMM_SCN_OK)
+        << swmm_gpkg_last_error(p.g());
+    ASSERT_EQ(swmm_scn_status(p.g(), &s), SWMM_SCN_OK);
+    EXPECT_STREQ(s.scenario, "Alt A");
+    EXPECT_EQ(s.dirty, 0);
+    EXPECT_EQ(swmm_gpkg_query_int(p.g(), "SELECT count(*) FROM prov_revisions WHERE author = "
+                                         "'Ada Modeler' AND app = 'test_scenario_capi' AND "
+                                         "agent_session IS NULL AND message LIKE 'Parked%'"),
+              1);
+    EXPECT_EQ(swmm_gpkg_query_int(p.g(), "SELECT count(*) FROM prov_journal j JOIN "
+                                         "prov_revisions r ON r.revision_id = j.revision_id "
+                                         "WHERE j.actor = 'Ben Reviewer' AND j.agent_session = "
+                                         "'agent-7' AND r.message LIKE 'Parked%'"),
+              1)
+        << "the parked revision holds Ben's entry";
+
+    // No author: the rule of swmm_scn_switch, here the engine for an edit the journal never saw.
+    p.edit([](sqlite3* db) { moveNode(db, "J2", 1.0, 1.0); });
+    ASSERT_EQ(swmm_scn_switch_as(p.g(), "Baseline", SWMM_SCN_PARK, nullptr), SWMM_SCN_OK)
+        << swmm_gpkg_last_error(p.g());
+    EXPECT_EQ(swmm_gpkg_query_int(p.g(), "SELECT count(*) FROM prov_revisions WHERE author = "
+                                         "'openswmm.engine' AND message = 'Parked changes of "
+                                         "Alt A'"),
+              1);
+}
+
 TEST(ScenarioCApi, Revert) {
     Project p("revert");
     const std::string r1 = p.commit("Base");
