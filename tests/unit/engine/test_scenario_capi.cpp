@@ -526,6 +526,103 @@ TEST(ScenarioCApi, Journal) {
     EXPECT_EQ(swmm_scn_journal_undo(p.g(), "s1"), 0) << "committed entries are not flagged";
 }
 
+// Each entry comes back whole, even one whose text holds the draft's "; ", with who made it,
+// when, and whether it was undone. A revision lists the entries it committed.
+TEST(ScenarioCApi, JournalEntries) {
+    Project p("journal_entries");
+    p.commit("Base");
+    const SWMM_ScnActor agent = {"Ada Modeler", "mcp-session-9", "openswmm.mcp"};
+    ASSERT_EQ(swmm_scn_journal_append(p.g(), "s1", "Raised J1; lowered J2",
+                                      "[{\"kind\": \"node\", \"id\": \"J1\"}]", &kAda),
+              SWMM_SCN_OK);
+    ASSERT_EQ(swmm_scn_journal_append(p.g(), "s1", "Allowed ponding", nullptr, &agent),
+              SWMM_SCN_OK);
+    ASSERT_EQ(swmm_scn_journal_append(p.g(), "s1", "Moved J1", nullptr, &kAda), SWMM_SCN_OK);
+    ASSERT_EQ(swmm_scn_journal_undo(p.g(), "s1"), 3);
+
+    // The draft runs them together: three pieces between "; " for two standing entries.
+    char draft[64] = "";
+    EXPECT_EQ(swmm_scn_journal_draft(p.g(), draft, sizeof(draft)), 38);
+    EXPECT_STREQ(draft, "Raised J1; lowered J2; Allowed ponding");
+
+    SWMM_ScnJournal j = nullptr;
+    ASSERT_EQ(swmm_scn_journal(p.g(), nullptr, &j), SWMM_SCN_OK) << swmm_gpkg_last_error(p.g());
+    ASSERT_EQ(swmm_scn_journal_count(j), 3);
+    SWMM_ScnJournalEntry e{};
+    ASSERT_EQ(swmm_scn_journal_get(j, 0, &e), SWMM_SCN_OK);
+    EXPECT_STREQ(e.description, "Raised J1; lowered J2") << "one entry, not two";
+    EXPECT_STREQ(e.session_id, "s1");
+    EXPECT_EQ(e.seq, 1);
+    EXPECT_STREQ(e.actor, "Ada Modeler");
+    EXPECT_EQ(e.agent_session, nullptr);
+    EXPECT_NE(str(e.object_refs).find("\"J1\""), std::string::npos) << str(e.object_refs);
+    EXPECT_EQ(str(e.at).size(), 20u) << "UTC, as 2026-12-20T05:00:00Z: " << str(e.at);
+    EXPECT_EQ(e.undone, 0);
+    EXPECT_EQ(e.revision_id, nullptr);
+    ASSERT_EQ(swmm_scn_journal_get(j, 1, &e), SWMM_SCN_OK);
+    EXPECT_STREQ(e.description, "Allowed ponding");
+    EXPECT_EQ(str(e.agent_session), "mcp-session-9");
+    EXPECT_EQ(e.object_refs, nullptr);
+    ASSERT_EQ(swmm_scn_journal_get(j, 2, &e), SWMM_SCN_OK);
+    EXPECT_STREQ(e.description, "Moved J1");
+    EXPECT_EQ(e.undone, 1);
+    EXPECT_EQ(swmm_scn_journal_get(j, 3, &e), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_journal_get(j, -1, &e), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_journal_get(j, 0, nullptr), SWMM_SCN_ERR_INVALID);
+    swmm_scn_journal_free(j);
+
+    p.edit(flipPonding);
+    const std::string r2 = p.commit("Ponding");
+    ASSERT_EQ(swmm_scn_journal(p.g(), r2.c_str(), &j), SWMM_SCN_OK);
+    EXPECT_EQ(swmm_scn_journal_count(j), 2) << "the undone entry is in no revision";
+    ASSERT_EQ(swmm_scn_journal_get(j, 1, &e), SWMM_SCN_OK);
+    EXPECT_EQ(str(e.revision_id), r2);
+    swmm_scn_journal_free(j);
+    ASSERT_EQ(swmm_scn_journal(p.g(), "", &j), SWMM_SCN_OK);
+    EXPECT_EQ(swmm_scn_journal_count(j), 1) << "only the undone entry is left uncommitted";
+    swmm_scn_journal_free(j);
+
+    EXPECT_EQ(swmm_scn_journal(p.g(), nullptr, nullptr), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_journal_count(nullptr), -1);
+    swmm_scn_journal_free(nullptr);
+}
+
+// The engine version a run used, read as text: the whole length comes back whatever the buffer.
+TEST(ScenarioCApi, QueryTextReadsARunsEngineVersion) {
+    const fs::path dir = kOut / "query_text";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const fs::path gpkg = dir / "pre_provenance.gpkg";
+    fs::copy_file(fs::path("provenance") / "pre_provenance.gpkg", gpkg);
+    SWMM_Gpkg g = swmm_gpkg_open(gpkg.string().c_str());
+    ASSERT_NE(g, nullptr);
+    char run[128] = "";
+    ASSERT_EQ(swmm_gpkg_simulation_id(g, 0, run, sizeof(run)), SWMM_GPKG_OK);
+    const std::string sql =
+        std::string("SELECT engine_version FROM simulations WHERE simulation_id = '") + run + "'";
+
+    char version[32] = "";
+    EXPECT_EQ(swmm_gpkg_query_text(g, sql.c_str(), version, sizeof(version)), 13);
+    EXPECT_STREQ(version, "6.0.0-alpha.4");
+    EXPECT_EQ(swmm_gpkg_query_text(g, sql.c_str(), nullptr, 0), 13) << "the length alone";
+    char cut[6] = "";
+    EXPECT_EQ(swmm_gpkg_query_text(g, sql.c_str(), cut, sizeof(cut)), 13);
+    EXPECT_STREQ(cut, "6.0.0");
+
+    EXPECT_EQ(swmm_gpkg_query_text(g, "SELECT NULL", version, sizeof(version)), 0);
+    EXPECT_STREQ(version, "") << "a NULL value reads as empty";
+    EXPECT_EQ(swmm_gpkg_query_text(g, "SELECT 1 WHERE 0", version, sizeof(version)), SWMM_GPKG_ERR)
+        << "no row";
+    EXPECT_EQ(swmm_gpkg_query_text(g, "SELECT nothing FROM nowhere", version, sizeof(version)),
+              SWMM_GPKG_ERR);
+    EXPECT_NE(std::string(swmm_gpkg_last_error(g)), "");
+    EXPECT_EQ(swmm_gpkg_query_text(g, sql.c_str(), version, 0), SWMM_GPKG_ERR);
+    EXPECT_EQ(swmm_gpkg_query_text(g, nullptr, version, sizeof(version)), SWMM_GPKG_ERR);
+    EXPECT_EQ(swmm_gpkg_query_text(nullptr, sql.c_str(), version, sizeof(version)), SWMM_GPKG_ERR);
+    swmm_gpkg_close(g);
+}
+
 TEST(ScenarioCApi, Patches) {
     Project p("patches");
     const std::string r1 = p.commit("Base");

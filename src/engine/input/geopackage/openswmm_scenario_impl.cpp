@@ -57,6 +57,9 @@ struct RevisionList {
 struct RefList {
     std::vector<scn::RefInfo> rows;
 };
+struct JournalList {
+    std::vector<scn::JournalEntry> rows;
+};
 /// A check's or an apply's report, or why the call failed.
 struct ApplyList {
     scn::ApplyReport report;
@@ -496,6 +499,42 @@ SWMM_ENGINE_API int swmm_scn_journal_draft(SWMM_Gpkg g, char* buf, int bufsz) {
         copyOut(draft, buf, bufsz);
         return static_cast<int>(draft.size());
     });
+}
+
+SWMM_ENGINE_API int swmm_scn_journal(SWMM_Gpkg g, const char* revision_id, SWMM_ScnJournal* out) {
+    if (!out)
+        return SWMM_SCN_ERR_INVALID;
+    *out = nullptr;
+    return guarded(g, [&](sqlite3* db) {
+        *out = new JournalList{scn::journal(db, text(revision_id))};
+        return SWMM_SCN_OK;
+    });
+}
+
+SWMM_ENGINE_API int swmm_scn_journal_count(SWMM_ScnJournal journal) {
+    return journal ? static_cast<int>(static_cast<JournalList*>(journal)->rows.size()) : -1;
+}
+
+SWMM_ENGINE_API int swmm_scn_journal_get(SWMM_ScnJournal journal, int index,
+                                         SWMM_ScnJournalEntry* out) {
+    if (!journal || !out || index < 0 || index >= swmm_scn_journal_count(journal))
+        return SWMM_SCN_ERR_INVALID;
+    const scn::JournalEntry& e =
+        static_cast<JournalList*>(journal)->rows[static_cast<std::size_t>(index)];
+    out->session_id = e.session.c_str();
+    out->seq = e.seq;
+    out->at = e.at.c_str();
+    out->actor = e.actor.c_str();
+    out->agent_session = optional(e.agent_session);
+    out->description = e.description.c_str();
+    out->object_refs = optional(e.object_refs);
+    out->undone = e.undone ? 1 : 0;
+    out->revision_id = optional(e.revision_id);
+    return SWMM_SCN_OK;
+}
+
+SWMM_ENGINE_API void swmm_scn_journal_free(SWMM_ScnJournal journal) {
+    delete static_cast<JournalList*>(journal);
 }
 
 SWMM_ENGINE_API int swmm_scn_patch_create(SWMM_Gpkg g, const char* from_ref, const char* to_ref,

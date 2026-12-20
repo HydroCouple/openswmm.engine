@@ -203,6 +203,27 @@ typedef struct SWMM_ScnRef {
     const char* updated_at;  /**< UTC time the pointer last moved. */
 } SWMM_ScnRef;
 
+/** @brief Opaque list of journal entries; free with swmm_scn_journal_free(). */
+typedef void* SWMM_ScnJournal;
+
+/**
+ * @brief One entry of the intent journal.
+ *
+ * Strings are owned by the list and stay valid until swmm_scn_journal_free(). A member that does
+ * not apply is NULL.
+ */
+typedef struct SWMM_ScnJournalEntry {
+    const char* session_id;    /**< Editing session that wrote it. */
+    int seq;                   /**< Position in the session, from 1. */
+    const char* at;            /**< UTC time it was appended, ISO 8601. */
+    const char* actor;         /**< Author. */
+    const char* agent_session; /**< Script or AI agent acting for the author; NULL when none. */
+    const char* description;   /**< The command's text, or a tool name and its arguments. */
+    const char* object_refs;   /**< JSON array of {kind, id}; NULL when none. */
+    int undone;                /**< 1 when the edit was undone and is in no revision. */
+    const char* revision_id;   /**< Revision that committed it; NULL while uncommitted. */
+} SWMM_ScnJournalEntry;
+
 /* =========================================================================
  * Setup
  * ========================================================================= */
@@ -493,6 +514,37 @@ SWMM_ENGINE_API int swmm_scn_journal_redo(SWMM_Gpkg g, const char* session);
  * @return The length of the whole draft without its terminator, or a negative error code.
  */
 SWMM_ENGINE_API int swmm_scn_journal_draft(SWMM_Gpkg g, char* buf, int bufsz);
+
+/**
+ * @brief List the journal entries of a revision, or the uncommitted ones.
+ *
+ * Each entry stays whole, so a client can count and show them; swmm_scn_journal_draft() joins
+ * their descriptions into one text.
+ *
+ * @param[in] g Open GeoPackage.
+ * @param[in] revision_id Revision whose entries to list; NULL or "" for the entries no revision
+ *     holds yet.
+ * @param[out] out The entries by time, session and position, undone ones included; free with
+ *     swmm_scn_journal_free().
+ * @return SWMM_SCN_OK, or a negative error code.
+ */
+SWMM_ENGINE_API int swmm_scn_journal(SWMM_Gpkg g, const char* revision_id, SWMM_ScnJournal* out);
+
+/** @brief Number of journal entries; -1 for a NULL list. */
+SWMM_ENGINE_API int swmm_scn_journal_count(SWMM_ScnJournal journal);
+
+/**
+ * @brief Read one journal entry.
+ * @param[in] journal List from swmm_scn_journal().
+ * @param[in] index 0 (oldest) to count - 1.
+ * @param[out] out Filled on success.
+ * @return SWMM_SCN_OK, or SWMM_SCN_ERR_INVALID.
+ */
+SWMM_ENGINE_API int swmm_scn_journal_get(SWMM_ScnJournal journal, int index,
+                                         SWMM_ScnJournalEntry* out);
+
+/** @brief Free a list from swmm_scn_journal(); NULL is ignored. */
+SWMM_ENGINE_API void swmm_scn_journal_free(SWMM_ScnJournal journal);
 
 /* =========================================================================
  * Patches

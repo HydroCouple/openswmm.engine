@@ -245,6 +245,32 @@ class TestJournal(HistoryCase):
         self.assertEqual(gpkg.query_int(
             f"SELECT count(*) FROM prov_journal WHERE revision_id = '{second}'"), 2)
 
+    def test_entries_stay_whole(self):
+        path = self.project()
+        gpkg, history = self.open(path)
+        history.commit("Imported", author="Ada Modeler")
+        history.journal_append("s1", "Raised J1; lowered J2", author="Ada Modeler",
+                               object_refs=[{"kind": "node", "id": "J1"}])
+        history.journal_append("s1", "Allowed ponding", author="Ada Modeler",
+                               agent_session="mcp-1", app="openswmm.mcp")
+        history.journal_append("s1", "Moved J1", author="Ada Modeler")
+        history.journal_undo("s1")
+        entries = history.journal()
+        self.assertEqual([e.description for e in entries],
+                         ["Raised J1; lowered J2", "Allowed ponding", "Moved J1"])
+        self.assertEqual([e.undone for e in entries], [False, False, True])
+        self.assertEqual(entries[0].actor, "Ada Modeler")
+        self.assertIn('"J1"', entries[0].object_refs)
+        self.assertEqual(entries[1].agent_session, "mcp-1")
+        self.assertIsNone(entries[0].revision_id)
+        self.assertRegex(entries[0].at, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+
+        self.edit(gpkg, path, self.ALLOW_PONDING)
+        gpkg, history = self.open(path)
+        second = history.commit("Ponding", author="Ada Modeler")
+        self.assertEqual([e.seq for e in history.journal(second)], [1, 2])
+        self.assertEqual([e.description for e in history.journal()], ["Moved J1"])
+
 
 class TestPatches(HistoryCase):
 

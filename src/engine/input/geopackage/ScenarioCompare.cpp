@@ -498,12 +498,23 @@ std::vector<Change> comparePartitions(sqlite3* db, const std::string& from_id,
             for (const auto& c : splitList(spec.exclude))
                 if (sub_key.count(c))
                     q.columns.push_back(c);
+        // A list kept in the order its rows were written (fid order, as the LID units of a
+        // subcatchment) is compared by each row's place in its object: fid differs between
+        // partitions.
+        std::string source = spec.source;
+        if (std::string(spec.compare) == "ordered" && std::string(spec.order_by) == "fid" &&
+            source == spec.table) {
+            source = std::string("(SELECT *, ROW_NUMBER() OVER (PARTITION BY simulation_id, (") +
+                     spec.kind_expr + "), (" + spec.id_expr + ") ORDER BY fid) AS scn_pos FROM " +
+                     spec.table + ") AS x";
+            q.columns.push_back("scn_pos");
+        }
         std::string columns;
         for (const auto& c : q.columns)
             columns += ", \"" + c + "\"";
         // Rows of the modified objects that the other side does not hold. The older side is
         // read by the old ID of a renamed object and listed under its new one.
-        const std::string head = "SELECT scn_kind, scn_id" + columns + " FROM " + spec.source +
+        const std::string head = "SELECT scn_kind, scn_id" + columns + " FROM " + source +
                                  ", temp.scn_mod WHERE scn_kind = (" + spec.kind_expr + ") AND ";
         const std::string old_side =
                               head + "simulation_id = ?1 AND scn_old = (" + spec.id_expr + ")",

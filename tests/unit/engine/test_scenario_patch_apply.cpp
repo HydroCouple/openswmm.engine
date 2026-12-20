@@ -46,6 +46,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iostream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -827,6 +828,91 @@ TEST(ScenarioPatchApply, RevertTakesRuleChangesBack) {
         EXPECT_EQ(undo.conflicts + undo.skipped, 0);
         EXPECT_TRUE(scn::compare(db.get(), base, undo.revision_id).empty())
             << "the rules are as they were";
+    }
+}
+
+// ---- Lists kept in the order they were written ----------------------------------------------
+
+/// Write an object's rows of a table again in the opposite order, as an .inp that lists them the
+/// other way round would: their fid order is reversed.
+void reverseRows(sqlite3* db, const std::string& table, const std::string& key,
+                 const std::string& id) {
+    std::string columns;
+    for (const std::string& c :
+         rows(db, "SELECT name FROM pragma_table_info('" + table + "') WHERE name <> 'fid'"))
+        columns += (columns.empty() ? "\"" : ", \"") + c + "\"";
+    const std::string where = " WHERE simulation_id = 'default' AND " + key + " = '" + id + "'";
+    exec(db, "CREATE TEMP TABLE reversed AS SELECT " + columns + " FROM " + table + where +
+                 " ORDER BY fid DESC");
+    exec(db, "DELETE FROM " + table + where);
+    exec(db, "INSERT INTO " + table + " (" + columns + ") SELECT " + columns +
+                 " FROM temp.reversed ORDER BY rowid");
+    exec(db, "DROP TABLE temp.reversed");
+}
+
+// An object whose rows keep the order they were written in (the LID units of a subcatchment, the
+// grate and curb of a combination inlet) changes when that order does: compare lists it, and a
+// patch carries the order there and back.
+TEST(ScenarioPatchApply, RowsInWrittenOrderTravel) {
+    struct Case {
+        const char* name;
+        fs::path deck;
+        const char* table;
+        const char* key;
+        const char* kind;
+        const char* id;
+    };
+    const Case cases[] = {
+        {"lid_order", fs::path("container_roundtrip") / "repeated_lid.inp", "lid_usage",
+         "subcatch_id", "subcatchment", "S1"},
+        {"inlet_order", fs::path("../../../../examples/inlets/street_inlet_junction.inp"), "inlets",
+         "inlet_id", "inlet", "Combo1"},
+    };
+    for (const Case& c : cases) {
+        SCOPED_TRACE(c.name);
+        const fs::path dir = freshDir(kOut / c.name);
+        const fs::path source = dir / "source.gpkg", target = dir / "target.gpkg";
+        ASSERT_EQ(saveAsGeoPackage(c.deck, source, false), "");
+        ASSERT_EQ(saveAsGeoPackage(c.deck, target, false), "");
+        const fs::path patch = dir / "order.swmmpatch";
+        {
+            Db db(source);
+            const std::string count =
+                rows(db.get(), std::string("SELECT count(*) FROM ") + c.table +
+                                   " WHERE simulation_id = 'default' AND " + c.key + " = '" + c.id +
+                                   "'")
+                    .at(0);
+            if (count == "1") {
+                std::cout << c.table << " holds one row for " << c.id << ": no order to keep\n";
+                continue;
+            }
+            const std::string from = scn::commit(db.get(), "Base", kAda).revision_id;
+            reverseRows(db.get(), c.table, c.key, c.id);
+            const scn::CommitResult to = scn::commit(db.get(), "Reordered", kAda);
+            ASSERT_TRUE(to.created) << "the order is part of the model hash";
+            const auto changes = scn::compare(db.get(), from, to.revision_id);
+            bool listed = false;
+            for (const auto& change : changes) {
+                EXPECT_EQ(change.kind + " " + change.id, std::string(c.kind) + " " + c.id);
+                listed = listed || (change.kind == c.kind && change.id == c.id &&
+                                    change.change == "modified");
+            }
+            EXPECT_TRUE(listed) << changes.size() << " changes";
+            std::ofstream(patch, std::ios::binary)
+                << scn::writePatch(scn::createPatch(db.get(), from, to.revision_id));
+        }
+        const scn::Patch p = scn::readPatch(readFile(patch));
+        ASSERT_EQ(hashOf(target), p.header.from_model);
+        const Report a = apply(target, patch);
+        ASSERT_EQ(a.rc, SWMM_SCN_OK) << a.error << firstOf(a.model_errors);
+        EXPECT_EQ(a.summary.conflicts + a.summary.skipped, 0);
+        EXPECT_EQ(hashOf(target), p.header.to_model);
+
+        SWMM_ScnApplyOptions o = {};
+        o.reverse = 1;
+        const Report back = apply(target, patch, &o);
+        ASSERT_EQ(back.rc, SWMM_SCN_OK) << back.error << firstOf(back.model_errors);
+        EXPECT_EQ(hashOf(target), p.header.from_model);
     }
 }
 

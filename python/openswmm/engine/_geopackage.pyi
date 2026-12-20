@@ -409,6 +409,17 @@ class GeoPackage:
         """
         ...
 
+    def query_text(self, sql: str) -> str:
+        """Execute a read-only SQL query and return the first result as text.
+
+        @param sql: C{SELECT} query string.
+        @type sql: str
+        @return: Text of the first row's first column; C{""} for a NULL value.
+        @rtype: str
+        @raise GeoPackageError: If the query fails or returns no row.
+        """
+        ...
+
 
 # ====================================================================
 # Schema queries - module-level registration
@@ -518,6 +529,19 @@ class Revision(NamedTuple):
     scenarios: List[str]
     milestones: List[str]
     runs: List[str]
+
+
+class JournalEntry(NamedTuple):
+    """One entry of the intent journal; from ``History.journal()``."""
+    session_id: str
+    seq: int
+    at: str
+    actor: str
+    agent_session: Optional[str]
+    description: str
+    object_refs: Optional[str]
+    undone: bool
+    revision_id: Optional[str]
 
 
 class PatchInfo(NamedTuple):
@@ -671,6 +695,10 @@ class History:
 
     def journal_draft(self) -> str:
         """A commit message drafted from the standing uncommitted entries."""
+        ...
+
+    def journal(self, revision_id: Optional[str] = None) -> List[JournalEntry]:
+        """The journal entries of a revision, or the uncommitted ones (C{None})."""
         ...
 
     def patch_text(self, from_ref: Optional[str] = None, to_ref: Optional[str] = None,

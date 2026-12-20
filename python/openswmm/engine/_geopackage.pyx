@@ -123,6 +123,7 @@ cdef extern from "openswmm_geopackage.h":
 
     int swmm_gpkg_query_int(SWMM_Gpkg gpkg, const char* sql) nogil
     int swmm_gpkg_query_double(SWMM_Gpkg gpkg, const char* sql, double* result) nogil
+    int swmm_gpkg_query_text(SWMM_Gpkg gpkg, const char* sql, char* buf, int bufsz) nogil
 
 
 cdef class GeoPackage:
@@ -649,6 +650,24 @@ cdef class GeoPackage:
             raise _gpkg_error("Query failed", self.last_error)
         return v
 
+    def query_text(self, str sql) -> str:
+        """Execute a read-only SQL query and return the first result as text.
+
+        @param sql: C{SELECT} query string.
+        @type sql: str
+        @return: Text of the first row's first column; C{""} for a NULL value.
+        @rtype: str
+        @raise GeoPackageError: If the query fails or returns no row.
+        """
+        cdef bytes b_sql = sql.encode('utf-8')
+        cdef int n = swmm_gpkg_query_text(self._h(), b_sql, NULL, 0)
+        if n < 0:
+            raise _gpkg_error("Query failed", self.last_error)
+        cdef bytearray buf = bytearray(n + 1)
+        if swmm_gpkg_query_text(self._h(), b_sql, <char*>buf, n + 1) < 0:
+            raise _gpkg_error("Query failed", self.last_error)
+        return bytes(buf[:n]).decode('utf-8')
+
 
 # ====================================================================
 # Schema queries - module-level registration
@@ -752,6 +771,17 @@ cdef extern from "openswmm_scenario.h":
         const char* description
         const char* created_at
         const char* updated_at
+    ctypedef void* SWMM_ScnJournal
+    ctypedef struct SWMM_ScnJournalEntry:
+        const char* session_id
+        int seq
+        const char* at
+        const char* actor
+        const char* agent_session
+        const char* description
+        const char* object_refs
+        int undone
+        const char* revision_id
     ctypedef struct SWMM_ScnPatchFilter:
         const char* kinds
         const char* const* ids
@@ -872,6 +902,10 @@ cdef extern from "openswmm_scenario.h":
     int swmm_scn_journal_undo(SWMM_Gpkg g, const char* session) nogil
     int swmm_scn_journal_redo(SWMM_Gpkg g, const char* session) nogil
     int swmm_scn_journal_draft(SWMM_Gpkg g, char* buf, int bufsz) nogil
+    int swmm_scn_journal(SWMM_Gpkg g, const char* revision_id, SWMM_ScnJournal* out) nogil
+    int swmm_scn_journal_count(SWMM_ScnJournal journal)
+    int swmm_scn_journal_get(SWMM_ScnJournal journal, int index, SWMM_ScnJournalEntry* out)
+    void swmm_scn_journal_free(SWMM_ScnJournal journal)
     int swmm_scn_patch_create(SWMM_Gpkg g, const char* from_ref, const char* to_ref,
                               const SWMM_ScnPatchFilter* filter, const char* path) nogil
     int swmm_scn_patch_text(SWMM_Gpkg g, const char* from_ref, const char* to_ref,
@@ -990,6 +1024,19 @@ class Revision(NamedTuple):
     scenarios: list
     milestones: list
     runs: list
+
+
+class JournalEntry(NamedTuple):
+    """One entry of the intent journal; from :meth:`History.journal`."""
+    session_id: str
+    seq: int
+    at: str
+    actor: str
+    agent_session: Optional[str]
+    description: str
+    object_refs: Optional[str]
+    undone: bool
+    revision_id: Optional[str]
 
 
 class PatchInfo(NamedTuple):
@@ -1409,6 +1456,34 @@ cdef class History:
         cdef bytearray buf = bytearray(n + 1)
         self._check(swmm_scn_journal_draft(g, <char*>buf, n + 1), "Journal draft failed")
         return bytes(buf[:n]).decode('utf-8')
+
+    def journal(self, revision_id=None) -> list:
+        """The journal entries of a revision, or the uncommitted ones.
+
+        Each entry stays whole, where L{journal_draft} joins their descriptions.
+
+        @param revision_id: Revision whose entries to list; C{None} for the
+            entries no revision holds yet.
+        @return: One L{JournalEntry} per entry, by time, session and position,
+            undone ones included.
+        @rtype: list
+        """
+        cdef bytes b_rev = _enc(revision_id)
+        cdef SWMM_ScnJournal journal = NULL
+        cdef SWMM_ScnJournalEntry e
+        self._check(swmm_scn_journal(self._gpkg._h(), _ptr(b_rev), &journal), "Journal failed")
+        out = []
+        try:
+            for i in range(swmm_scn_journal_count(journal)):
+                swmm_scn_journal_get(journal, i, &e)
+                out.append(JournalEntry(
+                    session_id=_dec(e.session_id), seq=e.seq, at=_dec(e.at),
+                    actor=_dec(e.actor), agent_session=_dec(e.agent_session),
+                    description=_dec(e.description), object_refs=_dec(e.object_refs),
+                    undone=bool(e.undone), revision_id=_dec(e.revision_id)))
+        finally:
+            swmm_scn_journal_free(journal)
+        return out
 
     def patch_text(self, from_ref=None, to_ref=None, kinds=None, ids=None, title=None,
                    author=None, agent_session=None, app=None) -> str:

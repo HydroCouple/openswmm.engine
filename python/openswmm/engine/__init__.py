@@ -293,7 +293,8 @@ except ModuleNotFoundError as error:
 try:
     from ._geopackage import (
         GeoPackage, History, HistoryError, apply_patch_to_inp, inspect_patch,
-        HistoryStatus, HistoryRef, HistoryChange, Revision, PatchInfo, PatchChange, PatchReport,
+        HistoryStatus, HistoryRef, HistoryChange, Revision, JournalEntry, PatchInfo, PatchChange,
+        PatchReport,
     )
     HAS_GEOPACKAGE = True
 except ModuleNotFoundError as error:
@@ -451,8 +452,8 @@ if not HAS_2D:
         "RefinementForest", "ForestNode", "ForestClosure"}]
 if HAS_GEOPACKAGE:
     __all__ += ["GeoPackage", "History", "HistoryError", "apply_patch_to_inp", "inspect_patch",
-                "HistoryStatus", "HistoryRef", "HistoryChange", "Revision", "PatchInfo",
-                "PatchChange", "PatchReport"]
+                "HistoryStatus", "HistoryRef", "HistoryChange", "Revision", "JournalEntry",
+                "PatchInfo", "PatchChange", "PatchReport"]
 
 from ._process_components import KnownProcessComponent as KnownProcessComponent
 from ._process_components import ComponentLibrary as ComponentLibrary

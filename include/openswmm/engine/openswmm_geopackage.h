@@ -536,6 +536,24 @@ SWMM_ENGINE_API int swmm_gpkg_query_int(SWMM_Gpkg gpkg, const char* sql);
  */
 SWMM_ENGINE_API int swmm_gpkg_query_double(SWMM_Gpkg gpkg, const char* sql, double* result);
 
+/**
+ * @brief Execute supplied SQL and copy the first row/column as text.
+ *
+ * Uses SQLite text conversion; a NULL value reads as "". Prepares/steps one statement. Call with
+ * a NULL buffer to learn the length, then again with a buffer one byte longer.
+ *
+ * @param[in] gpkg Non-null live GeoPackage handle; caller serializes access and retains ownership
+ *     until swmm_gpkg_close().
+ * @param[in] sql Non-null borrowed SQL text; callers requiring read-only access must supply a
+ *     read-only query because this wrapper does not enforce it.
+ * @param[out] buf Caller-owned destination, NUL-terminated and truncated to bufsz-1 bytes; may be
+ *     NULL.
+ * @param[in] bufsz Byte capacity of @p buf including NUL; positive when @p buf is given.
+ * @return The length of the whole value without its terminator, or SWMM_GPKG_ERR (-1) for null
+ *     required arguments, no row or caught database error.
+ */
+SWMM_ENGINE_API int swmm_gpkg_query_text(SWMM_Gpkg gpkg, const char* sql, char* buf, int bufsz);
+
 #ifdef __cplusplus
 }
 #endif

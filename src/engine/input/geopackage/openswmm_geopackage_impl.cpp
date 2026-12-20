@@ -20,6 +20,7 @@
 #include "GeoPackagePluginInfo.hpp"
 #include "ScenarioHistory.hpp"
 
+#include <algorithm>
 #include <string>
 #include <cstring>
 
@@ -622,6 +623,27 @@ SWMM_ENGINE_API int swmm_gpkg_query_double(SWMM_Gpkg gpkg, const char* sql, doub
             return SWMM_GPKG_OK;
         }
         return SWMM_GPKG_ERR;
+    } catch (const std::exception& e) {
+        h->error_msg = e.what();
+        return SWMM_GPKG_ERR;
+    }
+}
+
+SWMM_ENGINE_API int swmm_gpkg_query_text(SWMM_Gpkg gpkg, const char* sql, char* buf, int bufsz) {
+    if (!gpkg || !sql || (buf && bufsz <= 0))
+        return SWMM_GPKG_ERR;
+    auto* h = as_handle(gpkg);
+    try {
+        auto stmt = prepare(h->db.get(), sql);
+        if (sqlite3_step(stmt.get()) != SQLITE_ROW)
+            return SWMM_GPKG_ERR;
+        const std::string value = column_text(stmt.get(), 0);
+        if (buf) {
+            const std::size_t n = std::min(value.size(), static_cast<std::size_t>(bufsz - 1));
+            std::memcpy(buf, value.data(), n);
+            buf[n] = '\0';
+        }
+        return static_cast<int>(value.size());
     } catch (const std::exception& e) {
         h->error_msg = e.what();
         return SWMM_GPKG_ERR;
