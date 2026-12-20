@@ -1474,6 +1474,10 @@ if(OPENSWMM_BUILD_2D)
     # AMR A3': AMR DYNAMIC through the router and the engine (R1' identity, 1,000 forced
     # adapts under rain, a stage boundary and a coupled node, lake at rest, dam-break front).
     add_gtest_unit(test_engine_2d_amr_dynamic test_2d_amr_dynamic.cpp)
+    if(OPENSWMM_2D_HDF5_OUTPUT)
+        target_compile_definitions(test_engine_2d_amr_dynamic PRIVATE
+            OPENSWMM_AMR_RESULTS_FILE_TESTS)
+    endif()
     # X3-P3 LTS_WINDOW_ALIGN: the key, its writers, the capability bit, the schedule the engine
     # reports under it and its checkpoint identity (the marcher gates sit with the LTS fixtures
     # in test_engine_2d_units_and_options).

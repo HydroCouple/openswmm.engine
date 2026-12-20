@@ -45,6 +45,13 @@ namespace {
 
 const fs::path kDir = "amr_dynamic_out";
 
+/// A build with OPENSWMM_2D_HDF5_OUTPUT=OFF has no 2D results file; every other check still runs.
+#ifdef OPENSWMM_AMR_RESULTS_FILE_TESTS
+constexpr bool kResultsFile = true;
+#else
+constexpr bool kResultsFile = false;
+#endif
+
 std::string g17(double v) {
     char buf[32];
     std::snprintf(buf, sizeof buf, "%.17g", v);
@@ -368,7 +375,7 @@ RunResult run(const std::string& name, const Deck& d) {
     const auto rpt = (kDir / (name + ".rpt")).string(), out = (kDir / (name + ".out")).string();
     SWMM_Engine e = swmm_engine_create();
     r.rc = swmm_engine_open(e, inp.string().c_str(), rpt.c_str(), out.c_str(), nullptr);
-    if (r.rc == SWMM_OK)
+    if (r.rc == SWMM_OK && kResultsFile)
         r.rc = swmm_2d_set_results_file(e, r.h5.string().c_str());
     if (r.rc == SWMM_OK)
         r.rc = swmm_engine_initialize(e);
@@ -464,6 +471,10 @@ TEST(AmrDynamic, DynamicThatCoarsensNothingIsTheOffRun) {
         std::printf(
             "[AMR-A3'] cell %d: OFF api %.17g run %.17g | DYN api %.17g run %.17g pub %.17g\n", i,
             a.depths[i], a.run_depths[i], b.depths[i], b.run_depths[i], b.published_depths[i]);
+    EXPECT_EQ(rptStat(a.rpt, "AMR Adapts"), -999L);
+    EXPECT_EQ(rptStat(b.rpt, "AMR Adapts"), 0L);
+    if (!kResultsFile)
+        return;
     uint64_t nt_a = 0, nf_a = 0, nt_b = 0, nf_b = 0;
     const auto da = frames(a.h5, "Mesh2_face_depth", &nt_a, &nf_a);
     const auto db = frames(b.h5, "Mesh2_face_depth", &nt_b, &nf_b);
@@ -476,8 +487,6 @@ TEST(AmrDynamic, DynamicThatCoarsensNothingIsTheOffRun) {
     const auto levels = frames(b.h5, "Mesh2_face_level", &nt_l, &nf_l);
     EXPECT_EQ(nt_l, nt_b);
     EXPECT_EQ(nf_l, nf_b);
-    EXPECT_EQ(rptStat(a.rpt, "AMR Adapts"), -999L);
-    EXPECT_EQ(rptStat(b.rpt, "AMR Adapts"), 0L);
     std::printf("[AMR-A3'] R1': %llu frames x %llu faces %s; continuity %.3e\n",
                 static_cast<unsigned long long>(nt_a), static_cast<unsigned long long>(nf_a),
                 da == db ? "identical" : "DIFFER", a.continuity);
@@ -518,10 +527,13 @@ TEST(AmrDynamic, AThousandForcedAdaptsKeepTheWater) {
         EXPECT_GE(adapts, 1000L) << b.rpt;
         EXPECT_GT(rptStat(b.rpt, "AMR Families Joined"), 0L);
         EXPECT_GT(rptStat(b.rpt, "AMR Leaves Split"), 0L);
-        uint64_t nt = 0, nf = 0;
-        const auto levels = frames(b.h5, "Mesh2_face_level", &nt, &nf);
-        ASSERT_EQ(nf, static_cast<uint64_t>(dyn.n_cells));
-        ASSERT_GE(nt, 3u);
+        uint64_t nt = 1, nf = 0;
+        std::vector<double> levels;
+        if (kResultsFile) {
+            levels = frames(b.h5, "Mesh2_face_level", &nt, &nf);
+            ASSERT_EQ(nf, static_cast<uint64_t>(dyn.n_cells));
+            ASSERT_GE(nt, 3u);
+        }
         int coarse_frames = 0;
         for (uint64_t k = 1; k < nt; ++k) {
             bool coarser = false;
@@ -529,7 +541,8 @@ TEST(AmrDynamic, AThousandForcedAdaptsKeepTheWater) {
                 coarser = levels[k * nf + i] != levels[i];
             coarse_frames += coarser;
         }
-        EXPECT_GT(coarse_frames, 0);
+        if (kResultsFile)
+            EXPECT_GT(coarse_frames, 0);
         // Something flowed: the final volume is positive and the coupled node drained.
         EXPECT_GT(b.total_volume, 0.0);
         std::printf("[AMR-A3'] forced %s: %ld adapts, %ld joined, %ld split, %ld refused; "
