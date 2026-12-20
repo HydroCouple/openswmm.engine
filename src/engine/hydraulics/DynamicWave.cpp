@@ -81,7 +81,6 @@
 #include <cstdlib>
 #include <limits>
 #include <numeric>
-#include <optional>
 #include <stdexcept>
 
 // OpenMP support — graceful degradation when not available
@@ -1802,13 +1801,6 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
     // Phase timers (OPENSWMM_PERF): the master thread's wall time per phase, each with the
     // barrier that ends it. initNodeStates is nowait, so its tail lands in geometry.
     const bool perf_on = perf::enabled();
-    struct MasterTimer {
-        std::optional<perf::ProcessTimer> t;
-        MasterTimer(bool on, perf::ProcessPhase p) {
-            if (on)
-                t.emplace(p);
-        }
-    };
 
 #pragma omp parallel num_threads(num_threads_) if (num_threads_ > 1) default(shared)
     {
@@ -1835,7 +1827,7 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
             // Step 0: init node states (team `omp for nowait` — overlaps with
             // geometry STEP A, which touches none of its outputs).
             {
-                MasterTimer pt(t_on, perf::ProcessPhase::dw_node_init);
+                perf::ProcessTimer pt(perf::ProcessPhase::dw_node_init, t_on);
                 initNodeStates(ctx);
             }
 
@@ -1847,7 +1839,7 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
             // (Step 4b below), exactly as legacy findLinkFlows[iter N] uses
             // the outfall depth from findNodeDepths[iter N-1].
             {
-                MasterTimer pt(t_on, perf::ProcessPhase::dw_geometry);
+                perf::ProcessTimer pt(perf::ProcessPhase::dw_geometry, t_on);
                 computeLinkGeometry(ctx);
             }
 
@@ -1856,7 +1848,7 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
             // momentum kernel dispatch, links.flow commit — one `omp for`
             // over conduits (own-element sub-steps preserve the former
             // pass-by-pass per-element operation order exactly).
-            MasterTimer pt_momentum(t_on, perf::ProcessPhase::dw_momentum);
+            perf::ProcessTimer pt_momentum(perf::ProcessPhase::dw_momentum, t_on);
             momentumKernels(ctx, dt, t_steps);
 
 #pragma omp single
@@ -1890,7 +1882,7 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
                     }
                 }
             }
-            pt_momentum.t.reset();
+            pt_momentum.stop();
 
             // ---- Step 3a: scatter conduit flows to nodes (team) ----
             // Production path (callback present): parallel CSR node-centric
@@ -1900,12 +1892,12 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
             // conduits first (dynwave.c:385-388), then computes+scatters
             // each non-conduit serially (dynwave.c:391-398).
             if (has_nc) {
-                MasterTimer pt(t_on, perf::ProcessPhase::dw_gather);
+                perf::ProcessTimer pt(perf::ProcessPhase::dw_gather, t_on);
                 gatherConduitNodeFlows(ctx);
             }
 
             // ---- Serial scatter/structures phase (one thread) ----
-            MasterTimer pt_structures(t_on, perf::ProcessPhase::dw_structures);
+            perf::ProcessTimer pt_structures(perf::ProcessPhase::dw_structures, t_on);
 #pragma omp single
             {
                 // Step 3b: no-callback path (tests/standalone): serial
@@ -1944,11 +1936,11 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
                 // single's implicit barrier, so no thread has started adding).
                 unconv_shared = 0;
             }
-            pt_structures.t.reset();
+            pt_structures.stop();
 
             // ---- Step 6: update node depths, tally convergence (team) ----
             {
-                MasterTimer pt(t_on, perf::ProcessPhase::dw_node_depths);
+                perf::ProcessTimer pt(perf::ProcessPhase::dw_node_depths, t_on);
                 updateNodeDepthsTeam(ctx, dt, t_steps, unconv_shared);
             }
             t_converged = (unconv_shared == 0);
@@ -1964,7 +1956,7 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
                 // findBypassedLinks; contains a team `omp for`). Conditional
                 // worksharing is legal here: every thread evaluates the
                 // identical replicated condition.
-                MasterTimer pt(t_on, perf::ProcessPhase::dw_bypass);
+                perf::ProcessTimer pt(perf::ProcessPhase::dw_bypass, t_on);
                 findBypassedLinks(ctx);
             }
         }

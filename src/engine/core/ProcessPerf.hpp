@@ -480,33 +480,65 @@ inline void fold_thread_process_totals() noexcept {
     }
 }
 
+// Keeps the profiling path out of the code it times, where it would be inlined at every scope.
+#if defined(_MSC_VER)
+#define OPENSWMM_PERF_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+#define OPENSWMM_PERF_NOINLINE __attribute__((noinline))
+#else
+#define OPENSWMM_PERF_NOINLINE
+#endif
+
 // GatedTimer preserves nested_wall across module boundaries. Each scope books
 // into private storage before merging, including scopes inside OMP face loops.
-// With profiling disabled there are no clock reads, allocations or atomic writes.
+// With profiling disabled there are no clock reads, allocations or atomic writes: a scope
+// costs the enabled() test and one flag, so only timer_ is set until begin() runs.
 class ProcessTimer {
-    double seconds_ = 0;
+    double seconds_;
     ProcessPhase phase_;
-    bool per_item_ = false;
+    bool per_item_;
     std::optional<GatedTimer> timer_;
-    AllocationSnapshot allocations_ = nullptr;
-    std::uint64_t allocations_begin_ = 0, bytes_begin_ = 0;
+    AllocationSnapshot allocations_;
+    std::uint64_t allocations_begin_, bytes_begin_;
+
+    OPENSWMM_PERF_NOINLINE void begin(ProcessPhase phase, bool per_item) noexcept {
+        if (!process_attribution_valid.load(std::memory_order_relaxed))
+            return;
+        seconds_ = 0;
+        phase_ = phase;
+        per_item_ = per_item;
+        allocations_begin_ = bytes_begin_ = 0;
+        allocations_ = allocation_snapshot();
+        if (allocations_)
+            allocations_(&allocations_begin_, &bytes_begin_);
+        timer_.emplace(seconds_);
+    }
 
 public:
-    explicit ProcessTimer(ProcessPhase phase) noexcept : phase_(phase) {
-        if (enabled() && process_attribution_valid.load(std::memory_order_relaxed)) {
-            allocations_ = allocation_snapshot();
-            if (allocations_)
-                allocations_(&allocations_begin_, &bytes_begin_);
-            timer_.emplace(seconds_);
-        }
+    explicit ProcessTimer(ProcessPhase phase) noexcept : ProcessTimer(phase, enabled()) {}
+    /// For a loop that has already read enabled(): times the scope when @p on is true, which
+    /// requires enabled().
+    ProcessTimer(ProcessPhase phase, bool on) noexcept {
+        if (on) [[unlikely]]
+            begin(phase, false);
     }
     /// Tag for a scope entered once per face or cell inside a worksharing loop: its time and
     /// call are booked into the calling thread's own block (see ThreadProcessTotals).
     struct PerItem {};
-    ProcessTimer(ProcessPhase phase, PerItem) noexcept : ProcessTimer(phase) { per_item_ = true; }
+    ProcessTimer(ProcessPhase phase, PerItem) noexcept {
+        if (enabled()) [[unlikely]]
+            begin(phase, true);
+    }
     void stop() noexcept {
-        if (!timer_)
-            return;
+        if (timer_) [[unlikely]]
+            finish();
+    }
+    ~ProcessTimer() noexcept { stop(); }
+    ProcessTimer(const ProcessTimer&) = delete;
+    ProcessTimer& operator=(const ProcessTimer&) = delete;
+
+private:
+    OPENSWMM_PERF_NOINLINE void finish() noexcept {
         timer_.reset();
         if (!process_attribution_valid.load(std::memory_order_relaxed))
             return;
@@ -536,9 +568,6 @@ public:
         }
         process_calls[std::size_t(phase_)].fetch_add(1, std::memory_order_relaxed);
     }
-    ~ProcessTimer() noexcept { stop(); }
-    ProcessTimer(const ProcessTimer&) = delete;
-    ProcessTimer& operator=(const ProcessTimer&) = delete;
 };
 
 // A histogram entry describes one SIGMA cell firing, including the final capture
