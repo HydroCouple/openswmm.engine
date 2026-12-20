@@ -1609,18 +1609,22 @@ double ExplicitFvSolver::censusDt(bool press_edit) const {
     // Δx = 20 ft, dropping it without tiering moved mean peak-flow agreement
     // from 7.2 % to 18.8 % and the worst conduit from 18.7 % to 128 %.
     //
-    // The skip is gated on tiering being ELIGIBLE TO RUN, not on the FV_LTS
-    // option alone. An earlier gate tested `opts_.lts` — but the option being
-    // on does not mean tiering runs: RK2 disables the LTS path outright, and
-    // a water-quality run (species FCT needs a synchronous sweep) degenerates
+    // The skip is gated on tiering RUNNING, not on the FV_LTS option alone.
+    // An earlier gate tested `opts_.lts` — but the option being on does not
+    // mean tiering runs: RK2 disables the LTS path outright, and a
+    // water-quality run (species FCT needs a synchronous sweep) degenerates
     // assignTiers() to K = 1. Both fall through to the global path, and
     // skipping the node term there silently dropped the bound — with its
     // measured 10-50× accuracy loss — while nothing had asked for that.
+    // Eligibility alone let the same happen whenever the last re-tier found
+    // one tier (FV_LTS_MAX_TIERS 1, or nothing to separate): every substep is
+    // then global, and tunnelmh's 10 ft² regulator went 115 % off global
+    // stepping in peak flow (2026-12-20).
     //
     // The relaxation was swept rather than assumed: with tiering on, 1×, 4×,
     // 16×, 64× and unbounded gave 14.7 / 7.3 / 5.1 / 5.1 / 5.0 s at 7.2 / 7.2 /
     // 7.1 / 7.2 / 7.2 % mean agreement.
-    if (ltsEligible()) {
+    if (ltsEligible() && lts_tiers_ > 1) {
         if (dt >= std::numeric_limits<double>::max() * 0.5)
             dt = 1.0e30;
         count_argmin();

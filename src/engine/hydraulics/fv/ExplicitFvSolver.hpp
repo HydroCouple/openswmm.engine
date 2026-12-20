@@ -542,8 +542,8 @@ private:
      *
      * Reads initialized active lists/current geometry, velocities, node heads, forcing and regime.
      * Includes ghost/far pass-through wave speeds, local cell lengths and applicable algebraic-feedback
-     * or node-storage accuracy bounds. Eligible LTS supplies separate node cadence, so its global
-     * census omits node accuracy bounds. Const numerical state is preserved, but mutable
+     * or node-storage accuracy bounds. Tiered LTS (K > 1) supplies separate node cadence, so
+     * its global census omits node accuracy bounds. Const numerical state is preserved, but mutable
      * argmin/performance telemetry and optional OPENSWMM_FV_DT_TRACE diagnostics update. No minimum
      * timestep floor or time advance is applied here.
      *

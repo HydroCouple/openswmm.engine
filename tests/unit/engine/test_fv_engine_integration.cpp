@@ -1964,6 +1964,42 @@ std::string writeOverloadedEggNetworkModel(const std::string& name, bool lts, do
     return path;
 }
 
+/**
+ * @brief Write a regulator fixture: a box conduit into a small storage drained by an orifice.
+ *
+ * A cut-down owa-extran tunnelmh: 500 cfs for half an hour down a 3000 ft 10 ft box into a
+ * 10 ft2 storage, whose step limit is far below the conduit cells' own, drained by a side orifice
+ * to a free outfall. CFS/feet, FV_PRESSURE_CLOSURE SLOT, fixed 5 s routing steps, one hour.
+ * Truncates the destination input file and returns its path even when stream creation/write
+ * fails; does not run the model.
+ *
+ * @param[in] name Artifact basename, without extension, beneath outDir().
+ * @param[in] lts_lines Option lines choosing the stepping, each ending in a newline.
+ * @return Owned generated input path.
+ */
+std::string writeRegulatorModel(const std::string& name, const char* lts_lines) {
+    const std::string path = outDir() + "/" + name + ".inp";
+    std::ofstream os(path);
+    os << "[OPTIONS]\nFLOW_UNITS           CFS\nFLOW_ROUTING         FV\n"
+       << "FV_PRESSURE_CLOSURE  SLOT\n"
+       << lts_lines
+       << "LINK_OFFSETS         DEPTH\nALLOW_PONDING        NO\n"
+          "START_DATE           01/01/2020\nSTART_TIME           00:00:00\n"
+          "END_DATE             01/01/2020\nEND_TIME             01:00:00\n"
+          "REPORT_STEP          00:00:30\nROUTING_STEP         5\nVARIABLE_STEP        0\n"
+          "MIN_SURFAREA         0\n\n[JUNCTIONS]\nLoadNode  -32  50  0  0  0\n\n"
+          "[OUTFALLS]\nToTunnel  -50  FREE  NO\n\n"
+          "[STORAGE]\nRegulator  -34  50  0  FUNCTIONAL  10  0  0  0  0\n\n"
+          "[CONDUITS]\nStoragePipe  LoadNode  Regulator  3000  0.013  0  0  0  0\n\n"
+          "[ORIFICES]\nGate  Regulator  ToTunnel  SIDE  0  0.9  NO  0.17\n\n"
+          "[XSECTIONS]\nStoragePipe  RECT_CLOSED  10  10  0  0  1  0\n"
+          "Gate  RECT_CLOSED  10  10  0  0\n\n"
+          "[INFLOWS]\nLoadNode  FLOW  FlowIn  FLOW  1.0  500  0\n\n"
+          "[TIMESERIES]\nFlowIn  0  1\nFlowIn  0.5  1\nFlowIn  0.6  0\nFlowIn  24  0\n\n"
+          "[REPORT]\nINPUT  NO\nCONTROLS  NO\nNODES ALL\nLINKS ALL\n";
+    return path;
+}
+
 } // namespace
 
 // The weir's discharge is evaluated from the node heads and held across the
@@ -2084,6 +2120,28 @@ TEST(FvEngine, ATpaRegimeChangesInsideAMacroCycle) {
     }
     ASSERT_GT(global, 0.0);
     EXPECT_NEAR(lts, global, 0.12 * global);
+}
+
+// One local-stepping tier is global stepping to the last bit, nodes included
+// (FvLts.ASingleTierReproducesGlobalSteppingBitForBit checks a reach without
+// nodes). The census used to drop the node's step limit whenever tiering was
+// eligible, although with one tier no node has a tier of its own to step on:
+// the 10 ft2 regulator stepped past its limit and its depth came up to 1.4 ft
+// off global stepping (tunnelmh: 115 % in peak flow).
+TEST(FvEngine, ASingleLtsTierKeepsTheNodeStepLimit) {
+    std::string bytes[2];
+    for (const bool one_tier : {false, true}) {
+        const std::string name = one_tier ? "regulator_one_tier" : "regulator_global";
+        const char* lts = one_tier ? "FV_LTS               YES\nFV_LTS_MAX_TIERS     1\n"
+                                   : "FV_LTS               NO\n";
+        runModel(writeRegulatorModel(name, lts));
+        std::ifstream in(outDir() + "/" + name + ".out", std::ios::binary);
+        std::stringstream ss;
+        ss << in.rdbuf();
+        bytes[one_tier ? 1 : 0] = ss.str();
+    }
+    ASSERT_FALSE(bytes[0].empty());
+    EXPECT_TRUE(bytes[1] == bytes[0]) << "the one-tier output differs from global stepping";
 }
 
 // A structure's published flow is the routing-step mean of the water it moved.
