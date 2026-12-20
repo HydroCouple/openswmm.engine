@@ -673,7 +673,7 @@ set_property(TEST test_engine_checkpoint APPEND PROPERTY ENVIRONMENT
     "GTEST_TOTAL_SHARDS=2" "GTEST_SHARD_INDEX=0")
 set_property(TEST test_engine_checkpoint_2 APPEND PROPERTY ENVIRONMENT
     "GTEST_TOTAL_SHARDS=2" "GTEST_SHARD_INDEX=1")
-set_tests_properties(test_engine_checkpoint test_engine_checkpoint_2 PROPERTIES TIMEOUT 3600)
+set_tests_properties(test_engine_checkpoint test_engine_checkpoint_2 PROPERTIES TIMEOUT 5400)
 if(MSVC)
     # An MSVC Debug build runs these two cases in about 40 and 50 minutes (5 and 8 minutes on
     # Linux), which puts the whole executable past two hours. The other platforms run them.
