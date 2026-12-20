@@ -335,6 +335,87 @@ SWMMEngine::~SWMMEngine() {
 }
 
 // ============================================================================
+// Selected result and report writers
+// ============================================================================
+
+bool SWMMEngine::addSelectedWriter(bool report, const std::string& id, std::string target,
+                                   const std::string& inp_path) {
+    auto* info = plugins_.find_component(id);
+    if (!info || (report ? !info->has_report() : !info->has_output()))
+        return false;
+    std::string extension;
+    for (const auto& filter : info->file_filters()) {
+        if (filter.role != (report ? PluginRole::REPORT_WRITE : PluginRole::OUTPUT_WRITE))
+            continue;
+        if (!filter.patterns.empty()) {
+            extension = filter.patterns.front();
+            if (extension.starts_with("*"))
+                extension.erase(0, 1);
+            break;
+        }
+    }
+    auto input = io::utf8_path(inp_path);
+    if (target.empty()) {
+        auto dest = input;
+        dest.replace_extension(extension);
+        target = io::path_utf8(dest);
+    } else if (io::utf8_path(target).is_relative())
+        target = io::path_utf8(input.parent_path() / io::utf8_path(target));
+    // A native deck must never be overwritten by a plugin selected for results.
+    if (io::utf8_path(target).lexically_normal() == input.lexically_normal() &&
+        input.extension() != extension)
+        return false;
+    if (report) {
+        auto* writer = info->create_report_plugin();
+        if (!writer)
+            return false;
+        plugins_.add_report_plugin(writer, {target}, info);
+    } else {
+        auto* writer = info->create_output_plugin();
+        if (!writer)
+            return false;
+        plugins_.add_output_plugin(writer, {target}, info);
+    }
+    selected_writer_[report ? 1 : 0] = true;
+    return true;
+}
+
+int SWMMEngine::setRunWriters(const char* output_writer, const char* report_writer,
+                              const char* path) noexcept {
+    if ((ctx_.state != EngineState::OPENED && ctx_.state != EngineState::INITIALIZED) ||
+        metadata_only_)
+        return SWMM_ERR_LIFECYCLE;
+    // A refusal leaves the engine as it was, so the run can go on without these writers; the
+    // reason is still read through swmm_get_last_error_msg().
+    const auto refuse = [this](const std::string& why) {
+        ctx_.error_message = why;
+        return SWMM_ERR_PLUGIN;
+    };
+    try {
+        const std::string target = path ? path : "";
+        const char* ids[2] = {output_writer, report_writer};
+        for (int role = 0; role < 2; ++role) {
+            if (!ids[role] || !ids[role][0])
+                continue;
+            auto* info = plugins_.find_component(ids[role]);
+            if (!info || (role == 1 ? !info->has_report() : !info->has_output()))
+                return refuse(std::string(ids[role]) + " is not a " +
+                              (role == 1 ? "report" : "results") + " writer");
+        }
+        for (int role = 0; role < 2; ++role) {
+            // A role the model, or an earlier call, gave a writer keeps it.
+            if (!ids[role] || !ids[role][0] || selected_writer_[role])
+                continue;
+            if (!addSelectedWriter(role == 1, ids[role], target, ctx_.inp_file_path))
+                return refuse("The selected output/report writer or destination is unavailable");
+        }
+        return SWMM_OK;
+    } catch (const std::exception& e) {
+        return refuse(e.what());
+    }
+}
+
+// ============================================================================
 // open()
 // ============================================================================
 
@@ -353,6 +434,7 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
 #endif
     ctx_.reset();
     ctx_.run_id = newRunId();
+    selected_writer_[0] = selected_writer_[1] = false;
     metadata_only_ = metadata_only;
 #ifdef OPENSWMM_HAS_2D
     // Router-owned mesh/options/rows outlive ctx_.reset(). Replace the whole
@@ -962,49 +1044,13 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
         const auto id = ioOption(report ? "IO_REPORT_WRITER" : "IO_OUTPUT_WRITER");
         if (id.empty() || id == "BUILTIN")
             return true;
-        auto* info = plugins_.find_component(id);
-        if (!info || (report ? !info->has_report() : !info->has_output()))
-            return false;
-        std::string extension;
-        for (const auto& filter : info->file_filters()) {
-            if (filter.role != (report ? PluginRole::REPORT_WRITE : PluginRole::OUTPUT_WRITE))
-                continue;
-            if (!filter.patterns.empty()) {
-                extension = filter.patterns.front();
-                if (extension.starts_with("*"))
-                    extension.erase(0, 1);
-                break;
-            }
-        }
         std::string target = ioOption(report ? "IO_REPORT_PATH" : "IO_OUTPUT_PATH");
         if (single) {
             target = ioOption("IO_OUTPUT_PATH");
             if (target.empty())
                 target = ioOption("IO_REPORT_PATH");
         }
-        auto input = io::utf8_path(inp_path ? inp_path : "");
-        if (target.empty()) {
-            auto dest = input;
-            dest.replace_extension(extension);
-            target = io::path_utf8(dest);
-        } else if (io::utf8_path(target).is_relative())
-            target = io::path_utf8(input.parent_path() / io::utf8_path(target));
-        // A native deck must never be overwritten by a plugin selected for results.
-        if (io::utf8_path(target).lexically_normal() == input.lexically_normal() &&
-            input.extension() != extension)
-            return false;
-        if (report) {
-            auto* writer = info->create_report_plugin();
-            if (!writer)
-                return false;
-            plugins_.add_report_plugin(writer, {target}, info);
-        } else {
-            auto* writer = info->create_output_plugin();
-            if (!writer)
-                return false;
-            plugins_.add_output_plugin(writer, {target}, info);
-        }
-        return true;
+        return addSelectedWriter(report, id, target, inp_path ? inp_path : "");
     };
     if (!selectedWriter(false) || !selectedWriter(true)) {
         set_error(SWMM_ERR_PLUGIN,

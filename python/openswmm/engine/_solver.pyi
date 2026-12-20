@@ -370,6 +370,14 @@ class Solver:
     ) -> None:
         """Name who starts this run; a GeoPackage results file records them."""
         ...
+    def set_run_writers(
+        self,
+        output_writer: str,
+        report_writer: Optional[str] = ...,
+        path: Optional[_PathLike] = ...,
+    ) -> None:
+        """Also write this run's results and report with plugin writers, for this run only."""
+        ...
     def open_results(self, *, surface: Optional[_PathLike] = ..., live: bool = ...) -> "Results":
         """Open independent results after end(); live=True opens only 1D output."""
         ...

@@ -326,6 +326,30 @@ SWMM_ENGINE_API int swmm_engine_set_run_actor(SWMM_Engine engine, const char* au
                                               const char* agent_session, const char* app);
 
 /**
+ * @brief Write this run's results and report with plugin writers too, for this run only.
+ *
+ * A client that keeps its runs in a project file, such as SWMMVis with a GeoPackage project,
+ * names the writers here instead of storing IO_OUTPUT_WRITER / IO_REPORT_WRITER in the model:
+ * the model and its hash stay as they are. A role the model already gives a writer keeps it, so
+ * a run never writes the same results twice. The .out and .rpt files given to open are written
+ * as well. Call after open and before start; open forgets them, so each run names its own.
+ *
+ * @param[in] engine Non-null live engine handle; caller provides exclusive access on the owning
+ *     thread.
+ * @param[in] output_writer Plugin ID for the results, for example
+ *     "org.hydrocouple.openswmm.plugins.geopackage"; NULL or "" adds none.
+ * @param[in] report_writer Plugin ID for the summary statistics; NULL or "" adds none.
+ * @param[in] path Destination of both writers, relative to the input's folder; NULL or "" uses
+ *     the input's name with the writer's extension. A GeoPackage project names itself.
+ * @return SWMM_OK on success; SWMM_ERR_BADHANDLE for null engine, SWMM_ERR_LIFECYCLE before open
+ *     or once the run has started, SWMM_ERR_PLUGIN for an unknown writer or a destination that
+ *     would overwrite a native input file. A refusal leaves the engine as it was, so the run can
+ *     go on without these writers; swmm_get_last_error_msg() says why.
+ */
+SWMM_ENGINE_API int swmm_engine_set_run_writers(SWMM_Engine engine, const char* output_writer,
+                                                const char* report_writer, const char* path);
+
+/**
  * @brief Advance to a specified elapsed-second exchange boundary without overshooting.
  *
  * Flushes pending 2D work before successful return. Due external driver updates must be supplied

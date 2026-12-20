@@ -495,5 +495,35 @@ class TestRunActor(HistoryCase):
         self.assertEqual(rows, [("Bea Runner", "s9", "openswmm.mcp 0.4")])
 
 
+class TestRunWriters(HistoryCase):
+
+    def test_run_writers_keep_a_run_in_its_project(self):
+        from openswmm.engine import Solver
+        path = self.project()
+        gpkg, history = self.open(path)
+        history.enable()
+        base = history.commit("Imported", author="Ada Modeler")
+        gpkg.close()
+        d = artifact_dir(self)
+        geopackage = "org.hydrocouple.openswmm.plugins.geopackage"
+        s = Solver(path, os.path.join(d, "project.rpt"), os.path.join(d, "project.out"),
+                   plugin_lib=geopackage)
+        s.open()
+        s.set_run_writers(geopackage, geopackage, path)
+        s.initialize()
+        s.start()
+        for _ in s.steps():
+            pass
+        s.end()
+        s.report()
+        s.close()
+        gpkg, history = self.open(path)
+        runs = gpkg.simulation_ids()
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(history.run_revision(runs[0]), base)
+        self.assertFalse(history.status().dirty)
+        self.assertTrue(os.path.getsize(os.path.join(d, "project.out")) > 0)
+
+
 if __name__ == "__main__":
     unittest.main()

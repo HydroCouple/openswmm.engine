@@ -94,6 +94,12 @@ SWMM_ENGINE_API int swmm_engine_set_run_actor(SWMM_Engine engine, const char* au
     return SWMM_OK;
 }
 
+SWMM_ENGINE_API int swmm_engine_set_run_writers(SWMM_Engine engine, const char* output_writer,
+                                                const char* report_writer, const char* path) {
+    CHECK_HANDLE(engine);
+    return to_engine(engine)->setRunWriters(output_writer, report_writer, path);
+}
+
 SWMM_ENGINE_API int swmm_engine_get_elapsed_seconds(SWMM_Engine engine, double* seconds) {
     auto* eng = reinterpret_cast<openswmm::SWMMEngine*>(engine);
     if (!eng)

@@ -631,6 +631,30 @@ cdef class Solver:
                                        b_app)
         _check_engine(rc, self._handle)
 
+    def set_run_writers(self, str output_writer, report_writer=None, path=None) -> None:
+        """Also write this run's results and report with plugin writers, for this run only.
+
+        Names the writers without storing them in the model, so the model and its
+        hash stay as they are. A role the model already gives a writer keeps it.
+        The .out and .rpt files given to the solver are written as well. Call after
+        the model is open and before :meth:`start`; opening a model forgets them.
+
+        :param output_writer: Plugin ID for the results, for example
+            ``"org.hydrocouple.openswmm.plugins.geopackage"``; ``""`` adds none.
+        :param report_writer: Plugin ID for the summary statistics, if any.
+        :param path: Destination of both writers, relative to the input's folder;
+            ``None`` uses the input's name with the writer's extension.
+        :raises LifecycleError: Before open, or once the run has started.
+        """
+        self._refuse_borrowed("set_run_writers()")
+        self._access.require_idle()
+        cdef bytes b_output = output_writer.encode('utf-8')
+        cdef bytes b_report = (report_writer or '').encode('utf-8')
+        cdef bytes b_path = os.fspath(path).encode('utf-8') if path is not None else b''
+        rc = swmm_engine_set_run_writers(<SWMM_Engine><size_t>self.handle, b_output, b_report,
+                                         b_path)
+        _check_engine(rc, self._handle)
+
     def advance_to(self, double seconds) -> timedelta:
         """Advance to exact elapsed seconds and settle both 2D domains."""
         self._refuse_borrowed("advance_to()")

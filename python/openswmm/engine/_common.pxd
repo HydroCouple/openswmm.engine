@@ -80,6 +80,7 @@ cdef extern from "openswmm_engine.h":
     cdef int  swmm_engine_initialize(SWMM_Engine e)
     cdef int  swmm_engine_start(SWMM_Engine e, int save_results)
     cdef int  swmm_engine_set_run_actor(SWMM_Engine e, const char* author, const char* agent_session, const char* app)
+    cdef int  swmm_engine_set_run_writers(SWMM_Engine e, const char* output_writer, const char* report_writer, const char* path)
     # NOTE: step/stride may invoke registered step_begin/step_end callbacks.
     # Those trampolines reacquire the GIL via `noexcept with gil:`, so it is
     # safe to release the GIL around the C call itself (and necessary, so

@@ -793,13 +793,19 @@ fs::path writeFloodingModel(const fs::path& dir, const fs::path& gpkg) {
 /**
  * @brief Run @p input through its report, as SWMMVis does, and read J1's flood volume from the
  *        engine before it closes.
+ * @param writersTo When given, the run also writes its results and report there
+ *        (swmm_engine_set_run_writers with the GeoPackage plugin).
  * @return The first nonzero lifecycle code.
  */
-int runWithReport(const fs::path& input, const char* plugin, double* j1Volume, std::string* why) {
+int runWithReport(const fs::path& input, const char* plugin, double* j1Volume, std::string* why,
+                  const fs::path* writersTo = nullptr) {
     SWMM_Engine e = swmm_engine_create();
     const std::string rpt = (input.parent_path() / "flooding.rpt").string();
     const std::string out = (input.parent_path() / "flooding.out").string();
     int rc = swmm_engine_open(e, input.string().c_str(), rpt.c_str(), out.c_str(), plugin);
+    if (rc == SWMM_OK && writersTo)
+        rc = swmm_engine_set_run_writers(e, kGeoPackagePlugin, kGeoPackagePlugin,
+                                         writersTo->string().c_str());
     if (rc == SWMM_OK)
         rc = swmm_engine_initialize(e);
     if (rc == SWMM_OK)
@@ -878,4 +884,97 @@ TEST(GeoPackageRunLifecycle, AnOlderFileGainsTheFloodVolumeAtItsNextRun) {
     ASSERT_EQ(runWithReport(gpkg, kGeoPackagePlugin, &engineVolume, &why), SWMM_OK) << why;
     ASSERT_GT(engineVolume, 1000.0);
     EXPECT_NEAR(summaryOf(gpkg, "NODE", "J1", "volume_flooded"), engineVolume, 1e-9 * engineVolume);
+}
+
+// ---- Run writers (swmm_engine_set_run_writers) -------------------------------
+
+// A client names writers for one run of a project that chooses none: the run is kept in the
+// project, linked to the revision it ran, and the model (its options, its hash) is unchanged.
+// The .out given to open is written too.
+TEST(GeoPackageRunLifecycle, RunWritersKeepARunWithoutChangingTheModel) {
+    const fs::path dir = caseDir("run_writers");
+    const fs::path gpkg = dir / "project.gpkg";
+    ASSERT_EQ(openswmm::scn_test::saveAsGeoPackage(writeModel(dir, "", ""), gpkg, false), "");
+    std::string base;
+    {
+        Db db(gpkg);
+        base = scn::commit(db.get(), "Base", kAda).revision_id;
+    }
+    double volume = 0.0;
+    std::string why;
+    ASSERT_EQ(runWithReport(gpkg, kGeoPackagePlugin, &volume, &why, &gpkg), SWMM_OK) << why;
+
+    Db db(gpkg);
+    const auto runs = runsOf(db);
+    ASSERT_EQ(runs.size(), 1u);
+    const std::string run = "simulation_id = '" + runs[0] + "'";
+    EXPECT_EQ(db.scalar("SELECT status FROM simulations WHERE " + run), "completed");
+    EXPECT_EQ(db.scalar("SELECT revision_id FROM simulations WHERE " + run), base)
+        << "the run used the committed model";
+    EXPECT_NE(db.scalar("SELECT count(*) FROM result_summary WHERE " + run), "0");
+    EXPECT_NE(db.scalar("SELECT count(*) FROM result_timeseries WHERE " + run), "0");
+    EXPECT_EQ(db.scalar("SELECT count(*) FROM options WHERE key LIKE 'IO\\_%' ESCAPE '\\'"), "0");
+    EXPECT_EQ(db.scalar("SELECT count(*) FROM prov_revisions"), "1") << "no run-snapshot";
+    std::error_code ec;
+    EXPECT_GT(fs::file_size(dir / "flooding.out", ec), 0u) << ec.message();
+}
+
+// Run writers are refused before open, after start and for an unknown plugin, which leaves the
+// engine usable; a role the model already gives a writer keeps it, so the results are written
+// once; the next open forgets them.
+TEST(GeoPackageRunLifecycle, RunWritersBelongToOneOpen) {
+    EXPECT_EQ(swmm_engine_set_run_writers(nullptr, kGeoPackagePlugin, nullptr, nullptr),
+              SWMM_ERR_BADHANDLE);
+
+    const fs::path dir = caseDir("run_writers_lifecycle");
+    const fs::path gpkg = dir / "results.gpkg";
+    const fs::path inp = writeModel(dir,
+                                    "IO_OUTPUT_WRITER " + std::string(kGeoPackagePlugin) +
+                                        "\nIO_OUTPUT_PATH " + gpkg.string(),
+                                    "");
+    SWMM_Engine e = swmm_engine_create();
+    EXPECT_EQ(swmm_engine_set_run_writers(e, kGeoPackagePlugin, nullptr, nullptr),
+              SWMM_ERR_LIFECYCLE);
+    const std::string rpt = (dir / "model.rpt").string();
+    const std::string out = (dir / "model.out").string();
+    ASSERT_EQ(swmm_engine_open(e, inp.string().c_str(), rpt.c_str(), out.c_str(), nullptr),
+              SWMM_OK);
+    EXPECT_EQ(swmm_engine_set_run_writers(e, "no.such.writer", nullptr, nullptr), SWMM_ERR_PLUGIN);
+    EXPECT_NE(std::string(swmm_get_last_error_msg(e)).find("no.such.writer"), std::string::npos);
+    // A refusal leaves the engine as it was. The model writes its results to results.gpkg
+    // already: naming the same writer adds nothing.
+    EXPECT_EQ(swmm_engine_set_run_writers(e, kGeoPackagePlugin, nullptr, gpkg.string().c_str()),
+              SWMM_OK);
+    ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(e, 1), SWMM_OK);
+    EXPECT_EQ(swmm_engine_set_run_writers(e, kGeoPackagePlugin, nullptr, nullptr),
+              SWMM_ERR_LIFECYCLE);
+    double elapsed = 0.0;
+    int rc = SWMM_OK;
+    do
+        rc = swmm_engine_step(e, &elapsed);
+    while (rc == SWMM_OK && elapsed > 0.0);
+    EXPECT_EQ(rc, SWMM_OK);
+    EXPECT_EQ(swmm_engine_end(e), SWMM_OK);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+
+    EXPECT_EQ(scalar(gpkg, "SELECT count(DISTINCT simulation_id) FROM result_timeseries"), 1);
+    EXPECT_EQ(scalar(gpkg, "SELECT count(*) FROM (SELECT 1 FROM result_timeseries GROUP BY "
+                           "simulation_id, object_type, object_id, variable_id, elapsed_time "
+                           "HAVING count(*) > 1)"),
+              0);
+
+    // A run of a model that chooses no writer, without the call, keeps nothing in the project.
+    const fs::path plainDir = dir / "plain";
+    fs::create_directories(plainDir);
+    const fs::path project = plainDir / "project.gpkg";
+    ASSERT_EQ(openswmm::scn_test::saveAsGeoPackage(writeModel(plainDir, "", ""), project, false),
+              "");
+    double volume = 0.0;
+    std::string why;
+    ASSERT_EQ(runWithReport(project, kGeoPackagePlugin, &volume, &why, &project), SWMM_OK) << why;
+    ASSERT_EQ(runWithReport(project, kGeoPackagePlugin, &volume, &why), SWMM_OK) << why;
+    Db db(project);
+    EXPECT_EQ(runsOf(db).size(), 1u) << "only the run that named writers is kept";
 }
