@@ -4307,7 +4307,7 @@ The Brier score (mean squared error of the forecast probability) rises. It stays
 
 **Trunk by window.** Lower trunk coverage over the whole window rises from 0.730 to 0.860. In the two bins between 05:30 and 06:30, it rises from 0.44 and 0.38 to 0.82 and 0.87. Upper trunk coverage at 08:30–09:30 rises from 0.49 to 0.70.
 
-**Known costs.** These bands are too wide, so they are conservative. The cause is not diagnosed. The data are in `data/merge_dec/rain_store_nodes/` (outside the repository; measured, not diagnosed).
+**Known costs.** These bands are too wide, so they are conservative. They were diagnosed after this commit: each comes from a pond store whose level is wrong. G60O220 sat next to a store on a dry outfall (fixed by e33fad0c, below). G80O010 and G71R050 receive water through structures that are shut in the deterministic run, which before this commit left at the outfall; at G71R050 the store also loses its outlet edge. The tied G70F manholes follow the flowing pond at G70U01F, whose store area is far smaller than the area the members' water covers. These three are recorded, not fixed. The data are in `data/merge_dec/rain_store_nodes/` (outside the repository; measured, not diagnosed).
 
 - G80O010: band 1.8 to 2.5 m between 07:00 and 09:00, against a member spread of about 0.5 m. Coverage rises from 0.41 to 0.91.
 - G60O220: band 1.2 to 2.0 m, against a member spread of 0.01 to 0.05 m. The band was already 0.42 to 0.74 m before this commit. Fixed by e33fad0c (see below); no longer on this list.

@@ -1488,7 +1488,7 @@ xarray as a supplementary group.
     its individual bands at surcharged junctions are rankings (see 10c). Storage nodes (0.768 / 0.805) and 2D street cells
     (0.457 / 0.140) are rankings, not calibrated bands. At two Bellinge storages (G71F04R, G71F05R) the roughness field reaches 147 ft per unit
     roughness deviation, so their bands are too wide; this is an open item. The rain planes carry the outfall-pond store since 5f8cc46d. A few nodes next to coupled outfall ponds are too
-    wide, which is conservative: G80O010. G60O220 was fixed by e33fad0c (dry outfalls have no store). The cause of G80O010 is not diagnosed. See
+    wide, which is conservative: G80O010. G60O220 was fixed by e33fad0c (dry outfalls have no store). At G80O010 the cause is water passed through a weir that is shut in the deterministic run into a closed pond store; it is recorded, not fixed. See
     `docs/uncertainty/VALIDATION.md`, "L-8/L-9 joint law" and "Bellinge on the merged engine (mc_v5)".
 
 10a. **Under `FLOW_ROUTING FV`, front timing and pumped networks are not calibrated.** The
