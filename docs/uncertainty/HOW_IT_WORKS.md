@@ -597,7 +597,7 @@ A free-surface reach responds at 0.6 of its depth, a full pipe at twice its fric
 carried from downstream. No exponent is chosen. Each free-surface conduit carries a conveyance-depth lag, which
 gives members their front timing. A node fed through one-way edges gets a symmetric chord of its rating, with
 no tuning constants. A 2D water body that sets a coupled outfall's stage is a storage node of the plane; manholes
-inside its footprint are tied to it. Since 5f8cc46d the rain planes carry the same store, so the rain part of the band
+inside its footprint are tied to it. An outfall whose surface is dry (no seed cell deeper than 1 cm) has no store (e33fad0c). Since 5f8cc46d the rain planes carry the same store, so the rain part of the band
 follows the pond too; before that commit they held the outfall at zero deviation. The 2D ROM is unchanged.
 
 **Earlier 1D releases and their fixes.** The modal 1D operator, its Froude-gated one-way relay (H14), its

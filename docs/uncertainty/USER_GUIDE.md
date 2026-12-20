@@ -426,7 +426,7 @@ multiplier differs from 1? The engine answers it with one full-order field Ψ ov
   the carried flow range. The chord has no tuning constants.
 - **Outfall-pond store.** When a 2D water body sets a coupled outfall's stage, the water body acts as a storage node
   of the plane, with storage equal to its footprint area. Manholes inside the footprint are tied to that store and
-  are not pinned. The roughness plane includes this store. Since 5f8cc46d the rain planes include it too, so a pond's
+  are not pinned. An outfall whose surface is dry (no seed cell deeper than 1 cm) has no store. The roughness plane includes this store. Since 5f8cc46d the rain planes include it too, so a pond's
   rain-only band follows the pond (§8, item 10).
 
 The 1D rain, soft-rain and inflow fields keep their own full-order planes (§4.5). The 2D ROM is unchanged by this law.
@@ -1488,7 +1488,7 @@ xarray as a supplementary group.
     its individual bands at surcharged junctions are rankings (see 10c). Storage nodes (0.768 / 0.805) and 2D street cells
     (0.457 / 0.140) are rankings, not calibrated bands. At two Bellinge storages (G71F04R, G71F05R) the roughness field reaches 147 ft per unit
     roughness deviation, so their bands are too wide; this is an open item. The rain planes carry the outfall-pond store since 5f8cc46d. A few nodes next to coupled outfall ponds are too
-    wide, which is conservative: G80O010 and G60O220. The cause is not diagnosed. See
+    wide, which is conservative: G80O010. G60O220 was fixed by e33fad0c (dry outfalls have no store). The cause of G80O010 is not diagnosed. See
     `docs/uncertainty/VALIDATION.md`, "L-8/L-9 joint law" and "Bellinge on the merged engine (mc_v5)".
 
 10a. **Under `FLOW_ROUTING FV`, front timing and pumped networks are not calibrated.** The

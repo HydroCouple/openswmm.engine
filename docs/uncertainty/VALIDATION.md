@@ -4310,8 +4310,30 @@ The Brier score (mean squared error of the forecast probability) rises. It stays
 **Known costs.** These bands are too wide, so they are conservative. The cause is not diagnosed. The data are in `data/merge_dec/rain_store_nodes/` (outside the repository; measured, not diagnosed).
 
 - G80O010: band 1.8 to 2.5 m between 07:00 and 09:00, against a member spread of about 0.5 m. Coverage rises from 0.41 to 0.91.
-- G60O220: band 1.2 to 2.0 m, against a member spread of 0.01 to 0.05 m. The band was already 0.42 to 0.74 m before this commit.
+- G60O220: band 1.2 to 2.0 m, against a member spread of 0.01 to 0.05 m. The band was already 0.42 to 0.74 m before this commit. Fixed by e33fad0c (see below); no longer on this list.
 - G71R050 (storage node): band 5.67 m, against a member spread of 1.66 m at 07:21. The band was 1.10 m before.
 - Manholes tied to a pond (G70F11P, G70F62X, G70F300, G70F301, G70F105, G70F120 and neighbours): between 08:00 and 09:00 the band is 0.3 to 2.5 m, against a member spread of 0.07 to 0.44 m. Over the whole window their coverage rises from 0.64–0.76 to 0.82–0.87.
+
+#### Dry outfalls have no store (e33fad0c)
+
+Commit e33fad0c adds one rule to the outfall-pond store. An outfall none of whose own seed cells on the 2D surface is deeper than the pond depth (1 cm) gets no store: no footprint, no shoreline, no manhole tie, and its conduit end stays grounded, as for an outfall without seed cells. Before this commit every coupled outfall kept a store, even on dry ground. On Bellinge that gave stores to G60U02F, G75U03F and G72U07R, which are dry in the deterministic run and in all members, so the water held in those stores never ponds. The store at G60O220 also made its band far wider than the members.
+
+The table uses the same 10 members as mc_v5, run demo_dry. Each cell is member coverage / median width ratio.
+
+| Set | Before (5f8cc46d) | After (e33fad0c) |
+|---|---|---|
+| 1D, all nodes | 0.942 / 1.045 | 0.941 / 1.045 |
+| Trunk transect | 0.861 / 1.017 (calibrated) | 0.848 / 0.985 (still calibrated; the small loss is not explained) |
+| Near-rim nodes | 0.928 / 1.046 | 0.925 / 1.040 |
+| Storage nodes | 0.768 / 0.805 (ranking only) | 0.765 / 0.805 (ranking only) |
+| Lateral cluster | 0.919 / 1.052 | 0.919 / 1.053 (10 of 10 within 1.5) |
+| 2D street depth | 0.457 / 0.140 | 0.457 / 0.140 |
+| Brier score, depth above 20 cm (no-skill 0.1162) | 0.0182 | 0.0180 |
+
+G60O220 median band: 1.229 m before, 0.024 m after (member span 0.051 m). It is also below its value before the rain-side store change (0.42 to 0.74 m), so G60O220 is fixed.
+
+Not changed by this rule (other causes, still recorded as too wide): G80O010 (median band 1.21 m against a member span of 0.59 m; 2.3 to 2.5 m at 07 to 09 h against about 0.5 m), G71R050, and the tied G70F manholes at 08 to 09 h.
+
+Gates: `data/gate_1d.sh` output is identical to the previous gate at every printed digit, because the 1D fixtures have no 2D surface and so no stores. Unit tests `DrySeedCellsGiveNoStore`, `OneWetSeedCellKeepsTheStore` and `WetAndDryOutfallGiveOneStore` cover the rule; the first and third fail when the rule is removed.
 
 **Verdict after 5f8cc46d.** The trunk transect is calibrated as a set. Episodes B and C above remain limits of surcharged junctions under `SURCHARGE_METHOD EXTRAN` (the Extended Transport surcharge method). Bands at surcharged junctions are ranking only, and the engine warning is unchanged. The 1D-only Bellinge lock test is still red (maximum 0.838), as before this commit.
