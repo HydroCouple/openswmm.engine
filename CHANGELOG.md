@@ -23,6 +23,16 @@ retroactive.
 
 ## [Unreleased]
 
+- **Slot-sealed junctions that share a conduit take their Newton step together (#387).** Under
+  `SURCHARGE_METHOD SLOT` (and `DYNAMIC_SLOT`), each junction above its crown took a Newton step with its
+  neighbours' heads held fixed. Along a run of such junctions the trials then converged at about 0.71 per trial
+  or slower: in `extran3-rtc` 48 % of steps ran out of trials, and `many-isolated-nodes-special` took 4.8 trials
+  per step. Adjoining sealed junctions are now solved together, the same step with the conduits' coupling kept,
+  by preconditioned conjugate gradients. `extran3-rtc` goes to 0.7 % of steps unconverged (0.8 % before the
+  Newton step was introduced) with its continuity unchanged, `kevin-test-model` from 1.7 % to 0.1 %, and
+  `many-isolated-nodes-special` to 3.4 trials. A sealed junction with no sealed neighbour, and a flooded one,
+  keeps its own step, so models without adjoining sealed junctions give the same results as before. Both
+  engines change alike.
 - **Python's `History.switch()` can name the author of parked changes.** `author`, `agent_session` and `app`
   are as for `commit()` and go to `swmm_scn_switch_as()`. Without them the rule is unchanged.
 - **Python's `change_flow_units()` raises for an unknown units code every time.** After another units change
