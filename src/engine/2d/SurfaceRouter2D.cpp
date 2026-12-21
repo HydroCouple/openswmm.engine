@@ -158,6 +158,28 @@ double meanDepthFromHead(const MeshData& mesh, const SolverOptions2D& opts, int 
     return d > 0.0 ? d : 0.0;
 }
 
+/// Largest conduit area at each node, SI m² (xsect_a_full is 1D ft²). Feeds the exchange-area
+/// sanity warning and COUPLING_AREA AUTO.
+std::vector<double> largestConduitAreaM2(const SimulationContext& ctx, const SolverOptions2D& o) {
+    std::vector<double> a_pipe_max_m2(static_cast<std::size_t>(ctx.n_nodes()), 0.0);
+    for (int l = 0; l < ctx.n_links(); ++l) {
+        const auto ul = static_cast<std::size_t>(l);
+        // Conduits only: a weir's or an orifice's opening says nothing about the inlet the
+        // surface drains through (an overflow chamber's 2 m2 weir gave its manhole a 2 m2 orifice).
+        if (ctx.links.type[ul] != LinkType::CONDUIT)
+            continue;
+        for (const int n : {ctx.links.node1[ul], ctx.links.node2[ul]}) {
+            if (n < 0)
+                continue;
+            auto& a = a_pipe_max_m2[static_cast<std::size_t>(n)];
+            a = std::max(a, ctx.links.xsect_a_full[ul]);
+        }
+    }
+    for (auto& a : a_pipe_max_m2)
+        a *= o.len_1d_to_2d * o.len_1d_to_2d;
+    return a_pipe_max_m2;
+}
+
 } // namespace
 
 void SurfaceRouter2D::drainPendingRows() {
@@ -893,142 +915,8 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     // consumers (output snapshots, first inject) must not read zeros.
     reconstructVertexHeads(mesh_, state_, options_.num_threads);
 
-    // Build coupling point descriptors. A point whose map row did not author
-    // a CD takes [2D_OPTIONS] COUPLING_CD (resolved here, after every input
-    // section and API edit has landed, so section order does not matter).
-    // COUPLING_CD <= 0 would shut every such row; until the option was
-    // applied those rows ran at 0.65 (and the GUI could write a 0), so a
-    // non-positive value keeps 0.65 with a warning.
-    coupling_points_ = buildCouplingPoints(mesh_, ctx);
-    const double cd_default = options_.coupling_cd > 0.0 ? options_.coupling_cd : 0.65;
-    std::size_t cd_fallbacks = 0;
-    for (auto& cp : coupling_points_)
-        if (!cp.cd_authored) {
-            cp.cd = cd_default;
-            ++cd_fallbacks;
-        }
-    if (!(options_.coupling_cd > 0.0) && cd_fallbacks > 0) {
-        char buf[200];
-        std::snprintf(buf, sizeof(buf),
-                      "2D_OPTIONS COUPLING_CD %g is not a discharge coefficient; "
-                      "%zu coupling point(s) without a CD use 0.65.",
-                      options_.coupling_cd, cd_fallbacks);
-        ctx.warnings.push_back(buf);
-    }
-
-    // [2D_NODE_COUPLING]: a node's coupling type decides whether its map rows
-    // couple at all. Rows are checked against the node class here (a node's
-    // type can change after the row was read), map rows naming a NONE node
-    // are dropped with one warning, and a node AUTHORED as coupleable that no
-    // map row names is reported — a stale mapping — without failing the run.
-    {
-        const auto& rows = ctx.node_coupling_2d;
-        std::vector<int> row_of_node(static_cast<std::size_t>(ctx.n_nodes()), -1);
-        for (int r = 0; r < rows.count(); ++r) {
-            const int n = rows.node[static_cast<std::size_t>(r)];
-            const auto why =
-                nodecoupling2d::checkType(ctx, n, rows.type[static_cast<std::size_t>(r)]);
-            if (!why.empty())
-                throw std::runtime_error("[2D_NODE_COUPLING] node '" + ctx.node_names.name_of(n) +
-                                         "': " + why);
-            row_of_node[static_cast<std::size_t>(n)] = r;
-        }
-        auto type_of = [&](int n) {
-            const int r = row_of_node[static_cast<std::size_t>(n)];
-            return r >= 0 ? rows.type[static_cast<std::size_t>(r)]
-                          : nodecoupling2d::defaultType(ctx, n);
-        };
-        auto first_names = [&](const std::vector<int>& nodes) {
-            std::string s;
-            for (std::size_t i = 0; i < nodes.size() && i < 8; ++i)
-                s += (i ? ", " : "") + ctx.node_names.name_of(nodes[i]);
-            return nodes.size() > 8 ? s + ", ..." : s;
-        };
-
-        std::vector<int> ignored;
-        std::vector<std::uint8_t> mapped(static_cast<std::size_t>(ctx.n_nodes()), 0);
-        coupling_points_.erase(
-            std::remove_if(coupling_points_.begin(), coupling_points_.end(),
-                           [&](const CouplingPoint& cp) {
-                               if (type_of(cp.node_idx) != NodeCoupling2DType::NONE) {
-                                   mapped[static_cast<std::size_t>(cp.node_idx)] = 1;
-                                   return false;
-                               }
-                               if (std::find(ignored.begin(), ignored.end(), cp.node_idx) ==
-                                   ignored.end())
-                                   ignored.push_back(cp.node_idx);
-                               return true;
-                           }),
-            coupling_points_.end());
-        if (!ignored.empty())
-            ctx.warnings.push_back(
-                "WARNING: 2D map rows ignored for " + std::to_string(ignored.size()) +
-                " node(s) that are not coupleable ([2D_NODE_COUPLING] type NONE, "
-                "explicit or the inlet/virtual-junction default): " +
-                first_names(ignored));
-
-        std::vector<int> unmapped;
-        for (int r = 0; r < rows.count(); ++r) {
-            const int n = rows.node[static_cast<std::size_t>(r)];
-            if (rows.type[static_cast<std::size_t>(r)] != NodeCoupling2DType::NONE &&
-                !mapped[static_cast<std::size_t>(n)])
-                unmapped.push_back(n);
-        }
-        if (!unmapped.empty())
-            ctx.warnings.push_back("WARNING: " + std::to_string(unmapped.size()) +
-                                   " node(s) authored as coupleable in [2D_NODE_COUPLING] have no "
-                                   "[2D_VERTEX_NODE_MAP] / [2D_TRIANGLE_NODE_MAP] row and do not "
-                                   "couple: " +
-                                   first_names(unmapped));
-
-        // Exchange law, structure and coefficients of every junction point
-        // (the ORIFICE law keeps its map-row cd/area and returns early); an
-        // outfall's SPREAD (project length → m) and TAILWATER_RELAX (s).
-        for (auto& cp : coupling_points_) {
-            const int row = row_of_node[static_cast<std::size_t>(cp.node_idx)];
-            if (cp.is_outfall) {
-                if (row < 0)
-                    continue;
-                const auto& p = rows.params[static_cast<std::size_t>(row)];
-                const double spread = p[static_cast<std::size_t>(NodeCoupling2DKey::SPREAD)];
-                const double relax =
-                    p[static_cast<std::size_t>(NodeCoupling2DKey::TAILWATER_RELAX)];
-                if (spread > 0.0)
-                    cp.spread = spread * mesh_to_si;
-                if (relax > 0.0)
-                    cp.tw_relax = relax;
-                continue;
-            }
-            resolveExchangeStructure(cp, mesh_, ctx, options_, row, type_of(cp.node_idx),
-                                     mesh_to_si);
-        }
-    }
-
-    // Imported/generated maps may include unused outfalls. They cannot
-    // exchange through the hydraulic network; omit their mappings before
-    // tailwater feedback and donor reservations, without rewriting input.
-    std::vector<unsigned char> has_link(static_cast<std::size_t>(ctx.n_nodes()), 0);
-    for (int j = 0; j < ctx.n_links(); ++j) {
-        if (ctx.links.node1[j] >= 0)
-            has_link[ctx.links.node1[j]] = 1;
-        if (ctx.links.node2[j] >= 0)
-            has_link[ctx.links.node2[j]] = 1;
-    }
-    std::unordered_set<int> warned_outfalls;
-    coupling_points_.erase(
-        std::remove_if(coupling_points_.begin(), coupling_points_.end(),
-                       [&](const CouplingPoint& cp) {
-                           if (!cp.is_outfall || has_link[cp.node_idx])
-                               return false;
-                           if (warned_outfalls.insert(cp.node_idx).second)
-                               ctx.warnings.push_back(
-                                   "WARNING: 2D coupling ignored for outfall '" +
-                                   ctx.node_names.name_of(cp.node_idx) +
-                                   "': no incident hydraulic link; all vertex and cell mappings "
-                                   "to this outfall are ignored.");
-                           return true;
-                       }),
-        coupling_points_.end());
+    // The coupling points, resolved for this mesh (an AMR DYNAMIC adapt resolves them again).
+    resolveCouplingPoints(ctx, /*announce=*/true);
 
     // Auto-align ponded storage on 2D-coupled junctions with the 2D surface.
     //
@@ -1072,43 +960,14 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     // convert by squaring the length factor (len_2d_to_1d² ≈ 10.764).
     const double area_2d_to_1d = options_.len_2d_to_1d * options_.len_2d_to_1d;
 
-    // Largest conduit area at each node, SI m² (xsect_a_full is 1D ft²). Feeds
-    // the exchange-area sanity warning and COUPLING_AREA AUTO below.
-    std::vector<double> a_pipe_max_m2(static_cast<std::size_t>(ctx.n_nodes()), 0.0);
-    for (int l = 0; l < ctx.n_links(); ++l) {
-        const auto ul = static_cast<std::size_t>(l);
-        // Conduits only: a weir's or an orifice's opening says nothing about the inlet the
-        // surface drains through (an overflow chamber's 2 m2 weir gave its manhole a 2 m2 orifice).
-        if (ctx.links.type[ul] != LinkType::CONDUIT)
-            continue;
-        for (const int n : {ctx.links.node1[ul], ctx.links.node2[ul]}) {
-            if (n < 0)
-                continue;
-            auto& a = a_pipe_max_m2[static_cast<std::size_t>(n)];
-            a = std::max(a, ctx.links.xsect_a_full[ul]);
-        }
-    }
-    for (auto& a : a_pipe_max_m2)
-        a *= options_.len_1d_to_2d * options_.len_1d_to_2d;
+    // Largest conduit area at each node, SI m²: the exchange-area sanity warning below.
+    const std::vector<double> a_pipe_max_m2 = largestConduitAreaM2(ctx, options_);
 
-    // Mutable: the COUPLING_AREA AUTO derivation below rewrites cp.area.
-    for (auto& cp : coupling_points_) {
+    for (const auto& cp : coupling_points_) {
         if (cp.is_outfall)
             continue;
         auto ni = static_cast<std::size_t>(cp.node_idx);
         const double a_pipe_max = a_pipe_max_m2[ni];
-
-        // COUPLING_AREA AUTO: derive the exchange area from the largest
-        // connected conduit. Applies to EVERY junction point — the option
-        // is the escape hatch for files that baked in a constant default
-        // (GUI mappers wrote 2.0 m², 10–300× above the pipes on real
-        // models, driving the fill-and-spill churn the warning below
-        // describes), and those tokens are indistinguishable from intent.
-        // Authored values govern whenever AUTO is not requested.
-        // WEIR_ORIFICE points size from their structure instead.
-        if (options_.coupling_area_auto && a_pipe_max > 0.0 &&
-            cp.law == static_cast<int8_t>(CouplingLaw2D::ORIFICE))
-            cp.area = std::clamp(1.25 * a_pipe_max, 0.05, 2.0);
 
         // First time we touch this node: warn about any overridden user values
         // and reset ponded_area before accumulating the auto footprint. A node
@@ -5796,6 +5655,176 @@ void SurfaceRouter2D::attachSolver(SimulationContext& ctx) {
 }
 
 /**
+ * @brief Build the coupling points on the current mesh_ and resolve them: the COUPLING_CD
+ * default, the map rows of nodes that do not couple (dropped), each junction's exchange
+ * structure, an outfall's SPREAD and TAILWATER_RELAX, and the COUPLING_AREA AUTO exchange area.
+ * initialize() calls it once with the warnings; an AMR DYNAMIC adapt calls it again on the new
+ * run mesh without them, so the points an adapt rebuilds carry the same resolved values.
+ */
+void SurfaceRouter2D::resolveCouplingPoints(SimulationContext& ctx, bool announce) {
+    const std::size_t n_warnings = ctx.warnings.size();
+    const double mesh_to_si =
+        ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units)) == 0 ? ucf::FT_TO_M : 1.0;
+
+    // Build coupling point descriptors. A point whose map row did not author
+    // a CD takes [2D_OPTIONS] COUPLING_CD (resolved here, after every input
+    // section and API edit has landed, so section order does not matter).
+    // COUPLING_CD <= 0 would shut every such row; until the option was
+    // applied those rows ran at 0.65 (and the GUI could write a 0), so a
+    // non-positive value keeps 0.65 with a warning.
+    coupling_points_ = buildCouplingPoints(mesh_, ctx);
+    const double cd_default = options_.coupling_cd > 0.0 ? options_.coupling_cd : 0.65;
+    std::size_t cd_fallbacks = 0;
+    for (auto& cp : coupling_points_)
+        if (!cp.cd_authored) {
+            cp.cd = cd_default;
+            ++cd_fallbacks;
+        }
+    if (!(options_.coupling_cd > 0.0) && cd_fallbacks > 0) {
+        char buf[200];
+        std::snprintf(buf, sizeof(buf),
+                      "2D_OPTIONS COUPLING_CD %g is not a discharge coefficient; "
+                      "%zu coupling point(s) without a CD use 0.65.",
+                      options_.coupling_cd, cd_fallbacks);
+        ctx.warnings.push_back(buf);
+    }
+
+    // [2D_NODE_COUPLING]: a node's coupling type decides whether its map rows
+    // couple at all. Rows are checked against the node class here (a node's
+    // type can change after the row was read), map rows naming a NONE node
+    // are dropped with one warning, and a node AUTHORED as coupleable that no
+    // map row names is reported — a stale mapping — without failing the run.
+    {
+        const auto& rows = ctx.node_coupling_2d;
+        std::vector<int> row_of_node(static_cast<std::size_t>(ctx.n_nodes()), -1);
+        for (int r = 0; r < rows.count(); ++r) {
+            const int n = rows.node[static_cast<std::size_t>(r)];
+            const auto why =
+                nodecoupling2d::checkType(ctx, n, rows.type[static_cast<std::size_t>(r)]);
+            if (!why.empty())
+                throw std::runtime_error("[2D_NODE_COUPLING] node '" + ctx.node_names.name_of(n) +
+                                         "': " + why);
+            row_of_node[static_cast<std::size_t>(n)] = r;
+        }
+        auto type_of = [&](int n) {
+            const int r = row_of_node[static_cast<std::size_t>(n)];
+            return r >= 0 ? rows.type[static_cast<std::size_t>(r)]
+                          : nodecoupling2d::defaultType(ctx, n);
+        };
+        auto first_names = [&](const std::vector<int>& nodes) {
+            std::string s;
+            for (std::size_t i = 0; i < nodes.size() && i < 8; ++i)
+                s += (i ? ", " : "") + ctx.node_names.name_of(nodes[i]);
+            return nodes.size() > 8 ? s + ", ..." : s;
+        };
+
+        std::vector<int> ignored;
+        std::vector<std::uint8_t> mapped(static_cast<std::size_t>(ctx.n_nodes()), 0);
+        coupling_points_.erase(
+            std::remove_if(coupling_points_.begin(), coupling_points_.end(),
+                           [&](const CouplingPoint& cp) {
+                               if (type_of(cp.node_idx) != NodeCoupling2DType::NONE) {
+                                   mapped[static_cast<std::size_t>(cp.node_idx)] = 1;
+                                   return false;
+                               }
+                               if (std::find(ignored.begin(), ignored.end(), cp.node_idx) ==
+                                   ignored.end())
+                                   ignored.push_back(cp.node_idx);
+                               return true;
+                           }),
+            coupling_points_.end());
+        if (!ignored.empty())
+            ctx.warnings.push_back(
+                "WARNING: 2D map rows ignored for " + std::to_string(ignored.size()) +
+                " node(s) that are not coupleable ([2D_NODE_COUPLING] type NONE, "
+                "explicit or the inlet/virtual-junction default): " +
+                first_names(ignored));
+
+        std::vector<int> unmapped;
+        for (int r = 0; r < rows.count(); ++r) {
+            const int n = rows.node[static_cast<std::size_t>(r)];
+            if (rows.type[static_cast<std::size_t>(r)] != NodeCoupling2DType::NONE &&
+                !mapped[static_cast<std::size_t>(n)])
+                unmapped.push_back(n);
+        }
+        if (!unmapped.empty())
+            ctx.warnings.push_back("WARNING: " + std::to_string(unmapped.size()) +
+                                   " node(s) authored as coupleable in [2D_NODE_COUPLING] have no "
+                                   "[2D_VERTEX_NODE_MAP] / [2D_TRIANGLE_NODE_MAP] row and do not "
+                                   "couple: " +
+                                   first_names(unmapped));
+
+        // Exchange law, structure and coefficients of every junction point
+        // (the ORIFICE law keeps its map-row cd/area and returns early); an
+        // outfall's SPREAD (project length → m) and TAILWATER_RELAX (s).
+        for (auto& cp : coupling_points_) {
+            const int row = row_of_node[static_cast<std::size_t>(cp.node_idx)];
+            if (cp.is_outfall) {
+                if (row < 0)
+                    continue;
+                const auto& p = rows.params[static_cast<std::size_t>(row)];
+                const double spread = p[static_cast<std::size_t>(NodeCoupling2DKey::SPREAD)];
+                const double relax =
+                    p[static_cast<std::size_t>(NodeCoupling2DKey::TAILWATER_RELAX)];
+                if (spread > 0.0)
+                    cp.spread = spread * mesh_to_si;
+                if (relax > 0.0)
+                    cp.tw_relax = relax;
+                continue;
+            }
+            resolveExchangeStructure(cp, mesh_, ctx, options_, row, type_of(cp.node_idx),
+                                     mesh_to_si);
+        }
+    }
+
+    // Imported/generated maps may include unused outfalls. They cannot
+    // exchange through the hydraulic network; omit their mappings before
+    // tailwater feedback and donor reservations, without rewriting input.
+    std::vector<unsigned char> has_link(static_cast<std::size_t>(ctx.n_nodes()), 0);
+    for (int j = 0; j < ctx.n_links(); ++j) {
+        if (ctx.links.node1[j] >= 0)
+            has_link[ctx.links.node1[j]] = 1;
+        if (ctx.links.node2[j] >= 0)
+            has_link[ctx.links.node2[j]] = 1;
+    }
+    std::unordered_set<int> warned_outfalls;
+    coupling_points_.erase(
+        std::remove_if(coupling_points_.begin(), coupling_points_.end(),
+                       [&](const CouplingPoint& cp) {
+                           if (!cp.is_outfall || has_link[cp.node_idx])
+                               return false;
+                           if (warned_outfalls.insert(cp.node_idx).second)
+                               ctx.warnings.push_back(
+                                   "WARNING: 2D coupling ignored for outfall '" +
+                                   ctx.node_names.name_of(cp.node_idx) +
+                                   "': no incident hydraulic link; all vertex and cell mappings "
+                                   "to this outfall are ignored.");
+                           return true;
+                       }),
+        coupling_points_.end());
+
+    // COUPLING_AREA AUTO: derive the exchange area from the largest
+    // connected conduit. Applies to EVERY junction point — the option
+    // is the escape hatch for files that baked in a constant default
+    // (GUI mappers wrote 2.0 m², 10–300× above the pipes on real
+    // models, driving the fill-and-spill churn the warning below
+    // describes), and those tokens are indistinguishable from intent.
+    // Authored values govern whenever AUTO is not requested.
+    // WEIR_ORIFICE points size from their structure instead.
+    const std::vector<double> a_pipe_max_m2 = largestConduitAreaM2(ctx, options_);
+    for (auto& cp : coupling_points_) {
+        if (cp.is_outfall)
+            continue;
+        const double a_pipe_max = a_pipe_max_m2[static_cast<std::size_t>(cp.node_idx)];
+        if (options_.coupling_area_auto && a_pipe_max > 0.0 &&
+            cp.law == static_cast<int8_t>(CouplingLaw2D::ORIFICE))
+            cp.area = std::clamp(1.25 * a_pipe_max, 0.05, 2.0);
+    }
+    if (!announce)
+        ctx.warnings.resize(n_warnings); // said once, at initialize()
+}
+
+/**
  * @brief The node side of the coupling on the current mesh_ and coupling_points_: the
  * above-rim pond mode of the coupled junctions, the live in-marcher exchange points (one cell
  * each), the COUPLING_HEAD sampling cells, and the cells a capped lid's pond lands on.
@@ -6487,11 +6516,7 @@ void SurfaceRouter2D::amrApply(SimulationContext& ctx, const std::vector<int>& t
         amrInfilRatesToRun(); // the held rates on the new run cells, from the authored cells
 
     // Everything built on the cells.
-    coupling_points_ = buildCouplingPoints(mesh_, ctx);
-    const double cd_default = options_.coupling_cd > 0.0 ? options_.coupling_cd : 0.65;
-    for (auto& cp : coupling_points_)
-        if (!cp.cd_authored)
-            cp.cd = cd_default;
+    resolveCouplingPoints(ctx, /*announce=*/false);
     buildNodeCoupling(ctx, /*announce=*/false);
     window_outfall_accum_.assign(coupling_points_.size(), 0.0);
     outfall_exchange_.initialize(mesh_, coupling_points_, ctx);

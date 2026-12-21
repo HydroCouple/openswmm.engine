@@ -789,6 +789,104 @@ TEST(AmrDynamic, AThousandForcedAdaptsKeepTheWater) {
     }
 }
 
+namespace {
+
+struct PointsThroughAnAdapt {
+    int rc = SWMM_OK;
+    std::string why;
+    long adapts = 0;
+    std::vector<CouplingPoint> before, after; ///< at the start, and after ten forced adapts
+};
+
+/// Run ten routing steps of a deck with every batch an adapt, and return its coupling points
+/// from before the first step and after the last.
+PointsThroughAnAdapt pointsThroughAnAdapt(const std::string& name, const Deck& d) {
+    fs::create_directories(kDir);
+    const auto inp = kDir / (name + ".inp");
+    std::ofstream(inp) << d.text;
+    const auto rpt = (kDir / (name + ".rpt")).string(), out = (kDir / (name + ".out")).string();
+    PointsThroughAnAdapt r;
+    plattest::setEnvVar("OPENSWMM_2D_AMR_FORCE", "ALTERNATE");
+    SWMM_Engine e = swmm_engine_create();
+    r.rc = swmm_engine_open(e, inp.string().c_str(), rpt.c_str(), out.c_str(), nullptr);
+    if (r.rc == SWMM_OK)
+        r.rc = swmm_engine_initialize(e);
+    if (r.rc == SWMM_OK)
+        r.rc = swmm_engine_start(e, 0);
+    plattest::unsetEnvVar("OPENSWMM_2D_AMR_FORCE");
+    if (r.rc == SWMM_OK) {
+        const auto& router = reinterpret_cast<openswmm::SWMMEngine*>(e)->surfaceRouter2D();
+        r.before = router.couplingPoints();
+        double elapsed = 1.0;
+        for (int i = 0; i < 10 && r.rc == SWMM_OK && elapsed > 0.0; ++i)
+            r.rc = swmm_engine_step(e, &elapsed);
+        r.after = router.couplingPoints();
+        r.adapts = router.amrStats().adapts;
+    }
+    if (const char* msg = swmm_get_last_error_msg(e))
+        r.why = msg;
+    swmm_engine_end(e);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+    return r;
+}
+
+void expectSamePoints(const PointsThroughAnAdapt& r) {
+    ASSERT_EQ(r.after.size(), r.before.size());
+    for (std::size_t i = 0; i < r.before.size(); ++i) {
+        SCOPED_TRACE("point " + std::to_string(i));
+        const CouplingPoint &a = r.after[i], &b = r.before[i];
+        EXPECT_EQ(a.node_idx, b.node_idx);
+        EXPECT_EQ(a.vertex_idx, b.vertex_idx);
+        EXPECT_EQ(a.is_outfall, b.is_outfall);
+        EXPECT_EQ(a.area, b.area);
+        EXPECT_EQ(a.cd, b.cd);
+        EXPECT_EQ(a.law, b.law);
+        EXPECT_EQ(a.chamber_area, b.chamber_area);
+        EXPECT_EQ(a.equalize, b.equalize);
+        EXPECT_EQ(a.spread, b.spread);
+        EXPECT_EQ(a.tw_relax, b.tw_relax);
+    }
+}
+
+} // namespace
+
+// An adapt rebuilds the coupling points on the new run mesh, and what initialize() resolved on
+// them has to come back the same. A junction keeps its chamber area and the exchange area of
+// COUPLING_AREA AUTO (1.25 x the 0.3 m pipe, not the map row's 1 m2). The points sit on pinned
+// cells, which an adapt never changes.
+TEST(AmrDynamic, CouplingPointsKeepTheirResolvedValuesThroughAnAdapt) {
+    const Deck d = deck(Momentum2D::FULL_SWE, CellClosure2D::FLAT,
+                        "AMR DYNAMIC\nCOUPLING_AREA AUTO\n", "00:01:00");
+    const PointsThroughAnAdapt r = pointsThroughAnAdapt("coupling_points_adapt", d);
+    ASSERT_EQ(r.rc, SWMM_OK) << r.why;
+    ASSERT_GE(r.adapts, 1L);
+    ASSERT_EQ(r.before.size(), 1u);
+    const double pipe_area = 0.25 * 3.14159265358979323846 * 0.3 * 0.3;
+    EXPECT_NEAR(r.before[0].area, 1.25 * pipe_area, 1e-5);
+    EXPECT_EQ(r.before[0].chamber_area, 1.0);
+    expectSamePoints(r);
+}
+
+// The map row of a node that does not couple stays dropped through an adapt: here an outfall no
+// link reaches, which initialize() drops with a warning and the outfall exchange refuses.
+TEST(AmrDynamic, ADroppedCouplingRowStaysDroppedThroughAnAdapt) {
+    Deck d = deck(Momentum2D::FULL_SWE, CellClosure2D::FLAT, "AMR DYNAMIC\n", "00:01:00");
+    const auto insertAfter = [&](const std::string& anchor, const std::string& more) {
+        const auto at = d.text.find(anchor);
+        ASSERT_NE(at, std::string::npos) << anchor;
+        d.text.insert(at + anchor.size(), more);
+    };
+    insertAfter("O1     -0.5    FREE  NO\n", "O2     -0.5    FREE  NO\n");
+    insertAfter("O1  -30.0  20.0\n", "O2  -30.0  10.0\n");
+    insertAfter(" J1 0.7 1.0\n", std::to_string(1 * 7 + 2) + " O2 0.7 1.0\n"); // vertex (2, 1)
+    const PointsThroughAnAdapt r = pointsThroughAnAdapt("coupling_points_dropped_row", d);
+    ASSERT_EQ(r.rc, SWMM_OK) << r.why;
+    ASSERT_GE(r.adapts, 1L);
+    ASSERT_EQ(r.before.size(), 1u); // J1's vertex; the outfall's row is dropped
+    expectSamePoints(r);
+}
+
 // The per-cell ledgers kept per authored cell under DYNAMIC keep counting while the run mesh is
 // coarse: the coupling volumes still sum to the spill in minus the drain out, and the cumulative
 // rainfall is the OFF run's, cell for cell, at every report time. The run coarsens at every check

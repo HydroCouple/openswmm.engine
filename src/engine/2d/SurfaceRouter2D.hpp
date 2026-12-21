@@ -714,6 +714,8 @@ public:
     const RunMesh* runMesh() const noexcept { return amr_dynamic_ ? &run_ : nullptr; }
     /// The solver's state, per run cell (the authored state when AMR is OFF).
     const SurfaceStateData& runState() const noexcept { return state_; }
+    /// The coupling points as resolved for the solver's mesh.
+    const std::vector<CouplingPoint>& couplingPoints() const noexcept { return coupling_points_; }
     /// The solver's mesh (the authored mesh when AMR is OFF).
     const MeshData& runMeshData() const noexcept { return mesh_; }
     /// Test hook: the next adapt check coarsens every family the rules of §4.1 item 1 allow
@@ -1918,6 +1920,7 @@ private:
     void amrBookInfiltration(double dt);
     void publishIfStale() const noexcept;
     void attachSolver(SimulationContext& ctx);
+    void resolveCouplingPoints(SimulationContext& ctx, bool announce);
     void buildNodeCoupling(SimulationContext& ctx, bool announce);
     int authoredOfRunCell(int run_cell) const noexcept;
     ChannelGroundState channel_ground_;
