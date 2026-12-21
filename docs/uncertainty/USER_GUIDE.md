@@ -1487,9 +1487,9 @@ xarray as a supplementary group.
     lateral cluster 0.919 / 1.053 with 10 of 10 within 1.5×. The trunk transect is calibrated as a set (0.848 / 0.983);
     its individual bands at surcharged junctions are rankings (see 10c). Storage nodes are calibrated (0.825 / 0.861).
     2D street cells (0.456 / 0.140) are rankings, not calibrated bands. At two Bellinge storages (G71F04R, G71F05R) the roughness field reaches 147 ft per unit
-    roughness deviation, so their bands are too wide; this is an open item. The rain planes carry the outfall-pond store since 5f8cc46d. Two nodes next to coupled outfall ponds were too
+    roughness deviation; their bands are too wide at the crown crossing (about 06:35) and too narrow afterwards, because of the pump-station overflow hold. This is recorded as a limitation, not fixed. The rain planes carry the outfall-pond store since 5f8cc46d. Two nodes next to coupled outfall ponds were too
     wide, which is conservative. G60O220 was fixed by e33fad0c (dry outfalls have no store). G80O010 was fixed by 0c58fb8f
-    (a drowned weir or orifice gets a two-way rain line). G71R050 and the tied G70F manholes at 08:00–09:00 are still too wide; their causes are recorded in VALIDATION.md. Drowned outlets (flow brakes) still use the one-sided line. See
+    (a drowned weir or orifice gets a two-way rain line). G71R050 is too narrow late in the storm (coverage 0.45 from 07:30; about half from the same overflow hold), and the tied G70F manholes at 08:00–09:00 are still too wide; their causes are recorded in VALIDATION.md. Bands at the pump station G71F68Y are ranking only while it is below an overflow level (VALIDATION.md, "Pump station G71F68Y below an overflow level"). Drowned outlets (flow brakes) still use the one-sided line. See
     `docs/uncertainty/VALIDATION.md`, "L-8/L-9 joint law" and "Bellinge on the merged engine (mc_v5)".
 
 10a. **Under `FLOW_ROUTING FV`, front timing and pumped networks are not calibrated.** The

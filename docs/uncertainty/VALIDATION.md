@@ -4255,7 +4255,7 @@ Cause: the storage the engine shows the J5 head was 460 ft2 before, is 42-97 ft2
 - Brier 0.0242 against 0.0199: the 2D surface does not yet receive the pond's roughness deviation (D4, 2D write-back).
 - Rain bands near zero at G80O010, G70F62X and G70F11P (MC 0.41–0.65 m), because the pond is out of the rain
   planes (D11, rain-side store and lag). Superseded by 5f8cc46d: the rain planes now carry the pond store (see the last section).
-- Plane value up to 147 ft per unit coefficient at storages G71F04R and G71F05R. These one-sided storages are their own item.
+- Plane value up to 147 ft per unit coefficient at storages G71F04R and G71F05R. These one-sided storages are their own item. (Later: the bands there are too wide at the crown crossing and too narrow after 06:40 under the pump-station overflow hold; see "Pump station G71F68Y below an overflow level" at the end of this section.)
 - Member values below invert at some nodes. This predates the work.
 - EXPLICIT surcharged zero-storage: ranking only (D10).
 - Storage nodes and 2D street bands: ranking only.
@@ -4366,3 +4366,23 @@ Still recorded as too wide after this commit: G71R050 (its cause is the G71F320 
 Gates: `data/gate_1d.sh` output is identical to the previous gate at every printed digit, because the 1D fixtures have no 2D surface and so no stores. Unit tests `DrySeedCellsGiveNoStore`, `OneWetSeedCellKeepsTheStore` and `WetAndDryOutfallGiveOneStore` cover the rule; the first and third fail when the rule is removed.
 
 **Verdict after 5f8cc46d.** The trunk transect is calibrated as a set. Episodes B and C above remain limits of surcharged junctions under `SURCHARGE_METHOD EXTRAN` (the Extended Transport surcharge method). Bands at surcharged junctions are ranking only, and the engine warning is unchanged. The 1D-only Bellinge lock test is still red (maximum 0.838), as before this commit.
+
+#### Pump station G71F68Y below an overflow level (limitation)
+
+Recorded, not fixed. Bands at the pump station are ranking only while the station is below an overflow level.
+
+Measured on Bellinge, coupled run against 10 Monte Carlo members, 05:00–10:00. Between about 06:40 and 09:20 the bands at G71F04R, G71F05R, G71F320 and G71F68Y are too narrow. Coverage is 0.86, 0.61, 0.54 and 0.60. The median band divided by the member spread is 0.69, 0.66, 0.30 and 0.65. For example, G71F05R at 07:31 has a band of 0.04 m against a member spread of 0.48 m.
+
+Cause, confirmed by a run. While the pump is off, the station's only exit is overflow at the 2D-coupled manhole G71F320. Its rim (16.10 m) sets the flat deterministic level. While the deterministic run overflows there, on and off, the sidecar holds G71F320 at its deterministic level. Through the full pipes this takes the band to about zero across the station.
+
+The members' spread there is rain-driven and one-sided. Wetter members are full and overflow like the deterministic run. Drier members are short of water and refill over 30 to 80 minutes. Holding the level is right for the wetter side and wrong for the drier side.
+
+Releasing the hold for the drier side raises coverage to 0.95, 0.73, 0.65 and 0.69. It also makes the bands 7 to 11 times too wide. The missing volume then sits on the storage of a full station (96 m²), where the members have about 535 m² of part-full pipe. This is the crown-storage question, which the owner has closed. So below an overflow level, a station's band is ranking only.
+
+The same event explains the red samples of the 1D-only lock test at G71F04R, G71F05R and G71F320 near 06:35. The pipes fill to the crown at 06:37 to 06:39 and the band jumps; this is what the lock test sees. The overflow hold from 06:41 then removes the band; this is what the scored run sees. This link is inferred from probes. The lock test was not rerun.
+
+G71R050 is too narrow late in the storm: coverage 0.45, and band divided by spread 0.17 from 07:30. About half of that is the same hold. Sending G71F320's overflow into its pond instead of to ground raises coverage to 0.70, confirmed by run. It makes 07:01 to 07:21 worse, so it is not adopted. G71R050 stays on the too-wide and too-narrow list with this cause.
+
+Loop circulation at the station is not a cause. All loops run through the pump, which carries no flow until 09:21. The storage class as a whole stays calibrated (0.825 / 0.861).
+
+Not checked: after the pump switches on at 09:21, the roughness part of the band at the station is 2.8 to 3.2 times too wide.
