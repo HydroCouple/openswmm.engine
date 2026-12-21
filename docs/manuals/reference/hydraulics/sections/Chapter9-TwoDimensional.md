@@ -3081,7 +3081,7 @@ sections at @ref engine_manual_sect_2D_BOUNDARY_CONDITIONS,
 | `INFILTRATION` | @ref hydrology_ref_ch8_mesh_surface |
 | `INFIL_STEP` | @ref hydrology_ref_ch8_mesh_surface |
 | `INFIL_DEFAULT_METHOD` | @ref hydrology_ref_ch8_mesh_surface |
-| `INFIL_DESTINATION` | @ref hydrology_ref_ch8_mesh_surface; the `AQUIFER_2D` destination is @ref hydrology_ref_ch9_mesh_groundwater |
+| `INFIL_DESTINATION` | @ref hydrology_ref_ch8_mesh_surface; cells under a `[2D_AQUIFER]` take no destination, the aquifer computing their intake (@ref hydrology_ref_ch9_mesh_groundwater) |
 | `EVAPORATION` | §9.8 |
 | `TRANSPORT_POLLUTANTS` | @ref quality_ref_ch10_mesh_quality |
 | `TRANSPORT_MSX` | @ref quality_ref_ch10_mesh_quality |
