@@ -2152,7 +2152,8 @@ fn bj(w: f32, wf: f32, wmin: f32, wmax: f32) -> f32 {
 fn cellArm(i: u32, k: u32, c: u32) -> f32 { return faceG[P.offCellArm + (3u * k + c) * P.nc + i]; }
 // Limited gradients of (eta, u, v, h) (computeLimitedGradientsSwe): weighted least squares over
 // the connected wet neighbors, Barth-Jespersen limited at the face midpoints, velocities also at
-// the vertices against the vertex bounds, depth kept positive at the edge midpoints. eta is
+// the vertices against the vertex bounds, the depth the limited eta less the cell's bed slope
+// (#388) and kept positive at the edge midpoints. eta is
 // taken relative to the cell's own head (neighbors through the face's reference-bed step), so
 // the differences are formed from small numbers.
 @compute @workgroup_size(WG)
@@ -2190,8 +2191,7 @@ fn gradients(@builtin(global_invocation_id) id: vec3<u32>) {
   }
   // A shoreline cell with two wet neighbors borrows their wet, sill-connected neighbors so its
   // plane is a least-squares fit, not an exact interpolant whose connected face values take
-  // negative weights (#228 emerged bump; == serial). ring1 still drives the positivity scaling.
-  let ring1 = count;
+  // negative weights (#228 emerged bump; == serial).
   let nvc = select(3u, 4u, isQuad(i));
   if (shore && count >= 1u && count < nvc) {
     var seen: array<u32, 16>; var nseen = 0u;
@@ -2241,10 +2241,11 @@ fn gradients(@builtin(global_invocation_id) id: vec3<u32>) {
     gx[m] = (yy * bx[m] - xy * by[m]) / det;
     gy[m] = (xx * by[m] - xy * bx[m]) / det;
   }
+  // The depth is not limited on its own: it follows the limited eta (below).
   for (var p = begin; p < rowEnd(i); p = p + 1u) {
     if ((connected & (1u << (p - begin))) == 0u) { continue; }
     let ax = faceG[P.offCsrArm + p]; let ay = faceG[P.offCsrArm + P.ncsr + p];
-    for (var m = 0u; m < 4u; m = m + 1u) {
+    for (var m = 0u; m < 3u; m = m + 1u) {
       phi[m] = min(phi[m], bj(wi[m], wi[m] + gx[m] * ax + gy[m] * ay, lo[m], hw[m]));
     }
   }
@@ -2254,7 +2255,7 @@ fn gradients(@builtin(global_invocation_id) id: vec3<u32>) {
   for (var w = idx[P.offWallPtr + i]; w < idx[P.offWallPtr + i + 1u]; w = w + 1u) {
     let ax = faceG[P.offWallG + 3u * P.nw + w] - cg(2u, i);
     let ay = faceG[P.offWallG + 4u * P.nw + w] - cg(3u, i);
-    for (var m = 0u; m < 4u; m = m + 1u) {
+    for (var m = 0u; m < 3u; m = m + 1u) {
       phi[m] = min(phi[m], bj(wi[m], wi[m] + gx[m] * ax + gy[m] * ay, lo[m], hw[m]));
     }
   }
@@ -2267,17 +2268,29 @@ fn gradients(@builtin(global_invocation_id) id: vec3<u32>) {
       phi[2] = min(phi[2], bj(wi[2], wi[2] + gx[2] * ax + gy[2] * ay, min(vb(v, 2u), wi[2]), max(wi[2], vb(v, 3u))));
     }
   }
-  if (ring1 < nvc) {
-    var positive = 1.0;
-    for (var k = 0u; k < nvc; k = k + 1u) {
-      let k2 = (k + 1u) % nvc;
-      let ax = 0.5 * (cellArm(i, k, 0u) + cellArm(i, k2, 0u));
-      let ay = 0.5 * (cellArm(i, k, 1u) + cellArm(i, k2, 1u));
-      let dh = phi[3] * (gx[3] * ax + gy[3] * ay);
-      if (dh < -hi) { positive = min(positive, -hi / dh); }
-    }
-    phi[0] = phi[0] * positive; phi[3] = phi[3] * positive;
+  // The depth is the limited eta less the cell's own bed slope (#388; == serial): the
+  // Green-Gauss slope from the vertex elevations (relative to the cell's reference bed), the
+  // exact plane on a triangle.
+  var bsx = 0.0; var bsy = 0.0; var ba2 = 0.0;
+  for (var k = 0u; k < nvc; k = k + 1u) {
+    let k2 = (k + 1u) % nvc;
+    let zs = -(cellArm(i, k, 2u) + cellArm(i, k2, 2u));
+    let xk = cellArm(i, k, 0u); let yk = cellArm(i, k, 1u);
+    let xl = cellArm(i, k2, 0u); let yl = cellArm(i, k2, 1u);
+    bsx = bsx + zs * (yl - yk); bsy = bsy - zs * (xl - xk);
+    ba2 = ba2 + xk * yl - xl * yk;
   }
+  gx[3] = phi[0] * gx[0] - bsx / ba2; gy[3] = phi[0] * gy[0] - bsy / ba2; phi[3] = 1.0;
+  // No face depth below zero, at every cell now that the depth follows eta (== serial).
+  var positive = 1.0;
+  for (var k = 0u; k < nvc; k = k + 1u) {
+    let k2 = (k + 1u) % nvc;
+    let ax = 0.5 * (cellArm(i, k, 0u) + cellArm(i, k2, 0u));
+    let ay = 0.5 * (cellArm(i, k, 1u) + cellArm(i, k2, 1u));
+    let dh = phi[3] * (gx[3] * ax + gy[3] * ay);
+    if (dh < -hi) { positive = min(positive, -hi / dh); }
+  }
+  phi[0] = phi[0] * positive; phi[3] = phi[3] * positive;
   setCf(6u, i, phi[0] * gx[0]); setCf(7u, i, phi[0] * gy[0]);
   setCf(8u, i, phi[3] * gx[3]); setCf(9u, i, phi[3] * gy[3]);
   setCf(10u, i, phi[1] * gx[1]); setCf(11u, i, phi[1] * gy[1]);
