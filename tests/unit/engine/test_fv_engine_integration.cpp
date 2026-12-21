@@ -1586,6 +1586,100 @@ std::string tableRow(const std::string& rpt, const std::string& table, const std
 
 } // namespace
 
+// ---------------------------------------------------------------------------
+// A flooding pass-through junction (see AnOverloadedPassThroughJunctionFloodsAtItsRim).
+//
+// Once the injection cap filled a splice's cells to the rim, the junction went
+// to the solved path, which held its head at the rim and booked the surplus as
+// flooding. Booking it left no carry, and the carry was the only thing keeping
+// the junction solved, so the next refresh read it as clean, spliced it again,
+// and the cap refilled the cells: it flipped every substep (looped-fm junction
+// 50, 2026-12-21: 19,212 switches in 30,546 refreshes). While spliced, the pipe
+// from the dead end behind it drained straight into the outlet pipe, so the
+// dead end never flooded and the junction's own balance broke.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/**
+ * @brief Write an overloaded degree-two junction with an equally rimmed dead end behind it.
+ *
+ * JU is a dead end with 2 CFS and JM takes 20 CFS; both are 5 ft deep on the same invert, so once
+ * JM floods at its rim JU cannot push its inflow through C1 and floods too (as under DW). Two-hour
+ * CFS deck, no ponding. Truncates the destination and returns its path without checking the write.
+ *
+ * @param[in] name Artifact basename, without extension, beneath outDir().
+ * @param[in] routing Routing token inserted verbatim into FLOW_ROUTING (FV or DYNWAVE).
+ * @return Owned generated input path.
+ */
+std::string writeFloodedSpliceModel(const std::string& name, const char* routing) {
+    const std::string path = outDir() + "/" + name + ".inp";
+    std::ofstream os(path);
+    os << "[OPTIONS]\nFLOW_UNITS           CFS\nFLOW_ROUTING         " << routing
+       << "\nSTART_DATE           01/01/2026\nSTART_TIME           00:00:00\n"
+          "END_DATE             01/01/2026\nEND_TIME             02:00:00\n"
+          "REPORT_STEP          00:05:00\nROUTING_STEP         5\n"
+          "ALLOW_PONDING        NO\n\n"
+          "[JUNCTIONS]\nJU  100.0  5.0  0  0  0\nJM  100.0  5.0  0  0  0\n\n"
+          "[OUTFALLS]\nOF   97.0  FREE  NO\n\n"
+          "[CONDUITS]\nC1  JU  JM  100  0.013  0  0  0  0\n"
+          "C2  JM  OF  100  0.013  0  0  0  0\n\n"
+          "[XSECTIONS]\nC1  CIRCULAR  1.0  0  0  0  1\nC2  CIRCULAR  1.0  0  0  0  1\n\n"
+          "[INFLOWS]\nJU  FLOW  \"\"  FLOW  1.0  1.0  2.0\nJM  FLOW  \"\"  FLOW  1.0  1.0  20.0\n\n"
+          "[TIMESERIES]\n\n[REPORT]\nINPUT  NO\nCONTROLS  NO\nNODES ALL\nLINKS ALL\n";
+    return path;
+}
+
+/**
+ * @brief Read one whitespace-separated field of a node's row in a report summary table.
+ *
+ * @param[in] rpt Report path.
+ * @param[in] table Table header substring, as tableRow takes it.
+ * @param[in] node Exact first-column node identifier.
+ * @param[in] field Zero-based field index, the node name being field 0.
+ * @return The field as a number, or NaN if the row or field is missing.
+ */
+double tableField(const std::string& rpt, const std::string& table, const std::string& node,
+                  int field) {
+    std::istringstream ss(tableRow(rpt, table, node));
+    std::string tok;
+    for (int i = 0; ss >> tok; ++i)
+        if (i == field)
+            return std::stod(tok);
+    return std::nan("");
+}
+
+} // namespace
+
+TEST(FvEngine, AFloodingPassThroughJunctionKeepsItsHeadSoTheDeadEndBehindItFloods) {
+    const RunResult fv = runModel(writeFloodedSpliceModel("splice_flood_fv", "FV"));
+    ASSERT_TRUE(fv.parsed) << "the FV run did not finish";
+    const RunResult dw = runModel(writeFloodedSpliceModel("splice_flood_dw", "DYNWAVE"));
+    ASSERT_TRUE(dw.parsed) << "the DW run did not finish";
+    const std::string rpt_fv = outDir() + "/splice_flood_fv.rpt";
+    const std::string rpt_dw = outDir() + "/splice_flood_dw.rpt";
+
+    // Node Flooding Summary: name, hours, max rate, days, hr:min, volume (10^6 gal), ponded.
+    const double ju_dw = tableField(rpt_dw, "Node Flooding Summary", "JU", 5);
+    ASSERT_GT(ju_dw, 0.1) << "the DW control did not flood JU's inflow";
+    // Measured before the fix: 0.000 against DW's 0.110 (all of JU's 2 cfs for 2 h).
+    const double ju_fv = tableField(rpt_fv, "Node Flooding Summary", "JU", 5);
+    EXPECT_NEAR(ju_fv, ju_dw, 0.1 * ju_dw)
+        << "JU flooded " << ju_fv << " 10^6 gal against DW's " << ju_dw
+        << ": its inflow drained through the junction's splice";
+
+    // Before the fix JM averaged 3.66 ft; DW holds it at 4.99.
+    double davg = 0.0, dmax = 0.0;
+    ASSERT_TRUE(nodeDepthSummary(rpt_fv, "JM", davg, dmax));
+    EXPECT_NEAR(davg, 5.0, 0.2) << "JM average depth " << davg << " ft is not held at its rim";
+
+    // Node Inflow Summary: name, type, max lateral, max total, days, hr:min, lateral volume,
+    // total volume, flow balance error %. Before the fix: -22.5 % (DW 0.06 %).
+    const double jm_err = tableField(rpt_fv, "Node Inflow Summary", "JM", 8);
+    EXPECT_LT(std::fabs(jm_err), 1.0) << "JM flow balance error " << jm_err << " %";
+    EXPECT_LT(std::fabs(fv.continuity_pct), 0.5) << "routing continuity " << fv.continuity_pct << " %";
+}
+
 // Under FV the report said "STEADY", classified every conduit as 100 % dry,
 // left the Conduit Surcharge Summary permanently empty, and printed the
 // explicit substep count under "Average Iterations per Step" — where values in

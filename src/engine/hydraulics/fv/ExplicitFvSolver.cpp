@@ -3675,9 +3675,21 @@ void ExplicitFvSolver::refreshStructFlows(const FvStepForcing& forcing) {
         const bool extracting = forcing.node_withdrawal && forcing.node_withdrawal[un] > 0 &&
                                 forcing.node_lateral && forcing.node_lateral[un] < 0.0;
         const bool pinned = forcing.node_fixed_head && std::isfinite(forcing.node_fixed_head[un]);
+        // A solved junction the solve holds at its ceiling is flooding, which the
+        // splice cannot do: it has no head. Booking the surplus as flooding also
+        // clears the carry that keeps a solved junction solved, so the next refresh
+        // spliced it again, the injection cap refilled its cells to the rim and
+        // pressurizedNeedsHead revoked the splice once more: a flip every substep,
+        // during which the pipe from a dead end behind it drained straight into the
+        // outlet pipe (looped-fm junction 50, 2026-12-21). It stays solved until its
+        // head falls below the ceiling (settleAlgebraicNode's flooding test).
+        const double full = mesh_->node_full_depth[un];
+        const bool flooding = !node_pass_[un] && full > 0.0 && !mesh_->node_can_pond[un] &&
+                              state_->node_head[un] - mesh_->node_invert[un] >=
+                                  full + mesh_->node_sur_depth[un] - 1.0e-9;
         const bool clean = node_pass_static_[un] && !drains && !pinned &&
                            node_qstruct_[un] == 0.0 && node_carry_[un] == 0.0 &&
-                           !pressurizedNeedsHead(un) && !extracting;
+                           !pressurizedNeedsHead(un) && !extracting && !flooding;
         const double lat = forcing.node_lateral ? forcing.node_lateral[un] : 0.0;
         if (clean && lat != 0.0) {
             bool credited = false;
