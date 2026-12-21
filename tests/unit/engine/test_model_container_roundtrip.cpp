@@ -51,6 +51,7 @@
 #include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_geopackage.h>
 #include <openswmm/engine/openswmm_model.h>
+#include <openswmm/engine/openswmm_nodes.h>
 #include <sqlite3.h>
 
 #include <algorithm>
@@ -1045,6 +1046,76 @@ TEST(ContainerSave, AnOlderGeoPackageGivesBackItsPumpDepths) {
                 EXPECT_NEAR(std::strtod(y.c_str(), nullptr), vx, 1e-12 * std::abs(vx))
                     << want[i] << " | " << got[i];
         }
+    }
+}
+
+// A junction's max depth is saved as authored (scenario provenance, phase 2 finding 6). The open
+// raises it to the crown of a connected link, as legacy link_validate does for the run, and a save
+// wrote the raised depth, so a load and a save changed a depth nobody edited. A depth set through
+// the API is saved as set.
+TEST(ContainerSave, AJunctionKeepsItsAuthoredMaxDepth) {
+    const fs::path out = fs::path("container_roundtrip_out") / "authored_max_depth";
+    std::error_code ec;
+    fs::remove_all(out, ec);
+    fs::create_directories(out, ec);
+    auto depthIn = [](const fs::path& inp) {
+        const auto depths = rawField(inp, "JUNCTIONS", 2);
+        return depths.size() == 1 ? std::strtod(depths[0].c_str(), nullptr) : -1.0;
+    };
+    for (const std::string units : {"CFS", "CMS"}) {
+        SCOPED_TRACE(units);
+        const fs::path dir = out / units;
+        fs::create_directories(dir, ec);
+        const fs::path model = dir / "model.inp";
+        std::ofstream(model) << "[OPTIONS]\nFLOW_UNITS " << units
+                             << "\nFLOW_ROUTING DYNWAVE\nSTART_DATE 01/01/2026\n"
+                                "START_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 01:00:00\n"
+                                "ROUTING_STEP 5\nREPORT_STEP 00:05:00\n\n"
+                                "[JUNCTIONS]\nJ0 10.0 1.0 0 0 0\n\n[OUTFALLS]\nOUT 7.0 FREE NO\n\n"
+                                "[CONDUITS]\nC1 J0 OUT 400 0.013 0 0 0\n\n"
+                                "[XSECTIONS]\nC1 CIRCULAR 1.5 0 0 0\n";
+        Engine source;
+        ASSERT_EQ(openModel(source, model, nullptr), "");
+        const int j0 = swmm_node_index(source.handle, "J0");
+        double depth = 0.0;
+        ASSERT_EQ(swmm_node_get_max_depth(source.handle, j0, &depth), 0);
+        EXPECT_NEAR(depth, 1.5, 1e-9) << "the run uses the crown";
+
+        const fs::path written = dir / "written.inp";
+        ASSERT_EQ(swmm_model_write(source.handle, written.string().c_str()), 0);
+        EXPECT_NEAR(depthIn(written), 1.0, 1e-9) << "the .inp keeps the authored depth";
+
+        const fs::path container = dir / "model.gpkg";
+        ASSERT_EQ(
+            swmm_model_write_with_plugin(source.handle, container.string().c_str(), kGeoPackage), 0)
+            << engineErrors(source.handle);
+        {
+            sqlite3* db = nullptr;
+            ASSERT_EQ(sqlite3_open(container.string().c_str(), &db), SQLITE_OK);
+            sqlite3_stmt* q = nullptr;
+            ASSERT_EQ(sqlite3_prepare_v2(db, "SELECT max_depth FROM nodes WHERE node_id = 'J0'", -1,
+                                         &q, nullptr),
+                      SQLITE_OK);
+            ASSERT_EQ(sqlite3_step(q), SQLITE_ROW);
+            // The GeoPackage stores lengths in feet.
+            EXPECT_NEAR(sqlite3_column_double(q, 0), units == "CMS" ? 1.0 / 0.3048 : 1.0, 1e-9)
+                << "the GeoPackage keeps the authored depth";
+            sqlite3_finalize(q);
+            sqlite3_close(db);
+        }
+
+        Engine reopened;
+        ASSERT_EQ(openModel(reopened, container, kGeoPackage), "");
+        ASSERT_EQ(swmm_node_get_max_depth(reopened.handle, j0, &depth), 0);
+        EXPECT_NEAR(depth, 1.5, 1e-9) << "the reopened model's run uses the crown";
+        const fs::path again = dir / "from_gpkg.inp";
+        ASSERT_EQ(swmm_model_write(reopened.handle, again.string().c_str()), 0);
+        EXPECT_NEAR(depthIn(again), 1.0, 1e-9);
+
+        ASSERT_EQ(swmm_node_set_max_depth(reopened.handle, j0, 1.25), 0);
+        const fs::path edited = dir / "edited.inp";
+        ASSERT_EQ(swmm_model_write(reopened.handle, edited.string().c_str()), 0);
+        EXPECT_NEAR(depthIn(edited), 1.25, 1e-9) << "a depth set through the API is saved as set";
     }
 }
 

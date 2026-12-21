@@ -118,8 +118,9 @@ void convert_internal_to_display(SimulationContext& ctx);
 
 /**
  * @brief True when the context holds parse-time normalisations that the .inp
- *        writer must undo: LINK_OFFSETS=ELEVATION (offsets stored as depths)
- *        or any conduit reversed for adverse slope (direction == -1).
+ *        writer must undo: LINK_OFFSETS=ELEVATION (offsets stored as depths),
+ *        any conduit reversed for adverse slope (direction == -1), or a node
+ *        full depth raised to a link's crown (NodeData::full_depth_authored).
  */
 bool needs_authored_conversion(const SimulationContext& ctx);
 

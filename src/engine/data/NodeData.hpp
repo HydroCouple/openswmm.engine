@@ -49,6 +49,7 @@
 
 #include <vector>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <algorithm>
 
@@ -144,6 +145,14 @@ struct NodeData {
      * @see Legacy: Node[i].fullDepth
      */
     std::vector<double> full_depth;
+
+    /**
+     * @brief The full depth the model states, for a node whose full_depth the open raised to a
+     *        connected link's crown (legacy link_validate); NaN where full_depth is as stated.
+     *        Internal units. Saves write it, so a save keeps what was authored; a depth stated
+     *        after the open (set_full_depth()) clears it.
+     */
+    std::vector<double> full_depth_authored;
 
     /**
      * @brief Initial water depth (project length units).
@@ -813,6 +822,7 @@ struct NodeData {
         type.assign(un, NodeType::JUNCTION);
         invert_elev.assign(un, 0.0);
         full_depth.assign(un, 0.0);
+        full_depth_authored.assign(un, std::numeric_limits<double>::quiet_NaN());
         init_depth.assign(un, 0.0);
         sur_depth.assign(un, 0.0);
         ponded_area.assign(un, 0.0);
@@ -922,6 +932,7 @@ struct NodeData {
         g(type, NodeType::JUNCTION);
         g(invert_elev, 0.0);
         g(full_depth, 0.0);
+        g(full_depth_authored, std::numeric_limits<double>::quiet_NaN());
         g(init_depth, 0.0);
         g(sur_depth, 0.0);
         g(ponded_area, 0.0);
@@ -1035,6 +1046,7 @@ struct NodeData {
         r(type);
         r(invert_elev);
         r(full_depth);
+        r(full_depth_authored);
         r(init_depth);
         r(sur_depth);
         r(ponded_area);
@@ -1125,6 +1137,7 @@ struct NodeData {
         f(&NodeData::type);
         f(&NodeData::invert_elev);
         f(&NodeData::full_depth);
+        f(&NodeData::full_depth_authored);
         f(&NodeData::init_depth);
         f(&NodeData::sur_depth);
         f(&NodeData::ponded_area);
@@ -1217,6 +1230,19 @@ struct NodeData {
     void erase_at(int idx) { (void)take_row(idx); }
 
     /**
+     * @brief State a node's full depth after the open: the depth the open raised it from no longer
+     *        applies, so a save writes @p depth.
+     * @param[in] idx Caller-validated existing row index.
+     * @param[in] depth Full depth, internal units.
+     */
+    void set_full_depth(int idx, double depth) {
+        const auto u = static_cast<std::size_t>(idx);
+        full_depth[u] = depth;
+        if (u < full_depth_authored.size())
+            full_depth_authored[u] = std::numeric_limits<double>::quiet_NaN();
+    }
+
+    /**
      * @brief Remove a node's cells from every column, chunks included, and return them as a
      *        one-node NodeData. put_row(idx, row) is the exact inverse while the pollutant strides
      *        are unchanged.
@@ -1307,6 +1333,7 @@ struct NodeData {
         type.shrink_to_fit();
         invert_elev.shrink_to_fit();
         full_depth.shrink_to_fit();
+        full_depth_authored.shrink_to_fit();
         init_depth.shrink_to_fit();
         sur_depth.shrink_to_fit();
         ponded_area.shrink_to_fit();

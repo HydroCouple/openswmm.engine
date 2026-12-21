@@ -665,9 +665,7 @@ TEST(ScenarioPatchApply, InpTargetIsRewrittenAndKept) {
     EXPECT_EQ(readFile(dir / "base.inp.orig"), readFile(kBase)) << "the old file is kept";
     EXPECT_FALSE(fs::exists(dir / "base.inp.apply.gpkg")) << "the work file is removed";
     EXPECT_FALSE(fs::exists(dir / "base.inp.apply")) << "the staged file was moved into place";
-    // The patched .inp is the patch's to model as the .inp writer writes it. (A trip through
-    // .inp is not the identity: the writer's ";;Project Title/Notes" line reads back as a title
-    // line, and a model without [MAP] gains "Units None".)
+    // The patched .inp is the patch's to model: a trip through .inp gives the model back.
     const fs::path saved = dir / "patched.gpkg";
     ASSERT_EQ(saveAsGeoPackage(inp, saved, false), "");
     const fs::path written = dir / "to_model.inp";
@@ -685,6 +683,7 @@ TEST(ScenarioPatchApply, InpTargetIsRewrittenAndKept) {
     ASSERT_EQ(hashOf(dir / "edits_source.gpkg"), scn::readPatch(readFile(patch)).header.to_model)
         << "the source project holds the patch's to model";
     EXPECT_EQ(hashOf(saved), hashOf(reread));
+    EXPECT_EQ(hashOf(saved), scn::readPatch(readFile(patch)).header.to_model);
 
     // A model that cannot be read says why.
     r = nullptr;

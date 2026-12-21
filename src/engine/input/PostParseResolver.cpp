@@ -1939,6 +1939,9 @@ void convert_internal_to_display(SimulationContext& ctx) {
         const auto ui = static_cast<std::size_t>(i);
         ctx.nodes.invert_elev[ui] *= len;
         ctx.nodes.full_depth[ui] *= len;
+        // Not an input field (the open records it, already internal), but the writers restore it.
+        if (ui < ctx.nodes.full_depth_authored.size())
+            ctx.nodes.full_depth_authored[ui] *= len;
         ctx.nodes.init_depth[ui] *= len;
         ctx.nodes.sur_depth[ui] *= len;
         ctx.nodes.ponded_area[ui] *= area;
@@ -2029,14 +2032,18 @@ void convert_internal_to_display(SimulationContext& ctx) {
  * conversion.
  *
  * @param[in] ctx Borrowed coherent base link/type/direction/shape arrays and offset convention.
- * @return True for ELEVATION offsets, any negative direction flag or positive sediment depth on
- *     FILLED_CIRCULAR conduit.
+ * @return True for ELEVATION offsets, any negative direction flag, positive sediment depth on
+ *     FILLED_CIRCULAR conduit or a node full depth the open raised to a link's crown.
  */
 bool needs_authored_conversion(const SimulationContext& ctx) {
     if (ctx.options.link_offsets == 1)
         return true;
     for (int j = 0; j < ctx.n_links(); ++j)
         if (ctx.links.direction[static_cast<std::size_t>(j)] < 0)
+            return true;
+    // A node the open raised to a link's crown is saved at the depth it states.
+    for (const double d : ctx.nodes.full_depth_authored)
+        if (!std::isnan(d))
             return true;
     // A partly filled circular conduit carries its sediment bump in offset1/2
     // (resolve_cross_references, legacy link.c:1072-1077); the file must get
@@ -2153,6 +2160,15 @@ void convert_internal_to_authored(SimulationContext& ctx) {
 
     // (1) Orientation.
     restore_authored_orientation(ctx);
+
+    // (1a) Node full depth: the open raised it to a connected link's crown (legacy link_validate);
+    // the file keeps the depth the model states. Converted with full_depth when display units are.
+    for (int n = 0; n < n_nodes; ++n) {
+        const auto un = static_cast<std::size_t>(n);
+        if (un < ctx.nodes.full_depth_authored.size() &&
+            !std::isnan(ctx.nodes.full_depth_authored[un]))
+            ctx.nodes.full_depth[un] = ctx.nodes.full_depth_authored[un];
+    }
 
     // (1b) FILLED_CIRCULAR: resolve_cross_references raised both offsets by the
     // sediment depth yBot (legacy link.c:1072-1077) so the hydraulics see the
@@ -4796,6 +4812,9 @@ void resolve_cross_references(SimulationContext& ctx) {
         }
         if (crown <= ctx.nodes.full_depth[un])
             return;
+        // The run uses the crown; a save writes the depth as stated.
+        if (un < ctx.nodes.full_depth_authored.size())
+            ctx.nodes.full_depth_authored[un] = authored_full_depth[un];
         ctx.nodes.full_depth[un] = crown;
     };
 

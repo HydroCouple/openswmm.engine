@@ -218,7 +218,7 @@ int vj_rule_violation(const SimulationContext& ctx, int node_idx) {
 
 static void apply_pipe_geometry(SimulationContext& ctx, int node_idx, int j1) {
     const auto ui = static_cast<std::size_t>(node_idx);
-    ctx.nodes.full_depth[ui] = ctx.links.xsect_y_full[static_cast<std::size_t>(j1)];
+    ctx.nodes.set_full_depth(node_idx, ctx.links.xsect_y_full[static_cast<std::size_t>(j1)]);
     ctx.nodes.sur_depth[ui] = 0.0;
     ctx.nodes.ponded_area[ui] = 0.0;
     ctx.nodes.storage_area[ui] = 0.0;
@@ -259,7 +259,7 @@ void vj_clear_virtual(SimulationContext& ctx, int node_idx) {
     // rim becomes it — a junction that was made virtual and then made regular
     // again gets its max depth back instead of keeping the pipe crown.
     if (ui < ctx.nodes.rim_depth.size() && ctx.nodes.rim_depth[ui] > 0.0) {
-        ctx.nodes.full_depth[ui] = ctx.nodes.rim_depth[ui];
+        ctx.nodes.set_full_depth(node_idx, ctx.nodes.rim_depth[ui]);
         ctx.nodes.rim_depth[ui] = 0.0;
     }
 }
@@ -398,7 +398,7 @@ SplitResult vj_split_conduit(SimulationContext& ctx, int link_idx, double t,
     ctx.node_subtypes.set_node_type(ctx.nodes, ni, NodeType::JUNCTION);
     const auto uni = static_cast<std::size_t>(ni);
     nodes.invert_elev[uni] = break_invert;
-    nodes.full_depth[uni] = links.xsect_y_full[uj];
+    nodes.set_full_depth(ni, links.xsect_y_full[uj]);
     ctx.spatial.node_x[uni] = sx;
     ctx.spatial.node_y[uni] = sy;
     if (ctx.spatial.node_has_xy.size() < ctx.spatial.node_x.size())

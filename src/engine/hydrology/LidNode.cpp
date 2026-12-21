@@ -404,7 +404,7 @@ void sync(SimulationContext& ctx, int control) {
         if (st.lid[r].control == control) {
             st.lid_state[r] = {};
             const int n = st.node_idx[r];
-            ctx.nodes.full_depth[n] = d;
+            ctx.nodes.set_full_depth(n, d);
             ctx.nodes.full_volume[n] = 0.0; // derived geometry must be recomputed at initialize
         }
     for (const auto& a : ctx.lid_node_outlets) {

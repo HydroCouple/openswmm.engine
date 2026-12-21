@@ -212,8 +212,7 @@ SWMM_ENGINE_API int swmm_node_set_max_depth(SWMM_Engine engine, int idx, double 
     auto& ctx = to_engine(engine)->context();
     CHECK_GEOMETRY(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.n_nodes());
-    ctx.nodes.full_depth[static_cast<std::size_t>(idx)] =
-        to_internal(ctx, openswmm::ucf::LENGTH, depth); // units
+    ctx.nodes.set_full_depth(idx, to_internal(ctx, openswmm::ucf::LENGTH, depth)); // units
     return SWMM_OK;
 }
 

@@ -556,7 +556,12 @@ static void write_nodes(sqlite3* db, const SimulationContext& ctx, const std::st
         }
 
         bind_double(stmt.get(), 5, safe_dbl(ctx.nodes.invert_elev, i));
-        bind_double(stmt.get(), 6, safe_dbl(ctx.nodes.full_depth, i));
+        // The depth the model states, not the crown the open raised it to.
+        const auto ui = static_cast<std::size_t>(i);
+        const bool raised = ui < ctx.nodes.full_depth_authored.size() &&
+                            !std::isnan(ctx.nodes.full_depth_authored[ui]);
+        bind_double(stmt.get(), 6,
+                    raised ? ctx.nodes.full_depth_authored[ui] : safe_dbl(ctx.nodes.full_depth, i));
         bind_double(stmt.get(), 7, safe_dbl(ctx.nodes.init_depth, i));
         bind_double(stmt.get(), 8, safe_dbl(ctx.nodes.sur_depth, i));
         bind_double(stmt.get(), 9, safe_dbl(ctx.nodes.ponded_area, i));
