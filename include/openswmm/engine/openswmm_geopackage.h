@@ -323,9 +323,11 @@ SWMM_ENGINE_API int swmm_gpkg_variable_count(SWMM_Gpkg gpkg);
  * @param[in] object_id Non-null NUL-terminated object ID as stored.
  * @param[in] variable_name Non-null NUL-terminated variable name resolved with object_type in the
  *     variable catalogue.
- * @param[out] times Non-null caller-owned max_count-double array for elapsed seconds.
- * @param[out] values Non-null caller-owned max_count-double array for stored values; units follow
- *     the database variable metadata, with no conversion here.
+ * @param[out] times Non-null caller-owned max_count-double array for report dates: days since
+ *     12/30/1899 (the elapsed_time column holds the date, not elapsed seconds).
+ * @param[out] values Non-null caller-owned max_count-double array for stored values, in the run's
+ *     display units: the catalog's units label for an SI run, units_us for a US run, and a flow in
+ *     the model's FLOW_UNITS. No conversion here.
  * @param[in] max_count Positive array capacity/SQL row limit.
  * @return Number of rows copied (>=0), or SWMM_GPKG_ERR for null required arguments/nonpositive
  *     capacity/caught query error. An unknown variable sets a diagnostic and returns 0.
@@ -373,8 +375,9 @@ SWMM_ENGINE_API int swmm_gpkg_result_ts_count(SWMM_Gpkg gpkg, const char* simula
  * @param[in] object_id Non-null NUL-terminated object ID as stored.
  * @param[in] variable_name Non-null NUL-terminated variable name resolved with object_type in the
  *     variable catalogue.
- * @param[out] value Non-null stored-value destination; unchanged when no row is found. Units are
- *     those recorded by the summary writer; no conversion is applied.
+ * @param[out] value Non-null stored-value destination; unchanged when no row is found. Internal
+ *     units whatever the run's: ft, ft/s, cfs, ft3 and seconds (max_filling is a fraction); the
+ *     catalog labels them. No conversion is applied.
  * @return SWMM_GPKG_OK for a row, SWMM_GPKG_ERR for null required arguments, unknown variable, no
  *     summary match or a caught query error.
  */

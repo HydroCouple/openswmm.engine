@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -771,12 +772,16 @@ TEST(GeoPackageRunLifecycle, CurrentViewsShowTheSavedModelOnce) {
 
 namespace {
 
-/// A model whose junction floods: 10 cfs into a 0.5 ft pipe, results and report into @p gpkg.
-fs::path writeFloodingModel(const fs::path& dir, const fs::path& gpkg) {
+/// A model whose junction floods: 10 cfs into a 0.5 ft pipe (10 cms into a 0.5 m pipe when
+/// @p flowUnits is CMS), results and report into @p gpkg.
+fs::path writeFloodingModel(const fs::path& dir, const fs::path& gpkg,
+                            const char* flowUnits = "CFS") {
     const fs::path inp = dir / "flooding.inp";
     std::ofstream o(inp);
     o << "[TITLE]\nflooding junction\n\n"
-         "[OPTIONS]\nFLOW_UNITS CFS\nINFILTRATION HORTON\nFLOW_ROUTING DYNWAVE\n"
+         "[OPTIONS]\nFLOW_UNITS "
+      << flowUnits
+      << "\nINFILTRATION HORTON\nFLOW_ROUTING DYNWAVE\n"
          "START_DATE 01/01/2020\nSTART_TIME 00:00:00\nREPORT_START_DATE 01/01/2020\n"
          "REPORT_START_TIME 00:00:00\nEND_DATE 01/01/2020\nEND_TIME 01:00:00\n"
          "REPORT_STEP 00:05:00\nWET_STEP 00:05:00\nDRY_STEP 01:00:00\nROUTING_STEP 10\n"
@@ -884,6 +889,128 @@ TEST(GeoPackageRunLifecycle, AnOlderFileGainsTheFloodVolumeAtItsNextRun) {
     ASSERT_EQ(runWithReport(gpkg, kGeoPackagePlugin, &engineVolume, &why), SWMM_OK) << why;
     ASSERT_GT(engineVolume, 1000.0);
     EXPECT_NEAR(summaryOf(gpkg, "NODE", "J1", "volume_flooded"), engineVolume, 1e-9 * engineVolume);
+}
+
+namespace {
+
+/// The variable catalog, one "id | object type | name | units | units_us" row per variable.
+std::vector<std::string> catalogOf(const fs::path& gpkg) {
+    Db db(gpkg);
+    return openswmm::scn_test::rows(db.get(), "SELECT variable_id, object_type, name, units, "
+                                              "units_us FROM variables ORDER BY variable_id");
+}
+
+/// The catalog of a file without species. A time series is stored in its run's display units:
+/// units names them for an SI run, units_us for a US one, and a flow is in the model's
+/// FLOW_UNITS. A summary is stored in internal units, whatever the run's.
+const std::vector<std::string> kCatalog = {
+    "1 | NODE | depth | m | ft",
+    "2 | NODE | head | m | ft",
+    "3 | NODE | volume | m3 | ft3",
+    "4 | NODE | lateral_inflow | FLOW_UNITS | FLOW_UNITS",
+    "5 | NODE | total_inflow | FLOW_UNITS | FLOW_UNITS",
+    "6 | NODE | overflow | FLOW_UNITS | FLOW_UNITS",
+    "7 | NODE | max_depth | ft | ft",
+    "8 | NODE | max_overflow | cfs | cfs",
+    "9 | NODE | time_flooded | s | s",
+    "10 | LINK | flow | FLOW_UNITS | FLOW_UNITS",
+    "11 | LINK | depth | m | ft",
+    "12 | LINK | velocity | m/s | ft/s",
+    "13 | LINK | volume | m3 | ft3",
+    "14 | LINK | capacity | - | -",
+    "15 | LINK | froude | - | -",
+    "16 | LINK | max_flow | cfs | cfs",
+    "17 | LINK | max_velocity | ft/s | ft/s",
+    "18 | LINK | max_filling | frac | frac",
+    "19 | LINK | time_surcharged | s | s",
+    "20 | SUBCATCH | rainfall | mm/hr | in/hr",
+    "21 | SUBCATCH | snow_depth | mm | in",
+    "22 | SUBCATCH | evap_loss | mm/day | in/day",
+    "23 | SUBCATCH | infil_loss | mm/hr | in/hr",
+    "24 | SUBCATCH | runoff | FLOW_UNITS | FLOW_UNITS",
+    "25 | SUBCATCH | gw_flow | FLOW_UNITS | FLOW_UNITS",
+    "26 | SUBCATCH | gw_elev | m | ft",
+    "27 | SUBCATCH | soil_moist | - | -",
+    "28 | SUBCATCH | precip_volume | ft3 | ft3",
+    "29 | SUBCATCH | runoff_volume | ft3 | ft3",
+    "30 | SYSTEM | air_temp | C | F",
+    "31 | SYSTEM | rainfall | mm/hr | in/hr",
+    "32 | SYSTEM | snow_depth | mm | in",
+    "33 | SYSTEM | infil | mm/hr | in/hr",
+    "34 | SYSTEM | runoff | FLOW_UNITS | FLOW_UNITS",
+    "35 | SYSTEM | dw_inflow | FLOW_UNITS | FLOW_UNITS",
+    "36 | SYSTEM | gw_inflow | FLOW_UNITS | FLOW_UNITS",
+    "37 | SYSTEM | ii_inflow | FLOW_UNITS | FLOW_UNITS",
+    "38 | SYSTEM | ext_inflow | FLOW_UNITS | FLOW_UNITS",
+    "39 | SYSTEM | total_inflow | FLOW_UNITS | FLOW_UNITS",
+    "40 | SYSTEM | flooding | FLOW_UNITS | FLOW_UNITS",
+    "41 | SYSTEM | outflow | FLOW_UNITS | FLOW_UNITS",
+    "42 | SYSTEM | storage | m3 | ft3",
+    "43 | SYSTEM | evap | mm/day | in/day",
+    "44 | SYSTEM | pet | mm/day | in/day",
+    "45 | NODE | volume_flooded | ft3 | ft3",
+};
+
+} // namespace
+
+// Each variable's label names the units its values are stored in. In a CMS run J1 floods, so it
+// stands full: 1 m in its time series, the same 1 m in feet in its summary. Its inflow is the
+// 10 cms the model states. Times are report dates in days since 12/30/1899, not seconds.
+TEST(GeoPackageRunLifecycle, ResultLabelsNameTheUnitsOfTheStoredValues) {
+    const fs::path dir = caseDir("result_labels");
+    const fs::path gpkg = dir / "results.gpkg";
+    const fs::path inp = writeFloodingModel(dir, gpkg, "CMS");
+    double engineVolume = 0.0;
+    std::string why;
+    ASSERT_EQ(runWithReport(inp, nullptr, &engineVolume, &why), SWMM_OK) << why;
+    EXPECT_EQ(catalogOf(gpkg), kCatalog);
+
+    SWMM_Gpkg db = swmm_gpkg_open(gpkg.string().c_str());
+    ASSERT_NE(db, nullptr);
+    char run[128] = {};
+    ASSERT_EQ(swmm_gpkg_simulation_id(db, swmm_gpkg_simulation_count(db) - 1, run, sizeof run),
+              SWMM_GPKG_OK);
+    std::vector<double> times(64), depth(64), inflowTimes(64), inflow(64);
+    const int n =
+        swmm_gpkg_read_result_ts(db, run, "NODE", "J1", "depth", times.data(), depth.data(), 64);
+    const int m = swmm_gpkg_read_result_ts(db, run, "NODE", "J1", "lateral_inflow",
+                                           inflowTimes.data(), inflow.data(), 64);
+    swmm_gpkg_close(db);
+    ASSERT_GT(n, 2);
+    ASSERT_GT(m, 0);
+    EXPECT_NEAR(*std::max_element(depth.begin(), depth.begin() + n), 1.0, 1e-9);
+    EXPECT_NEAR(summaryOf(gpkg, "NODE", "J1", "max_depth"), 1.0 / 0.3048, 1e-9);
+    EXPECT_NEAR(inflow[static_cast<std::size_t>(m - 1)], 10.0, 1e-9);
+    const double jan1st2020 = 43831.0;
+    EXPECT_GE(times[0], jan1st2020);
+    EXPECT_LT(times[0], jan1st2020 + 1.0 / 24.0);
+    EXPECT_NEAR(times[1] - times[0], 300.0 / 86400.0, 1e-9);
+}
+
+// A file written before the catalog had units_us, with the labels it then had, gets the labels
+// above at its next run. Each variable keeps its ID, so earlier runs' rows still find theirs.
+TEST(GeoPackageRunLifecycle, AnOlderFilesResultLabelsAreCorrectedAtItsNextRun) {
+    const fs::path dir = caseDir("result_labels_older_file");
+    const fs::path gpkg = dir / "project.gpkg";
+    const fs::path inp = writeFloodingModel(dir, gpkg);
+    ASSERT_EQ(openswmm::scn_test::saveAsGeoPackage(inp, gpkg, false), "");
+    {
+        Db db(gpkg);
+        using openswmm::scn_test::exec;
+        exec(db.get(), "ALTER TABLE variables DROP COLUMN units_us");
+        exec(db.get(), "UPDATE variables SET units = 'hours' WHERE category = 'STAT' AND "
+                       "name IN ('time_flooded', 'time_surcharged')");
+        exec(db.get(), "UPDATE variables SET units = 'm' WHERE name = 'max_depth'");
+        exec(db.get(), "UPDATE variables SET units = 'CMS' WHERE units = 'FLOW_UNITS' OR "
+                       "name IN ('max_flow', 'max_overflow')");
+        exec(db.get(), "UPDATE variables SET units = 'mm' WHERE name = 'evap_loss'");
+    }
+    ASSERT_EQ(scalar(gpkg, "SELECT count(*) FROM variables WHERE units = 'hours'"), 2);
+
+    double engineVolume = 0.0;
+    std::string why;
+    ASSERT_EQ(runWithReport(gpkg, kGeoPackagePlugin, &engineVolume, &why), SWMM_OK) << why;
+    EXPECT_EQ(catalogOf(gpkg), kCatalog);
 }
 
 // ---- Run writers (swmm_engine_set_run_writers) -------------------------------

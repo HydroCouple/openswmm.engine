@@ -76,9 +76,14 @@ int GeoPackageOutputPlugin::register_species_variables(const SimulationContext& 
 
     auto probe = gpkg::prepare(db_.get(),
                                "SELECT category FROM variables WHERE name = ? AND object_type = ?");
+    // A species' units are the same in a US and an SI run.
     auto ins = gpkg::prepare(
-        db_.get(), "INSERT INTO variables (name, object_type, category, units, description) "
-                   "VALUES (?, ?, 'QUALITY', ?, ?)");
+        db_.get(),
+        "INSERT INTO variables (name, object_type, category, units, units_us, description) "
+        "VALUES (?, ?, 'QUALITY', ?, ?, ?)");
+    // A file written before units_us has no US label in its species rows.
+    auto fill = gpkg::prepare(db_.get(), "UPDATE variables SET units_us = units WHERE name = ? "
+                                         "AND object_type = ? AND units_us IS NULL");
 
     for (int s = 0; s < nr; ++s) {
         const std::string& sname = ctx.reported_species_names[static_cast<std::size_t>(s)];
@@ -105,8 +110,14 @@ int GeoPackageOutputPlugin::register_species_variables(const SimulationContext& 
 
             if (sqlite3_step(probe.get()) == SQLITE_ROW) {
                 // A row already exists for this (name, object_type).
-                if (column_text(probe.get(), 0) == "QUALITY")
-                    continue; // re-run into the same file
+                if (column_text(probe.get(), 0) == "QUALITY") {
+                    // re-run into the same file
+                    sqlite3_reset(fill.get());
+                    bind_text(fill.get(), 1, sname);
+                    bind_text(fill.get(), 2, obj);
+                    sqlite3_step(fill.get());
+                    continue;
+                }
 
                 // NAME COLLISION with a hydraulic variable. This must not be
                 // ignored: `variables` is UNIQUE(name, object_type), so an
@@ -130,7 +141,8 @@ int GeoPackageOutputPlugin::register_species_variables(const SimulationContext& 
             bind_text(ins.get(), 1, sname);
             bind_text(ins.get(), 2, obj);
             bind_text(ins.get(), 3, units);
-            bind_text(ins.get(), 4, desc);
+            bind_text(ins.get(), 4, units);
+            bind_text(ins.get(), 5, desc);
             sqlite3_step(ins.get());
         }
     }

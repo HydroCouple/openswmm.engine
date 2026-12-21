@@ -431,6 +431,16 @@ TEST_F(GeoPackageTest, VariablesCatalog) {
     EXPECT_GE(column_int(stmt.get(), 0), 20); // At least 20 pre-defined variables
 }
 
+// Every open fills the catalog. Filling one whose labels are current writes nothing, so opening a
+// file to read it does not change it.
+TEST_F(GeoPackageTest, FillingACurrentCatalogWritesNothing) {
+    auto db = create_db();
+    populate_default_variables(db.get());
+    const int before = sqlite3_total_changes(db.get());
+    populate_default_variables(db.get());
+    EXPECT_EQ(sqlite3_total_changes(db.get()), before);
+}
+
 // ============================================================================
 // Geometry encoding/decoding tests
 // ============================================================================
@@ -2246,6 +2256,19 @@ TEST_F(GeoPackageCApiTest, TransactionCommit) {
     swmm_gpkg_close(gpkg);
 }
 
+// A variable an observed series creates carries the given units in both labels.
+TEST_F(GeoPackageCApiTest, AnObservedVariableCarriesItsUnitsInBothLabels) {
+    SWMM_Gpkg gpkg = swmm_gpkg_open(db_path_.c_str());
+    ASSERT_NE(gpkg, nullptr);
+    EXPECT_GE(swmm_gpkg_create_observed_series(gpkg, "turbidity_series", "turbidity", "NODE", "J1",
+                                               "Sensor", "NTU"),
+              0);
+    EXPECT_EQ(swmm_gpkg_query_int(gpkg, "SELECT count(*) FROM variables WHERE name = 'turbidity' "
+                                        "AND units = 'NTU' AND units_us = 'NTU'"),
+              1);
+    swmm_gpkg_close(gpkg);
+}
+
 TEST_F(GeoPackageCApiTest, TransactionRollback) {
     SWMM_Gpkg gpkg = swmm_gpkg_open(db_path_.c_str());
     ASSERT_NE(gpkg, nullptr);
@@ -2615,6 +2638,36 @@ TEST_F(GeoPackageTest, SpeciesRowsReachResultTimeseries) {
     bind_text(stmt2.get(), 2, node_ids[0]);
     ASSERT_EQ(sqlite3_step(stmt2.get()), SQLITE_ROW) << "no water-age row";
     EXPECT_DOUBLE_EQ(sqlite3_column_double(stmt2.get(), 0), 2.5);
+}
+
+// A species is in the same units in a US and an SI run, so both catalog labels name them. A file
+// written before the catalog had units_us gets the US label at its next run.
+TEST_F(GeoPackageTest, SpeciesCarryTheirUnitsInBothLabels) {
+    SimulationContext ctx = build_test_context();
+    ctx.reported_species_names = {"TSS", "__WATER_AGE__"};
+    auto run = [&](const char* id) {
+        GeoPackageOutputPlugin plugin;
+        ASSERT_EQ(plugin.initialize({db_path_, id}, nullptr), 0);
+        ASSERT_EQ(plugin.validate(ctx), 0);
+        ASSERT_EQ(plugin.prepare(ctx), 0);
+        ASSERT_EQ(plugin.finalize(ctx), 0);
+    };
+    auto labeledInBoth = [&] {
+        auto db = open_database(db_path_);
+        auto stmt = prepare(db.get(), "SELECT count(*) FROM variables WHERE category = 'QUALITY' "
+                                      "AND units_us IS units");
+        return sqlite3_step(stmt.get()) == SQLITE_ROW ? column_int(stmt.get(), 0) : -1;
+    };
+
+    run("run_species");
+    EXPECT_EQ(labeledInBoth(), 6);
+    {
+        auto db = open_database(db_path_);
+        exec(db.get(), "UPDATE variables SET units_us = NULL WHERE category = 'QUALITY'");
+    }
+    ASSERT_EQ(labeledInBoth(), 0);
+    run("run_species_again");
+    EXPECT_EQ(labeledInBoth(), 6);
 }
 
 TEST_F(GeoPackageTest, IgnoreQualityRegistersNoSpeciesVariables) {

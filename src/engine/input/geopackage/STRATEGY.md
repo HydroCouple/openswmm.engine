@@ -666,44 +666,58 @@ CREATE TABLE variables (
     name           TEXT NOT NULL,       -- e.g., "depth", "flow", "TSS_concentration"
     object_type    TEXT NOT NULL,       -- NODE | LINK | SUBCATCH | SYSTEM
     category       TEXT NOT NULL,       -- STATE | STAT | QUALITY | CLIMATE
-    units          TEXT,                -- e.g., "m", "m3/s", "mg/L"
+    units          TEXT,                -- label for an SI run, e.g., "m", "FLOW_UNITS", "mg/L"
+    units_us       TEXT,                -- label for a US run, e.g., "ft"
     description    TEXT,
     UNIQUE(name, object_type)
 );
 ```
 
-Pre-populated with the engine's known output variables:
+Pre-populated with the engine's known output variables. A time series is stored in its run's
+display units: `units` names them for an SI run, `units_us` for a US one, and `FLOW_UNITS` stands
+for the model's flow units (CFS, GPM, MGD, CMS, LPS or MLD). A summary (STAT) is stored in internal
+units whatever the run's, the same label in both columns. A file written with other labels gets
+these at its next run or save, or when `swmm_gpkg_open` opens it; each variable keeps its ID.
 
-| object_type | name | category | units |
-|-------------|------|----------|-------|
-| NODE | depth | STATE | m or ft |
-| NODE | head | STATE | m or ft |
-| NODE | volume | STATE | m3 or ft3 |
-| NODE | lateral_inflow | STATE | CFS or CMS |
-| NODE | total_inflow | STATE | CFS or CMS |
-| NODE | overflow | STATE | CFS or CMS |
-| NODE | max_depth | STAT | m or ft |
-| NODE | max_overflow | STAT | CFS or CMS |
-| NODE | time_flooded | STAT | hours |
-| NODE | volume_flooded | STAT | m3 or ft3 |
-| LINK | flow | STATE | CFS or CMS |
-| LINK | depth | STATE | m or ft |
-| LINK | velocity | STATE | ft/s or m/s |
-| LINK | volume | STATE | m3 or ft3 |
+| object_type | name | category | units / units_us |
+|-------------|------|----------|------------------|
+| NODE | depth | STATE | m / ft |
+| NODE | head | STATE | m / ft |
+| NODE | volume | STATE | m3 / ft3 |
+| NODE | lateral_inflow | STATE | FLOW_UNITS |
+| NODE | total_inflow | STATE | FLOW_UNITS |
+| NODE | overflow | STATE | FLOW_UNITS |
+| NODE | max_depth | STAT | ft |
+| NODE | max_overflow | STAT | cfs |
+| NODE | time_flooded | STAT | s |
+| NODE | volume_flooded | STAT | ft3 |
+| LINK | flow | STATE | FLOW_UNITS |
+| LINK | depth | STATE | m / ft |
+| LINK | velocity | STATE | m/s / ft/s |
+| LINK | volume | STATE | m3 / ft3 |
+| LINK | capacity | STATE | - |
 | LINK | froude | STATE | - |
-| LINK | max_flow | STAT | CFS or CMS |
-| LINK | max_velocity | STAT | ft/s or m/s |
-| LINK | max_filling | STAT | fraction |
-| LINK | time_surcharged | STAT | hours |
-| SUBCATCH | rainfall | STATE | in/hr or mm/hr |
-| SUBCATCH | runoff | STATE | CFS or CMS |
-| SUBCATCH | evap_loss | STATE | in or mm |
-| SUBCATCH | infil_loss | STATE | in or mm |
-| SUBCATCH | gw_flow | STATE | CFS or CMS |
-| SUBCATCH | precip_volume | STAT | volume |
-| SUBCATCH | runoff_volume | STAT | volume |
-| SYSTEM | air_temp | CLIMATE | deg F or C |
-| SYSTEM | rainfall | CLIMATE | in/hr or mm/hr |
+| LINK | max_flow | STAT | cfs |
+| LINK | max_velocity | STAT | ft/s |
+| LINK | max_filling | STAT | frac |
+| LINK | time_surcharged | STAT | s |
+| SUBCATCH | rainfall | STATE | mm/hr / in/hr |
+| SUBCATCH | snow_depth | STATE | mm / in |
+| SUBCATCH | evap_loss | STATE | mm/day / in/day |
+| SUBCATCH | infil_loss | STATE | mm/hr / in/hr |
+| SUBCATCH | runoff | STATE | FLOW_UNITS |
+| SUBCATCH | gw_flow | STATE | FLOW_UNITS |
+| SUBCATCH | gw_elev | STATE | m / ft |
+| SUBCATCH | soil_moist | STATE | - |
+| SUBCATCH | precip_volume | STAT | ft3 |
+| SUBCATCH | runoff_volume | STAT | ft3 |
+| SYSTEM | air_temp | CLIMATE | C / F |
+| SYSTEM | rainfall | CLIMATE | mm/hr / in/hr |
+| SYSTEM | snow_depth | CLIMATE | mm / in |
+| SYSTEM | infil | STATE | mm/hr / in/hr |
+| SYSTEM | runoff, dw_inflow, gw_inflow, ii_inflow, ext_inflow, total_inflow, flooding, outflow | STATE | FLOW_UNITS |
+| SYSTEM | storage | STATE | m3 / ft3 |
+| SYSTEM | evap, pet | STATE | mm/day / in/day |
 
 #### 3.3.3 Simulation Result Timeseries
 
@@ -715,7 +729,7 @@ CREATE TABLE result_timeseries (
     object_type    TEXT NOT NULL,   -- NODE | LINK | SUBCATCH | SYSTEM
     object_id      TEXT NOT NULL,   -- node_id, link_id, subcatch_id, or "SYSTEM"
     variable_id    INTEGER NOT NULL REFERENCES variables(variable_id),
-    elapsed_time   REAL NOT NULL,   -- seconds from simulation start
+    elapsed_time   REAL NOT NULL,   -- report date: days since 12/30/1899 (not seconds)
     value          REAL NOT NULL
 );
 
@@ -809,13 +823,12 @@ JOIN observed_series os ON os.object_type = r.object_type
                        AND os.object_id  = r.object_id
                        AND os.variable_id = r.variable_id
 JOIN observed_values o  ON o.series_id = os.series_id
-JOIN simulations s      ON s.simulation_id = r.simulation_id
 WHERE r.simulation_id = ?
   AND r.object_type = 'NODE'
   AND r.object_id = 'J1'
   AND r.variable_id = (SELECT variable_id FROM variables WHERE name='depth' AND object_type='NODE')
-  -- Align timestamps
-  AND abs(julianday(o.timestamp) - julianday(s.start_date, '+' || r.elapsed_time || ' seconds')) < 0.0001;
+  -- Align timestamps: elapsed_time is days since 12/30/1899 (Julian day 2415018.5)
+  AND abs(julianday(o.timestamp) - (2415018.5 + r.elapsed_time)) < 0.0001;
 ```
 
 ### 4.2 Compare two simulation runs
@@ -968,9 +981,9 @@ A wide table (one column per variable) would require schema changes when polluta
 
 ### 7.3 Why `elapsed_time` (REAL) for results but `timestamp` (TEXT) for observations?
 
-- Simulation results are naturally indexed by elapsed seconds from a known start time. This avoids repeated datetime parsing and enables simple arithmetic.
+- Simulation results are indexed by their report date as a number (days since 12/30/1899, as SWMM keeps dates; the column name is historical). This avoids repeated datetime parsing and enables simple arithmetic.
 - Observed data comes with absolute timestamps from real-world sources. Storing the original timestamp preserves timezone information and avoids lossy conversion.
-- Alignment between the two is done at query time using the simulation's `start_date`.
+- Alignment between the two is done at query time: the date's Julian day is 2415018.5 plus `elapsed_time`.
 
 ### 7.4 Why duplicate spatial geometry per simulation?
 

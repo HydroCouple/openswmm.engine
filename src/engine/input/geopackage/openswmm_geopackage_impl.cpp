@@ -106,8 +106,8 @@ SWMM_ENGINE_API SWMM_Gpkg swmm_gpkg_open(const char* path) {
         // (see python/tests/engine/test_geopackage.py::test_open_creates_file).
         h->db = open_database(path);
         // Idempotent: create_schema / populate_default_variables use
-        // CREATE TABLE IF NOT EXISTS and INSERT OR IGNORE, so this is a no-op
-        // on an already-initialised GeoPackage.
+        // CREATE TABLE IF NOT EXISTS and write only catalog labels that differ,
+        // so this is a no-op on an already-initialised GeoPackage.
         create_schema(h->db.get());
         populate_default_variables(h->db.get());
         return h;
@@ -425,13 +425,14 @@ SWMM_ENGINE_API int swmm_gpkg_create_observed_series(SWMM_Gpkg gpkg, const char*
         std::string obj_type = object_type ? object_type : "NODE";
         int vid = lookup_variable_id(h->db.get(), variable_name, obj_type.c_str());
         if (vid < 0) {
-            // Create a new variable entry for this observed measurement
-            auto ins = prepare(
-                h->db.get(),
-                "INSERT INTO variables (name, object_type, category, units) VALUES (?, ?, 'STATE', ?)");
+            // Create a new variable entry for this observed measurement, its units as given
+            // for a US and an SI model alike.
+            auto ins = prepare(h->db.get(), "INSERT INTO variables (name, object_type, category, "
+                                            "units, units_us) VALUES (?, ?, 'STATE', ?, ?)");
             bind_text(ins.get(), 1, variable_name);
             bind_text(ins.get(), 2, obj_type);
             bind_text(ins.get(), 3, safe_str(units));
+            bind_text(ins.get(), 4, safe_str(units));
             if (sqlite3_step(ins.get()) != SQLITE_DONE) {
                 h->error_msg = sqlite3_errmsg(h->db.get());
                 return SWMM_GPKG_ERR;
