@@ -2033,6 +2033,9 @@ if(OPENSWMM_WITH_GEOPACKAGE)
     # What controls did during a run, kept with the run (#399).
     add_gtest_unit(test_engine_run_control_record test_run_control_record.cpp)
     target_link_libraries(test_engine_run_control_record PRIVATE openswmm_geopackage)
+    # A save into a file that holds the model keeps every row that stays (#400).
+    add_gtest_unit(test_engine_geopackage_save_in_place test_geopackage_save_in_place.cpp)
+    target_link_libraries(test_engine_geopackage_save_in_place PRIVATE openswmm_geopackage)
     if(NOT WIN32) # runs the CLI through a POSIX shell
         add_gtest_unit(test_engine_scenario_cli test_scenario_cli.cpp)
         target_link_libraries(test_engine_scenario_cli PRIVATE openswmm_geopackage)

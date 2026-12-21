@@ -96,7 +96,7 @@ std::string raw(const std::string& hex) {
 
 } // namespace
 
-// Saving again deletes and re-inserts every row, so every fid changes; the hash must not.
+// Saving over itself keeps every row and its fid (#400), and the hash.
 TEST(ScenarioHash, SurvivesASaveOverItself) {
     const fs::path gpkg = project("save_over_itself");
     std::string before, fids_before;
@@ -107,7 +107,7 @@ TEST(ScenarioHash, SurvivesASaveOverItself) {
     }
     ASSERT_EQ(saveAsGeoPackage(gpkg, gpkg, true), "");
     Db db(gpkg);
-    EXPECT_NE(db.scalar("SELECT max(fid) FROM nodes"), fids_before) << "the save kept its fids";
+    EXPECT_EQ(db.scalar("SELECT max(fid) FROM nodes"), fids_before) << "the save moved its fids";
     EXPECT_EQ(hashOf(db), before);
 }
 

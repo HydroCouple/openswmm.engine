@@ -1945,6 +1945,22 @@ TEST_F(GeoPackageTest, MultipleSimulationRuns) {
     EXPECT_EQ(ctx_b.node_names.size(), 4);
 }
 
+// A caller may name its partition like the one a save stages in (#400): that partition is saved
+// directly, and a save over it keeps its model.
+TEST_F(GeoPackageTest, APartitionNamedLikeTheSaveStagingKeepsItsModel) {
+    auto ctx = build_test_context();
+    {
+        auto db = open_database(db_path_);
+        create_schema(db.get());
+        write_model(db.get(), ctx, "save:staging");
+        write_model(db.get(), ctx, "save:staging");
+    }
+    auto db = open_database(db_path_, SQLITE_OPEN_READONLY);
+    SimulationContext read{};
+    ASSERT_EQ(read_model(db.get(), read, "save:staging"), 0);
+    EXPECT_EQ(read.node_names.size(), 4);
+}
+
 // ============================================================================
 // GeoPackage metadata test
 // ============================================================================
