@@ -526,8 +526,24 @@ TEST(ScenarioHistory, AnOlderFileAdoptsItsRunsAndItsSavedModel) {
         EXPECT_EQ(changes[0].old_value, "0.013");
         EXPECT_EQ(changes[0].new_value, "0.015");
 
-        // The runs keep no model rows of their own and name their snapshot and revision.
-        EXPECT_EQ(db.scalar("SELECT count(DISTINCT simulation_id) FROM nodes"), "3");
+        // The runs keep no model rows of their own and name their snapshot and revision. The
+        // edited run's snapshot holds the conduits it changed and their links, and shares every
+        // other table with the first (#401).
+        EXPECT_EQ(db.scalar("SELECT count(DISTINCT simulation_id) FROM nodes"), "2");
+        const std::string edited = log[1].snapshot_id, first = log[2].snapshot_id;
+        EXPECT_EQ(db.scalar("SELECT held_by FROM prov_snapshot_tables WHERE snapshot_id = '" +
+                            edited + "' AND table_name = 'nodes'"),
+                  first);
+        EXPECT_EQ(db.scalar("SELECT group_concat(table_name) FROM (SELECT DISTINCT table_name "
+                            "FROM (SELECT 'conduits' AS table_name FROM conduits WHERE "
+                            "simulation_id = '" +
+                            edited +
+                            "' UNION ALL SELECT 'links' FROM links WHERE simulation_id = '" +
+                            edited + "') ORDER BY table_name)"),
+                  "conduits,links");
+        EXPECT_EQ(db.scalar("SELECT count(*) FROM prov_snapshot_tables WHERE snapshot_id = '" +
+                            edited + "' AND table_name IN ('conduits', 'links')"),
+                  "0");
         for (std::size_t i = 0; i < runs.size(); ++i) {
             const scn::RevisionInfo& used = log[i < 2 ? 2 : 1];
             EXPECT_EQ(db.scalar("SELECT model_hash || '|' || model_snapshot || '|' || "

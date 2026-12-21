@@ -356,6 +356,33 @@ int adoptHistory(sqlite3* db);
 std::string modelPartition(sqlite3* db, const std::string& simulation_id);
 
 /**
+ * @brief Present a snapshot's shared tables as its own on one connection, for one read.
+ *
+ * @details A snapshot that shares a table with an earlier one holds none of its rows: they are
+ *          the rows of the snapshot that holds them (prov_snapshot_tables). While this object
+ *          lives, a TEMP view named like each shared table shows those rows under the
+ *          snapshot's name, so a reader whose statements each read one table by simulation_id
+ *          reads the snapshot unchanged. The views hide the tables themselves on this
+ *          connection: read only this snapshot, and write nothing, until it is destroyed.
+ *          Nothing is created for any other partition or in a file without shared tables.
+ */
+class SharedTableViews {
+public:
+    /**
+     * @param[in] db Open database; a read-only connection will do.
+     * @param[in] partition The partition about to be read.
+     */
+    SharedTableViews(sqlite3* db, const std::string& partition);
+    ~SharedTableViews();
+    SharedTableViews(const SharedTableViews&) = delete;
+    SharedTableViews& operator=(const SharedTableViews&) = delete;
+
+private:
+    sqlite3* db_;
+    std::vector<std::string> views_;
+};
+
+/**
  * @brief Name a new scenario at a revision. No model rows are copied and nothing is switched.
  * @param[in,out] db Open writable database.
  * @param[in] name New scenario name.

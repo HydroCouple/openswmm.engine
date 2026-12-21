@@ -66,6 +66,15 @@ CREATE TABLE IF NOT EXISTS prov_object_hashes (
   PRIMARY KEY (snapshot_id, object_kind, object_id)
 ) WITHOUT ROWID;
 
+-- A model table a snapshot shares with an earlier one: its rows are those of held_by, which
+-- holds them itself. A table with no row here is held by the snapshot itself.
+CREATE TABLE IF NOT EXISTS prov_snapshot_tables (
+  snapshot_id TEXT NOT NULL REFERENCES prov_snapshots(snapshot_id) ON DELETE CASCADE,
+  table_name  TEXT NOT NULL,
+  held_by     TEXT NOT NULL REFERENCES prov_snapshots(snapshot_id),
+  PRIMARY KEY (snapshot_id, table_name)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS prov_revisions (
   revision_id   TEXT PRIMARY KEY,  -- sha256(model_hash, parents, author, message, created_at)
   snapshot_id   TEXT NOT NULL REFERENCES prov_snapshots(snapshot_id),

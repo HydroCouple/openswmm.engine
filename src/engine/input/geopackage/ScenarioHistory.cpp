@@ -116,24 +116,128 @@ std::string copyColumns(sqlite3* db, const std::string& table) {
     return columns;
 }
 
+/// Copy one model table's rows of a partition into another, in stored order.
+long long copyTable(sqlite3* db, const std::string& table, const std::string& from,
+                    const std::string& to) {
+    const std::string columns = copyColumns(db, table);
+    auto copy = prepare(db, "INSERT INTO \"" + table + "\" (simulation_id" + columns +
+                                ") SELECT ?1" + columns + " FROM \"" + table +
+                                "\" WHERE simulation_id = ?2 ORDER BY rowid");
+    bind_text(copy.get(), 1, to);
+    bind_text(copy.get(), 2, heldBy(db, from, table));
+    checked_model_step(db, copy.get());
+    return sqlite3_changes(db);
+}
+
+bool hasRows(sqlite3* db, const std::string& table, const std::string& partition) {
+    return !scalar(db, "SELECT 1 FROM \"" + table + "\" WHERE simulation_id = ?1 LIMIT 1",
+                   partition)
+                .empty();
+}
+
+/// True when column @p c holds the same value, type and bytes, in both rows.
+bool sameValue(sqlite3_stmt* x, sqlite3_stmt* y, int c) {
+    const int type = sqlite3_column_type(x, c);
+    if (type != sqlite3_column_type(y, c))
+        return false;
+    switch (type) {
+    case SQLITE_NULL:
+        return true;
+    case SQLITE_INTEGER:
+        return sqlite3_column_int64(x, c) == sqlite3_column_int64(y, c);
+    case SQLITE_FLOAT: {
+        // Bit for bit: -0.0 and 0.0 are written differently.
+        const double a = sqlite3_column_double(x, c), b = sqlite3_column_double(y, c);
+        return std::memcmp(&a, &b, sizeof a) == 0;
+    }
+    default: {
+        const void* a = type == SQLITE_TEXT ? static_cast<const void*>(sqlite3_column_text(x, c))
+                                            : sqlite3_column_blob(x, c);
+        const void* b = type == SQLITE_TEXT ? static_cast<const void*>(sqlite3_column_text(y, c))
+                                            : sqlite3_column_blob(y, c);
+        const int n = sqlite3_column_bytes(x, c);
+        return n == sqlite3_column_bytes(y, c) && (n == 0 || std::memcmp(a, b, n) == 0);
+    }
+    }
+}
+
+/// True when two partitions hold the same rows of a table in the same stored order, fid and
+/// simulation_id aside.
+bool sameRows(sqlite3* db, const std::string& table, const std::string& a, const std::string& b) {
+    const std::string columns = copyColumns(db, table);
+    const std::string sql = "SELECT " + (columns.empty() ? std::string("1") : columns.substr(2)) +
+                            " FROM \"" + table + "\" WHERE simulation_id = ?1 ORDER BY rowid";
+    auto x = prepare(db, sql), y = prepare(db, sql);
+    bind_text(x.get(), 1, a);
+    bind_text(y.get(), 1, b);
+    const int n = sqlite3_column_count(x.get());
+    for (;;) {
+        const int rx = sqlite3_step(x.get()), ry = sqlite3_step(y.get());
+        if (rx != ry)
+            return false;
+        if (rx != SQLITE_ROW)
+            return rx == SQLITE_DONE;
+        for (int c = 0; c < n; ++c)
+            if (!sameValue(x.get(), y.get(), c))
+                return false;
+    }
+}
+
+/// The tables a table's rows need in their own partition: its foreign-key parents, and for the
+/// input files and their references each other (a reference's registry source reads the file
+/// it names in the same partition).
+std::set<std::string> neededBy(sqlite3* db, const std::string& table) {
+    std::set<std::string> out;
+    auto keys = prepare(db, "SELECT DISTINCT \"table\" FROM pragma_foreign_key_list(?1)");
+    bind_text(keys.get(), 1, table);
+    while (sqlite3_step(keys.get()) == SQLITE_ROW)
+        out.insert(textOf(keys.get(), 0));
+    if (table == "external_input_refs")
+        out.insert("external_input_files");
+    if (table == "external_input_files")
+        out.insert("external_input_refs");
+    return out;
+}
+
+/// The model tables of @p partition that a new snapshot can share, each with the snapshot that
+/// holds its rows: those whose rows equal the base snapshot's, less every table that a table the
+/// snapshot copies needs beside it (neededBy()).
+std::map<std::string, std::string> shareable(sqlite3* db, const std::string& partition,
+                                             const std::string& base,
+                                             const std::vector<std::string>& model) {
+    std::map<std::string, std::string> shared;
+    std::set<std::string> copied;
+    for (const auto& table : model) {
+        if (!hasRows(db, table, partition))
+            continue;
+        const std::string holder = heldBy(db, base, table);
+        if (sameRows(db, table, partition, holder))
+            shared[table] = holder;
+        else
+            copied.insert(table);
+    }
+    std::vector<std::string> pending(copied.begin(), copied.end());
+    while (!pending.empty()) {
+        const std::string table = pending.back();
+        pending.pop_back();
+        for (const auto& needed : neededBy(db, table))
+            if (shared.erase(needed)) {
+                copied.insert(needed);
+                pending.push_back(needed);
+            }
+    }
+    return shared;
+}
+
 } // namespace
 
 /// Copy every model row of one partition into another, in stored order.
 long long copyPartition(sqlite3* db, const std::string& from, const std::string& to) {
     long long rows = 0;
     const auto tables = existingTables(db);
-    for (const auto& table : modelTables()) {
-        if (!tables.count(table))
-            continue;
-        const std::string columns = copyColumns(db, table);
-        auto copy = prepare(db, "INSERT INTO \"" + table + "\" (simulation_id" + columns +
-                                    ") SELECT ?1" + columns + " FROM \"" + table +
-                                    "\" WHERE simulation_id = ?2 ORDER BY rowid");
-        bind_text(copy.get(), 1, to);
-        bind_text(copy.get(), 2, from);
-        checked_model_step(db, copy.get());
-        rows += sqlite3_changes(db);
-    }
+    for (const auto& table : modelTables())
+        if (tables.count(table))
+            rows += copyTable(db, table, from, to);
     return rows;
 }
 
@@ -407,7 +511,19 @@ CommitResult storeSnapshot(sqlite3* db, const std::string& partition, const Obje
         return result;
     }
     ensureSimulationRow(db, result.snapshot_id, "snapshot", result.model_hash);
-    result.rows = copyPartition(db, partition, result.snapshot_id);
+    // The tables whose rows equal those of the head's base snapshot are shared with the snapshot
+    // that holds them, not copied.
+    const auto existing = existingTables(db);
+    std::vector<std::string> model;
+    for (const auto& table : modelTables())
+        if (existing.count(table))
+            model.push_back(table);
+    const std::string base_hash = readHead(db).base_model_hash;
+    const auto shared = base_hash.empty() ? std::map<std::string, std::string>{}
+                                          : shareable(db, partition, "m:" + base_hash, model);
+    for (const auto& table : model)
+        if (!shared.count(table))
+            result.rows += copyTable(db, table, partition, result.snapshot_id);
 
     auto snapshot = prepare(db, "INSERT INTO prov_snapshots (snapshot_id, model_hash, "
                                 "schema_version, hash_version, engine_version, object_count, "
@@ -431,6 +547,16 @@ CommitResult storeSnapshot(sqlite3* db, const std::string& partition, const Obje
         bindOptional(object.get(), 4, hash.geom);
         bind_text(object.get(), 5, hash.attr);
         checked_model_step(db, object.get());
+    }
+
+    auto held = prepare(db, "INSERT INTO prov_snapshot_tables (snapshot_id, table_name, held_by) "
+                            "VALUES (?1, ?2, ?3)");
+    for (const auto& [table, holder] : shared) {
+        sqlite3_reset(held.get());
+        bind_text(held.get(), 1, result.snapshot_id);
+        bind_text(held.get(), 2, table);
+        bind_text(held.get(), 3, holder);
+        checked_model_step(db, held.get());
     }
     return result;
 }
@@ -623,6 +749,48 @@ std::string modelPartition(sqlite3* db, const std::string& simulation_id) {
         return simulation_id;
     bind_text(s.get(), 1, simulation_id);
     return sqlite3_step(s.get()) == SQLITE_ROW ? textOf(s.get(), 0) : simulation_id;
+}
+
+SharedTableViews::SharedTableViews(sqlite3* db, const std::string& partition) : db_(db) {
+    // A file written before shared tables has no prov_snapshot_tables: nothing is shared there.
+    sqlite3_stmt* raw = nullptr;
+    const int rc = sqlite3_prepare_v2(db,
+                                      "SELECT table_name, held_by FROM prov_snapshot_tables "
+                                      "WHERE snapshot_id = ?1 ORDER BY table_name",
+                                      -1, &raw, nullptr);
+    gpkg::StmtPtr shared(raw);
+    if (rc != SQLITE_OK)
+        return;
+    bind_text(shared.get(), 1, partition);
+    std::vector<std::pair<std::string, std::string>> tables;
+    while (sqlite3_step(shared.get()) == SQLITE_ROW)
+        tables.emplace_back(textOf(shared.get(), 0), textOf(shared.get(), 1));
+    auto quoted = [](const std::string& text) {
+        std::string out = "'";
+        for (const char ch : text)
+            out += ch == '\'' ? std::string("''") : std::string(1, ch);
+        return out + "'";
+    };
+    for (const auto& [table, holder] : tables) {
+        std::string columns;
+        auto info = prepare(db, "SELECT name FROM pragma_table_info(?1, 'main') ORDER BY cid");
+        bind_text(info.get(), 1, table);
+        while (sqlite3_step(info.get()) == SQLITE_ROW) {
+            const std::string name = textOf(info.get(), 0);
+            columns += (columns.empty() ? "" : ", ") +
+                       (name == "simulation_id" ? quoted(partition) + " AS simulation_id"
+                                                : "\"" + name + "\"");
+        }
+        exec(db, "CREATE TEMP VIEW \"" + table + "\" AS SELECT " + columns + " FROM main.\"" +
+                     table + "\" WHERE simulation_id = " + quoted(holder));
+        views_.push_back(table);
+    }
+}
+
+SharedTableViews::~SharedTableViews() {
+    for (const auto& view : views_)
+        sqlite3_exec(db_, ("DROP VIEW IF EXISTS temp.\"" + view + "\"").c_str(), nullptr, nullptr,
+                     nullptr);
 }
 
 RunLink linkRun(sqlite3* db, const std::string& run_id, const std::string& input_path) {

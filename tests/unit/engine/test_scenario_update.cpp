@@ -127,8 +127,12 @@ std::string valueAt(const fs::path& gpkg, const std::string& revision, const std
                     const std::string& column, const std::string& id_column,
                     const std::string& id) {
     Db db(gpkg);
-    const std::string partition =
+    const std::string snapshot =
         db.scalar("SELECT snapshot_id FROM prov_revisions WHERE revision_id = '" + revision + "'");
+    // The revision may share the table with an earlier one (#401).
+    const std::string partition = db.scalar(
+        "SELECT coalesce((SELECT held_by FROM prov_snapshot_tables WHERE snapshot_id = '" +
+        snapshot + "' AND table_name = '" + table + "'), '" + snapshot + "')");
     return db.scalar("SELECT " + column + " FROM " + table + " WHERE simulation_id = '" +
                      partition + "' AND " + id_column + " = '" + id + "'");
 }

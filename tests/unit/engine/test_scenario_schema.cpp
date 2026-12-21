@@ -120,8 +120,8 @@ TEST(ScenarioSchema, CreatingItTwiceChangesNothing) {
 }
 
 // Every provenance table has the plan's columns, types and keys, plus the hash_version the
-// owner added to prov_snapshots (2026-12-18) and the merge tables kept in the file (owner
-// decision Q3-1, 2026-12-20).
+// owner added to prov_snapshots (2026-12-18), the merge tables kept in the file (owner
+// decision Q3-1, 2026-12-20) and the tables a snapshot shares (owner decision Q3-5, 2026-12-21).
 TEST(ScenarioSchema, TablesMatchThePlan) {
     const fs::path file = freshFolder("tables") / "model.gpkg";
     createFile(file);
@@ -134,6 +134,8 @@ TEST(ScenarioSchema, TablesMatchThePlan) {
         {"prov_object_hashes",
          {"snapshot_id:TEXT:1:1", "object_kind:TEXT:1:2", "object_id:TEXT:1:3",
           "geom_hash:TEXT:0:0", "attr_hash:TEXT:1:0"}},
+        {"prov_snapshot_tables",
+         {"snapshot_id:TEXT:1:1", "table_name:TEXT:1:2", "held_by:TEXT:1:0"}},
         {"prov_revisions",
          {"revision_id:TEXT:0:1", "snapshot_id:TEXT:1:0", "kind:TEXT:1:0", "message:TEXT:0:0",
           "author:TEXT:1:0", "agent_session:TEXT:0:0", "app:TEXT:0:0", "created_at:TEXT:1:0",

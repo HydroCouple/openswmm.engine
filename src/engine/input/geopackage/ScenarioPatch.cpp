@@ -894,8 +894,9 @@ Patch createPatch(sqlite3* db, const std::string& from_ref, const std::string& t
     const char* file = sqlite3_db_filename(db, "main");
     h.source = file && *file ? io::path_utf8(io::utf8_path(file).filename()) : std::string();
     // The store keeps FLOW_UNITS as the FlowUnits enum value; CMS, LPS and MLD are SI.
-    const std::string flow_units = scalarText(
-        db, "SELECT value FROM options WHERE simulation_id = ?1 AND key = 'FLOW_UNITS'", to_part);
+    const std::string flow_units =
+        scalarText(db, "SELECT value FROM options WHERE simulation_id = ?1 AND key = 'FLOW_UNITS'",
+                   heldBy(db, to_part, "options"));
     const int flow = std::atoi(flow_units.c_str());
     h.units = (flow == static_cast<int>(FlowUnits::CMS) ||
                flow == static_cast<int>(FlowUnits::LPS) || flow == static_cast<int>(FlowUnits::MLD))

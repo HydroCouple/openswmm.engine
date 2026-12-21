@@ -18,6 +18,7 @@
 #include "GpkgUtils.hpp"
 #include "GeoPackageSchema.hpp"
 #include "GeoPackagePluginInfo.hpp"
+#include "ScenarioDetail.hpp"
 #include "ScenarioHistory.hpp"
 
 #include <algorithm>
@@ -248,8 +249,9 @@ SWMM_ENGINE_API int swmm_gpkg_node_count(SWMM_Gpkg gpkg, const char* sim_id) {
         return -1;
     try {
         sqlite3* db = as_handle(gpkg)->db.get();
-        return count_query(db, "SELECT count(*) FROM nodes WHERE simulation_id = ?",
-                           scn::modelPartition(db, sim_id).c_str());
+        return count_query(
+            db, "SELECT count(*) FROM nodes WHERE simulation_id = ?",
+            scn::detail::heldBy(db, scn::modelPartition(db, sim_id), "nodes").c_str());
     } catch (...) {
         return -1;
     }
@@ -260,8 +262,9 @@ SWMM_ENGINE_API int swmm_gpkg_link_count(SWMM_Gpkg gpkg, const char* sim_id) {
         return -1;
     try {
         sqlite3* db = as_handle(gpkg)->db.get();
-        return count_query(db, "SELECT count(*) FROM links WHERE simulation_id = ?",
-                           scn::modelPartition(db, sim_id).c_str());
+        return count_query(
+            db, "SELECT count(*) FROM links WHERE simulation_id = ?",
+            scn::detail::heldBy(db, scn::modelPartition(db, sim_id), "links").c_str());
     } catch (...) {
         return -1;
     }
@@ -272,8 +275,9 @@ SWMM_ENGINE_API int swmm_gpkg_subcatch_count(SWMM_Gpkg gpkg, const char* sim_id)
         return -1;
     try {
         sqlite3* db = as_handle(gpkg)->db.get();
-        return count_query(db, "SELECT count(*) FROM subcatchments WHERE simulation_id = ?",
-                           scn::modelPartition(db, sim_id).c_str());
+        return count_query(
+            db, "SELECT count(*) FROM subcatchments WHERE simulation_id = ?",
+            scn::detail::heldBy(db, scn::modelPartition(db, sim_id), "subcatchments").c_str());
     } catch (...) {
         return -1;
     }
@@ -284,8 +288,9 @@ SWMM_ENGINE_API int swmm_gpkg_gage_count(SWMM_Gpkg gpkg, const char* sim_id) {
         return -1;
     try {
         sqlite3* db = as_handle(gpkg)->db.get();
-        return count_query(db, "SELECT count(*) FROM rain_gages WHERE simulation_id = ?",
-                           scn::modelPartition(db, sim_id).c_str());
+        return count_query(
+            db, "SELECT count(*) FROM rain_gages WHERE simulation_id = ?",
+            scn::detail::heldBy(db, scn::modelPartition(db, sim_id), "rain_gages").c_str());
     } catch (...) {
         return -1;
     }
@@ -296,8 +301,9 @@ SWMM_ENGINE_API int swmm_gpkg_topology_edge_count(SWMM_Gpkg gpkg, const char* si
         return -1;
     try {
         sqlite3* db = as_handle(gpkg)->db.get();
-        return count_query(db, "SELECT count(*) FROM node_links WHERE simulation_id = ?",
-                           scn::modelPartition(db, sim_id).c_str());
+        return count_query(
+            db, "SELECT count(*) FROM node_links WHERE simulation_id = ?",
+            scn::detail::heldBy(db, scn::modelPartition(db, sim_id), "node_links").c_str());
     } catch (...) {
         return -1;
     }

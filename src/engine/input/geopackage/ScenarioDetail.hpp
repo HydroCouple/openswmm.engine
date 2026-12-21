@@ -206,6 +206,24 @@ inline std::set<std::string> existingTables(sqlite3* db) {
     return out;
 }
 
+/// The partition that holds one model table's rows of a partition: the snapshot that a snapshot
+/// shares the table with, else the partition itself.
+inline std::string heldBy(sqlite3* db, const std::string& partition, const std::string& table) {
+    // A file written before shared tables has no prov_snapshot_tables: the statement does not
+    // compile there.
+    sqlite3_stmt* raw = nullptr;
+    const int rc = sqlite3_prepare_v2(db,
+                                      "SELECT held_by FROM prov_snapshot_tables "
+                                      "WHERE snapshot_id = ?1 AND table_name = ?2",
+                                      -1, &raw, nullptr);
+    gpkg::StmtPtr s(raw);
+    if (rc != SQLITE_OK)
+        return partition;
+    gpkg::bind_text(s.get(), 1, partition);
+    gpkg::bind_text(s.get(), 2, table);
+    return sqlite3_step(s.get()) == SQLITE_ROW ? textOf(s.get(), 0) : partition;
+}
+
 /// True for a table that belongs to the 2D mesh object.
 inline bool isMesh(const TableSpec& spec) {
     return std::strcmp(spec.kind_expr, "'mesh'") == 0;
@@ -232,7 +250,7 @@ inline std::map<std::string, std::string> readTextTable(sqlite3* db, const std::
                                                         const std::string& simulation) {
     std::map<std::string, std::string> out;
     auto s = gpkg::prepare(db, "SELECT * FROM " + table + " WHERE simulation_id=?1");
-    gpkg::bind_text(s.get(), 1, simulation);
+    gpkg::bind_text(s.get(), 1, heldBy(db, simulation, table));
     if (sqlite3_step(s.get()) != SQLITE_ROW)
         return out;
     std::string preamble;

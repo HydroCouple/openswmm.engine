@@ -229,16 +229,17 @@ bool scanWkb(std::string_view wkb, std::size_t& at, Extent& extent) {
 /// Reads the extents of objects with map geometry, one statement a feature table.
 class ExtentReader {
 public:
-    explicit ExtentReader(sqlite3* db) {
+    explicit ExtentReader(sqlite3* db) : db_(db) {
         const auto tables = existingTables(db);
         for (const auto& spec : registry()) {
             if (!spec.feature || !tables.count(spec.table) || !isLiteral(spec.kind_expr))
                 continue;
             std::string kind = spec.kind_expr;
             kind = kind.substr(1, kind.size() - 2);
-            by_kind_[kind].push_back(prepare(db, std::string("SELECT geom FROM ") + spec.source +
-                                                     " WHERE simulation_id = ?1 AND (" +
-                                                     spec.id_expr + ") = ?2"));
+            by_kind_[kind].emplace_back(spec.table,
+                                        prepare(db, std::string("SELECT geom FROM ") + spec.source +
+                                                        " WHERE simulation_id = ?1 AND (" +
+                                                        spec.id_expr + ") = ?2"));
         }
     }
 
@@ -248,9 +249,9 @@ public:
         const auto found = by_kind_.find(kind);
         if (found == by_kind_.end())
             return;
-        for (auto& s : found->second) {
+        for (auto& [table, s] : found->second) {
             sqlite3_reset(s.get());
-            bind_text(s.get(), 1, partition);
+            bind_text(s.get(), 1, heldBy(db_, partition, table));
             bind_text(s.get(), 2, id);
             while (sqlite3_step(s.get()) == SQLITE_ROW) {
                 if (sqlite3_column_type(s.get(), 0) != SQLITE_BLOB)
@@ -269,7 +270,9 @@ public:
     }
 
 private:
-    std::map<std::string, std::vector<gpkg::StmtPtr>> by_kind_;
+    sqlite3* db_ = nullptr;
+    /// Per object kind, each feature table's statement.
+    std::map<std::string, std::vector<std::pair<std::string, gpkg::StmtPtr>>> by_kind_;
 };
 
 std::vector<std::string> linesOf(const std::string& text) {
@@ -631,8 +634,8 @@ std::vector<Change> comparePartitions(sqlite3* db, const std::string& from_id,
         }
         auto differing = [&](const std::string& mine, const std::string& theirs, bool older) {
             auto s = prepare(db, mine + " EXCEPT " + theirs);
-            bind_text(s.get(), 1, from_id);
-            bind_text(s.get(), 2, to_id);
+            bind_text(s.get(), 1, heldBy(db, from_id, spec.table));
+            bind_text(s.get(), 2, heldBy(db, to_id, spec.table));
             std::vector<Row> rows;
             while (sqlite3_step(s.get()) == SQLITE_ROW) {
                 Row row{{textOf(s.get(), 0), textOf(s.get(), 1)}, "", {}};
@@ -715,7 +718,7 @@ std::vector<Change> comparePartitions(sqlite3* db, const std::string& from_id,
                                          ") = ?2 AND (" + spec.id_expr + ") = ?3");
             auto rowsOf = [&](const std::string& partition, const Key& key, const std::string& id) {
                 sqlite3_reset(count.get());
-                bind_text(count.get(), 1, partition);
+                bind_text(count.get(), 1, heldBy(db, partition, spec.table));
                 bind_text(count.get(), 2, key.first);
                 bind_text(count.get(), 3, id);
                 sqlite3_step(count.get());

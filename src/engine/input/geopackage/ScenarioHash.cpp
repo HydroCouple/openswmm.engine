@@ -61,7 +61,9 @@ ObjectHashes hashPartition(sqlite3* db, const std::string& simulation, bool mesh
                 order += (order.empty() ? "" : ", ") + std::string(term);
         sql += order.empty() ? "1" : order;
         auto s = gpkg::prepare(db, sql);
-        gpkg::bind_text(s.get(), 1, simulation);
+        // A source that reads a second table reads it in the same partition: the two tables are
+        // stored together (external_input_refs with external_input_files).
+        gpkg::bind_text(s.get(), 1, heldBy(db, simulation, spec.table));
 
         std::vector<const char*> defaults;
         for (const auto& c : q.columns) {
