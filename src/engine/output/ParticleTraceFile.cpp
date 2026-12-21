@@ -378,7 +378,7 @@ bool linkExists(hid_t file, const std::string& path) {
     size_t from = 0;
     while (from < path.size()) {
         const size_t slash = path.find('/', from);
-        const std::string prefix = path.substr(0, slash == std::string::npos ? slash : slash);
+        const std::string prefix = path.substr(0, slash);  // to the end when there is no slash
         if (H5Lexists(file, prefix.c_str(), H5P_DEFAULT) <= 0)
             return false;
         if (slash == std::string::npos)

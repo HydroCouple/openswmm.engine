@@ -94,6 +94,9 @@ struct TracerMesh {
      * @param cells File connectivity {v0,v1,v2,v3}, v3 = -1 for a triangle; edge e joins
      * v[(e+1)%nv], v[(e+2)%nv].
      * @param triangles Display fan; @p faceMap gives each triangle's cell.
+     * @param faceMap File cell of each display triangle.
+     * @param out The mesh built; left as it was when the input is inconsistent.
+     * @param error Receives why the input is inconsistent, when given.
      * @return False with @p error set on inconsistent input (bad index, degenerate triangle,
      * display edge that is neither a cell edge nor a diagonal). */
     static bool build(const std::vector<double>& vx, const std::vector<double>& vy,
@@ -214,6 +217,11 @@ struct TracerWalk {
  * Entering a wet neighbour continues with the remaining displacement. A dry neighbour or a
  * boundary edge without outflow reflects the remainder specularly (at most eight reflections,
  * then Held at the edge). A boundary edge with outward flux ends the walk as ExitedBoundary.
+ * @param mesh The mesh walked.
+ * @param field The frame's depths and fluxes, which say which neighbours are wet.
+ * @param tri The triangle holding @p x.
+ * @param x Where the point starts, in metres.
+ * @param d The displacement to walk, in metres.
  * @param visited When given, every triangle entered is appended (arrival targets). */
 TracerWalk walkDisplacement(const TracerMesh& mesh, const TracerField& field, int tri, Point x,
                             Point d, std::vector<int>* visited = nullptr);
@@ -359,7 +367,12 @@ public:
     /** @brief Progress in [0,1]; return false to cancel. */
     using Progress = std::function<bool(double fraction)>;
 
-    /** @param frameTimes Seconds since the results start, strictly increasing, at least two. */
+    /** @param mesh The mesh the particles move on; it must outlive the run.
+     * @param frameTimes Seconds since the results start, strictly increasing, at least two.
+     * @param settings Transport, dispersion, stranding, decay and output settings.
+     * @param schedule When particles are released.
+     * @param sources Where particles are released, and how many from each.
+     * @param targets Arrival targets (at most 64), or none. */
     TracerRun(const TracerMesh& mesh, std::vector<double> frameTimes, TracerSettings settings,
               ReleaseSchedule schedule, std::vector<ReleaseSource> sources,
               std::vector<ArrivalTarget> targets = {});
