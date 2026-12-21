@@ -43,7 +43,8 @@ retroactive.
   radial basin the error falls by 4 % to 11 % at 2 s and changes by between -4 % and +4 % at 6 s. At the
   deck's `DRY_DEPTH` of 1e-4 m the planar basin stays about 3 ms out of phase on every mesh: water shallower
   than `DRY_DEPTH` carries no momentum. This changes every order-2 2D result. The CPU, Kokkos and WebGPU
-  marchers change together.
+  marchers change together. The reference manual (§9.5.10 and a new §9.10.2) gives the convergence order to
+  expect with a moving shoreline and why convergence studies need `DRY_DEPTH` 1e-6 m.
 - **Python's `History.switch()` can name the author of parked changes.** `author`, `agent_session` and `app`
   are as for `commit()` and go to `swmm_scn_switch_as()`. Without them the rule is unchanged.
 - **Python's `change_flow_units()` raises for an unknown units code every time.** After another units change

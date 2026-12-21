@@ -3537,7 +3537,7 @@ void ExplicitInertialSolver::computeLimitedGradientsSwe(const std::vector<int>& 
         // No face depth below zero. A shoreline cell's omitted faces need it, and so does any
         // cell now that the depth follows the surface: water thin over a steep bed would
         // otherwise reconstruct a negative depth at its downhill faces. Scaling the surface with
-        // the depth keeps the face beds on the cell's bed slope.
+        // the depth keeps a flat surface flat, so the lake at rest holds.
         {
             double positive = 1;
             for (int e = 0; e < nvc; ++e) {

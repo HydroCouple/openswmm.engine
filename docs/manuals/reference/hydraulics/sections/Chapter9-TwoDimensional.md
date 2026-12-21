@@ -286,9 +286,10 @@ remains as a backstop rather than the guarantee. Measured on the SWASHES
 strips of §9.10 the closure runs at roughly two to three times the
 wall-clock of the default. Two further switches belong to it:
 `RECONSTRUCTION_ORDER 2` adds coupled MUSCL reconstruction of
-\f$(\eta,h,u,v)\f$: a weighted least-squares fit to the connected wet
-neighbors (surface and depth only at shorelines), with limited
-face depths, cell-centred shoreline velocity and, in global-step mode,
+\f$(\eta,h,u,v)\f$: a weighted least-squares fit of the surface (and,
+away from shorelines, the velocity) to the connected wet neighbors, with
+the depth taken as the limited surface less the cell's bed slope,
+cell-centred shoreline velocity and, in global-step mode,
 MUSCL-Hancock time stepping by default or SSP-RK2 under
 `ORDER2_TIME_SCHEME RK2` (§9.5.6, §9.5.10). Under RK2, overland
 transport rows keep second order in time: each stage carries them on
@@ -1621,8 +1622,12 @@ the positivity argument is about the volume a cell's faces can remove in
 one step, not about the odd–even mode of the staggered operator.
 
 **Second order (`RECONSTRUCTION_ORDER 2`).** The CPU route reconstructs
-free-surface elevation and depth independently, as well as velocity where
-the wet stencil permits it. The bed used by this flux is the
+the free-surface elevation, and the velocity where the wet stencil
+permits it. The depth follows the limited surface: its gradient is the
+limited surface gradient less the cell's bed slope \f$\nabla z_i\f$, the
+Green–Gauss slope from the cell's vertex elevations. On a triangle that
+is the plane through its three vertices; on a quadrilateral it is the
+mean slope of its bilinear bed. The bed used by this flux is the
 cell-equivalent bed \f$z_i=\eta_i-h_i\f$. With VFR storage this is an
 algebraic equivalent of the stored mean depth, not a replacement for the
 geometric bed used by the volume–stage closure. At face midpoint
@@ -1630,15 +1635,19 @@ geometric bed used by the volume–stage closure. At face midpoint
 
 \f[
 \eta_{if}=\eta_i+\nabla\eta_i^{\ell}\cdot\mathbf{r}_{if},\qquad
-h_{if}=h_i+\nabla h_i^{\ell}\cdot\mathbf{r}_{if},\qquad
-z_{if}=\eta_{if}-h_{if}.
+h_{if}=h_i+(\nabla\eta_i^{\ell}-\nabla z_i)\cdot\mathbf{r}_{if},\qquad
+z_{if}=\eta_{if}-h_{if}=z_i+\nabla z_i\cdot\mathbf{r}_{if}.
 \f]
 
 The superscript \f$\ell\f$ denotes the limited gradient. Reconstructing
 only elevation over a constant cell bed gives the wrong face-depth
-variation on a slope. Reconstructing both quantities permits a smooth
-sloping bed and a smooth water surface while keeping the first-order
-limit when all gradients vanish.
+variation on a slope. Fitting and limiting the depth on its own, as the
+scheme did until #388, clipped its gradient at a smooth depth
+maximum, such as the middle of a sloshing basin, and gave each side of a
+face a different bed. Taking the depth from the limited surface and the
+bed slope gives, in a wet triangle, a face bed equal to the mean of the
+face's two vertex elevations, the same from both sides. A flat surface
+stays flat at every face whatever the bed, so the lake at rest holds.
 
 **Connected wet stencil.** A neighbour contributes only when it is
 active, its depth exceeds `DRY_DEPTH`, and both cell surfaces stand more
@@ -1648,11 +1657,11 @@ same connected water surface. Boundary faces have no neighbour in the
 interior-face incidence list. Cells with
 \f$h_i\le10\,\texttt{DRY_DEPTH}\f$ retain zero gradients.
 
-Each variable is fitted by inverse-distance-squared weighted least
-squares to the connected wet neighbors. In a wet interior all four
-variables are fitted. A rejected dry, inactive or sill-blocked neighbor
-makes the cell a shoreline cell, which fits only \f$\eta\f$ and
-\f$h\f$. For centroid offsets \f$\mathbf{d}_{ij}\f$,
+The surface and the velocity components are fitted by
+inverse-distance-squared weighted least squares to the connected wet
+neighbors. In a wet interior all three are fitted. A rejected dry,
+inactive or sill-blocked neighbor makes the cell a shoreline cell, which
+fits only \f$\eta\f$. For centroid offsets \f$\mathbf{d}_{ij}\f$,
 
 \f[
 M=\sum_j\frac{\mathbf{d}_{ij}\mathbf{d}_{ij}^{T}}
@@ -1673,14 +1682,16 @@ residual film; keeping the exporting cell's velocity avoids that failure
 observed in the distorted-mesh review.
 
 **Limiting and face-depth positivity.** Barth–Jespersen factors constrain
-each variable using connected wet neighbours and their face midpoints,
+the surface and the velocity components using connected wet neighbours and their face midpoints,
 and the midpoints of the cell's wall faces, where the reflecting wall
 flux reads the reconstructed state; all are bounded by the same
 neighbor extrema. Without the wall faces, a lake at rest on a walled
 strip, where every cell touches a wall, left rest from rounding level
-and reached 0.2 m within 200 s. At shoreline or physical-boundary cells, a further check includes every
-face midpoint, including faces omitted from the wet fit. For the already
-limited depth increment \f$\delta h_{if}\f$,
+and reached 0.2 m within 200 s. The depth is not limited on its own. A
+further check at every cell covers every face midpoint, including faces
+omitted from the wet fit, since thin water over a steep bed would
+otherwise reconstruct a negative depth at its downhill faces. For the
+depth increment \f$\delta h_{if}\f$,
 
 \f[
 \theta_i=\min\left(1,\min_{\delta h_{if}<-h_i}
@@ -1690,8 +1701,9 @@ limited depth increment \f$\delta h_{if}\f$,
 \f]
 
 An empty inner minimum imposes no additional reduction. Scaling both
-gradients together preserves their equality for a flat reconstructed
-bed. This is a slope restriction before the Riemann solve; simply
+gradients together keeps a flat surface flat, so the lake at rest holds;
+the face bed then lies the fraction \f$\theta_i\f$ of the way from
+\f$z_i\f$ to the cell's plane. This is a slope restriction before the Riemann solve; simply
 clipping an extrapolated negative depth would define a different
 polynomial. The hydrostatic cut and available-volume flux bound remain
 separate safeguards.
@@ -2993,6 +3005,34 @@ measurements are in `reviews/cpu_2d_2026_10_03/accuracy_phase9`,
 `cpu_phase10`, `cpu_phase11` and `cpu_phase12` in the engine repository.
 Full-engine review binaries use a consistent frozen supporting-engine
 build and do not qualify unrelated concurrent 1D changes.
+
+### 9.10.2 Convergence order with a moving shoreline
+
+On the planar and radial Thacker basins, `FULL_SWE` with
+`RECONSTRUCTION_ORDER 2` converges at about first order in the
+\f$L^1\f$ depth error, not second. Expect this whenever the waterline
+moves: shoreline cells keep their cell velocity and fit only the surface
+(§9.5.10), and the limiter clips at the front. The table gives the
+absolute \f$L^1\f$ depth error in m³, with the cell size halved from
+0.1 m to 0.0125 m, under the default HANCOCK time stepping. The decks are
+the SWASHES convergence decks of the benchmark repository.
+
+| Basin, time | `DRY_DEPTH`, `H_MOVE` | 0.1 m | 0.05 m | 0.025 m | 0.0125 m | Orders |
+|---|---|---:|---:|---:|---:|---|
+| Planar, 4 s | 1e-4 m | 7.16e-3 | 3.05e-3 | 1.62e-3 | 1.23e-3 | 1.23, 0.91, 0.40 |
+| Planar, 4 s | 1e-6 m | 7.17e-3 | 3.03e-3 | 1.36e-3 | 6.19e-4 | 1.24, 1.16, 1.13 |
+| Radial, 6 s | 1e-4 m | 1.96e-2 | 9.10e-3 | 4.08e-3 | 2.47e-3 | 1.11, 1.16, 0.73 |
+| Radial, 6 s | 1e-6 m | 1.92e-2 | 8.66e-3 | 3.63e-3 | 1.40e-3 | 1.14, 1.25, 1.37 |
+
+`DRY_DEPTH` sets a floor of its own. Water at or below it carries no
+momentum, which puts the basin out of phase by an amount that does not
+shrink with the mesh: about 3 ms on the planar basin at 1e-4 m. The error
+then stops falling on fine meshes, and the order between the two finest
+planar meshes drops to 0.4. At 1e-6 m the phase error shrinks with the
+mesh and the order stays between 1.1 and 1.4; 1e-8 m gives the same
+errors as 1e-6 m. A convergence study of these basins should therefore
+set `DRY_DEPTH` and `H_MOVE` to 1e-6 m or less. The default `DRY_DEPTH`
+of 1 mm (§9.5.9) has the same effect, more strongly.
 
 ## 9.11 Options
 
