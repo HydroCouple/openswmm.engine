@@ -100,7 +100,7 @@ extern "C" {
 
 #define SWMM_SCN_APPLY_STRICT 0      /**< Any conflict stops the apply; nothing is written. */
 #define SWMM_SCN_APPLY_INTERACTIVE 1 /**< Every conflict has an answer in the options. */
-#define SWMM_SCN_APPLY_THREE_WAY 2   /**< Merge against the patch's base (phase 3; refused). */
+#define SWMM_SCN_APPLY_THREE_WAY 2   /**< Merge against the patch's from revision. */
 #define SWMM_SCN_APPLY_FORCE 3       /**< Every conflict takes the patch's value. */
 
 #define SWMM_SCN_KEEP_TARGET 0 /**< A conflict keeps the model's value. */
@@ -660,13 +660,13 @@ typedef struct SWMM_ScnResolution {
 
 /** @brief How to apply a patch. A zeroed struct is a strict apply without a commit. */
 typedef struct SWMM_ScnApplyOptions {
-    int mode;                 /**< SWMM_SCN_APPLY_STRICT, _INTERACTIVE or _FORCE. */
+    int mode;                 /**< SWMM_SCN_APPLY_STRICT, _INTERACTIVE, _THREE_WAY or _FORCE. */
     int reverse;              /**< 1 takes the patch's changes back out. */
     const char* id_map_path;  /**< CSV of source ID and target ID, one pair a line; or NULL. */
     int commit;               /**< 1 commits a revision of kind patch; needs @p who. */
     const char* message;      /**< Its message; NULL for "Apply patch: <title>". */
     const SWMM_ScnActor* who; /**< Author; also names the journal entry of the apply. */
-    const SWMM_ScnResolution* resolutions; /**< Interactive answers; may be NULL. */
+    const SWMM_ScnResolution* resolutions; /**< Interactive and three-way answers; may be NULL. */
     int resolution_count;                  /**< Entries in @p resolutions. */
 } SWMM_ScnApplyOptions;
 
@@ -727,14 +727,18 @@ typedef struct SWMM_ScnApplyChange {
  * @details Checks the header (a schema or hash version this engine does not know is refused;
  *          a CRS or unit system that differs is a warning), matches objects by ID or through
  *          the ID map, and gives each change a status. Interactive answers are checked against
- *          the report.
+ *          the report. In three-way mode the patch's from revision, which the file's history
+ *          must hold, is the common ancestor: rules and text sections merge line by line, and an
+ *          object the model removed and the patch changes is one conflict, whose take writes the
+ *          patch's whole object.
  *
  * @param[in] g Open GeoPackage.
  * @param[in] path The patch file.
  * @param[in] options Mode, direction and ID map; NULL for a strict forward check.
  * @param[out] out The report; free with swmm_scn_apply_free().
  * @return SWMM_SCN_OK; SWMM_SCN_ERR_INVALID for a file that is not a patch, a patch-id that does
- *     not match its body, or an unknown schema; or another negative error code.
+ *     not match its body, or an unknown schema, and in three-way mode for a patch whose from
+ *     revision the file's history does not hold; or another negative error code.
  */
 SWMM_ENGINE_API int swmm_scn_patch_check(SWMM_Gpkg g, const char* path,
                                          const SWMM_ScnApplyOptions* options,

@@ -1699,7 +1699,7 @@ cdef class History:
         """Classify every change of a patch against the working copy; write nothing.
 
         @param path: The patch file.
-        @param mode: C{"strict"}, C{"interactive"} or C{"force"}.
+        @param mode: C{"strict"}, C{"interactive"}, C{"three_way"} or C{"force"}.
         @param reverse: Check taking the patch's changes back out.
         @param id_map: CSV file of source ID and target ID, or C{None}.
         @param resolutions: Interactive answers, checked against the report:
@@ -1708,7 +1708,9 @@ cdef class History:
         @return: The report; see L{apply_patch}.
         @rtype: dict
         @raise HistoryError: Reason C{invalid} for a file that is not a patch,
-            a patch-id that does not match its body or an unknown schema.
+            a patch-id that does not match its body or an unknown schema, and
+            in C{"three_way"} mode for a patch whose from revision the
+            project's history does not hold.
         """
         return _apply_call(self, None, path, None, mode, reverse, id_map, False, None, None,
                            None, None, resolutions, True)
@@ -1724,8 +1726,12 @@ cdef class History:
 
         @param path: The patch file.
         @param mode: C{"strict"} (a conflict stops the apply), C{"interactive"}
-            (every conflict has an answer in C{resolutions}) or C{"force"}
-            (every conflict takes the patch's value).
+            (every conflict has an answer in C{resolutions}), C{"three_way"}
+            (as interactive, against the patch's from revision, which the
+            project's history must hold: rules and text sections merge line
+            by line, and an object the project removed and the patch changes
+            is one conflict) or C{"force"} (every conflict takes the patch's
+            value).
         @param reverse: Take the patch's changes back out.
         @param id_map: CSV file of source ID and target ID, or C{None}.
         @param commit: Commit a revision of kind C{patch}; needs C{author}.

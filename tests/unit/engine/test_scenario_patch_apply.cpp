@@ -18,8 +18,9 @@
  * @file      test_scenario_patch_apply.cpp
  * @brief     Applying a patch (task E12): every cell of the outcome table, the write order, the
  *            ID map, a CRS or unit system that differs, the conflict modes, a result that does
- *            not load, a reverse apply, an .inp target, and on every test model: applying the
- *            patch from one state to the other gives the other state's model hash.
+ *            not load, a reverse apply, an .inp target, a three-way apply against the patch's
+ *            from revision (task E14), and on every test model: applying the patch from one
+ *            state to the other gives the other state's model hash.
  *
  * @details An apply loads its result through the engine, whose library carries its own SQLite.
  *          The tests apply through the C API, so that one SQLite opens the file, and read the
@@ -418,9 +419,203 @@ TEST(ScenarioPatchApply, InteractiveAnswersAndForce) {
     EXPECT_EQ(f.at("link", "C1", "roughness").action, "take");
     EXPECT_EQ(hashOf(forced), scn::readPatch(readFile(patch)).header.to_model);
 
-    // Three-way comes with merge.
+    // Three-way needs the patch's from revision, which a file without history does not hold.
     o.mode = SWMM_SCN_APPLY_THREE_WAY;
-    EXPECT_EQ(check(forced, patch, &o).rc, SWMM_SCN_ERR_INVALID);
+    const Report t = check(forced, patch, &o);
+    EXPECT_EQ(t.rc, SWMM_SCN_ERR_INVALID);
+    EXPECT_NE(t.error.find("three-way needs the patch's from revision"), std::string::npos)
+        << t.error;
+}
+
+// ---- Three-way (task E14) -------------------------------------------------------------------
+
+namespace {
+
+const SWMM_ScnActor kAdaC = {"Ada Modeler", nullptr, "test_scenario_patch_apply"};
+
+const Edit kRougher{R"(^(C1 +J1 +ST1 +400\.0 +)0\.013)", "$010.015"};
+const Edit kSmoother{R"(^(C1 +J1 +ST1 +400\.0 +)0\.013)", "$010.011"};
+const Edit kLonger{R"(^(C1 +J1 +ST1 +)400\.0)", "$01450.0"};
+const Edit kNoS3{R"(^S3 .*\n)", ""};
+const Edit kS3Imperv{R"(^(S3 +RG1 +S1 +1\.5 +)10\.0)", "$0120.0"};
+const Edit kRuleDeeper{R"(DEPTH > 4\n)", "DEPTH > 4.5\n"};
+const Edit kRulePriority{R"((STATUS = ON\n)PRIORITY 1)", "$01PRIORITY 2"};
+
+/// A project whose first revision holds the base model, with @p ours committed on top, and a
+/// patch of @p theirs from that revision made in a copy of the project: the target's history
+/// holds the patch's from revision but not its to revision.
+struct ThreeWay {
+    fs::path gpkg, patch;
+    std::string base;
+};
+
+ThreeWay threeWay(const fs::path& dir, const std::vector<Edit>& ours,
+                  const std::vector<Edit>& theirs) {
+    ThreeWay t;
+    t.gpkg = model(dir / "project.gpkg");
+    {
+        Db db(t.gpkg);
+        t.base = scn::commit(db.get(), "Base", kAda).revision_id;
+    }
+    const fs::path source = dir / "source.gpkg";
+    fs::copy_file(t.gpkg, source, fs::copy_options::overwrite_existing);
+    reimportEdited(source, kBase, theirs);
+    {
+        Db db(source);
+        const scn::CommitResult to = scn::commit(db.get(), "Their edits", kAda);
+        t.patch = dir / "theirs.swmmpatch";
+        std::ofstream(t.patch, std::ios::binary)
+            << scn::writePatch(scn::createPatch(db.get(), t.base, to.revision_id));
+    }
+    reimportEdited(t.gpkg, kBase, ours);
+    Db db(t.gpkg);
+    scn::commit(db.get(), "Our edits", kAda);
+    return t;
+}
+
+SWMM_ScnApplyOptions threeWayOptions(bool commit = true) {
+    SWMM_ScnApplyOptions o = {};
+    o.mode = SWMM_SCN_APPLY_THREE_WAY;
+    o.commit = commit ? 1 : 0;
+    o.who = &kAdaC;
+    return o;
+}
+
+std::string valueOf(const fs::path& gpkg, const std::string& sql) {
+    Db db(gpkg);
+    return db.scalar(sql);
+}
+
+/// No partition of a three-way apply's theirs is left in the file.
+std::string theirsLeft(const fs::path& gpkg) {
+    return valueOf(gpkg, "SELECT (SELECT count(*) FROM simulations WHERE simulation_id = "
+                         "'apply:theirs') + (SELECT count(*) FROM conduits WHERE simulation_id "
+                         "= 'apply:theirs')");
+}
+
+} // namespace
+
+// Ours made C1 longer, the patch rougher: both are kept, and the result is a patch revision.
+TEST(ScenarioPatchApplyThreeWay, DifferentColumnsOfOneObjectApply) {
+    const fs::path dir = freshDir(kOut / "three_way_columns");
+    const ThreeWay t = threeWay(dir, {kLonger}, {kRougher});
+    const std::string before = hashOf(t.gpkg);
+    SWMM_ScnApplyOptions o = threeWayOptions();
+    const Report c = check(t.gpkg, t.patch, &o);
+    ASSERT_EQ(c.rc, SWMM_SCN_OK) << c.error;
+    EXPECT_EQ(c.at("link", "C1", "roughness").status, "clean");
+    EXPECT_EQ(hashOf(t.gpkg), before) << "a check writes nothing";
+    EXPECT_EQ(theirsLeft(t.gpkg), "0");
+
+    const Report r = apply(t.gpkg, t.patch, &o);
+    ASSERT_EQ(r.rc, SWMM_SCN_OK) << r.error << firstOf(r.model_errors);
+    EXPECT_FALSE(r.revision_id.empty());
+    EXPECT_EQ(valueOf(t.gpkg, "SELECT roughness || ' ' || length FROM conduits WHERE "
+                              "simulation_id = 'default' AND link_id = 'C1'"),
+              "0.015 450.0");
+    EXPECT_EQ(valueOf(t.gpkg, "SELECT kind FROM prov_revisions WHERE revision_id = '" +
+                                  r.revision_id + "'"),
+              "patch");
+    EXPECT_EQ(valueOf(t.gpkg, "SELECT count(*) FROM prov_applied_patches WHERE revision_id = '" +
+                                  r.revision_id + "'"),
+              "1");
+    EXPECT_EQ(theirsLeft(t.gpkg), "0");
+
+    // Applying it again finds every change in the model and writes nothing.
+    const std::string after = hashOf(t.gpkg);
+    const Report again = apply(t.gpkg, t.patch, &o);
+    ASSERT_EQ(again.rc, SWMM_SCN_OK) << again.error;
+    EXPECT_FALSE(again.summary.applied);
+    EXPECT_EQ(again.summary.written, 0);
+    EXPECT_EQ(again.applied_in, r.revision_id);
+    EXPECT_EQ(hashOf(t.gpkg), after);
+    EXPECT_EQ(theirsLeft(t.gpkg), "0");
+}
+
+// Both sides changed C1's roughness: a conflict, answered like an interactive one.
+TEST(ScenarioPatchApplyThreeWay, TheSameColumnChangedBothWaysConflicts) {
+    const fs::path dir = freshDir(kOut / "three_way_same_column");
+    const ThreeWay t = threeWay(dir, {kSmoother}, {kRougher});
+    const std::string before = hashOf(t.gpkg);
+    SWMM_ScnApplyOptions o = threeWayOptions();
+    const Report r = apply(t.gpkg, t.patch, &o);
+    ASSERT_EQ(r.rc, SWMM_SCN_ERR_CONFLICT) << r.error;
+    const Change& c = r.at("link", "C1", "roughness");
+    EXPECT_EQ(c.status, "conflict");
+    EXPECT_EQ((std::vector<std::string>{c.expected, c.target, c.patch}),
+              (std::vector<std::string>{"0.013", "0.011", "0.015"}));
+    EXPECT_EQ(hashOf(t.gpkg), before) << "nothing is written";
+    EXPECT_EQ(theirsLeft(t.gpkg), "0");
+
+    const SWMM_ScnResolution answer = {r.indexOf("link", "C1", "roughness"), SWMM_SCN_USE_VALUE,
+                                       "0.012"};
+    o.resolutions = &answer;
+    o.resolution_count = 1;
+    const Report done = apply(t.gpkg, t.patch, &o);
+    ASSERT_EQ(done.rc, SWMM_SCN_OK) << done.error << firstOf(done.model_errors);
+    EXPECT_EQ(valueOf(t.gpkg, "SELECT roughness FROM conduits WHERE simulation_id = 'default' "
+                              "AND link_id = 'C1'"),
+              "0.012");
+}
+
+// Both sides edited one rule on different lines: strict refuses, three-way merges the lines.
+TEST(ScenarioPatchApplyThreeWay, ARuleEditedBothWaysMergesByLine) {
+    const fs::path dir = freshDir(kOut / "three_way_rule");
+    const ThreeWay t = threeWay(dir, {kRuleDeeper}, {kRulePriority});
+    EXPECT_EQ(check(t.gpkg, t.patch).at("rule", "PUMP_ON", "rule_text").status, "conflict");
+    SWMM_ScnApplyOptions o = threeWayOptions();
+    const Report r = apply(t.gpkg, t.patch, &o);
+    ASSERT_EQ(r.rc, SWMM_SCN_OK) << r.error << firstOf(r.model_errors);
+    EXPECT_EQ(r.at("rule", "PUMP_ON", "rule_text").reason, "merged by line");
+    const std::string text = valueOf(t.gpkg, "SELECT rule_text FROM control_rules WHERE "
+                                             "simulation_id = 'default' AND rule_text LIKE "
+                                             "'RULE PUMP_ON%'");
+    EXPECT_NE(text.find("DEPTH > 4.5"), std::string::npos) << text;
+    EXPECT_NE(text.find("PRIORITY 2"), std::string::npos) << text;
+}
+
+// Ours removed S3, the patch changes it: one conflict; taking the patch's side writes the whole
+// subcatchment as the patch leaves it, read from the patch applied to its from revision.
+TEST(ScenarioPatchApplyThreeWay, DeletedAgainstModifiedConflicts) {
+    const fs::path dir = freshDir(kOut / "three_way_deleted");
+    const ThreeWay t = threeWay(dir, {kNoS3}, {kS3Imperv});
+    SWMM_ScnApplyOptions o = threeWayOptions();
+    const Report r = apply(t.gpkg, t.patch, &o);
+    ASSERT_EQ(r.rc, SWMM_SCN_ERR_CONFLICT) << r.error;
+    const int at = r.indexOf("subcatchment", "S3");
+    ASSERT_GE(at, 0);
+    EXPECT_EQ(r.changes[static_cast<std::size_t>(at)].reason,
+              "the model removed the object, which the patch changes");
+
+    const SWMM_ScnResolution take = {at, SWMM_SCN_TAKE_PATCH, nullptr};
+    o.resolutions = &take;
+    o.resolution_count = 1;
+    const Report done = apply(t.gpkg, t.patch, &o);
+    ASSERT_EQ(done.rc, SWMM_SCN_OK) << done.error << firstOf(done.model_errors);
+    EXPECT_EQ(valueOf(t.gpkg, "SELECT frac_imperv FROM subcatchments WHERE simulation_id = "
+                              "'default' AND subcatch_id = 'S3'"),
+              "0.2");
+    EXPECT_EQ(theirsLeft(t.gpkg), "0");
+}
+
+// A target whose history does not hold the patch's from revision: refused, nothing written.
+TEST(ScenarioPatchApplyThreeWay, WithoutTheFromRevisionIsRefused) {
+    const fs::path dir = freshDir(kOut / "three_way_no_from");
+    const ThreeWay t = threeWay(dir, {kLonger}, {kRougher});
+    const fs::path other = model(dir / "other.gpkg", {kLonger});
+    {
+        Db db(other);
+        scn::commit(db.get(), "Another history", kAda);
+    }
+    const std::string before = hashOf(other);
+    SWMM_ScnApplyOptions o = threeWayOptions();
+    const Report r = apply(other, t.patch, &o);
+    EXPECT_EQ(r.rc, SWMM_SCN_ERR_INVALID);
+    EXPECT_NE(r.error.find("three-way needs the patch's from revision"), std::string::npos)
+        << r.error;
+    EXPECT_EQ(hashOf(other), before);
+    EXPECT_EQ(theirsLeft(other), "0");
+    EXPECT_EQ(valueOf(other, "SELECT count(*) FROM prov_revisions"), "1");
 }
 
 // ---- Reverse, renames and the write order ---------------------------------------------------

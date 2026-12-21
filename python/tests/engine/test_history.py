@@ -400,6 +400,22 @@ class TestPatches(HistoryCase):
         self.assertTrue(back.applied)
         self.assertEqual(back.changes[0].patch, "NO")
 
+    def test_three_way_needs_the_from_revision(self):
+        patch = self.ponding_patch()
+        gpkg, history = self.open(self.project())
+        with self.assertRaises(HistoryError) as caught:
+            history.check_patch(patch, mode="three_way")
+        self.assertEqual(caught.exception.reason, "invalid")
+
+        # The source project holds it: from its first revision, the patch applies again.
+        gpkg, history = self.open(os.path.join(artifact_dir(self), "source.gpkg"))
+        history.create("Before", history.log()[-1].revision_id)
+        history.switch("Before")
+        report = history.apply_patch(patch, mode="three_way", commit=True, author="Ada Modeler")
+        self.assertTrue(report.applied)
+        self.assertEqual(report.written, 1)
+        self.assertEqual(history.log()[0].kind, "patch")
+
     def test_conflict_answers(self):
         patch = self.ponding_patch()
         path = self.project()

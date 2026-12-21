@@ -313,6 +313,21 @@ TEST(ScenarioCli, PatchApply) {
     EXPECT_EQ(r.code, 0) << r.output;
     EXPECT_NE(r.output.find("{take}"), std::string::npos) << r.output;
 
+    // --three-way merges against the patch's from revision: a fork of the source holds it, the
+    // other project does not.
+    EXPECT_EQ(cli("patch apply --force --three-way " + q(other) + " " + q(patch)).code, 2);
+    r = cli("patch apply --three-way --check " + q(other) + " " + q(patch));
+    EXPECT_EQ(r.code, 1) << r.output;
+    EXPECT_NE(r.output.find("three-way needs the patch's from revision"), std::string::npos)
+        << r.output;
+    const fs::path fork = dir / "fork.gpkg";
+    fs::copy_file(source, fork);
+    ASSERT_EQ(cli("scenario create " + q(fork) + " Before --from " + first).code, 0);
+    ASSERT_EQ(cli("scenario switch " + q(fork) + " Before").code, 0);
+    r = cli("patch apply --three-way --no-commit " + q(fork) + " " + q(patch));
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("Applied: 1 change written"), std::string::npos) << r.output;
+
     // An .inp target is rewritten and kept as .orig.
     const fs::path inp = dir / "base.inp";
     fs::copy_file(fs::path("provenance") / "base.inp", inp);

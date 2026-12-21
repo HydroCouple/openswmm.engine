@@ -72,6 +72,8 @@ namespace {
 constexpr const char* kGeoPackagePlugin = "org.hydrocouple.openswmm.plugins.geopackage";
 /// The partition an apply keeps the working copy in until the result loads.
 constexpr const char* kBackup = "apply:backup";
+/// The partition a three-way apply builds theirs in: the patch applied to its from revision.
+constexpr const char* kTheirs = "apply:theirs";
 
 // ---- Values ---------------------------------------------------------------------------------
 
@@ -256,6 +258,7 @@ std::string crsOf(sqlite3* db) {
 /// The working copy a patch is checked against, and how the patch's values map onto it.
 struct Target {
     sqlite3* db = nullptr;
+    std::string partition = kWorkingCopy; ///< Read and written: the working copy, or theirs.
     std::vector<TableReader> readers;
     std::set<std::string> tables;
     std::map<std::string, std::set<std::string>> columns; ///< Physical columns per table.
@@ -317,13 +320,13 @@ struct Target {
     }
 };
 
-/// An object's rows in the working copy, by table.
+/// An object's rows in the target's partition, by table.
 using ObjectRows = std::map<const TableReader*, Rows>;
 
 ObjectRows readObject(Target& t, const std::string& kind, const std::string& id) {
     ObjectRows out;
     for (auto* r : t.readersFor(kind)) {
-        Rows rows = r->read(kWorkingCopy, kind, id);
+        Rows rows = r->read(t.partition, kind, id);
         if (!rows.values.empty())
             out.emplace(r, std::move(rows));
     }
@@ -546,12 +549,12 @@ idColumns(Target& t, const TableSpec& spec, const std::string& id,
                 {"file_index", integer(scalarText(t.db,
                                                   "SELECT COALESCE(MAX(file_index) + 1, 0) FROM "
                                                   "external_input_files WHERE simulation_id = ?1",
-                                                  kWorkingCopy))}};
+                                                  t.partition))}};
     if (table == "control_rules")
         return {{"ordinal", integer(scalarText(t.db,
                                                "SELECT COALESCE(MAX(ordinal) + 1, 0) FROM "
                                                "control_rules WHERE simulation_id = ?1",
-                                               kWorkingCopy))}};
+                                               t.partition))}};
     if (isIdentifier(spec.id_expr))
         return {{spec.id_expr, text(id)}};
     return {};
@@ -561,7 +564,7 @@ idColumns(Target& t, const TableSpec& spec, const std::string& id,
 PatchValue fileIndex(Target& t, const std::string& name) {
     const std::string index = scalarText(
         t.db, "SELECT file_index FROM external_input_files WHERE simulation_id = ?1 AND name = ?2",
-        kWorkingCopy, name);
+        t.partition, name);
     return index.empty() ? PatchValue{} : PatchValue{PatchValue::Type::Integer, index};
 }
 
@@ -570,7 +573,7 @@ void insertRow(Target& t, const TableReader& r, const std::string& id,
                int ordinal) {
     const std::string table = r.spec->table;
     std::vector<std::pair<std::string, PatchValue>> values = {
-        {"simulation_id", PatchValue{PatchValue::Type::Text, kWorkingCopy}}};
+        {"simulation_id", PatchValue{PatchValue::Type::Text, t.partition}}};
     for (auto& v : idColumns(t, *r.spec, id, fields))
         values.push_back(std::move(v));
     if (table == "external_input_refs")
@@ -613,9 +616,9 @@ std::string objectWhere(const TableReader& r, bool keyed) {
     return where;
 }
 
-void bindObject(sqlite3_stmt* s, int first, const std::string& kind, const std::string& id,
-                const std::vector<std::string>& key) {
-    bind_text(s, first, kWorkingCopy);
+void bindObject(sqlite3_stmt* s, int first, const std::string& partition, const std::string& kind,
+                const std::string& id, const std::vector<std::string>& key) {
+    bind_text(s, first, partition);
     bind_text(s, first + 1, kind);
     bind_text(s, first + 2, id);
     for (std::size_t k = 0; k < key.size(); ++k)
@@ -631,7 +634,7 @@ void deleteRows(Target& t, const TableReader& r, const std::string& kind, const 
         if (table == "external_input_refs") {
             auto s = prepare(t.db, "DELETE FROM external_input_refs WHERE simulation_id = ?1 AND "
                                    "ref_key = ?2");
-            bind_text(s.get(), 1, kWorkingCopy);
+            bind_text(s.get(), 1, t.partition);
             bind_text(s.get(), 2, id);
             checked_model_step(t.db, s.get());
         }
@@ -639,7 +642,7 @@ void deleteRows(Target& t, const TableReader& r, const std::string& kind, const 
     }
     auto s = prepare(t.db, "DELETE FROM \"" + table + "\" WHERE " + objectWhere(r, key != nullptr));
     // The parameters after ?3 are numbered from ?4 whatever the binding order.
-    bindObject(s.get(), 1, kind, id, key ? *key : std::vector<std::string>{});
+    bindObject(s.get(), 1, t.partition, kind, id, key ? *key : std::vector<std::string>{});
     checked_model_step(t.db, s.get());
 }
 
@@ -684,7 +687,7 @@ void updateValue(Target& t, const TableReader& r, const std::string& kind, const
         }
         auto s = prepare(t.db, "UPDATE external_input_refs SET \"" + column +
                                    "\" = ?3 WHERE simulation_id = ?1 AND ref_key = ?2");
-        bind_text(s.get(), 1, kWorkingCopy);
+        bind_text(s.get(), 1, t.partition);
         bind_text(s.get(), 2, id);
         bindValue(s.get(), 3, value, 0);
         checked_model_step(t.db, s.get());
@@ -693,7 +696,7 @@ void updateValue(Target& t, const TableReader& r, const std::string& kind, const
     const int value_at = 4 + static_cast<int>(r.key.size());
     auto s = prepare(t.db, "UPDATE \"" + table + "\" SET \"" + column + "\" = ?" +
                                std::to_string(value_at) + " WHERE " + objectWhere(r, true));
-    bindObject(s.get(), 1, kind, id, key);
+    bindObject(s.get(), 1, t.partition, kind, id, key);
     bindValue(s.get(), value_at, value, t.srs.count(table) ? t.srs.at(table) : 0);
     checked_model_step(t.db, s.get());
 }
@@ -708,7 +711,7 @@ void replaceList(Target& t, const TableReader& r, const std::string& kind, const
                                    "?1 AND scn_rule_name(rule_text) = ?3");
             for (std::size_t i = 0; i < tuples.size(); ++i) {
                 sqlite3_reset(s.get());
-                bind_text(s.get(), 1, kWorkingCopy);
+                bind_text(s.get(), 1, t.partition);
                 sqlite3_bind_int64(s.get(), 2, static_cast<sqlite3_int64>(i));
                 bindValue(s.get(), 3, tuples[i].empty() ? PatchValue{} : tuples[i][0], 0);
                 checked_model_step(t.db, s.get());
@@ -740,7 +743,7 @@ void renameObject(Target& t, const std::string& kind, const std::string& from,
             continue;
         auto s = prepare(t.db, "UPDATE \"" + std::string(r->spec->table) + "\" SET \"" + column +
                                    "\" = ?4 WHERE " + objectWhere(*r, false));
-        bindObject(s.get(), 1, kind, from, {});
+        bindObject(s.get(), 1, t.partition, kind, from, {});
         bind_text(s.get(), 4, to);
         checked_model_step(t.db, s.get());
     }
@@ -752,7 +755,7 @@ void renameObject(Target& t, const std::string& kind, const std::string& from,
         if (*ref.where)
             sql += std::string(" AND (") + ref.where + ")";
         auto s = prepare(t.db, sql);
-        bind_text(s.get(), 1, kWorkingCopy);
+        bind_text(s.get(), 1, t.partition);
         bind_text(s.get(), 2, from);
         bind_text(s.get(), 3, to);
         checked_model_step(t.db, s.get());
@@ -779,10 +782,10 @@ struct SectionText {
     }
 };
 
-SectionText readSections(sqlite3* db, const std::string& table) {
+SectionText readSections(sqlite3* db, const std::string& partition, const std::string& table) {
     SectionText out;
     auto s = prepare(db, "SELECT sections FROM \"" + table + "\" WHERE simulation_id = ?1");
-    bind_text(s.get(), 1, kWorkingCopy);
+    bind_text(s.get(), 1, partition);
     if (sqlite3_step(s.get()) != SQLITE_ROW)
         return out;
     out.has_row = true;
@@ -805,7 +808,7 @@ SectionText readSections(sqlite3* db, const std::string& table) {
 /// Set one section's body; std::nullopt removes the section.
 void writeSection(Target& t, const std::string& table, const std::string& name,
                   const std::optional<std::string>& body) {
-    SectionText text = readSections(t.db, table);
+    SectionText text = readSections(t.db, t.partition, table);
     auto found = std::find_if(text.sections.begin(), text.sections.end(),
                               [&](const auto& s) { return s.name == name; });
     if (!body) {
@@ -825,7 +828,7 @@ void writeSection(Target& t, const std::string& table, const std::string& name,
                         "\" (simulation_id, sections, version) VALUES (?1, "
                         "?2, ?3)"
                   : "INSERT INTO \"" + table + "\" (simulation_id, sections) VALUES (?1, ?2)");
-    bind_text(s.get(), 1, kWorkingCopy);
+    bind_text(s.get(), 1, t.partition);
     bind_text(s.get(), 2, text.text());
     if (!text.has_row && versioned)
         sqlite3_bind_int(s.get(), 3, gpkg::kModelSupplementVersion);
@@ -1316,7 +1319,7 @@ void classifySection(Plan& p, int bi) {
             push("skip", "the model has no table " + line.table);
             continue;
         }
-        const auto have = readTextTable(t.db, line.table, kWorkingCopy);
+        const auto have = readTextTable(t.db, line.table, t.partition);
         const auto found = have.find(name);
         const bool present = found != have.end();
         const std::string current = present ? found->second : std::string();
@@ -1398,7 +1401,8 @@ void tally(ApplyReport& r) {
 }
 
 /// Read a patch and classify each of its changes against the working copy.
-Plan makePlan(sqlite3* db, std::string_view text, const ApplyOptions& o) {
+Plan makePlan(sqlite3* db, std::string_view text, const ApplyOptions& o,
+              const std::string& partition = kWorkingCopy) {
     Plan p;
     try {
         p.patch = readPatch(text);
@@ -1423,10 +1427,10 @@ Plan makePlan(sqlite3* db, std::string_view text, const ApplyOptions& o) {
 
     auto t = std::make_unique<Target>();
     t->db = db;
+    t->partition = partition;
     t->tables = existingTables(db);
     if (!t->tables.count("options") ||
-        scalarText(db, "SELECT 1 FROM options WHERE simulation_id = ?1 LIMIT 1", kWorkingCopy)
-            .empty())
+        scalarText(db, "SELECT 1 FROM options WHERE simulation_id = ?1 LIMIT 1", partition).empty())
         throw HistoryError(Error::NoWorkingCopy, "the file has no saved model to apply a patch to");
     registerFunctions(db);
     t->readers = tableReaders(db);
@@ -1455,7 +1459,7 @@ Plan makePlan(sqlite3* db, std::string_view text, const ApplyOptions& o) {
         r.warnings.push_back("The patch's CRS is " + h.crs + " and the model's is " + crs +
                              ": the patch's geometry is not applied.");
     }
-    const std::string units = unitsOf(db, kWorkingCopy);
+    const std::string units = unitsOf(db, partition);
     if (!h.units.empty() && h.units != units) {
         t->convert_units = true;
         const int from = h.units == "SI" ? 1 : 0, to = units == "SI" ? 1 : 0;
@@ -1467,7 +1471,7 @@ Plan makePlan(sqlite3* db, std::string_view text, const ApplyOptions& o) {
     t->darcy_weisbach = scalarText(db,
                                    "SELECT value FROM options WHERE simulation_id = ?1 AND key "
                                    "= 'FORCE_MAIN_EQN'",
-                                   kWorkingCopy) == "1";
+                                   partition) == "1";
     if (!h.omitted.empty())
         r.warnings.push_back("The patch leaves out the changed " + h.omitted + ".");
     if (t->tables.count("prov_applied_patches")) {
@@ -1669,7 +1673,7 @@ struct Findings {
 Findings findings(Target& t) {
     Findings out;
     std::set<std::pair<std::string, std::string>> objects;
-    for (const auto& [key, hash] : hashPartition(t.db, kWorkingCopy))
+    for (const auto& [key, hash] : hashPartition(t.db, t.partition))
         objects.insert(key);
     for (const auto& ref : references()) {
         if (!t.hasColumn(ref.table, ref.column))
@@ -1690,7 +1694,7 @@ Findings findings(Target& t) {
         if (*ref.where)
             sql += std::string(" AND (") + ref.where + ")";
         auto s = prepare(t.db, sql);
-        bind_text(s.get(), 1, kWorkingCopy);
+        bind_text(s.get(), 1, t.partition);
         while (sqlite3_step(s.get()) == SQLITE_ROW) {
             const std::string named = textOf(s.get(), 1);
             if (objects.count({ref.kind, named}))
@@ -1705,7 +1709,7 @@ Findings findings(Target& t) {
         auto s = prepare(t.db, "SELECT node_id FROM nodes WHERE simulation_id = ?1 AND node_id "
                                "NOT IN (SELECT from_node FROM links WHERE simulation_id = ?1 "
                                "UNION SELECT to_node FROM links WHERE simulation_id = ?1)");
-        bind_text(s.get(), 1, kWorkingCopy);
+        bind_text(s.get(), 1, t.partition);
         while (sqlite3_step(s.get()) == SQLITE_ROW)
             out.orphans.insert("Node " + textOf(s.get(), 0) + " is joined to no link.");
     }
@@ -1837,6 +1841,53 @@ const char* stageOutput(void* user, const char* final_path, int) {
     }
 }
 
+/// Fill the partition theirs for a three-way apply, inside the caller's transaction: the
+/// snapshot of the revision the patch was made from, with the patch applied strictly. A patch
+/// whose from revision this file's history does not hold is refused (choice C3-2).
+void fillTheirs(sqlite3* db, std::string_view text, const ApplyOptions& o) {
+    PatchHeader h;
+    try {
+        h = readPatch(text).header;
+    } catch (const PatchError& e) {
+        throw HistoryError(Error::Invalid, std::string("not a patch: ") + e.what());
+    }
+    const std::string from = o.reverse ? h.to_revision : h.from_revision;
+    const std::string snapshot =
+        from.empty() || !existingTables(db).count("prov_revisions")
+            ? std::string()
+            : scalarText(db, "SELECT snapshot_id FROM prov_revisions WHERE revision_id = ?1", from);
+    if (snapshot.empty())
+        throw HistoryError(Error::Invalid,
+                           "three-way needs the patch's from revision in this project");
+    exec(db, "PRAGMA defer_foreign_keys = ON");
+    clearPartition(db, kTheirs);
+    ensureSimulationRow(db, kTheirs, "model", "");
+    copyPartition(db, snapshot, kTheirs);
+    ApplyOptions strict;
+    strict.reverse = o.reverse;
+    Plan p = makePlan(db, text, strict, kTheirs);
+    if (decide(p, strict) > 0)
+        throw HistoryError(Error::Invalid,
+                           "the patch does not apply to its from revision " + from.substr(0, 12));
+    writeAll(p);
+}
+
+/// Remove the partition theirs and its simulations row.
+void dropTheirs(sqlite3* db) {
+    gpkg::Transaction tx(db);
+    exec(db, "PRAGMA defer_foreign_keys = ON");
+    clearPartition(db, kTheirs);
+    auto s = prepare(db, "DELETE FROM simulations WHERE simulation_id = ?1");
+    bind_text(s.get(), 1, kTheirs);
+    checked_model_step(db, s.get());
+    tx.commit();
+}
+
+/// A three-way apply of a patch, as opposed to a merge's, which names theirs itself.
+bool threeWayPatch(const ApplyOptions& o) {
+    return o.mode == ApplyMode::ThreeWay && o.theirs_partition.empty();
+}
+
 } // namespace
 
 Patch reversePatch(const Patch& patch) {
@@ -1917,13 +1968,42 @@ std::map<std::string, std::string> readIdMap(const std::string& path) {
 }
 
 ApplyReport checkPatch(sqlite3* db, std::string_view text, const ApplyOptions& options) {
+    if (threeWayPatch(options)) {
+        // Theirs is built for the check and rolled back with it: a check writes nothing.
+        gpkg::Transaction tx(db);
+        fillTheirs(db, text, options);
+        ApplyOptions o = options;
+        o.theirs_partition = kTheirs;
+        Plan p = makePlan(db, text, o);
+        decide(p, o);
+        return std::move(p.report);
+    }
     Plan p = makePlan(db, text, options);
     decide(p, options);
     return std::move(p.report);
 }
 
 ApplyReport applyPatch(sqlite3* db, std::string_view text, const ApplyOptions& options) {
-    return applyCore(db, text, options);
+    if (!threeWayPatch(options))
+        return applyCore(db, text, options);
+    {
+        gpkg::Transaction tx(db);
+        fillTheirs(db, text, options);
+        tx.commit();
+    }
+    struct Drop {
+        sqlite3* db;
+        ~Drop() {
+            try {
+                dropTheirs(db);
+            } catch (...) {
+                // Left behind, theirs is cleared by the next three-way apply.
+            }
+        }
+    } drop{db};
+    ApplyOptions o = options;
+    o.theirs_partition = kTheirs;
+    return applyCore(db, text, o);
 }
 
 ApplyReport applyMerge(sqlite3* db, std::string_view text, const ApplyOptions& options) {

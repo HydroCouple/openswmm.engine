@@ -163,7 +163,7 @@ scn::PatchFilter filterOf(const SWMM_ScnPatchFilter* filter) {
     return out;
 }
 
-/// The options of an apply; a mode this phase does not offer is refused.
+/// The options of an apply; an unknown mode is refused.
 scn::ApplyOptions applyOptionsOf(const SWMM_ScnApplyOptions* options) {
     scn::ApplyOptions out;
     if (!options)
@@ -179,7 +179,8 @@ scn::ApplyOptions applyOptionsOf(const SWMM_ScnApplyOptions* options) {
         out.mode = scn::ApplyMode::Force;
         break;
     case SWMM_SCN_APPLY_THREE_WAY:
-        throw scn::HistoryError(scn::Error::Invalid, "a three-way apply comes with merge");
+        out.mode = scn::ApplyMode::ThreeWay;
+        break;
     default:
         throw scn::HistoryError(scn::Error::Invalid, "unknown apply mode");
     }

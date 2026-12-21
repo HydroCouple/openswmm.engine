@@ -68,7 +68,8 @@ enum class ApplyMode {
     Interactive, ///< Every conflict has a resolution from the caller.
     Force,       ///< Every conflict takes the patch's value.
     ThreeWay,    ///< As Interactive, with the patch's from state as the common ancestor: texts
-                 ///< merge line by line, and an object the model removed is one conflict.
+                 ///< merge line by line, and an object the model removed is one conflict. The
+                 ///< file's history must hold the patch's from revision.
 };
 
 /// The caller's answer to one conflict, in interactive mode.
@@ -93,7 +94,8 @@ struct ApplyOptions {
     Actor who;                           ///< Its author; required to commit.
     std::vector<Resolution> resolutions; ///< Interactive and three-way modes.
     /// Three-way mode: the partition that holds the patch's to state, from which an object the
-    /// model removed is taken whole; empty when there is none.
+    /// model removed is taken whole. A merge names it; for a patch it is left empty and built
+    /// from the patch's from revision.
     std::string theirs_partition;
 };
 
@@ -153,12 +155,16 @@ std::map<std::string, std::string> readIdMap(const std::string& path);
 /**
  * @brief Classify every change of a patch against the working copy, and write nothing.
  *
+ * @details In three-way mode the patch's from revision is the common ancestor: theirs is the
+ *          patch applied to a copy of that revision's snapshot, kept for the call only.
+ *
  * @param[in] db Open database.
  * @param[in] text The patch file's text.
  * @param[in] options Mode, direction and ID map; resolutions are checked against the report.
  * @return The report.
  * @throws HistoryError Invalid for a text that is not a patch, a patch-id that does not match
- *     its body, or a schema or hash version this engine does not know; NoWorkingCopy.
+ *     its body, or a schema or hash version this engine does not know, and in three-way mode
+ *     for a patch whose from revision the file's history does not hold; NoWorkingCopy.
  */
 ApplyReport checkPatch(sqlite3* db, std::string_view text, const ApplyOptions& options);
 

@@ -63,8 +63,9 @@ void print_scenario_usage() {
     std::printf("                           [--kinds KIND,...] [--ids ID,...] [--title TEXT]\n");
     std::printf("                           [--author NAME]\n");
     std::printf("  openswmm patch show      FILE\n");
-    std::printf("  openswmm patch apply     [--check] [--force] [--reverse] [--map IDS.csv]\n");
-    std::printf("                           [--no-commit] [-m MESSAGE] [--author NAME]\n");
+    std::printf("  openswmm patch apply     [--check] [--force | --three-way] [--reverse]\n");
+    std::printf("                           [--map IDS.csv] [--no-commit] [-m MESSAGE]\n");
+    std::printf("                           [--author NAME]\n");
     std::printf("                           [-o OUT.inp] <project.gpkg | model.inp> FILE\n");
     std::printf("\n  REF is a scenario, a milestone, a revision ID or its first 4+ characters,\n");
     std::printf("  or a run ID. A commit's author, and the author a GeoPackage results file\n");
@@ -75,8 +76,9 @@ void print_scenario_usage() {
     std::printf(
         "  --no-commit is given or the target is an .inp file, which is rewritten in place\n");
     std::printf("  (or to -o) and kept as FILE.orig. It writes nothing when a conflict has no\n");
-    std::printf("  answer; --force takes the patch's value for every conflict. --check writes\n");
-    std::printf("  nothing and exits 1 when the patch has conflicts.\n\n");
+    std::printf("  answer; --force takes the patch's value for every conflict. --three-way\n");
+    std::printf("  merges against the patch's from revision, which the project's history must\n");
+    std::printf("  hold. --check writes nothing and exits 1 when the patch has conflicts.\n\n");
 }
 
 #ifndef OPENSWMM_HAS_GEOPACKAGE
@@ -485,8 +487,14 @@ int applyPatch(const Args& a) {
     for (auto& ch : ext)
         ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     const bool inp = ext == ".inp";
+    if (a.get("--force") && a.get("--three-way")) {
+        std::fprintf(stderr, "Error: patch apply: --force and --three-way do not go together\n");
+        return 2;
+    }
     SWMM_ScnApplyOptions options = {};
-    options.mode = a.get("--force") ? SWMM_SCN_APPLY_FORCE : SWMM_SCN_APPLY_STRICT;
+    options.mode = a.get("--force")       ? SWMM_SCN_APPLY_FORCE
+                   : a.get("--three-way") ? SWMM_SCN_APPLY_THREE_WAY
+                                          : SWMM_SCN_APPLY_STRICT;
     options.reverse = a.get("--reverse") ? 1 : 0;
     options.id_map_path = map ? map->c_str() : nullptr;
     options.commit = !inp && !a.get("--no-commit") && !a.get("--check") ? 1 : 0;
@@ -591,7 +599,7 @@ int run_scenario_cli(int argc, char* argv[]) {
     // `patch apply` takes its options before or after the target and the patch.
     if (word == "patch" && verb == "apply") {
         const Args a = parse(argc - 2, argv + 2, {"--map", "-m", "--author", "-o"},
-                             {"--check", "--force", "--reverse", "--no-commit"});
+                             {"--check", "--force", "--three-way", "--reverse", "--no-commit"});
         if (!a.bad.empty() || a.positional.size() != 2) {
             std::fprintf(stderr, "Error: bad arguments for 'patch apply'. Usage:\n");
             print_scenario_usage();
