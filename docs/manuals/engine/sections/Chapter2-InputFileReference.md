@@ -4069,8 +4069,10 @@ A row with fewer than two tokens or a duplicate name is an error. Terms are
 compiled in file order and a term may reference only the terms declared before
 it (forward references are compile errors, reported with the term name and
 column). Expressions may reference species, coefficients, earlier terms, the
-hydraulic variables listed under `[REACTION_PIPES]`, and `[POLLUTANTS]` names
-read-only.
+hydraulic variables listed under `[REACTION_PIPES]` (or, for a term used by
+`[REACTION_SUBSURFACE]` laws, the groundwater variables listed there), and
+`[POLLUTANTS]` names read-only. A term is checked again in every scope that
+uses it, so it may use only that scope's variables.
 
 <!-- source: src/engine/transport/components/ReactionModule/ReactionsComponent.cpp:50-74,219-239,397,429,594-599 -->
 
@@ -4099,16 +4101,20 @@ a second expression for the same species in this scope is an error. Naming a
 R4b, and until then pollutants may only be referenced read-only inside
 expressions (their `[POLLUTANTS]` decay coefficient applies under every
 engine). A species with no row in this scope has no reaction in pipes. The
-hydraulic variables available to every expression, in the engine's internal
-units, are `D` depth (ft), `Q` flow (cfs), `U` velocity (ft/s), `RE` Reynolds
-number, `US` shear velocity (ft/s), `FF` Darcy-Weisbach friction factor, `AV`
-wetted surface area per volume (1/ft), `HRT` hydraulic residence time (s), `DT`
-reaction step (s) and `TEMP` water temperature (degrees C, falling back to
-`[REACTION_OPTIONS] TEMPERATURE` when heat transport is off). Variable names
-are case-insensitive. If the section is absent every species is given no pipe
-expression.
+hydraulic variables available to pipe and tank expressions, in the engine's
+internal units, are `HRT` hydraulic residence time (s; always 0 in pipes,
+because residence time belongs to storage nodes), `DT` reaction step (s),
+`TEMP` water temperature (degrees C, falling back to
+`[REACTION_OPTIONS] TEMPERATURE` when heat transport is off) and, only with
+`[REACTION_OPTIONS] WALL_GEOMETRY YES`, `AV` wetted wall area per litre of
+water (`AREA_UNITS` per litre; 0 while the element holds less than a litre).
+The engine also reserves `D` depth, `Q` flow, `U` velocity, `RE` Reynolds
+number, `US` shear velocity and `FF` Darcy-Weisbach friction factor, but no
+quality solver supplies them yet, so an expression that uses one is refused
+rather than left to read zero. Variable names are case-insensitive. If the
+section is absent every species is given no pipe expression.
 
-<!-- source: src/engine/transport/components/ReactionModule/ReactionsComponent.cpp:241-295,398,431-439; src/engine/transport/components/ReactionModule/ReactionExpression.cpp:125-137,146-150 -->
+<!-- source: src/engine/transport/components/ReactionModule/ReactionsComponent.cpp:241-295,398,431-439; src/engine/transport/components/ReactionModule/ReactionExpression.cpp:171-198,673-721; src/engine/transport/components/ReactionModule/ReactionGeometry.hpp:70-82 -->
 
 ### Component section: [REACTION_TANKS] {#engine_manual_sect_REACTION_TANKS}
 
