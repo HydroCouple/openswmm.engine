@@ -2858,7 +2858,7 @@ The exchange is a bidirectional orifice: positive when the surface drains into t
 
 One row per vertex; a repeated vertex overwrites the earlier row. A Cd or Area token that does not parse as a number is ignored, not reported. An Area that was authored explicitly is never replaced by COUPLING_AREA AUTO.
 
-Naming an outfall couples the outfall's discharge onto the surface and makes the surface stage its dynamic tailwater. See @ref hydraulics_ref_ch9_two_dimensional, section 9.7.
+Naming an outfall couples the outfall's discharge onto the surface and makes the surface stage its dynamic tailwater. An outfall with no incident link (one fed only by subcatchments, inflows or the API) couples one way: its inflow discharges onto the mapped cells, while the surface is not its tailwater and cannot drain into it; the report carries one warning per such outfall. See @ref hydraulics_ref_ch9_two_dimensional, section 9.7.
 
 This section has no counterpart in SWMM 5.
 
@@ -2885,7 +2885,7 @@ The first token is tried as a numeric index first and falls back to a tag lookup
 
 Unlike [2D_VERTEX_NODE_MAP], every row appends a coupling: several nodes may couple to one cell. A Cd or Area token that does not parse as a number is ignored.
 
-The exchange law, the rim gate and the outfall behaviour are those of [2D_VERTEX_NODE_MAP]; see @ref hydraulics_ref_ch9_two_dimensional, section 9.7.
+The exchange law, the rim gate and the outfall behaviour, including the one-way coupling of an outfall with no incident link, are those of [2D_VERTEX_NODE_MAP]; see @ref hydraulics_ref_ch9_two_dimensional, section 9.7.
 
 This section has no counterpart in SWMM 5.
 

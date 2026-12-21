@@ -2396,6 +2396,17 @@ A ramp keyed on depth alone would read ≈ 1 at that resting film and pin
 the outfall at a tailwater it can never drain below — a deadlock in
 which the pipe cannot discharge and the cell cannot dry.
 
+An outfall with **no incident hydraulic link** — one that only subcatchments,
+`[INFLOWS]`, dry-weather flow, RDII, groundwater, LID drains or the API feed —
+couples one way. Its net inflow each routing step is delivered to its cells
+exactly as a pipe discharge is (by area, SPREAD receivers included, with the
+node's mixed concentration), but nothing is reserved for it
+(\f$d_o = 0\f$, so its withdrawal bound is zero), the surface stage is not
+cached as its tailwater, and a negative net inflow is not drawn from the
+mesh. The report carries one warning per such outfall naming the one-way
+coupling. Before 2026-12 these mappings were ignored, which lost the runoff
+of a subcatchment draining straight onto the mesh through an outfall.
+
 ### 9.7.3 Cadence
 
 By default the two domains **co-advance every routing step**: the 2D

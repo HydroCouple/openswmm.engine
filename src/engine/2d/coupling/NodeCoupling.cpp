@@ -622,7 +622,9 @@ void updateOutfallBoundaries(const std::vector<CouplingPoint>& cps, const MeshDa
     std::vector<double> target; // per outfall row, 1D length; NaN = unmapped
     std::vector<double> relax(ctx.node_subtypes.outfalls.head_2d.size(), 0.0);
     for (const auto& cp : cps) {
-        if (!cp.is_outfall)
+        // A discharge-only outfall (no incident link) takes no tailwater from
+        // the surface: its row keeps the no-override sentinel and a zero ramp.
+        if (!cp.is_outfall || cp.discharge_only)
             continue;
 
         // 2D stage and wetness at the outfall coupling point.

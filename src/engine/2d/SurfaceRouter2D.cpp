@@ -5777,9 +5777,13 @@ void SurfaceRouter2D::resolveCouplingPoints(SimulationContext& ctx, bool announc
         }
     }
 
-    // Imported/generated maps may include unused outfalls. They cannot
-    // exchange through the hydraulic network; omit their mappings before
-    // tailwater feedback and donor reservations, without rewriting input.
+    // An outfall with no incident hydraulic link cannot exchange through the
+    // network, but it can still be fed: a subcatchment whose outlet it is, an
+    // [INFLOWS] or [DWF] row, RDII, groundwater, an LID drain or an API lateral
+    // inflow. Such an outfall couples one way (plan
+    // LINKLESS_OUTFALL_2D_DISCHARGE_2026-12-21): its net inflow discharges onto
+    // its mapped cells, while the surface is not its tailwater and cannot drain
+    // into it (no link could carry the water). Mark it, without rewriting input.
     std::vector<unsigned char> has_link(static_cast<std::size_t>(ctx.n_nodes()), 0);
     for (int j = 0; j < ctx.n_links(); ++j) {
         if (ctx.links.node1[j] >= 0)
@@ -5788,20 +5792,17 @@ void SurfaceRouter2D::resolveCouplingPoints(SimulationContext& ctx, bool announc
             has_link[ctx.links.node2[j]] = 1;
     }
     std::unordered_set<int> warned_outfalls;
-    coupling_points_.erase(
-        std::remove_if(coupling_points_.begin(), coupling_points_.end(),
-                       [&](const CouplingPoint& cp) {
-                           if (!cp.is_outfall || has_link[cp.node_idx])
-                               return false;
-                           if (warned_outfalls.insert(cp.node_idx).second)
-                               ctx.warnings.push_back(
-                                   "WARNING: 2D coupling ignored for outfall '" +
-                                   ctx.node_names.name_of(cp.node_idx) +
-                                   "': no incident hydraulic link; all vertex and cell mappings "
-                                   "to this outfall are ignored.");
-                           return true;
-                       }),
-        coupling_points_.end());
+    for (auto& cp : coupling_points_) {
+        if (!cp.is_outfall || has_link[cp.node_idx])
+            continue;
+        cp.discharge_only = true;
+        if (warned_outfalls.insert(cp.node_idx).second)
+            ctx.warnings.push_back(
+                "WARNING: outfall '" + ctx.node_names.name_of(cp.node_idx) +
+                "' has no incident hydraulic link; its 2D coupling is one-way: the node's "
+                "inflow discharges onto its mapped cells, the surface is not its tailwater "
+                "and cannot drain into it.");
+    }
 
     // COUPLING_AREA AUTO: derive the exchange area from the largest
     // connected conduit. Applies to EVERY junction point — the option
@@ -5963,8 +5964,9 @@ void SurfaceRouter2D::buildNodeCoupling(SimulationContext& ctx, bool announce) {
         };
         for (auto& cp : coupling_points_) {
             if (cp.is_outfall) {
-                // An outfall's tailwater samples the same way (plan §6 O3).
-                if (options_.coupling_head != CouplingHead2D::CELL) {
+                // An outfall's tailwater samples the same way (plan §6 O3). A
+                // discharge-only outfall has no tailwater to sample.
+                if (!cp.discharge_only && options_.coupling_head != CouplingHead2D::CELL) {
                     cp.head_begin = static_cast<int>(coupling_head_cells_.size());
                     add_head_cells(cp, cp.cell_idx);
                     cp.head_end = static_cast<int>(coupling_head_cells_.size());
