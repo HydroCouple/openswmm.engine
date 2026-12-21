@@ -12,6 +12,7 @@
  */
 
 #include "ParticleTracker.hpp"
+#include "../core/Constants.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -19,7 +20,7 @@
 
 namespace openswmm::ptrack {
 namespace {
-constexpr double kGravity = 9.80665;
+constexpr double kGravity = constants::GRAVITY_SI;
 constexpr double kStillSpeed = 1e-6; ///< below this the tensor is isotropic
 
 uint64_t mix(uint64_t z) {

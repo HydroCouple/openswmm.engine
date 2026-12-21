@@ -11,6 +11,7 @@
  */
 
 #include "ParticleTraceJob.hpp"
+#include "../core/Constants.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -45,7 +46,7 @@ std::string defaultTracePath(const std::string& resultsPath) {
 namespace openswmm::ptrack {
 namespace {
 using Lock = std::lock_guard<std::recursive_mutex>;
-constexpr double kSecondsPerDay = 86400.;
+constexpr double kSecondsPerDay = constants::SEC_PER_DAY;
 
 int64_t fileModifiedMs(const std::string& path) {
 #ifdef _WIN32

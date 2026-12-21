@@ -13,6 +13,7 @@
 #include "openswmm/engine/openswmm_particle_tracking.h"
 #include "openswmm/engine/openswmm_engine.h"
 #include "ParticleTraceJob.hpp"
+#include "../core/Constants.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -337,7 +338,8 @@ int swmm_ptrack_get_info(SWMM_ParticleTracker h, SWMM_ParticleResultsInfo* info)
         info->has_eddy_viscosity = t.results.hasEddyViscosity();
         info->has_coupling_flux = t.results.hasCouplingFlux();
         info->time_origin_days = days.empty() ? 0. : days.front();
-        info->duration_s = days.size() < 2 ? 0. : (days.back() - days.front()) * 86400.;
+        info->duration_s =
+            days.size() < 2 ? 0. : (days.back() - days.front()) * openswmm::constants::SEC_PER_DAY;
         info->metres_per_model_unit = t.results.metresPerModelUnit();
         const auto extent = mesh.extent();
         std::copy(extent.begin(), extent.end(), info->extent);

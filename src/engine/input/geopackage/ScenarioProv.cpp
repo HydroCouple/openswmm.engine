@@ -28,6 +28,7 @@
 #include "ScenarioProv.hpp"
 #include "ScenarioDetail.hpp"
 #include "ScenarioHistory.hpp"
+#include "core/Constants.hpp"
 #include "core/DateTime.hpp"
 #include "core/FileIO.hpp"
 
@@ -232,7 +233,7 @@ void addUsed(Relations& r, const std::string& activity, const std::string& entit
 /// A simulation date (decimal days) as YYYY-MM-DDTHH:MM:SS, to the nearest second.
 std::string simulationTime(double date) {
     // Rounded first, so 23:59:59.6 is the next day's midnight and not the same day's 00:00:00.
-    const double rounded = std::floor(date * 86400.0 + 0.5) / 86400.0;
+    const double rounded = std::floor(date * constants::SEC_PER_DAY + 0.5) / constants::SEC_PER_DAY;
     int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
     datetime::decodeDate(rounded, year, month, day);
     datetime::decodeTime(rounded, hour, minute, second);

@@ -80,6 +80,7 @@
 #include <ctime>
 #include <functional>
 #include <limits>
+#include "Constants.hpp"
 #include "ControlRecorder.hpp"
 #include "FilePathPair.hpp"
 #include "../data/ArdConfigData.hpp"
@@ -2728,7 +2729,7 @@ struct SimulationContext {
 
     /// Seconds from the start date to @p date, to the millisecond the run's clock keeps.
     double elapsedSecondsAt(double date) const {
-        return std::round((date - options.start_date) * 86400000.0) / 1000.0;
+        return std::round((date - options.start_date) * constants::MSEC_PER_DAY) / 1000.0;
     }
 
     /// Hand a change of the rules made after the run started to control_sink.
