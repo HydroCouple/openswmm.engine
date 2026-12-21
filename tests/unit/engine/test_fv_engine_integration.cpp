@@ -2449,6 +2449,65 @@ TEST(FvEngine, AChannelIntoADeepStorageIsBackedUpByItsHead) {
         }
 }
 
+// A pipe whose bed falls more per cell than the pipe is deep runs no faster than friction allows.
+// With four cells a 1 ft pipe falling 23.8 ft over 200 ft from a storage standing 7 ft deep ran at
+// 33 cfs (Manning gives 13.8 with the whole head spent on friction), its cells alternating between
+// full and nearly empty: every face was a free overfall whose flux followed the slot's acoustic
+// celerity. The 0.5 ft pipe of writeCapacityModel, falling 10 ft, carried four times DYNWAVE's
+// flow.
+TEST(FvEngine, ASteepPipeRunningFullIsHeldToItsFrictionLimit) {
+    auto storageDeck = [](const std::string& name, const char* routing,
+                          const std::string& options) {
+        const std::string path = outDir() + "/" + name + ".inp";
+        std::ofstream os(path);
+        os << "[OPTIONS]\nFLOW_UNITS           CFS\nFLOW_ROUTING         " << routing << "\n"
+           << options
+           << "START_DATE           01/01/2026\nSTART_TIME           00:00:00\n"
+              "END_DATE             01/01/2026\nEND_TIME             00:30:00\n"
+              "REPORT_STEP          00:01:00\nROUTING_STEP         5\n\n"
+              "[OUTFALLS]\nOUT  76.2  FREE  NO\n\n"
+              "[STORAGE]\nST  100  20  7  FUNCTIONAL  0  0  1000000  0  0\n\n"
+              "[CONDUITS]\nC2  ST  OUT  200  0.013  0  0  0  0\n\n"
+              "[XSECTIONS]\nC2  CIRCULAR  1.0  0  0  0  1\n\n"
+              "[REPORT]\nINPUT  NO\nCONTROLS  NO\nNODES ALL\nLINKS ALL\n";
+        return path;
+    };
+    // Mean outflow (cfs) over the run, from the routing report's external outflow (acre-ft).
+    auto meanFlow = [](const RunResult& r, double seconds) {
+        return r.outflow_volume * 43560.0 / seconds;
+    };
+
+    const RunResult dw_storage = runModel(storageDeck("steep_full_dw", "DYNWAVE", ""));
+    const RunResult dw_capacity =
+        runModel(writeCapacityModel("steep_capacity_dw", "DYNWAVE", "NO", 0.0, 0.0));
+    ASSERT_TRUE(dw_storage.parsed && dw_capacity.parsed);
+    const double q_dw = meanFlow(dw_storage, 1800.0);
+    const double q_dw_capacity = meanFlow(dw_capacity, 7200.0);
+    // Manning full flow with all 30.8 ft of head spent on friction over 200 ft.
+    const double q_manning =
+        0.25 * 3.14159265 * (1.486 / 0.013) * std::pow(0.25, 2.0 / 3.0) * std::sqrt(29.8 / 200.0);
+    EXPECT_NEAR(q_dw, q_manning, 0.1 * q_manning) << "the DYNWAVE control moved";
+
+    for (const std::string closure : {"SLOT", "TPA"})
+        for (const std::string lts : {"YES", "NO"}) {
+            const std::string name = "steep_full_" + closure + "_lts_" + lts;
+            const std::string options =
+                "FV_PRESSURE_CLOSURE  " + closure + "\nFV_LTS               " + lts + "\n";
+            const RunResult fv = runModel(storageDeck(name, "FV", options));
+            const RunResult cap =
+                runModel(writeCapacityModel("steep_capacity_" + closure + "_lts_" + lts, "FV", "NO",
+                                            0.0, 0.0, options.c_str()));
+            ASSERT_TRUE(fv.parsed && cap.parsed) << name;
+            const double q_fv = meanFlow(fv, 1800.0);
+            EXPECT_LT(q_fv, 1.1 * q_manning) << name << ": " << q_fv << " cfs";
+            EXPECT_NEAR(q_fv, q_dw, 0.15 * q_dw) << name << ": " << q_fv << " cfs";
+            const double q_cap = meanFlow(cap, 7200.0);
+            EXPECT_NEAR(q_cap, q_dw_capacity, 0.15 * q_dw_capacity)
+                << name << ": " << q_cap << " cfs";
+            EXPECT_LT(std::fabs(fv.continuity_pct), 0.5) << name;
+        }
+}
+
 // A structure's published flow is the routing-step mean of the water it moved.
 // Refreshed inside macro cycles, a discharge the router banked for itself would
 // hold each cycle's last sample over the whole cycle and keep what a rejected

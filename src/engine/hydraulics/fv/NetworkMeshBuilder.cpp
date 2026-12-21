@@ -553,12 +553,6 @@ MeshBuildReport buildNetworkMesh(SimulationContext& ctx, const FvOptions& opts,
         if (opts.cell_length > 0.0) // FINE
             ncell = static_cast<int>(std::ceil(L / opts.cell_length));
         ncell = std::max({ncell, opts.min_cells, 1});
-        mesh.conduit_cell_begin[ur] = mesh.n_cells();
-        mesh.conduit_cell_count[ur] = ncell;
-
-        const double dx = L / static_cast<double>(ncell);
-        rep.min_dx = std::min(rep.min_dx, dx);
-        rep.max_dx = std::max(rep.max_dx, dx);
 
         const int n1 = ctx.links.node1[uj];
         const int n2 = ctx.links.node2[uj];
@@ -566,6 +560,27 @@ MeshBuildReport buildNetworkMesh(SimulationContext& ctx, const FvOptions& opts,
             ctx.nodes.invert_elev[static_cast<std::size_t>(n1)] + ctx.links.offset1[uj];
         const double z2 =
             ctx.nodes.invert_elev[static_cast<std::size_t>(n2)] + ctx.links.offset2[uj];
+
+        // A closed conduit's bed may fall at most 0.75 of its full depth per cell. The hydrostatic
+        // reconstruction compares both sides of a face at the higher bed, so where a cell's bed
+        // falls more than the pipe is deep even a full pipe's next cell stands below that bed and
+        // every face becomes a free overfall. An overfall's flux follows the upstream side's wave
+        // speed, not friction, and in the slot that is the acoustic celerity: a 1 ft pipe falling
+        // 23.8 ft over 200 ft in four cells ran at 33 cfs (79 at FV_SLOT_CELERITY 400) where
+        // friction allows 13.8, and alternated full and nearly empty cells. Measured on four such
+        // pipes, FV matched DYNWAVE at 0.85 of the full depth per cell and below, and missed it at
+        // 0.91. A force main is left alone: pumped, its head stands far above the next cell's bed,
+        // and refining a 4-inch main rising 60 ft (small-pump-fm, 4 to 241 cells) cost 554x the
+        // run time.
+        if (!g.is_open && g.y_full > 0.0 && g.xs.type != static_cast<int>(XSectShape::FORCE_MAIN))
+            ncell = std::max(ncell,
+                             static_cast<int>(std::ceil(std::fabs(z1 - z2) / (0.75 * g.y_full))));
+        mesh.conduit_cell_begin[ur] = mesh.n_cells();
+        mesh.conduit_cell_count[ur] = ncell;
+
+        const double dx = L / static_cast<double>(ncell);
+        rep.min_dx = std::min(rep.min_dx, dx);
+        rep.max_dx = std::max(rep.max_dx, dx);
 
         for (int i = 0; i < ncell; ++i) {
             const double t = (static_cast<double>(i) + 0.5) / static_cast<double>(ncell);
