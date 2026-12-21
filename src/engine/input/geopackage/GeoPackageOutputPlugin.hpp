@@ -28,7 +28,10 @@
 #define OPENSWMM_GEOPACKAGE_OUTPUT_PLUGIN_HPP
 
 #include "GpkgUtils.hpp"
+#include "core/ControlRecorder.hpp"
 #include <openswmm/plugin_sdk/IOutputPlugin.hpp>
+#include <cstdint>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -41,8 +44,10 @@ namespace openswmm::gpkg {
  * Caller follows initialize/validate/prepare/update/finalize ordering as applicable and serializes
  * all calls. State markers are descriptive; most methods do not enforce ordering. SQLite handles
  * are privately owned; borrowed contexts/snapshots must remain valid during synchronous calls.
+ * As a ControlRecordSink it also keeps what controls did during the run (#399): records arrive on
+ * the routing thread and are written with the result rows.
  */
-class GeoPackageOutputPlugin : public IOutputPlugin {
+class GeoPackageOutputPlugin : public IOutputPlugin, public ControlRecordSink {
 public:
     /**
      * @brief Create an unloaded output adapter with no open database.
@@ -125,6 +130,21 @@ public:
      */
     const char* last_error_message() const noexcept override { return error_msg_.c_str(); }
 
+    /**
+     * @brief Queue one control action for the run's result_control_actions rows.
+     *
+     * Thread-safe against update(); a record that cannot be queued (out of memory) is dropped.
+     * @param[in] record The action; its link indexes the links at prepare.
+     */
+    void controlAction(ControlActionRecord record) noexcept override;
+    /**
+     * @brief Queue one run event for the run's result_run_events rows.
+     *
+     * Thread-safe against update(); a record that cannot be queued (out of memory) is dropped.
+     * @param[in] record The event.
+     */
+    void runEvent(RunEventRecord record) noexcept override;
+
 private:
     PluginState state_ = PluginState::UNLOADED;
     std::string error_msg_;
@@ -147,11 +167,23 @@ private:
     std::vector<ResultRow> buffer_;
     static constexpr size_t FLUSH_THRESHOLD = 5000;
 
+    // Control records queued from the routing thread; guarded by control_mutex_.
+    std::mutex control_mutex_;
+    std::vector<ControlActionRecord> control_actions_;
+    std::vector<RunEventRecord> run_events_;
+    // Written so far, numbering the next row of each table.
+    std::int64_t action_seq_ = 0;
+    std::int64_t event_seq_ = 0;
+    // Link IDs at prepare, by index.
+    std::vector<std::string> link_ids_;
+    StmtPtr action_stmt_;
+    StmtPtr event_stmt_;
+
     /**
-     * @brief Insert buffered result rows inside an immediate transaction.
+     * @brief Insert buffered result rows and queued control records inside an immediate transaction.
      *
-     * Requires owned open connection and prepared insert statement. Resets/binds/steps each row,
-     * commits, then clears buffer. Bind/step status is not checked; transaction setup/commit exceptions
+     * Requires owned open connection and prepared insert statements. Takes the queued control
+     * records first (a failure loses them). Resets/binds/steps each row, commits, then clears buffer. Bind/step status is not checked; transaction setup/commit exceptions
      * propagate and retain buffer, while the guard attempts rollback. Caller serializes updates.
      */
     void flush_buffer();

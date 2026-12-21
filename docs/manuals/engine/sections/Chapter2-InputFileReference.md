@@ -252,6 +252,8 @@ These keys are read only under FLOW_ROUTING FV; under any other routing model th
 | IGNORE_2D | YES / NO | NO | Disables the 2D surface-routing module even when the model carries a mesh, so the model runs 1D-only without stripping its mesh sections. |
 | CRS | EPSG code or quoted PROJ string | — | Coordinate reference system of the model geometry, applied to [COORDINATES], [VERTICES] and [POLYGONS]; readable through swmm_spatial_get_crs(). Empty when omitted. |
 | WRITE_ABSOLUTE_PATHS | YES / NO | NO | Makes the .inp writer emit external-file paths absolute instead of rebased relative to the saved file; for tools that reject relative paths. |
+| RECORD_MODULATED_CONTROLS | YES / TRUE / ON / 1 / NO / FALSE / OFF / 0 | NO | A run written to a GeoPackage keeps every setting a rule or an API call changed in its result_control_actions table; numeric rule actions are always kept. YES also keeps curve, time-series and PID rule actions, each when its setting moved more than MODULATED_CONTROL_TOLERANCE from the value last kept for the link. |
+| MODULATED_CONTROL_TOLERANCE | number ≥ 0 | 0.001 | How far, in setting units, a curve, time-series or PID rule action must move a link's setting from the value last kept for it to be kept again under RECORD_MODULATED_CONTROLS. |
 
 #### Miscellaneous
 

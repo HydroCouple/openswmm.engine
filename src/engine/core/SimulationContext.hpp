@@ -79,6 +79,8 @@
 #include <cmath>
 #include <ctime>
 #include <functional>
+#include <limits>
+#include "ControlRecorder.hpp"
 #include "FilePathPair.hpp"
 #include "../data/ArdConfigData.hpp"
 #include "../data/BedZoneData.hpp"
@@ -2664,6 +2666,84 @@ struct SimulationContext {
         std::string agent_session; ///< Script or AI agent session acting for them.
         std::string app;           ///< Client that started the run.
     } run_actor;
+
+    /// What drives this execution (swmm_engine_set_run_controller); an empty name names nothing.
+    struct RunController {
+        std::string name;    ///< The controller's name.
+        std::string version; ///< Its version.
+        std::string digest;  ///< Its code digest, e.g. a Git commit or a file's SHA-256.
+        std::string uri;     ///< Where it is found; may be empty.
+    } run_controller;
+
+    /// Receives what controls do during a run: attached by the plugin host to an output writer
+    /// that keeps it with the run, for that run only; null otherwise, and then nothing is recorded.
+    ControlRecordSink* control_sink = nullptr;
+    /// Target setting last handed to control_sink, per link; NaN for none. Sized on first use.
+    std::vector<double> control_kept;
+
+    /**
+     * @brief Hand a change of a link's target setting to control_sink, when one is attached.
+     *
+     * A modulated rule action (curve, time series, PID) is kept only when the model asks
+     * (RECORD_MODULATED_CONTROLS) and only when it moved more than MODULATED_CONTROL_TOLERANCE
+     * from the target setting last kept for the link.
+     *
+     * @param[in] record The change; its elapsed time is set here from its date.
+     * @param[in] modulated True for a curve, time-series or PID rule action.
+     */
+    void recordTargetSetting(ControlActionRecord record, bool modulated) {
+        if (!control_sink || record.link < 0 || record.link >= n_links())
+            return;
+        if (control_kept.size() != static_cast<std::size_t>(n_links()))
+            control_kept.assign(static_cast<std::size_t>(n_links()),
+                                std::numeric_limits<double>::quiet_NaN());
+        double& kept = control_kept[static_cast<std::size_t>(record.link)];
+        if (modulated && (!options.record_modulated_controls ||
+                          (!std::isnan(kept) &&
+                           std::fabs(record.after - kept) <= options.modulated_control_tolerance)))
+            return;
+        kept = record.after;
+        recordControlAction(std::move(record));
+    }
+
+    /// A change of link @p link made through the API now: @p kind as ControlActionRecord::kind.
+    ControlActionRecord apiChange(int link, const char* kind, double before, double after) const {
+        ControlActionRecord record;
+        record.date = current_date;
+        record.link = link;
+        record.source = "api";
+        record.kind = kind;
+        record.before = before;
+        record.after = after;
+        return record;
+    }
+
+    /// Hand any other change of a link (its actual setting, its open status) to control_sink.
+    void recordControlAction(ControlActionRecord record) {
+        if (!control_sink)
+            return;
+        record.elapsed = elapsedSecondsAt(record.date);
+        control_sink->controlAction(std::move(record));
+    }
+
+    /// Seconds from the start date to @p date, to the millisecond the run's clock keeps.
+    double elapsedSecondsAt(double date) const {
+        return std::round((date - options.start_date) * 86400000.0) / 1000.0;
+    }
+
+    /// Hand a change of the rules made after the run started to control_sink.
+    void recordRunEvent(std::string call, std::string rule, std::string before, std::string after) {
+        if (!control_sink)
+            return;
+        RunEventRecord event;
+        event.date = current_date;
+        event.elapsed = elapsedSecondsAt(current_date);
+        event.call = std::move(call);
+        event.rule = std::move(rule);
+        event.before = std::move(before);
+        event.after = std::move(after);
+        control_sink->runEvent(std::move(event));
+    }
 
     // =========================================================================
     // Context-level operations

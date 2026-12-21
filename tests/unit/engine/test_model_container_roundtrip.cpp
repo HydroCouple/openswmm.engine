@@ -684,8 +684,9 @@ std::map<std::string, std::vector<std::string>> modelRows(const fs::path& contai
         sqlite3_close(db);
         return rows;
     }
-    const std::set<std::string> runOutput = {"simulations", "result_timeseries", "result_summary",
-                                             "restart_records", "restart_record_chunks"};
+    const std::set<std::string> runOutput = {
+        "simulations",           "result_timeseries",      "result_summary",   "restart_records",
+        "restart_record_chunks", "result_control_actions", "result_run_events"};
     std::vector<std::string> tables;
     sqlite3_stmt* list = nullptr;
     sqlite3_prepare_v2(db,

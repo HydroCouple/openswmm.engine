@@ -102,6 +102,38 @@ cdef extern from "openswmm_geopackage.h":
                                 const char* obj_type, const char* obj_id,
                                 const char* var_name, double* value) nogil
 
+    # What controls did during a run (#399).
+    ctypedef void* SWMM_GpkgControlActions
+    ctypedef struct SWMM_GpkgControlAction:
+        long long seq
+        double elapsed_seconds
+        double date
+        const char* link_id
+        const char* source
+        const char* rule_name
+        const char* kind
+        double before
+        double after
+    int swmm_gpkg_control_actions(SWMM_Gpkg gpkg, const char* sim_id,
+                                  SWMM_GpkgControlActions* out) nogil
+    int swmm_gpkg_control_action_count(SWMM_GpkgControlActions actions)
+    int swmm_gpkg_control_action_get(SWMM_GpkgControlActions actions, int index,
+                                     SWMM_GpkgControlAction* out)
+    void swmm_gpkg_control_actions_free(SWMM_GpkgControlActions actions)
+    ctypedef void* SWMM_GpkgRunEvents
+    ctypedef struct SWMM_GpkgRunEvent:
+        long long seq
+        double elapsed_seconds
+        double date
+        const char* call
+        const char* rule_name
+        const char* rule_text_before
+        const char* rule_text_after
+    int swmm_gpkg_run_events(SWMM_Gpkg gpkg, const char* sim_id, SWMM_GpkgRunEvents* out) nogil
+    int swmm_gpkg_run_event_count(SWMM_GpkgRunEvents events)
+    int swmm_gpkg_run_event_get(SWMM_GpkgRunEvents events, int index, SWMM_GpkgRunEvent* out)
+    void swmm_gpkg_run_events_free(SWMM_GpkgRunEvents events)
+
     # Observed-data writers and readers — disk-backed SQL ops.
     int swmm_gpkg_create_observed_series(SWMM_Gpkg gpkg, const char* name,
                                           const char* var_name, const char* obj_type,
@@ -124,6 +156,30 @@ cdef extern from "openswmm_geopackage.h":
     int swmm_gpkg_query_int(SWMM_Gpkg gpkg, const char* sql) nogil
     int swmm_gpkg_query_double(SWMM_Gpkg gpkg, const char* sql, double* result) nogil
     int swmm_gpkg_query_text(SWMM_Gpkg gpkg, const char* sql, char* buf, int bufsz) nogil
+
+
+class ControlAction(NamedTuple):
+    """One setting a rule or an API call changed during a run; from :meth:`GeoPackage.control_actions`."""
+    seq: int
+    elapsed_seconds: float
+    date: float
+    link_id: Optional[str]
+    source: str
+    rule_name: Optional[str]
+    kind: str
+    before: float
+    after: float
+
+
+class RunEvent(NamedTuple):
+    """One rule change made while a run went; from :meth:`GeoPackage.run_events`."""
+    seq: int
+    elapsed_seconds: float
+    date: float
+    call: str
+    rule_name: Optional[str]
+    rule_text_before: Optional[str]
+    rule_text_after: Optional[str]
 
 
 cdef class GeoPackage:
@@ -421,6 +477,68 @@ cdef class GeoPackage:
         if rc != 0:
             raise KeyError(f"Summary not found: {obj_type}/{obj_id}/{variable}")
         return v
+
+    # ====================================================================
+    # Read operations - what controls did during a run
+    # ====================================================================
+
+    def control_actions(self, str sim_id) -> list:
+        """What rules and API calls set during a run, in the order they set it.
+
+        Rule actions with a numeric setting are always kept; curve, time-series
+        and PID actions only when the model set C{RECORD_MODULATED_CONTROLS}.
+        API calls are kept when they changed a value; a status is 1 open, 0
+        closed. A file written before runs kept them gives an empty list.
+
+        @param sim_id: The run's simulation identifier.
+        @type sim_id: str
+        @return: The actions, first first.
+        @rtype: list of L{ControlAction}
+        @raise GeoPackageError: If the file cannot be read.
+        """
+        cdef SWMM_GpkgControlActions actions = NULL
+        cdef SWMM_GpkgControlAction a
+        cdef bytes b_sim = sim_id.encode('utf-8')
+        if swmm_gpkg_control_actions(self._h(), b_sim, &actions) != 0:
+            raise _gpkg_error("control_actions", self.last_error)
+        out = []
+        try:
+            for i in range(swmm_gpkg_control_action_count(actions)):
+                swmm_gpkg_control_action_get(actions, i, &a)
+                out.append(ControlAction(a.seq, a.elapsed_seconds, a.date, _dec(a.link_id),
+                                         a.source.decode('utf-8'), _dec(a.rule_name),
+                                         a.kind.decode('utf-8'), a.before, a.after))
+        finally:
+            swmm_gpkg_control_actions_free(actions)
+        return out
+
+    def run_events(self, str sim_id) -> list:
+        """The rule changes made during a run, in order.
+
+        A run with any had its model changed while it went. A file written
+        before runs kept them gives an empty list.
+
+        @param sim_id: The run's simulation identifier.
+        @type sim_id: str
+        @return: The events, first first.
+        @rtype: list of L{RunEvent}
+        @raise GeoPackageError: If the file cannot be read.
+        """
+        cdef SWMM_GpkgRunEvents events = NULL
+        cdef SWMM_GpkgRunEvent v
+        cdef bytes b_sim = sim_id.encode('utf-8')
+        if swmm_gpkg_run_events(self._h(), b_sim, &events) != 0:
+            raise _gpkg_error("run_events", self.last_error)
+        out = []
+        try:
+            for i in range(swmm_gpkg_run_event_count(events)):
+                swmm_gpkg_run_event_get(events, i, &v)
+                out.append(RunEvent(v.seq, v.elapsed_seconds, v.date, v.call.decode('utf-8'),
+                                    _dec(v.rule_name), _dec(v.rule_text_before),
+                                    _dec(v.rule_text_after)))
+        finally:
+            swmm_gpkg_run_events_free(events)
+        return out
 
     # ====================================================================
     # Write operations - observed data

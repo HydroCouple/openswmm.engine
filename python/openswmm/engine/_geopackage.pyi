@@ -42,6 +42,30 @@ import numpy as np
 import numpy.typing as npt
 
 
+class ControlAction(NamedTuple):
+    """One setting a rule or an API call changed during a run."""
+
+    seq: int
+    elapsed_seconds: float
+    date: float
+    link_id: Optional[str]
+    source: str
+    rule_name: Optional[str]
+    kind: str
+    before: float
+    after: float
+
+class RunEvent(NamedTuple):
+    """One rule change made while a run went."""
+
+    seq: int
+    elapsed_seconds: float
+    date: float
+    call: str
+    rule_name: Optional[str]
+    rule_text_before: Optional[str]
+    rule_text_after: Optional[str]
+
 class GeoPackage:
     """GeoPackage database access for SWMM models, results, and observed data.
 
@@ -262,6 +286,12 @@ class GeoPackage:
         @rtype: float
         @raise KeyError: If the summary record is not found.
         """
+        ...
+    def control_actions(self, sim_id: str) -> List[ControlAction]:
+        """What rules and API calls set during a run, in the order they set it."""
+        ...
+    def run_events(self, sim_id: str) -> List[RunEvent]:
+        """The rule changes made during a run, in order."""
         ...
 
     # ====================================================================

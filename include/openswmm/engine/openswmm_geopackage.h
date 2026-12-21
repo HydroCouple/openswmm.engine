@@ -386,6 +386,112 @@ SWMM_ENGINE_API int swmm_gpkg_read_summary(SWMM_Gpkg gpkg, const char* simulatio
                                            const char* variable_name, double* value);
 
 /* =========================================================================
+ * Read: What controls did during a run
+ * ========================================================================= */
+
+/** @brief Opaque list of a run's control actions; free with swmm_gpkg_control_actions_free(). */
+typedef void* SWMM_GpkgControlActions;
+
+/**
+ * @brief One control action, shaped as a result_control_actions row.
+ *
+ * Strings are owned by the list and stay valid until swmm_gpkg_control_actions_free(). A member
+ * that does not apply is NULL.
+ */
+typedef struct SWMM_GpkgControlAction {
+    long long seq;          /**< 1, 2, ... in the order the actions were taken. */
+    double elapsed_seconds; /**< Seconds from the start date. */
+    double date;            /**< Simulation date: days since 12/30/1899. */
+    const char* link_id;    /**< The link set; NULL when unknown. */
+    const char* source;     /**< "rule" or "api". */
+    const char* rule_name;  /**< The rule that set it; NULL for the API. */
+    const char* kind;       /**< numeric, curve, timeseries or pid for a rule; setting,
+                                 target_setting or status for the API. */
+    double before;          /**< The setting before; a status is 1 open, 0 closed. */
+    double after;           /**< The setting after. */
+} SWMM_GpkgControlAction;
+
+/**
+ * @brief Read what rules and API calls set during a run, in order.
+ *
+ * Rule actions with a numeric setting are always recorded; curve, time-series and PID actions only
+ * when the model set RECORD_MODULATED_CONTROLS. API calls are recorded when they changed a value.
+ * A file written before runs recorded them gives an empty list.
+ *
+ * @param[in] gpkg Non-null live GeoPackage handle; caller serializes access.
+ * @param[in] simulation_id Non-null run ID; an unknown one gives an empty list.
+ * @param[out] out Non-null; the list on success, NULL otherwise.
+ * @return SWMM_GPKG_OK, or SWMM_GPKG_ERR for null arguments or a caught database error.
+ */
+SWMM_ENGINE_API int swmm_gpkg_control_actions(SWMM_Gpkg gpkg, const char* simulation_id,
+                                              SWMM_GpkgControlActions* out);
+
+/** @brief Number of actions; -1 for a NULL list. */
+SWMM_ENGINE_API int swmm_gpkg_control_action_count(SWMM_GpkgControlActions actions);
+
+/**
+ * @brief Read one action.
+ * @param[in] actions List from swmm_gpkg_control_actions().
+ * @param[in] index 0 to count - 1.
+ * @param[out] out Filled on success.
+ * @return SWMM_GPKG_OK, or SWMM_GPKG_ERR for a NULL argument or an index out of range.
+ */
+SWMM_ENGINE_API int swmm_gpkg_control_action_get(SWMM_GpkgControlActions actions, int index,
+                                                 SWMM_GpkgControlAction* out);
+
+/** @brief Free a list from swmm_gpkg_control_actions(); NULL is ignored. */
+SWMM_ENGINE_API void swmm_gpkg_control_actions_free(SWMM_GpkgControlActions actions);
+
+/** @brief Opaque list of a run's run events; free with swmm_gpkg_run_events_free(). */
+typedef void* SWMM_GpkgRunEvents;
+
+/**
+ * @brief One rule change made while a run was going, shaped as a result_run_events row.
+ *
+ * Strings are owned by the list and stay valid until swmm_gpkg_run_events_free(). A member that
+ * does not apply is NULL.
+ */
+typedef struct SWMM_GpkgRunEvent {
+    long long seq;                /**< 1, 2, ... in the order the calls were made. */
+    double elapsed_seconds;       /**< Seconds from the start date. */
+    double date;                  /**< Simulation date: days since 12/30/1899. */
+    const char* call;             /**< The API call, e.g. swmm_control_add_rule. */
+    const char* rule_name;        /**< The rule's name; NULL when it has none. */
+    const char* rule_text_before; /**< The rule's text before; NULL for a new rule. */
+    const char* rule_text_after;  /**< The rule's text after; NULL for a removed rule. */
+} SWMM_GpkgRunEvent;
+
+/**
+ * @brief Read the rule changes made during a run, in order.
+ *
+ * A run with any has had its model changed at run time; a file written before runs recorded them
+ * gives an empty list.
+ *
+ * @param[in] gpkg Non-null live GeoPackage handle; caller serializes access.
+ * @param[in] simulation_id Non-null run ID; an unknown one gives an empty list.
+ * @param[out] out Non-null; the list on success, NULL otherwise.
+ * @return SWMM_GPKG_OK, or SWMM_GPKG_ERR for null arguments or a caught database error.
+ */
+SWMM_ENGINE_API int swmm_gpkg_run_events(SWMM_Gpkg gpkg, const char* simulation_id,
+                                         SWMM_GpkgRunEvents* out);
+
+/** @brief Number of events; -1 for a NULL list. */
+SWMM_ENGINE_API int swmm_gpkg_run_event_count(SWMM_GpkgRunEvents events);
+
+/**
+ * @brief Read one event.
+ * @param[in] events List from swmm_gpkg_run_events().
+ * @param[in] index 0 to count - 1.
+ * @param[out] out Filled on success.
+ * @return SWMM_GPKG_OK, or SWMM_GPKG_ERR for a NULL argument or an index out of range.
+ */
+SWMM_ENGINE_API int swmm_gpkg_run_event_get(SWMM_GpkgRunEvents events, int index,
+                                            SWMM_GpkgRunEvent* out);
+
+/** @brief Free a list from swmm_gpkg_run_events(); NULL is ignored. */
+SWMM_ENGINE_API void swmm_gpkg_run_events_free(SWMM_GpkgRunEvents events);
+
+/* =========================================================================
  * Write: Observed / sensor timeseries
  * ========================================================================= */
 

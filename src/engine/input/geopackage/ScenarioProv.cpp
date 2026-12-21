@@ -28,9 +28,11 @@
 #include "ScenarioProv.hpp"
 #include "ScenarioDetail.hpp"
 #include "ScenarioHistory.hpp"
+#include "core/DateTime.hpp"
 #include "core/FileIO.hpp"
 
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -45,13 +47,14 @@ using gpkg::prepare;
 
 namespace {
 
-/// A JSON string or an object whose members keep the order they were set in.
+/// A JSON string, number or true, or an object whose members keep the order they were set in.
 struct Json {
     // Defaulted after the class: an implicit default constructor here has libstdc++ complete
     // std::pair<std::string, Json> while Json is still incomplete, which clang rejects.
     Json();
 
     bool is_string = false;
+    bool is_literal = false; ///< text is written as it is: a number or true.
     std::string text;
     std::vector<std::pair<std::string, Json>> members;
 
@@ -59,6 +62,18 @@ struct Json {
         Json j;
         j.is_string = true;
         j.text = std::move(value);
+        return j;
+    }
+    static Json number(long long value) {
+        Json j;
+        j.is_literal = true;
+        j.text = std::to_string(value);
+        return j;
+    }
+    static Json yes() {
+        Json j;
+        j.is_literal = true;
+        j.text = "true";
         return j;
     }
 
@@ -114,6 +129,10 @@ void escapeInto(const std::string& s, std::string& out) {
 
 /// Indented by two spaces per level, as Python's json.dump(indent=2) writes.
 void writeInto(const Json& j, std::string& out, int depth) {
+    if (j.is_literal) {
+        out += j.text;
+        return;
+    }
     if (j.is_string) {
         escapeInto(j.text, out);
         return;
@@ -210,6 +229,19 @@ void addUsed(Relations& r, const std::string& activity, const std::string& entit
     u.set("prov:entity", entity);
 }
 
+/// A simulation date (decimal days) as YYYY-MM-DDTHH:MM:SS, to the nearest second.
+std::string simulationTime(double date) {
+    // Rounded first, so 23:59:59.6 is the next day's midnight and not the same day's 00:00:00.
+    const double rounded = std::floor(date * 86400.0 + 0.5) / 86400.0;
+    int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
+    datetime::decodeDate(rounded, year, month, day);
+    datetime::decodeTime(rounded, hour, minute, second);
+    char text[32];
+    std::snprintf(text, sizeof(text), "%04d-%02d-%02dT%02d:%02d:%02d", year, month, day, hour,
+                  minute, second);
+    return text;
+}
+
 Json prefix() {
     Json p;
     p.set("hcp", kProvNamespace);
@@ -285,6 +317,56 @@ std::string runProv(sqlite3* db, const std::string& simulation_id) {
         }
     }
     addActors(r, act, author, session, app);
+
+    // What drove the run, and what controls did during it (#399): counts by source with the
+    // first and last simulation times, not every action. A file written before runs recorded
+    // them has none of it.
+    column = prepare(db, "SELECT 1 FROM pragma_table_info('simulations') WHERE name = "
+                         "'controller_name'");
+    if (sqlite3_step(column.get()) == SQLITE_ROW) {
+        auto c = prepare(db, "SELECT controller_name, controller_version, controller_digest, "
+                             "controller_uri FROM simulations WHERE simulation_id = ?1 AND "
+                             "controller_name IS NOT NULL AND controller_name <> ''");
+        bind_text(c.get(), 1, simulation_id);
+        if (sqlite3_step(c.get()) == SQLITE_ROW) {
+            const std::string name = textOf(c.get(), 0), version = textOf(c.get(), 1),
+                              digest = textOf(c.get(), 2), uri = textOf(c.get(), 3);
+            const std::string id =
+                "hcp:controller/" + encoded(name) + (digest.empty() ? "" : "/" + encoded(digest));
+            Json& controller = entity.set(id, Json{});
+            controller.set("prov:type", "hcp:RunController");
+            controller.set("hcp:name", name);
+            if (!version.empty())
+                controller.set("hcp:version", version);
+            if (!digest.empty())
+                controller.set("hcp:digest", digest);
+            if (!uri.empty())
+                controller.set("hcp:uri", uri);
+            addUsed(r, act, id);
+        }
+    }
+    const auto tables = existingTables(db);
+    if (tables.count("result_control_actions")) {
+        auto c = prepare(db, "SELECT source, count(*), min(date_time), max(date_time) FROM "
+                             "result_control_actions WHERE simulation_id = ?1 GROUP BY source "
+                             "ORDER BY source DESC");
+        bind_text(c.get(), 1, simulation_id);
+        while (sqlite3_step(c.get()) == SQLITE_ROW) {
+            const bool rule = textOf(c.get(), 0) == "rule";
+            run.set(rule ? "hcp:ruleActions" : "hcp:apiActions",
+                    Json::number(sqlite3_column_int64(c.get(), 1)));
+            run.set(rule ? "hcp:firstRuleAction" : "hcp:firstApiAction",
+                    simulationTime(sqlite3_column_double(c.get(), 2)));
+            run.set(rule ? "hcp:lastRuleAction" : "hcp:lastApiAction",
+                    simulationTime(sqlite3_column_double(c.get(), 3)));
+        }
+    }
+    if (tables.count("result_run_events")) {
+        auto c = prepare(db, "SELECT 1 FROM result_run_events WHERE simulation_id = ?1 LIMIT 1");
+        bind_text(c.get(), 1, simulation_id);
+        if (sqlite3_step(c.get()) == SQLITE_ROW)
+            run.set("hcp:modelChangedAtRunTime", Json::yes());
+    }
 
     Json doc;
     doc.set("prefix", prefix());

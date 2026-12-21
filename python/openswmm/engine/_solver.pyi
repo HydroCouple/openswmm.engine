@@ -370,6 +370,15 @@ class Solver:
     ) -> None:
         """Name who starts this run; a GeoPackage results file records them."""
         ...
+    def set_run_controller(
+        self,
+        name: str,
+        version: Optional[str] = ...,
+        digest: Optional[str] = ...,
+        uri: Optional[str] = ...,
+    ) -> None:
+        """Name what drives this run; a GeoPackage results file records it."""
+        ...
     def set_run_writers(
         self,
         output_writer: str,

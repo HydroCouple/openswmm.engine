@@ -759,6 +759,113 @@ class TestRunActor(HistoryCase):
         self.assertEqual(rows, [("Bea Runner", "s9", "openswmm.mcp 0.4")])
 
 
+# A storage unit drained by a pump and an orifice, with no rules, for two hours at 10 s.
+_CONTROLLED_MODEL = """[TITLE]
+controlled from Python
+
+[OPTIONS]
+FLOW_UNITS CFS
+FLOW_ROUTING DYNWAVE
+START_DATE 01/01/2020
+START_TIME 00:00:00
+REPORT_START_DATE 01/01/2020
+REPORT_START_TIME 00:00:00
+END_DATE 01/01/2020
+END_TIME 02:00:00
+REPORT_STEP 00:05:00
+ROUTING_STEP 10
+VARIABLE_STEP 0
+IO_OUTPUT_WRITER org.hydrocouple.openswmm.plugins.geopackage
+IO_OUTPUT_PATH {results}
+
+[STORAGE]
+ST1 100 10 2 FUNCTIONAL 0 0 1000
+
+[OUTFALLS]
+O1 90 FREE
+O2 90 FREE
+
+[PUMPS]
+P1 ST1 O1 PC1 OFF 0 0
+
+[ORIFICES]
+OR1 ST1 O2 BOTTOM 0 0.65 NO 0
+
+[XSECTIONS]
+OR1 CIRCULAR 1 0 0 0
+
+[CURVES]
+PC1 PUMP2 0 0
+PC1 2 4
+PC1 10 8
+
+[INFLOWS]
+ST1 FLOW "" FLOW 1.0 1.0 5
+
+[COORDINATES]
+ST1 0 0
+O1 100 0
+O2 0 100
+"""
+
+
+class TestControlRecord(HistoryCase):
+
+    def test_a_run_keeps_what_python_set_and_what_drove_it(self):
+        from openswmm.engine import ControlAction, GeoPackage, RunEvent, Solver
+        d = artifact_dir(self)
+        results = os.path.join(d, "results.gpkg")
+        for stale in (results, results + "-wal", results + "-shm"):
+            if os.path.exists(stale):
+                os.remove(stale)
+        inp = os.path.join(d, "controlled.inp")
+        with open(inp, "w", encoding="utf-8") as f:
+            f.write(_CONTROLLED_MODEL.format(results=results))
+        # Deeper than the storage, so it never acts.
+        rule = "RULE LATE\nIF NODE ST1 DEPTH > 20\nTHEN PUMP P1 STATUS = ON"
+        s = Solver(inp, os.path.join(d, "controlled.rpt"), os.path.join(d, "controlled.out"))
+        s.open()
+        s.set_run_controller("tank-mpc", version="1.2.0", digest="3f2a9c1")
+        s.initialize()
+        s.start()
+        for step, _ in enumerate(s.steps(), start=1):
+            if step == 3:
+                for _ in range(2):
+                    s.links["P1"].target_setting = 1.0
+            elif step == 6:
+                for _ in range(2):
+                    s.links["OR1"].target_setting = 0.4
+            elif step == 8:
+                s.controls.append(rule)
+        s.end()
+        s.close()
+
+        con = sqlite3.connect(results)
+        try:
+            (run, name, version, digest, uri), = con.execute(
+                "SELECT simulation_id, controller_name, controller_version, controller_digest, "
+                "controller_uri FROM simulations "
+                "WHERE status IS NOT 'model' AND status IS NOT 'snapshot'").fetchall()
+        finally:
+            con.close()
+        self.assertEqual((name, version, digest, uri), ("tank-mpc", "1.2.0", "3f2a9c1", None))
+
+        with GeoPackage(results) as g:
+            actions = g.control_actions(run)
+            events = g.run_events(run)
+            self.assertEqual(g.control_actions("no such run"), [])
+        self.assertTrue(all(isinstance(a, ControlAction) for a in actions))
+        self.assertEqual(
+            [(a.seq, a.link_id, a.source, a.rule_name, a.kind, a.before, a.after) for a in actions],
+            [(1, "P1", "api", None, "target_setting", 0.0, 1.0),
+             (2, "OR1", "api", None, "target_setting", 1.0, 0.4)])
+        self.assertEqual([a.elapsed_seconds for a in actions], [30.0, 60.0])
+        self.assertEqual(len(events), 1)
+        self.assertIsInstance(events[0], RunEvent)
+        self.assertEqual(events[0][:2], (1, 80.0))
+        self.assertEqual(events[0][3:], ("swmm_control_add_rule", "LATE", None, rule))
+
+
 class TestRunWriters(HistoryCase):
 
     def test_run_writers_keep_a_run_in_its_project(self):

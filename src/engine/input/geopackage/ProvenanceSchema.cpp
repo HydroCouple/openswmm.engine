@@ -216,8 +216,10 @@ void create_provenance_schema(sqlite3* db) {
     // file a run started from); model_hash carries the canonical model hash. author,
     // agent_session and app name who started the run, as prov_revisions names who made a
     // revision (owner decision at gate G1, 2026-12-19); NULL when the caller named no one.
+    // controller_* name what drove the run (#399); NULL when the caller named nothing.
     for (const char* column :
-         {"revision_id", "model_snapshot", "model_hash", "author", "agent_session", "app"}) {
+         {"revision_id", "model_snapshot", "model_hash", "author", "agent_session", "app",
+          "controller_name", "controller_version", "controller_digest", "controller_uri"}) {
         bool has = false;
         auto columns = prepare(db, "PRAGMA table_info(simulations)");
         while (sqlite3_step(columns.get()) == SQLITE_ROW)

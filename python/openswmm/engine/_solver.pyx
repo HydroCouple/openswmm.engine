@@ -631,6 +631,30 @@ cdef class Solver:
                                        b_app)
         _check_engine(rc, self._handle)
 
+    def set_run_controller(self, str name, version=None, digest=None, uri=None) -> None:
+        """Name what drives this run: a real-time controller, a script or an agent.
+
+        A GeoPackage results file stores it with the run, and the run's PROV-JSON
+        names it as an entity the run used. Call after the model is open and before
+        :meth:`start`; opening a model forgets it, so each run names its own.
+
+        :param name: The controller's name; ``""`` records nothing.
+        :param version: Its version, if any.
+        :param digest: What identifies its code exactly, for example a Git commit or
+            a file's SHA-256.
+        :param uri: Where to find it, if anywhere.
+        :raises LifecycleError: Before open, or once the run has started.
+        """
+        self._refuse_borrowed("set_run_controller()")
+        self._access.require_idle()
+        cdef bytes b_name = name.encode('utf-8')
+        cdef bytes b_version = (version or '').encode('utf-8')
+        cdef bytes b_digest = (digest or '').encode('utf-8')
+        cdef bytes b_uri = (uri or '').encode('utf-8')
+        rc = swmm_engine_set_run_controller(<SWMM_Engine><size_t>self.handle, b_name, b_version,
+                                            b_digest, b_uri)
+        _check_engine(rc, self._handle)
+
     def set_run_writers(self, str output_writer, report_writer=None, path=None) -> None:
         """Also write this run's results and report with plugin writers, for this run only.
 

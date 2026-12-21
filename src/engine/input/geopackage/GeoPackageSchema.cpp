@@ -901,6 +901,36 @@ CREATE TABLE IF NOT EXISTS result_summary (
     value          REAL NOT NULL,
     PRIMARY KEY (simulation_id, object_type, object_id, variable_id)
 );
+
+-- What controls did during a run, in the order they did it: rule actions and settings made
+-- through the API (#399). Times are seconds from the start date and the date in days since
+-- 12/30/1899. A status set through the API is 1 open, 0 closed.
+CREATE TABLE IF NOT EXISTS result_control_actions (
+    simulation_id   TEXT NOT NULL REFERENCES simulations(simulation_id) ON DELETE CASCADE,
+    seq             INTEGER NOT NULL,
+    elapsed_seconds REAL NOT NULL,
+    date_time       REAL NOT NULL,
+    link_id         TEXT,
+    source          TEXT NOT NULL CHECK(source IN ('rule','api')),
+    rule_name       TEXT,
+    action_kind     TEXT NOT NULL,
+    setting_before  REAL NOT NULL,
+    setting_after   REAL NOT NULL,
+    PRIMARY KEY (simulation_id, seq)
+);
+
+-- Rules added, replaced or removed while a run was going (#399).
+CREATE TABLE IF NOT EXISTS result_run_events (
+    simulation_id    TEXT NOT NULL REFERENCES simulations(simulation_id) ON DELETE CASCADE,
+    seq              INTEGER NOT NULL,
+    elapsed_seconds  REAL NOT NULL,
+    date_time        REAL NOT NULL,
+    api_call         TEXT NOT NULL,
+    rule_name        TEXT,
+    rule_text_before TEXT,
+    rule_text_after  TEXT,
+    PRIMARY KEY (simulation_id, seq)
+);
 )SQL";
 static_assert(sizeof(PART_B_DDL) <= 16380, "MSVC C2026: split this DDL chunk");
 

@@ -326,6 +326,27 @@ SWMM_ENGINE_API int swmm_engine_set_run_actor(SWMM_Engine engine, const char* au
                                               const char* agent_session, const char* app);
 
 /**
+ * @brief Name what drives this run: a real-time controller, a script or an agent.
+ *
+ * A GeoPackage results file stores it with the run (simulations.controller_name,
+ * controller_version, controller_digest, controller_uri) and its PROV-JSON names it as an entity
+ * the run used. Call after open and before start; open forgets it, so each run names its own.
+ *
+ * @param[in] engine Non-null live engine handle; caller provides exclusive access on the owning
+ *     thread.
+ * @param[in] name The controller's name; NULL or "" records none, and then nothing else is kept.
+ * @param[in] version Its version; NULL or "" when none.
+ * @param[in] digest What identifies its code exactly, for example a Git commit or a file's
+ *     SHA-256; NULL or "" when none.
+ * @param[in] uri Where to find it; NULL or "" when none.
+ * @return SWMM_OK on success; SWMM_ERR_BADHANDLE for null engine, SWMM_ERR_LIFECYCLE before open
+ *     or once the run has started.
+ */
+SWMM_ENGINE_API int swmm_engine_set_run_controller(SWMM_Engine engine, const char* name,
+                                                   const char* version, const char* digest,
+                                                   const char* uri);
+
+/**
  * @brief Write this run's results and report with plugin writers too, for this run only.
  *
  * A client that keeps its runs in a project file, such as SWMMVis with a GeoPackage project,

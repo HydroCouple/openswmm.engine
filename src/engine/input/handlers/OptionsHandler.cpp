@@ -1077,6 +1077,18 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
         } else if (key == "ANDERSON_ACCEL") {
             v6Flag(ctx, val, opt.anderson_accel);
 
+        } else if (key == "RECORD_MODULATED_CONTROLS") {
+            v6Flag(ctx, val, opt.record_modulated_controls);
+
+        } else if (key == "MODULATED_CONTROL_TOLERANCE") {
+            double d = 0.0;
+            if (v6Number(ctx, val, d)) {
+                if (d < 0.0)
+                    ctx.errors.push_back(format_error(ERR_NUMBER, val));
+                else
+                    opt.modulated_control_tolerance = d;
+            }
+
         } else if (key == "LINK_OFFSETS") {
             const std::string lv = norm(val);
             if (lv == "DEPTH")

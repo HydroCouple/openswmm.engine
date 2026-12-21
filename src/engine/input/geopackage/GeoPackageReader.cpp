@@ -459,6 +459,10 @@ static void read_options(sqlite3* db, SimulationContext& ctx, const std::string&
             ctx.options.lat_flow_tol = std::stod(val);
         else if (key == "THREADS")
             ctx.options.num_threads = std::stoi(val);
+        else if (key == "RECORD_MODULATED_CONTROLS")
+            ctx.options.record_modulated_controls = (val == "YES");
+        else if (key == "MODULATED_CONTROL_TOLERANCE")
+            ctx.options.modulated_control_tolerance = std::stod(val);
         else if (key == "DRY_DAYS")
             ctx.options.dry_days = std::stod(val);
         else if (key == "IGNORE_RDII")

@@ -1262,6 +1262,8 @@ const char* const kStandardOptionKeys[] = {
     "COMPATIBILITY",
     "VIRTUAL_JUNCTION_MOMENTUM",
     "THREADS",
+    "RECORD_MODULATED_CONTROLS",
+    "MODULATED_CONTROL_TOLERANCE",
 };
 
 } // namespace
@@ -1751,6 +1753,12 @@ SWMM_ENGINE_API int swmm_options_get(SWMM_Engine engine, const char* key, char* 
     // System / Performance
     else if (k == "THREADS")
         val = fmt_full(opt.num_threads);
+
+    // Control actions kept with a run in a GeoPackage
+    else if (k == "RECORD_MODULATED_CONTROLS")
+        val = opt.record_modulated_controls ? "YES" : "NO";
+    else if (k == "MODULATED_CONTROL_TOLERANCE")
+        val = fmt_full(opt.modulated_control_tolerance);
 
     else
         return SWMM_ERR_BADPARAM;
@@ -2258,6 +2266,21 @@ SWMM_ENGINE_API int swmm_options_set(SWMM_Engine engine, const char* key, const 
             opt.min_slope = stod_strict(v);
         else if (k == "THREADS")
             opt.num_threads = stoi_strict(v);
+        else if (k == "RECORD_MODULATED_CONTROLS") {
+            // Same grammar as the [OPTIONS] parser; any other word is refused.
+            const std::string vu = upper_copy(v);
+            if (vu == "YES" || vu == "TRUE" || vu == "ON" || vu == "1")
+                opt.record_modulated_controls = true;
+            else if (vu == "NO" || vu == "FALSE" || vu == "OFF" || vu == "0")
+                opt.record_modulated_controls = false;
+            else
+                return SWMM_ERR_BADPARAM;
+        } else if (k == "MODULATED_CONTROL_TOLERANCE") {
+            const double tolerance = stod_strict(v);
+            if (tolerance < 0.0)
+                return SWMM_ERR_BADPARAM;
+            opt.modulated_control_tolerance = tolerance;
+        }
 
         // Explicit finite-volume solver. Same value grammar as the [OPTIONS]
         // parser, so a value round-trips between the file and this API unchanged.

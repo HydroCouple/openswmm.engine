@@ -885,6 +885,15 @@ struct SimulationOptions {
     /** @brief Report control actions (default false). */
     bool rpt_controls = false;
 
+    /** @brief [OPTIONS] RECORD_MODULATED_CONTROLS: keep curve, time-series and PID rule actions
+     *  with the run's control actions in a GeoPackage, besides numeric ones (default false). */
+    bool record_modulated_controls = false;
+
+    /** @brief [OPTIONS] MODULATED_CONTROL_TOLERANCE: a modulated action is kept only when the
+     *  target setting moved more than this from the value last kept for the link (setting units,
+     *  default 0.001: 0.1 % of a full opening). */
+    double modulated_control_tolerance = 0.001;
+
     /** @brief Report time-averaged results (default false). */
     bool rpt_averages = false;
 

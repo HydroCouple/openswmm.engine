@@ -192,16 +192,21 @@ int GeoPackageOutputPlugin::prepare(const SimulationContext& ctx) {
         // write_model() created the row. Update it in place: replacing it would
         // delete it first and cascade its hot start slots and climate rows away.
         // The row also names who started the run, when the caller said
-        // (swmm_engine_set_run_actor).
+        // (swmm_engine_set_run_actor), and what drives it (swmm_engine_set_run_controller).
         auto stmt = gpkg::prepare(
             db_.get(), "INSERT INTO simulations "
                        "(simulation_id, name, created_at, engine_version, status, author, "
-                       "agent_session, app) "
-                       "VALUES (?, ?, ?, ?, 'running', ?, ?, ?) ON CONFLICT(simulation_id) DO "
+                       "agent_session, app, controller_name, controller_version, "
+                       "controller_digest, controller_uri) "
+                       "VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?) "
+                       "ON CONFLICT(simulation_id) DO "
                        "UPDATE SET created_at=excluded.created_at, "
                        "engine_version=excluded.engine_version, status='running', "
                        "author=excluded.author, agent_session=excluded.agent_session, "
-                       "app=excluded.app");
+                       "app=excluded.app, controller_name=excluded.controller_name, "
+                       "controller_version=excluded.controller_version, "
+                       "controller_digest=excluded.controller_digest, "
+                       "controller_uri=excluded.controller_uri");
         bind_text(stmt.get(), 1, simulation_id_);
         bind_text(stmt.get(), 2, simulation_id_);
         bind_text(stmt.get(), 3, ts.str());
@@ -216,7 +221,24 @@ int GeoPackageOutputPlugin::prepare(const SimulationContext& ctx) {
                 bind_null(stmt.get(), column);
             ++column;
         }
+        const auto& controller = ctx.run_controller;
+        const bool driven = !controller.name.empty();
+        for (const std::string* text :
+             {&controller.name, &controller.version, &controller.digest, &controller.uri}) {
+            if (driven && !text->empty())
+                bind_text(stmt.get(), column, *text);
+            else
+                bind_null(stmt.get(), column);
+            ++column;
+        }
         checked_model_step(db_.get(), stmt.get());
+        // A run ID used again starts its control record afresh.
+        for (const char* table : {"result_control_actions", "result_run_events"}) {
+            auto clear = gpkg::prepare(db_.get(), std::string("DELETE FROM ") + table +
+                                                      " WHERE simulation_id = ?");
+            bind_text(clear.get(), 1, simulation_id_);
+            checked_model_step(db_.get(), clear.get());
+        }
         // Record which model the run used. In a project with history the model is kept once,
         // as a snapshot the run points at. A failure here leaves the run its own copy.
         try {
@@ -263,6 +285,15 @@ int GeoPackageOutputPlugin::prepare(const SimulationContext& ctx) {
             db_.get(),
             "INSERT INTO result_timeseries (simulation_id, object_type, object_id, variable_id, elapsed_time, value) "
             "VALUES (?, ?, ?, ?, ?, ?)");
+        action_stmt_ = gpkg::prepare(
+            db_.get(), "INSERT INTO result_control_actions (simulation_id, seq, elapsed_seconds, "
+                       "date_time, link_id, source, rule_name, action_kind, setting_before, "
+                       "setting_after) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        event_stmt_ = gpkg::prepare(
+            db_.get(), "INSERT INTO result_run_events (simulation_id, seq, elapsed_seconds, "
+                       "date_time, api_call, rule_name, rule_text_before, rule_text_after) "
+                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+        link_ids_ = ctx.link_names.names();
 
         exec(db_.get(), "PRAGMA synchronous=NORMAL");
 
@@ -517,7 +548,12 @@ int GeoPackageOutputPlugin::update(const SimulationSnapshot& snapshot) {
                 buffer_.push_back({"SYSTEM", "system", vid, sim_time, snapshot.sys_pet});
         }
 
-        if (buffer_.size() >= FLUSH_THRESHOLD)
+        std::size_t queued = 0;
+        {
+            std::lock_guard<std::mutex> lock(control_mutex_);
+            queued = control_actions_.size() + run_events_.size();
+        }
+        if (buffer_.size() >= FLUSH_THRESHOLD || queued >= FLUSH_THRESHOLD)
             flush_buffer();
 
         return 0;
@@ -529,8 +565,8 @@ int GeoPackageOutputPlugin::update(const SimulationSnapshot& snapshot) {
 
 int GeoPackageOutputPlugin::finalize(const SimulationContext& /*ctx*/) {
     try {
-        if (!buffer_.empty())
-            flush_buffer();
+        // Also writes the control records still queued.
+        flush_buffer();
 
         // Update simulation status
         auto stmt = gpkg::prepare(
@@ -541,6 +577,8 @@ int GeoPackageOutputPlugin::finalize(const SimulationContext& /*ctx*/) {
         checked_model_step(db_.get(), stmt.get());
 
         insert_stmt_.reset();
+        action_stmt_.reset();
+        event_stmt_.reset();
         db_.reset();
         state_ = PluginState::FINALIZED;
         return 0;
@@ -551,8 +589,70 @@ int GeoPackageOutputPlugin::finalize(const SimulationContext& /*ctx*/) {
     }
 }
 
+void GeoPackageOutputPlugin::controlAction(ControlActionRecord record) noexcept {
+    try {
+        std::lock_guard<std::mutex> lock(control_mutex_);
+        control_actions_.push_back(std::move(record));
+    } catch (...) {
+    }
+}
+
+void GeoPackageOutputPlugin::runEvent(RunEventRecord record) noexcept {
+    try {
+        std::lock_guard<std::mutex> lock(control_mutex_);
+        run_events_.push_back(std::move(record));
+    } catch (...) {
+    }
+}
+
 void GeoPackageOutputPlugin::flush_buffer() {
+    std::vector<ControlActionRecord> actions;
+    std::vector<RunEventRecord> events;
+    {
+        std::lock_guard<std::mutex> lock(control_mutex_);
+        actions.swap(control_actions_);
+        events.swap(run_events_);
+    }
+    auto text_or_null = [](sqlite3_stmt* stmt, int column, const std::string& text) {
+        if (text.empty())
+            bind_null(stmt, column);
+        else
+            bind_text(stmt, column, text);
+    };
     Transaction txn(db_.get());
+    for (const auto& action : actions) {
+        sqlite3_stmt* s = action_stmt_.get();
+        sqlite3_reset(s);
+        sqlite3_clear_bindings(s);
+        bind_text(s, 1, simulation_id_);
+        sqlite3_bind_int64(s, 2, ++action_seq_);
+        bind_double(s, 3, action.elapsed);
+        bind_double(s, 4, action.date);
+        if (action.link >= 0 && static_cast<std::size_t>(action.link) < link_ids_.size())
+            bind_text(s, 5, link_ids_[static_cast<std::size_t>(action.link)]);
+        else
+            bind_null(s, 5);
+        bind_text(s, 6, action.source);
+        text_or_null(s, 7, action.rule);
+        bind_text(s, 8, action.kind);
+        bind_double(s, 9, action.before);
+        bind_double(s, 10, action.after);
+        checked_model_step(db_.get(), s);
+    }
+    for (const auto& event : events) {
+        sqlite3_stmt* s = event_stmt_.get();
+        sqlite3_reset(s);
+        sqlite3_clear_bindings(s);
+        bind_text(s, 1, simulation_id_);
+        sqlite3_bind_int64(s, 2, ++event_seq_);
+        bind_double(s, 3, event.elapsed);
+        bind_double(s, 4, event.date);
+        bind_text(s, 5, event.call);
+        text_or_null(s, 6, event.rule);
+        text_or_null(s, 7, event.before);
+        text_or_null(s, 8, event.after);
+        checked_model_step(db_.get(), s);
+    }
     for (const auto& row : buffer_) {
         sqlite3_reset(insert_stmt_.get());
         sqlite3_clear_bindings(insert_stmt_.get());

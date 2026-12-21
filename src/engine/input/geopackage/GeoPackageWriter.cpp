@@ -424,6 +424,11 @@ static void write_options(sqlite3* db, const SimulationContext& ctx, const std::
     insert_d("SYS_FLOW_TOL", opts.sys_flow_tol);
     insert_d("LAT_FLOW_TOL", opts.lat_flow_tol);
     insert("THREADS", std::to_string(opts.num_threads));
+    // Written only when set, so a model that does not use them keeps its rows and its hash.
+    if (opts.record_modulated_controls)
+        insert("RECORD_MODULATED_CONTROLS", "YES");
+    if (opts.modulated_control_tolerance != 0.001)
+        insert_d("MODULATED_CONTROL_TOLERANCE", opts.modulated_control_tolerance);
     insert_d("DRY_DAYS", opts.dry_days);
     insert("IGNORE_RDII", opts.ignore_rdii ? "YES" : "NO");
 

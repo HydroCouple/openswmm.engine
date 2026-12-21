@@ -431,7 +431,8 @@ int ControlEngine::applyPendingActions(SimulationContext& ctx, double current_ti
         const std::pair<int, PendingAction> kv{pending_actions_[static_cast<size_t>(slot)].link_idx,
                                                pending_actions_[static_cast<size_t>(slot)]};
         auto ul = static_cast<size_t>(kv.first);
-        if (ctx.links.target_setting[ul] != kv.second.value) {
+        const double before = ctx.links.target_setting[ul];
+        if (before != kv.second.value) {
             ctx.links.target_setting[ul] = kv.second.value;
             // timeLastSet is owned by the routing layer (SWMMEngine::
             // stepRouting) and updated only on open<->closed transitions,
@@ -459,6 +460,24 @@ int ControlEngine::applyPendingActions(SimulationContext& ctx, double current_ti
                 entry.new_setting = kv.second.value;
                 entry.date = eval_date_;
                 ctx.logControlAction(entry);
+            }
+            // Kept with the run when a writer keeps control actions, whatever the report
+            // option: numeric actions always, modulated ones as the model asks.
+            if (ctx.control_sink) {
+                const int ri = kv.second.rule_idx;
+                ControlActionRecord record;
+                record.date = eval_date_;
+                record.link = kv.first;
+                record.source = "rule";
+                if (ri >= 0 && ri < static_cast<int>(rules_.size()))
+                    record.rule = rules_[static_cast<std::size_t>(ri)].name;
+                record.kind = kv.second.type == ActionType::CURVE        ? "curve"
+                              : kv.second.type == ActionType::TIMESERIES ? "timeseries"
+                              : kv.second.type == ActionType::PID        ? "pid"
+                                                                         : "numeric";
+                record.before = before;
+                record.after = kv.second.value;
+                ctx.recordTargetSetting(std::move(record), kv.second.type != ActionType::NUMERIC);
             }
             changes++;
         }

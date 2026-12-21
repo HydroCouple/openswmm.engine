@@ -94,6 +94,17 @@ SWMM_ENGINE_API int swmm_engine_set_run_actor(SWMM_Engine engine, const char* au
     return SWMM_OK;
 }
 
+SWMM_ENGINE_API int swmm_engine_set_run_controller(SWMM_Engine engine, const char* name,
+                                                   const char* version, const char* digest,
+                                                   const char* uri) {
+    CHECK_HANDLE(engine);
+    auto& ctx = to_engine(engine)->context();
+    CHECK_INITIAL_COND(ctx);
+    const auto text = [](const char* s) { return std::string(s ? s : ""); };
+    ctx.run_controller = {text(name), text(version), text(digest), text(uri)};
+    return SWMM_OK;
+}
+
 SWMM_ENGINE_API int swmm_engine_set_run_writers(SWMM_Engine engine, const char* output_writer,
                                                 const char* report_writer, const char* path) {
     CHECK_HANDLE(engine);

@@ -1313,7 +1313,10 @@ SWMM_ENGINE_API int swmm_link_set_control_setting(SWMM_Engine engine, int idx, d
     auto& ctx = to_engine(engine)->context();
     CHECK_RUNNING(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.n_links());
-    ctx.links.setting[static_cast<std::size_t>(idx)] = setting;
+    double& value = ctx.links.setting[static_cast<std::size_t>(idx)];
+    if (value != setting)
+        ctx.recordControlAction(ctx.apiChange(idx, "setting", value, setting));
+    value = setting;
     return SWMM_OK;
 }
 
@@ -1331,7 +1334,10 @@ SWMM_ENGINE_API int swmm_link_set_target_setting(SWMM_Engine engine, int idx, do
     auto& ctx = to_engine(engine)->context();
     CHECK_RUNNING(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.n_links());
-    ctx.links.target_setting[static_cast<std::size_t>(idx)] = setting;
+    double& value = ctx.links.target_setting[static_cast<std::size_t>(idx)];
+    if (value != setting)
+        ctx.recordTargetSetting(ctx.apiChange(idx, "target_setting", value, setting), false);
+    value = setting;
     return SWMM_OK;
 }
 
@@ -1349,6 +1355,10 @@ SWMM_ENGINE_API int swmm_link_set_closed(SWMM_Engine engine, int idx, int closed
     auto& ctx = to_engine(engine)->context();
     CHECK_RUNNING(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.n_links());
+    const bool was_closed = ctx.links.is_closed[static_cast<std::size_t>(idx)];
+    if (was_closed != (closed != 0))
+        ctx.recordControlAction(
+            ctx.apiChange(idx, "status", was_closed ? 0.0 : 1.0, closed != 0 ? 0.0 : 1.0));
     ctx.links.is_closed[static_cast<std::size_t>(idx)] = (closed != 0);
     return SWMM_OK;
 }

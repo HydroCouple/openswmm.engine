@@ -21,8 +21,10 @@
 #include "ScenarioHistory.hpp"
 
 #include <algorithm>
+#include <memory>
 #include <string>
 #include <cstring>
+#include <vector>
 
 using namespace openswmm;
 using namespace openswmm::gpkg;
@@ -410,6 +412,161 @@ SWMM_ENGINE_API int swmm_gpkg_read_summary(SWMM_Gpkg gpkg, const char* simulatio
         h->error_msg = e.what();
         return SWMM_GPKG_ERR;
     }
+}
+
+// ---------- Read: What controls did during a run ---------------------------
+
+namespace {
+
+struct ControlActionRow {
+    long long seq = 0;
+    double elapsed = 0.0, date = 0.0, before = 0.0, after = 0.0;
+    std::string link, source, rule, kind;
+};
+struct ControlActionList {
+    std::vector<ControlActionRow> rows;
+};
+struct RunEventRow {
+    long long seq = 0;
+    double elapsed = 0.0, date = 0.0;
+    std::string call, rule, before, after;
+};
+struct RunEventList {
+    std::vector<RunEventRow> rows;
+};
+
+bool has_table(sqlite3* db, const char* table) {
+    auto s = prepare(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");
+    bind_text(s.get(), 1, table);
+    return sqlite3_step(s.get()) == SQLITE_ROW;
+}
+
+/// Stored text, or NULL for none (the writer stores an empty string as NULL).
+const char* or_null(const std::string& s) {
+    return s.empty() ? nullptr : s.c_str();
+}
+
+} // namespace
+
+SWMM_ENGINE_API int swmm_gpkg_control_actions(SWMM_Gpkg gpkg, const char* simulation_id,
+                                              SWMM_GpkgControlActions* out) {
+    if (out)
+        *out = nullptr;
+    if (!gpkg || !simulation_id || !out)
+        return SWMM_GPKG_ERR;
+    auto* h = as_handle(gpkg);
+    try {
+        auto list = std::make_unique<ControlActionList>();
+        if (has_table(h->db.get(), "result_control_actions")) {
+            auto s = prepare(h->db.get(),
+                             "SELECT seq, elapsed_seconds, date_time, link_id, source, rule_name, "
+                             "action_kind, setting_before, setting_after FROM "
+                             "result_control_actions WHERE simulation_id = ? ORDER BY seq");
+            bind_text(s.get(), 1, simulation_id);
+            while (sqlite3_step(s.get()) == SQLITE_ROW) {
+                ControlActionRow row;
+                row.seq = sqlite3_column_int64(s.get(), 0);
+                row.elapsed = column_double(s.get(), 1);
+                row.date = column_double(s.get(), 2);
+                row.link = column_text(s.get(), 3);
+                row.source = column_text(s.get(), 4);
+                row.rule = column_text(s.get(), 5);
+                row.kind = column_text(s.get(), 6);
+                row.before = column_double(s.get(), 7);
+                row.after = column_double(s.get(), 8);
+                list->rows.push_back(std::move(row));
+            }
+        }
+        *out = list.release();
+        return SWMM_GPKG_OK;
+    } catch (const std::exception& e) {
+        h->error_msg = e.what();
+        return SWMM_GPKG_ERR;
+    }
+}
+
+SWMM_ENGINE_API int swmm_gpkg_control_action_count(SWMM_GpkgControlActions actions) {
+    return actions ? static_cast<int>(static_cast<ControlActionList*>(actions)->rows.size()) : -1;
+}
+
+SWMM_ENGINE_API int swmm_gpkg_control_action_get(SWMM_GpkgControlActions actions, int index,
+                                                 SWMM_GpkgControlAction* out) {
+    if (!actions || !out || index < 0 || index >= swmm_gpkg_control_action_count(actions))
+        return SWMM_GPKG_ERR;
+    const auto& row =
+        static_cast<ControlActionList*>(actions)->rows[static_cast<std::size_t>(index)];
+    out->seq = row.seq;
+    out->elapsed_seconds = row.elapsed;
+    out->date = row.date;
+    out->link_id = or_null(row.link);
+    out->source = row.source.c_str();
+    out->rule_name = or_null(row.rule);
+    out->kind = row.kind.c_str();
+    out->before = row.before;
+    out->after = row.after;
+    return SWMM_GPKG_OK;
+}
+
+SWMM_ENGINE_API void swmm_gpkg_control_actions_free(SWMM_GpkgControlActions actions) {
+    delete static_cast<ControlActionList*>(actions);
+}
+
+SWMM_ENGINE_API int swmm_gpkg_run_events(SWMM_Gpkg gpkg, const char* simulation_id,
+                                         SWMM_GpkgRunEvents* out) {
+    if (out)
+        *out = nullptr;
+    if (!gpkg || !simulation_id || !out)
+        return SWMM_GPKG_ERR;
+    auto* h = as_handle(gpkg);
+    try {
+        auto list = std::make_unique<RunEventList>();
+        if (has_table(h->db.get(), "result_run_events")) {
+            auto s = prepare(h->db.get(),
+                             "SELECT seq, elapsed_seconds, date_time, api_call, rule_name, "
+                             "rule_text_before, rule_text_after FROM result_run_events WHERE "
+                             "simulation_id = ? ORDER BY seq");
+            bind_text(s.get(), 1, simulation_id);
+            while (sqlite3_step(s.get()) == SQLITE_ROW) {
+                RunEventRow row;
+                row.seq = sqlite3_column_int64(s.get(), 0);
+                row.elapsed = column_double(s.get(), 1);
+                row.date = column_double(s.get(), 2);
+                row.call = column_text(s.get(), 3);
+                row.rule = column_text(s.get(), 4);
+                row.before = column_text(s.get(), 5);
+                row.after = column_text(s.get(), 6);
+                list->rows.push_back(std::move(row));
+            }
+        }
+        *out = list.release();
+        return SWMM_GPKG_OK;
+    } catch (const std::exception& e) {
+        h->error_msg = e.what();
+        return SWMM_GPKG_ERR;
+    }
+}
+
+SWMM_ENGINE_API int swmm_gpkg_run_event_count(SWMM_GpkgRunEvents events) {
+    return events ? static_cast<int>(static_cast<RunEventList*>(events)->rows.size()) : -1;
+}
+
+SWMM_ENGINE_API int swmm_gpkg_run_event_get(SWMM_GpkgRunEvents events, int index,
+                                            SWMM_GpkgRunEvent* out) {
+    if (!events || !out || index < 0 || index >= swmm_gpkg_run_event_count(events))
+        return SWMM_GPKG_ERR;
+    const auto& row = static_cast<RunEventList*>(events)->rows[static_cast<std::size_t>(index)];
+    out->seq = row.seq;
+    out->elapsed_seconds = row.elapsed;
+    out->date = row.date;
+    out->call = row.call.c_str();
+    out->rule_name = or_null(row.rule);
+    out->rule_text_before = or_null(row.before);
+    out->rule_text_after = or_null(row.after);
+    return SWMM_GPKG_OK;
+}
+
+SWMM_ENGINE_API void swmm_gpkg_run_events_free(SWMM_GpkgRunEvents events) {
+    delete static_cast<RunEventList*>(events);
 }
 
 // ---------- Write: Observed data (the only writable section) ----------------

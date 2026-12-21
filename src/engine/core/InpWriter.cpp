@@ -2419,6 +2419,11 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
             std::fprintf(f, "%-20s %s\n", "NODE_CONTINUITY", "SEMI_IMPLICIT");
         if (o.anderson_accel && !swmm5)
             std::fprintf(f, "%-20s %s\n", "ANDERSON_ACCEL", "YES");
+        if (o.record_modulated_controls && !swmm5)
+            std::fprintf(f, "%-20s %s\n", "RECORD_MODULATED_CONTROLS", "YES");
+        if (o.modulated_control_tolerance != 0.001 && !swmm5)
+            std::fprintf(f, "%-20s %.17g\n", "MODULATED_CONTROL_TOLERANCE",
+                         o.modulated_control_tolerance);
         // VIRTUAL_JUNCTION_MOMENTUM is not emitted: FULL is retired (see
         // SimulationOptions.hpp) and virtual_junction_momentum is now always 0,
         // so writing the key could only ever re-emit the retired value.
