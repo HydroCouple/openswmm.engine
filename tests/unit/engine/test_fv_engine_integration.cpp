@@ -2379,6 +2379,76 @@ TEST(FvEngine, AStorageNodesSurchargeDepthIsNotShaftHeight) {
     EXPECT_NEAR(huge.outflow_volume, modest.outflow_volume, 0.001 * modest.outflow_volume);
 }
 
+// A channel entering a storage that stands above the channel's upper end is backed up by it. The
+// ghost at the storage face took the storage's depth and the channel cell's velocity: beside a thin
+// jet that made it supercritical, so no wave crossed the face and 80 cfs ran at 22 ft/s into a
+// storage 3 ft above the channel's upper invert while the junction above stayed dry. The same
+// inflow arriving after the storage had filled ran backed up (many-isolated-nodes, UAL1(01) into
+// S005401, where the jet ended in a surge that flooded the junction).
+TEST(FvEngine, AChannelIntoADeepStorageIsBackedUpByItsHead) {
+    for (const std::string closure : {"SLOT", "TPA"})
+        for (const std::string lts : {"YES", "NO"}) {
+            const std::string name = "channel_jet_" + closure + "_lts_" + lts;
+            const std::string inp = outDir() + "/" + name + ".inp";
+            {
+                std::ofstream os(inp);
+                os << "[OPTIONS]\nFLOW_UNITS           CFS\nFLOW_ROUTING         FV\n"
+                   << "FV_PRESSURE_CLOSURE  " << closure << "\nFV_LTS               " << lts
+                   << "\nSTART_DATE           01/01/2026\nSTART_TIME           00:00:00\n"
+                      "END_DATE             01/01/2026\nEND_TIME             01:30:00\n"
+                      "REPORT_STEP          00:01:00\nROUTING_STEP         10\n\n"
+                      "[JUNCTIONS]\nJU  728.4  6.1  0  0  0\n\n"
+                      "[OUTFALLS]\nOUT  700  FREE  NO\n\n"
+                      "[STORAGE]\nST  723.8  10.2  0  TABULAR  ST_CURVE  0  0\n\n"
+                      "[CONDUITS]\nC1  JU  ST   10   0.013  0  0  0  0\n"
+                      "C2  ST  OUT  200  0.013  0  0  0  0\n\n"
+                      "[XSECTIONS]\nC1  TRAPEZOIDAL  5.8  6  1  1  1\n"
+                      "C2  CIRCULAR     1.0  0  0  0  1\n\n"
+                      "[CURVES]\nST_CURVE  STORAGE  0  435.6\nST_CURVE  2.2  3972.67\n"
+                      "ST_CURVE  4.2  129460\nST_CURVE  6.2  219630\nST_CURVE  8.2  619205\n"
+                      "ST_CURVE  10.2  952614\n\n"
+                      "[TIMESERIES]\nTS_JU  0:00  0\nTS_JU  0:10  80\nTS_JU  1:30  80\n"
+                      "TS_ST  0:00  0\nTS_ST  0:10  300\nTS_ST  0:50  300\nTS_ST  1:00  0\n\n"
+                      "[INFLOWS]\nJU  FLOW  TS_JU\nST  FLOW  TS_ST\n\n"
+                      "[REPORT]\nINPUT  NO\nCONTROLS  NO\n";
+            }
+            const std::string rpt = outDir() + "/" + name + ".rpt";
+            const std::string out = outDir() + "/" + name + ".out";
+            SWMM_Engine e = swmm_engine_create();
+            ASSERT_EQ(swmm_engine_open(e, inp.c_str(), rpt.c_str(), out.c_str(), nullptr), 0);
+            ASSERT_EQ(swmm_engine_initialize(e), 0);
+            ASSERT_EQ(swmm_engine_start(e, 1), 0);
+            const int ju = swmm_node_index(e, "JU");
+            const int st = swmm_node_index(e, "ST");
+            const int c1 = swmm_link_index(e, "C1");
+            ASSERT_GE(ju, 0);
+            ASSERT_GE(st, 0);
+            ASSERT_GE(c1, 0);
+            // From 1 h the storage stands about 3 ft above JU's invert, filled by its own inflow,
+            // and C1 carries a steady 80 cfs into it.
+            double elapsed = 0.0, worst_drop = -1.0e9, fastest = 0.0;
+            int samples = 0;
+            while (swmm_engine_step(e, &elapsed) == 0 && elapsed > 0.0) {
+                if (elapsed * 24.0 < 1.0)
+                    continue;
+                double h_ju = 0.0, h_st = 0.0, v = 0.0;
+                swmm_node_get_head(e, ju, &h_ju);
+                swmm_node_get_head(e, st, &h_st);
+                swmm_link_get_velocity(e, c1, &v);
+                worst_drop = std::max(worst_drop, h_st - h_ju);
+                fastest = std::max(fastest, std::fabs(v));
+                ++samples;
+            }
+            swmm_engine_end(e);
+            swmm_engine_destroy(e);
+            ASSERT_GT(samples, 0) << name;
+            // Water does not run 3 ft uphill: JU stands at the storage's level, give or take the
+            // channel's own losses, and the channel runs deep and slow.
+            EXPECT_LT(worst_drop, 0.5) << name;
+            EXPECT_LT(fastest, 5.0) << name;
+        }
+}
+
 // A structure's published flow is the routing-step mean of the water it moved.
 // Refreshed inside macro cycles, a discharge the router banked for itself would
 // hold each cycle's last sample over the whole cycle and keep what a rejected

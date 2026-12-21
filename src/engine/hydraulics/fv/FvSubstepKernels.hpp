@@ -475,6 +475,8 @@ OPENSWMM_KERNEL_FN void faceFlux(const Arrays& A, int f, bool mass_only) noexcep
                              A.cell_u[interior]
                        : 0.0;
 
+    // Whether the ghost is built from the node's own head (faceSide's node_head_ghost).
+    bool own_head = nd >= 0 && (cl < 0 || cr < 0);
     if (nd >= 0 && A.node_pass[nd] && algebraicActive(A, nd)) {
         const int nb2 = A.node_face_ptr[nd];
         const int ne2 = A.node_face_ptr[nd + 1];
@@ -490,6 +492,8 @@ OPENSWMM_KERNEL_FN void faceFlux(const Arrays& A, int f, bool mass_only) noexcep
             uof = of;
             s_far = A.node_face_sign[p2];
             oc = faceCell(A, uof);
+            if (oc >= 0)
+                own_head = false;
         }
         if (oc >= 0 && s_this != 0.0 && s_far != 0.0) {
             const double odir = (A.face_cl[uof] >= 0) ? static_cast<double>(A.face_dir_l[uof])
@@ -502,6 +506,12 @@ OPENSWMM_KERNEL_FN void faceFlux(const Arrays& A, int f, bool mass_only) noexcep
     double i1l = 0.0, i1r = 0.0, zdummy = 0.0;
     faceSide(A, f, cl, nd, zstar, A.face_dir_l[f], u_int, L, i1l, zdummy, false);
     faceSide(A, f, cr, nd, zstar, A.face_dir_r[f], u_int, R, i1r, zdummy, false);
+    if (own_head) {
+        if (cl < 0)
+            k::ghostKeepsDischarge(L, R, -1.0);
+        else
+            k::ghostKeepsDischarge(R, L, 1.0);
+    }
 
     if (mass_only) {
         double mass = k::riemannMassFlux(L, R);

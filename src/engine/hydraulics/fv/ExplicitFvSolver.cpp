@@ -2229,6 +2229,18 @@ void ExplicitFvSolver::computeFaceFlux(int f, bool mass_only, NodeFaceMemo* memo
             }
         }
 
+        // A ghost built from the node's own head (not a pass-through far cell, not a closed end)
+        // carries the cell side's discharge where the inherited velocity would carry it
+        // supercritically into the node at the node's greater depth (k::ghostKeepsDischarge).
+        if (nd >= 0 && (cl < 0 || cr < 0) &&
+            !(!node_pass_.empty() && node_pass_[static_cast<std::size_t>(nd)] &&
+              algebraicActive(nd) && face_far_[uf].cell >= 0)) {
+            if (cl < 0)
+                k::ghostKeepsDischarge(L, R, -1.0);
+            else
+                k::ghostKeepsDischarge(R, L, 1.0);
+        }
+
         // Mass-only trial (plan Phase 1c): the algebraic node solve reads back
         // f_mass_ alone per trial head. Same reconstruction, same wave speeds,
         // same gate and culvert decisions — riemannMassFlux is bit-identical to
