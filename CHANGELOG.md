@@ -57,6 +57,13 @@ retroactive.
   than `DRY_DEPTH` carries no momentum. This changes every order-2 2D result. The CPU, Kokkos and WebGPU
   marchers change together. The reference manual (§9.5.10 and a new §9.10.2) gives the convergence order to
   expect with a moving shoreline and why convergence studies need `DRY_DEPTH` 1e-6 m.
+- **A macOS Release build links on Xcode 27.3 (#403).** The GeoPackage code is now a CMake OBJECT library, which
+  the engine links object by object. It used to be a static archive linked whole. Xcode 27.3's `ar` writes an
+  archive of 13 or more LTO objects in a form ld rejects ("linking with album file"), so the `Darwin` preset's
+  build failed at the engine library. With no archive, no whole-archive link flags are needed on any platform.
+  `libopenswmm.geopackage.a` is no longer built or installed. The installed
+  `OpenSWMMEngine::openswmm_geopackage` target now carries only its compile definition, include path and SQLite
+  link. The engine library still contains the GeoPackage code and exports every `swmm_gpkg_*` function, as before.
 - **Python's `History.switch()` can name the author of parked changes.** `author`, `agent_session` and `app`
   are as for `commit()` and go to `swmm_scn_switch_as()`. Without them the rule is unchanged.
 - **Python's `change_flow_units()` raises for an unknown units code every time.** After another units change
