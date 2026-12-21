@@ -65,6 +65,7 @@ enum class Error {
     Exists,        ///< A scenario or milestone of that name exists.
     Invalid,       ///< An argument is missing or malformed.
     Corrupt,       ///< A snapshot no longer has the hash it is named for.
+    Conflict,      ///< A merge has a conflict without an answer, or a combined model not written.
 };
 
 /// A refused or failed history operation.
@@ -176,13 +177,17 @@ Status status(sqlite3* db);
  * @details Nothing is written when the working copy equals its base. A model that is stored
  *          already is not copied again. The first commit of a project starts the scenario
  *          kFirstScenario. Journal entries not yet committed are stamped with the revision.
+ *          During a merge the revision has kind `merge` and theirs as its second parent, even
+ *          when the model equals the base; its message defaults to "Combine <theirs> into
+ *          <scenario>", and the merge ends.
  *
  * @param[in,out] db Open writable database.
  * @param[in] message Commit message; may be empty.
  * @param[in] who Author (required), agent session and app.
  * @param[in] kind Revision kind; `edit` unless another operation made the change.
  * @return The revision and what was stored.
- * @throws HistoryError NoWorkingCopy, Invalid.
+ * @throws HistoryError NoWorkingCopy, Invalid; Conflict while a merge has a conflict open or
+ *     its combined model is not written.
  */
 CommitResult commit(sqlite3* db, const std::string& message, const Actor& who,
                     const std::string& kind = "edit");
@@ -342,7 +347,9 @@ void tag(sqlite3* db, const std::string& name, const std::string& ref, const std
  * @brief Copy a revision into the working copy and make it the base.
  *
  * @details Switching to a scenario makes it current; any other reference leaves the working
- *          copy detached. When the reference names the revision the working copy is based on,
+ *          copy detached. A switch that copies a revision ends a merge in progress; so does a
+ *          switch to the merge's own base with OnDirty::Discard, which puts the base back. When
+ *          the reference names the revision the working copy is based on,
  *          only the current scenario changes and uncommitted changes stay. Otherwise the copied
  *          model is hashed and the switch is undone when the hash is not the revision's.
  *          Uncommitted journal entries belong to the parked revision, or are flagged undone when

@@ -30,6 +30,7 @@
 #include "ScenarioApply.hpp"
 #include "ScenarioCompare.hpp"
 #include "ScenarioHistory.hpp"
+#include "ScenarioMerge.hpp"
 #include "ScenarioPatch.hpp"
 #include "ScenarioProv.hpp"
 #include "core/FileIO.hpp"
@@ -65,6 +66,11 @@ struct ApplyList {
     scn::ApplyReport report;
     std::string error;
 };
+/// A merge, and its report as the apply accessors read it.
+struct MergeList {
+    scn::MergeState state;
+    ApplyList apply;
+};
 
 int codeOf(scn::Error e) {
     switch (e) {
@@ -82,6 +88,8 @@ int codeOf(scn::Error e) {
         return SWMM_SCN_ERR_INVALID;
     case scn::Error::Corrupt:
         return SWMM_SCN_ERR_CORRUPT;
+    case scn::Error::Conflict:
+        return SWMM_SCN_ERR_CONFLICT;
     }
     return SWMM_SCN_ERR;
 }
@@ -227,6 +235,20 @@ std::string refusal(const scn::ApplyReport& r) {
         return "the patched model does not load" +
                (r.model_errors.empty() ? std::string() : ": " + r.model_errors.front());
     return {};
+}
+
+/// The return code of a merge, and what swmm_gpkg_last_error() says when it is not OK.
+int mergeCode(const scn::MergeState& m, std::string& why) {
+    if (m.nothing)
+        return SWMM_SCN_NOTHING_TO_COMMIT;
+    if (m.written)
+        return SWMM_SCN_OK;
+    if (m.report.refused == "model") {
+        why = refusal(m.report);
+        return SWMM_SCN_ERR_MODEL;
+    }
+    why = std::to_string(m.open()) + " conflicts of the merge have no answer";
+    return SWMM_SCN_ERR_CONFLICT;
 }
 
 const char* itemOf(const std::vector<std::string>* list, int k) {
@@ -757,6 +779,106 @@ SWMM_ENGINE_API const char* swmm_scn_apply_message(SWMM_ScnApplyReport report, i
 
 SWMM_ENGINE_API void swmm_scn_apply_free(SWMM_ScnApplyReport report) {
     delete static_cast<ApplyList*>(report);
+}
+
+SWMM_ENGINE_API int swmm_scn_merge(SWMM_Gpkg g, const char* theirs_ref, SWMM_ScnMerge* out) {
+    if (out)
+        *out = nullptr;
+    return guarded(g, [&](sqlite3* db) {
+        auto list = std::make_unique<MergeList>();
+        list->state = scn::merge(db, text(theirs_ref), {});
+        std::string why;
+        const int code = mergeCode(list->state, why);
+        list->apply.report = std::move(list->state.report);
+        list->state.report = {};
+        if (code < 0)
+            as_handle(g)->error_msg = why;
+        if (out)
+            *out = list.release();
+        return code;
+    });
+}
+
+SWMM_ENGINE_API int swmm_scn_resolve(SWMM_Gpkg g, int conflict, int choice, const char* value) {
+    scn::Resolution::Choice c;
+    switch (choice) {
+    case SWMM_SCN_KEEP_TARGET:
+        c = scn::Resolution::Choice::KeepTarget;
+        break;
+    case SWMM_SCN_TAKE_PATCH:
+        c = scn::Resolution::Choice::TakePatch;
+        break;
+    case SWMM_SCN_USE_VALUE:
+        c = scn::Resolution::Choice::Value;
+        break;
+    default:
+        return SWMM_SCN_ERR_INVALID;
+    }
+    return guarded(g, [&](sqlite3* db) {
+        const scn::MergeState m = scn::resolveConflict(db, conflict, c, text(value));
+        std::string why;
+        const int code = mergeCode(m, why);
+        if (code < 0)
+            as_handle(g)->error_msg = why;
+        return code;
+    });
+}
+
+SWMM_ENGINE_API int swmm_scn_merge_summary(SWMM_ScnMerge merge, SWMM_ScnMergeSummary* out) {
+    if (!merge || !out)
+        return SWMM_SCN_ERR_INVALID;
+    const scn::MergeState& m = static_cast<const MergeList*>(merge)->state;
+    std::memset(out, 0, sizeof(*out));
+    out->ours = optional(m.ours);
+    out->theirs = optional(m.theirs);
+    out->ancestor = optional(m.ancestor);
+    out->started_at = optional(m.started_at);
+    out->actor = optional(m.actor);
+    out->conflicts = static_cast<int>(m.conflicts.size());
+    out->open = m.open();
+    out->written = m.written ? 1 : 0;
+    return SWMM_SCN_OK;
+}
+
+SWMM_ENGINE_API SWMM_ScnApplyReport swmm_scn_merge_report(SWMM_ScnMerge merge) {
+    return merge ? &static_cast<MergeList*>(merge)->apply : nullptr;
+}
+
+SWMM_ENGINE_API int swmm_scn_merge_conflict_count(SWMM_ScnMerge merge) {
+    return merge ? static_cast<int>(static_cast<const MergeList*>(merge)->state.conflicts.size())
+                 : -1;
+}
+
+SWMM_ENGINE_API int swmm_scn_merge_conflict_get(SWMM_ScnMerge merge, int index,
+                                                SWMM_ScnMergeConflict* out) {
+    if (!merge || !out || index < 0)
+        return SWMM_SCN_ERR_INVALID;
+    const auto& rows = static_cast<const MergeList*>(merge)->state.conflicts;
+    if (static_cast<std::size_t>(index) >= rows.size())
+        return SWMM_SCN_ERR_INVALID;
+    const scn::MergeConflict& c = rows[static_cast<std::size_t>(index)];
+    out->seq = c.seq;
+    out->object_kind = c.kind.c_str();
+    out->object_id = c.id.c_str();
+    out->table_name = optional(c.table);
+    out->column_name = optional(c.column);
+    out->key = optional(c.key);
+    out->ancestor = optional(c.ancestor);
+    out->ours = optional(c.ours);
+    out->theirs = optional(c.theirs);
+    out->reason = optional(c.reason);
+    out->choice = c.choice == "ours"     ? SWMM_SCN_KEEP_TARGET
+                  : c.choice == "theirs" ? SWMM_SCN_TAKE_PATCH
+                  : c.choice == "value"  ? SWMM_SCN_USE_VALUE
+                                         : -1;
+    out->value = optional(c.value);
+    out->can_take = c.can_take ? 1 : 0;
+    out->can_value = c.can_value ? 1 : 0;
+    return SWMM_SCN_OK;
+}
+
+SWMM_ENGINE_API void swmm_scn_merge_free(SWMM_ScnMerge merge) {
+    delete static_cast<MergeList*>(merge);
 }
 
 SWMM_ENGINE_API int swmm_scn_export_inp(SWMM_Gpkg g, const char* ref, const char* inp_path) {

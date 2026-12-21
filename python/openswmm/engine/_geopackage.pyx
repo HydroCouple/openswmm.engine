@@ -866,6 +866,31 @@ cdef extern from "openswmm_scenario.h":
         double min_y
         double max_x
         double max_y
+    ctypedef void* SWMM_ScnMerge
+    ctypedef struct SWMM_ScnMergeSummary:
+        const char* ours
+        const char* theirs
+        const char* ancestor
+        const char* started_at
+        const char* actor
+        int conflicts
+        int open
+        int written
+    ctypedef struct SWMM_ScnMergeConflict:
+        int seq
+        const char* object_kind
+        const char* object_id
+        const char* table_name
+        const char* column_name
+        const char* key
+        const char* ancestor
+        const char* ours
+        const char* theirs
+        const char* reason
+        int choice
+        const char* value
+        int can_take
+        int can_value
 
     int swmm_scn_enable(SWMM_Gpkg g) nogil
     int swmm_scn_adopt_history(SWMM_Gpkg g) nogil
@@ -925,6 +950,13 @@ cdef extern from "openswmm_scenario.h":
     int swmm_scn_apply_get(SWMM_ScnApplyReport report, int index, SWMM_ScnApplyChange* out)
     const char* swmm_scn_apply_message(SWMM_ScnApplyReport report, int which, int index)
     void swmm_scn_apply_free(SWMM_ScnApplyReport report)
+    int swmm_scn_merge(SWMM_Gpkg g, const char* theirs_ref, SWMM_ScnMerge* out) nogil
+    int swmm_scn_resolve(SWMM_Gpkg g, int conflict, int choice, const char* value) nogil
+    int swmm_scn_merge_summary(SWMM_ScnMerge merge, SWMM_ScnMergeSummary* out)
+    SWMM_ScnApplyReport swmm_scn_merge_report(SWMM_ScnMerge merge)
+    int swmm_scn_merge_conflict_count(SWMM_ScnMerge merge)
+    int swmm_scn_merge_conflict_get(SWMM_ScnMerge merge, int index, SWMM_ScnMergeConflict* out)
+    void swmm_scn_merge_free(SWMM_ScnMerge merge)
     int swmm_scn_export_inp(SWMM_Gpkg g, const char* ref, const char* inp_path) nogil
     int swmm_scn_export_prov(SWMM_Gpkg g, const char* simulation_id, const char* path) nogil
 
@@ -936,6 +968,8 @@ _SCN_REASONS = {-1: "error", -2: "not_found", -3: "ambiguous", -4: "dirty",
 _ON_DIRTY = {"refuse": 0, "park": 1, "discard": 2}
 _APPLY_MODES = {"strict": 0, "interactive": 1, "three_way": 2, "force": 3}
 _CHOICES = {"keep": 0, "take": 1}
+_MERGE_CHOICES = {"ours": 0, "theirs": 1}
+_MERGE_CHOICE_NAMES = {0: "ours", 1: "theirs", 2: "value"}
 
 
 class HistoryError(GeoPackageError):
@@ -946,8 +980,8 @@ class HistoryError(GeoPackageError):
         (uncommitted changes and C{on_dirty="refuse"}), C{no_working_copy},
         C{exists} (a scenario or milestone of that name), C{invalid} (an
         argument), C{corrupt} (a snapshot lost its hash), C{conflict} (a
-        patch's conflict has no answer), C{model} (a patched model does not
-        load) or C{error}.
+        patch's or a merge's conflict has no answer), C{model} (a patched or
+        combined model does not load) or C{error}.
     """
 
     def __init__(self, reason, message):
@@ -1109,6 +1143,38 @@ class PatchReport(NamedTuple):
     model_errors: list
     model_warnings: list
     changes: list
+
+
+class MergeConflict(NamedTuple):
+    """One conflict of a merge; in :attr:`MergeResult.conflicts`."""
+    seq: int
+    object_kind: str
+    object_id: str
+    table_name: Optional[str]
+    column_name: Optional[str]
+    key: Optional[str]
+    ancestor: Optional[str]
+    ours: Optional[str]
+    theirs: Optional[str]
+    reason: Optional[str]
+    choice: Optional[str]
+    value: Optional[str]
+    can_take: bool
+    can_value: bool
+
+
+class MergeResult(NamedTuple):
+    """The merge in progress; from :meth:`History.merge` and :meth:`History.resolve`."""
+    ours: str
+    theirs: str
+    ancestor: str
+    started_at: str
+    actor: str
+    open: int
+    written: bool
+    refused: Optional[str]
+    conflicts: list
+    report: PatchReport
 
 
 cdef class History:
@@ -1686,6 +1752,95 @@ cdef class History:
         return _apply_call(self, None, path, None, mode, reverse, id_map, commit, message,
                            author, agent_session, app, resolutions, False)
 
+    def merge(self, theirs=None) -> object:
+        """Combine another revision into the working copy (a three-way merge), or report
+        the merge in progress.
+
+        A change only one side made since the common ancestor is taken, the
+        same change once; rules and text sections merge line by line. A value
+        changed both ways, an object deleted on one side and changed on the
+        other, an object added on both sides under one ID, a list changed
+        both ways and lines changed both ways are conflicts, which
+        L{resolve} answers. The merge is kept in the file. Once no conflict
+        is open, the combined model is written to the working copy and
+        L{commit} makes a revision of kind C{merge} whose parents are the
+        base and theirs. To give a merge up, switch to the current scenario
+        with C{on_dirty="discard"}.
+
+        @param theirs: The revision to combine; C{None} to report the merge
+            in progress.
+        @return: C{None} when there is nothing to combine (theirs is the
+            working copy's base or one of its ancestors). Else the merge:
+            C{ours}, C{theirs} and C{ancestor} (revision IDs); C{started_at};
+            C{actor}; C{open}, the conflicts without an answer; C{written},
+            true when the combined model is in the working copy; C{refused}
+            (C{"conflict"} while a conflict is open, C{"model"} when the
+            combined model does not load, else C{None}); C{conflicts}, one
+            per conflict (C{seq}, C{object_kind}, C{object_id},
+            C{table_name}, C{column_name}, C{key}, C{ancestor}, C{ours},
+            C{theirs}, C{reason}, C{choice} (C{None}, C{"ours"},
+            C{"theirs"} or C{"value"}), C{value}, C{can_take},
+            C{can_value}); and C{report}, theirs' changes checked or written
+            as L{apply_patch} reports them, whose C{warnings} also name edits
+            made one link apart.
+        @rtype: MergeResult
+        @raise HistoryError: Reason C{dirty} when the working copy has
+            uncommitted changes; C{invalid} when theirs shares no history
+            with it or changes the 2D mesh, or another merge is in progress;
+            C{not_found} with no C{theirs} and no merge in progress.
+        """
+        cdef bytes b_ref = _enc(theirs)
+        cdef SWMM_Gpkg g = self._gpkg._h()
+        cdef const char* c_ref = _ptr(b_ref)
+        cdef SWMM_ScnMerge m = NULL
+        cdef int rc
+        with nogil:
+            rc = swmm_scn_merge(g, c_ref, &m)
+        try:
+            if rc < 0 and rc not in (-9, -10):
+                self._check(rc, f"Combining {theirs} failed" if theirs is not None
+                            else "Reading the merge failed")
+            if rc == 1:
+                return None
+            return _merge_result(m, rc)
+        finally:
+            swmm_scn_merge_free(m)
+
+    def resolve(self, int conflict, choice) -> object:
+        """Answer one conflict of the merge in progress.
+
+        @param conflict: The conflict's C{seq}, from L{merge}.
+        @param choice: C{"ours"} keeps the working copy's value; C{"theirs"}
+            takes theirs (for an object deleted here, theirs' whole object);
+            C{("value", text)} gives the value (for an object added on both
+            sides, a new ID for theirs').
+        @return: The merge after the answer, as L{merge} reports it; the
+            last answer writes the combined model.
+        @rtype: MergeResult
+        @raise HistoryError: Reason C{invalid} for an unknown conflict, an
+            answer the conflict cannot take or a merge already written;
+            C{not_found} with no merge in progress; C{dirty} when the working
+            copy changed during the merge.
+        """
+        cdef bytes b_value = None
+        cdef int code
+        if isinstance(choice, tuple) and len(choice) == 2 and choice[0] == "value":
+            b_value = _enc(str(choice[1]))
+            code = 2
+        elif choice in _MERGE_CHOICES:
+            code = _MERGE_CHOICES[choice]
+        else:
+            raise ValueError(f"answer to conflict {conflict} must be 'ours', 'theirs' or "
+                             f"('value', text), not {choice!r}")
+        cdef SWMM_Gpkg g = self._gpkg._h()
+        cdef const char* c_value = _ptr(b_value)
+        cdef int rc
+        with nogil:
+            rc = swmm_scn_resolve(g, conflict, code, c_value)
+        if rc < 0 and rc not in (-9, -10):
+            self._check(rc, f"Answering conflict {conflict} failed")
+        return self.merge()
+
 
 def inspect_patch(str path) -> object:
     """Read a patch file without a model.
@@ -1766,6 +1921,26 @@ cdef object _apply_report(SWMM_ScnApplyReport report):
             "extent": (c.min_x, c.min_y, c.max_x, c.max_y) if c.has_extent else None})
     out["changes"] = [PatchChange(**change) for change in changes]
     return PatchReport(**out)
+
+
+cdef object _merge_result(SWMM_ScnMerge merge, int rc):
+    cdef SWMM_ScnMergeSummary s
+    cdef SWMM_ScnMergeConflict c
+    swmm_scn_merge_summary(merge, &s)
+    conflicts = []
+    for i in range(swmm_scn_merge_conflict_count(merge)):
+        swmm_scn_merge_conflict_get(merge, i, &c)
+        conflicts.append(MergeConflict(
+            seq=c.seq, object_kind=_dec(c.object_kind), object_id=_dec(c.object_id),
+            table_name=_dec(c.table_name), column_name=_dec(c.column_name), key=_dec(c.key),
+            ancestor=_dec(c.ancestor), ours=_dec(c.ours), theirs=_dec(c.theirs),
+            reason=_dec(c.reason), choice=_MERGE_CHOICE_NAMES.get(c.choice),
+            value=_dec(c.value), can_take=bool(c.can_take), can_value=bool(c.can_value)))
+    return MergeResult(
+        ours=_dec(s.ours), theirs=_dec(s.theirs), ancestor=_dec(s.ancestor),
+        started_at=_dec(s.started_at), actor=_dec(s.actor), open=s.open,
+        written=bool(s.written), refused={-9: "conflict", -10: "model"}.get(rc),
+        conflicts=conflicts, report=_apply_report(swmm_scn_merge_report(merge)))
 
 
 def _apply_call(History history, inp_in, str path, inp_out, mode, reverse, id_map, commit,

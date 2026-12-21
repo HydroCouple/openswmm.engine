@@ -120,7 +120,8 @@ TEST(ScenarioSchema, CreatingItTwiceChangesNothing) {
 }
 
 // Every provenance table has the plan's columns, types and keys, plus the hash_version the
-// owner added to prov_snapshots (2026-12-18).
+// owner added to prov_snapshots (2026-12-18) and the merge tables kept in the file (owner
+// decision Q3-1, 2026-12-20).
 TEST(ScenarioSchema, TablesMatchThePlan) {
     const fs::path file = freshFolder("tables") / "model.gpkg";
     createFile(file);
@@ -160,7 +161,16 @@ TEST(ScenarioSchema, TablesMatchThePlan) {
           "applied:INTEGER:1:0", "skipped:INTEGER:1:0", "resolved:INTEGER:1:0"}},
         {"prov_ref_moves",
          {"batch_id:TEXT:1:1", "name:TEXT:1:2", "from_revision:TEXT:0:0", "to_revision:TEXT:1:0",
-          "at:TEXT:1:0", "actor:TEXT:1:0"}}};
+          "at:TEXT:1:0", "actor:TEXT:1:0"}},
+        {"prov_merge",
+         {"id:INTEGER:0:1", "ours_revision:TEXT:1:0", "theirs_revision:TEXT:1:0",
+          "ancestor_revision:TEXT:1:0", "started_at:TEXT:1:0", "actor:TEXT:1:0",
+          "merged_hash:TEXT:0:0"}},
+        {"prov_merge_conflicts",
+         {"seq:INTEGER:0:1", "object_kind:TEXT:1:0", "object_id:TEXT:1:0", "table_name:TEXT:0:0",
+          "column_name:TEXT:0:0", "row_key:TEXT:0:0", "ancestor_value:TEXT:0:0",
+          "ours_value:TEXT:0:0", "theirs_value:TEXT:0:0", "reason:TEXT:1:0", "choice:TEXT:0:0",
+          "value:TEXT:0:0"}}};
     std::set<std::string> found;
     for (const auto& table : tablesOf(db.get()))
         if (table.rfind("prov_", 0) == 0)

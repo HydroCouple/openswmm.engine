@@ -29,7 +29,9 @@
 #include "ModelSupplement.hpp"
 #include "ProvenanceSchema.hpp"
 #include "ScenarioCodec.hpp"
+#include "ScenarioCompare.hpp"
 #include "ScenarioDetail.hpp"
+#include "ScenarioMerge.hpp"
 #include "ScenarioRegistry.hpp"
 #include "ScenarioRows.hpp"
 #include "core/FileIO.hpp"
@@ -415,6 +417,32 @@ std::map<std::string, PatchRows> patchObject(const Target& t, const PatchBlock& 
             break;
         default:
             break;
+        }
+    }
+    return out;
+}
+
+/// An object as another partition of the file holds it, in the shape patchObject() gives.
+std::map<std::string, PatchRows> partitionObject(Target& t, const std::string& partition,
+                                                 const std::string& kind, const std::string& id) {
+    std::map<std::string, PatchRows> out;
+    for (auto* r : t.readersFor(kind)) {
+        const Rows rows = r->read(partition, kind, id);
+        if (rows.values.empty())
+            continue;
+        const bool ordered = std::string(r->spec->compare) == "ordered";
+        PatchRows& p = out[std::string(r->spec->table) + (ordered ? "#list" : "")];
+        if (ordered) {
+            p.columns = r->columns;
+            p.tuples = rows.values;
+            continue;
+        }
+        for (std::size_t i = 0; i < rows.values.size(); ++i) {
+            std::vector<std::pair<std::string, PatchValue>> fields;
+            for (std::size_t c = 0; c < r->columns.size(); ++c)
+                fields.emplace_back(r->columns[c], rows.values[i][c]);
+            p.rows.push_back(std::move(fields));
+            p.geoms.push_back(i < rows.geoms.size() ? rows.geoms[i] : PatchValue{});
         }
     }
     return out;
@@ -825,6 +853,8 @@ struct Plan {
     Patch patch;
     ApplyReport report;
     std::vector<Writer> writers; ///< One per report item.
+    bool three_way = false;      ///< The patch's from state is the common ancestor.
+    std::string theirs;          ///< Three-way: the partition of the patch's to state, or empty.
 };
 
 /// Write order of the kinds: what other objects refer to comes first.
@@ -976,8 +1006,16 @@ void classifyObject(Plan& p, int bi) {
         } else if (adding && same) {
             push(std::move(it), "already", {}, std::move(w));
         } else if (adding) {
+            // Take replaces the model's object; in three-way mode a value is a new ID for the
+            // patch's object, so that both are kept.
             w.can_take = true;
-            w.write = [insert, erase](const PatchValue* v) {
+            w.can_value = p.three_way;
+            w.like = PatchValue{PatchValue::Type::Text, id};
+            w.write = [insert, erase, tp, kind, object](const PatchValue* v) {
+                if (v) {
+                    insertObject(*tp, kind, v->text, *object);
+                    return;
+                }
                 erase(v);
                 insert(v);
             };
@@ -992,6 +1030,32 @@ void classifyObject(Plan& p, int bi) {
         }
         finish();
         return;
+    }
+
+    // Three-way: an object the model removed and the patch changes is one conflict. Keep leaves
+    // it removed; take writes the patch's to state of the whole object.
+    if (p.three_way) {
+        const std::string theirs_id = b.change == "rename" ? b.new_id : b.id;
+        const std::string to = t.mapped(theirs_id);
+        if (readObject(t, kind, id).empty() && readObject(t, kind, to).empty()) {
+            ApplyItem it = start({}, {}, id);
+            it.patch = b.change;
+            Writer w;
+            if (!p.theirs.empty()) {
+                auto object = std::make_shared<const std::map<std::string, PatchRows>>(
+                    partitionObject(t, p.theirs, kind, theirs_id));
+                if (!object->empty()) {
+                    w.can_take = true;
+                    w.write = [tp, kind, to, object](const PatchValue*) {
+                        insertObject(*tp, kind, to, *object);
+                    };
+                }
+            }
+            push(std::move(it), "conflict", "the model removed the object, which the patch changes",
+                 std::move(w));
+            finish();
+            return;
+        }
     }
 
     // A rename comes first; the block's values are then written under the ID the object has.
@@ -1088,14 +1152,28 @@ void classifyObject(Plan& p, int bi) {
             w.write = [tp, r, kind, live, key, column, newer](const PatchValue* v) {
                 updateValue(*tp, *r, kind, *live, key, column, v ? *v : newer);
             };
+            // Three-way: a text both sides changed (a rule) is merged line by line.
+            const bool text = p.three_way && std::string(r->spec->compare) == "text" &&
+                              current.type == PatchValue::Type::Text &&
+                              older.type == PatchValue::Type::Text &&
+                              newer.type == PatchValue::Type::Text;
+            std::optional<std::string> merged;
             if (sameValue(current, older, null_default, t.convert_units)) {
                 push(std::move(it), "clean", {}, std::move(w));
             } else if (sameValue(current, newer, null_default, t.convert_units)) {
                 push(std::move(it), "already", {}, std::move(w));
+            } else if (text && (merged = mergeLines(older.text, current.text, newer.text))) {
+                const PatchValue combined{PatchValue::Type::Text, *merged};
+                w.write = [tp, r, kind, live, key, column, combined](const PatchValue* v) {
+                    updateValue(*tp, *r, kind, *live, key, column, v ? *v : combined);
+                };
+                push(std::move(it), "clean", "merged by line", std::move(w));
             } else {
                 w.can_take = true;
                 w.can_value = !geom;
-                push(std::move(it), "conflict", "the model holds another value", std::move(w));
+                push(std::move(it), "conflict",
+                     text ? "both sides changed the same lines" : "the model holds another value",
+                     std::move(w));
             }
         } else if (line.kind == PatchLine::Kind::AddedRow ||
                    line.kind == PatchLine::Kind::RemovedRow) {
@@ -1252,14 +1330,22 @@ void classifySection(Plan& p, int bi) {
             w.write = [tp, table, name, newer](const PatchValue* v) {
                 writeSection(*tp, table, name, v ? v->text : newer);
             };
+            std::optional<std::string> merged;
             if (present && current == older) {
                 push("clean", {});
             } else if (present && current == newer) {
                 push("already", {});
+            } else if (present && p.three_way && (merged = mergeLines(older, current, newer))) {
+                const std::string combined = *merged;
+                w.write = [tp, table, name, combined](const PatchValue* v) {
+                    writeSection(*tp, table, name, v ? v->text : combined);
+                };
+                push("clean", "merged by line");
             } else {
                 w.can_take = w.can_value = true;
-                push("conflict",
-                     present ? "the section holds other text" : "the section is missing");
+                push("conflict", !present      ? "the section is missing"
+                                 : p.three_way ? "both sides changed the same lines"
+                                               : "the section holds other text");
             }
             continue;
         }
@@ -1394,11 +1480,17 @@ Plan makePlan(sqlite3* db, std::string_view text, const ApplyOptions& o) {
                                  r.applied_in.substr(0, 12) + ".");
     }
     p.target = std::move(t);
+    p.three_way = o.mode == ApplyMode::ThreeWay;
+    p.theirs = o.theirs_partition;
     for (int i = 0; i < static_cast<int>(p.patch.blocks.size()); ++i) {
         if (p.patch.blocks[i].kind == "section")
             classifySection(p, i);
         else
             classifyObject(p, i);
+    }
+    for (std::size_t i = 0; i < r.items.size(); ++i) {
+        r.items[i].can_take = p.writers[i].can_take;
+        r.items[i].can_value = p.writers[i].can_value;
     }
     tally(r);
     return p;
@@ -1418,6 +1510,13 @@ int decide(Plan& p, const ApplyOptions& o) {
             throw HistoryError(Error::Invalid, "change " + n + " cannot take the patch's value");
         if (a.choice == Resolution::Choice::Value && !w.can_value)
             throw HistoryError(Error::Invalid, "change " + n + " cannot take another value");
+        // A new ID for an added object must be free.
+        const ApplyItem& it = items[static_cast<std::size_t>(a.item)];
+        if (a.choice == Resolution::Choice::Value && it.change == "add" && it.column.empty() &&
+            (a.value.empty() || a.value == "null" ||
+             !readObject(*p.target, it.kind, a.value).empty()))
+            throw HistoryError(Error::Invalid, "change " + n + " needs an ID no " + it.kind +
+                                                   " has: '" + a.value + "' is in use or empty");
         answers[a.item] = &a;
     }
     int open = 0;
@@ -1436,7 +1535,8 @@ int decide(Plan& p, const ApplyOptions& o) {
         const auto a = answers.find(static_cast<int>(i));
         if (o.mode == ApplyMode::Force) {
             it.action = p.writers[i].can_take ? "take" : "keep";
-        } else if (o.mode == ApplyMode::Interactive && a != answers.end()) {
+        } else if ((o.mode == ApplyMode::Interactive || o.mode == ApplyMode::ThreeWay) &&
+                   a != answers.end()) {
             switch (a->second->choice) {
             case Resolution::Choice::KeepTarget:
                 it.action = "keep";
@@ -1560,9 +1660,64 @@ std::string writtenRefs(const Plan& p) {
     return "[" + out + "]";
 }
 
+/// What a three-way write is checked for: references to objects the working copy does not
+/// have (errors), and nodes no link ends at (warnings), each as the report says it.
+struct Findings {
+    std::set<std::string> dangling, orphans;
+};
+
+Findings findings(Target& t) {
+    Findings out;
+    std::set<std::pair<std::string, std::string>> objects;
+    for (const auto& [key, hash] : hashPartition(t.db, kWorkingCopy))
+        objects.insert(key);
+    for (const auto& ref : references()) {
+        if (!t.hasColumn(ref.table, ref.column))
+            continue;
+        // The object a row belongs to, when its table names it in a column of its own.
+        std::string owner_kind, owner_id = "NULL";
+        for (const auto& spec : registry())
+            if (ref.table == std::string(spec.table) && std::string(spec.source) == spec.table &&
+                isLiteral(spec.kind_expr) && isIdentifier(spec.id_expr)) {
+                owner_kind = literalKind(spec);
+                owner_id = std::string("\"") + spec.id_expr + "\"";
+                break;
+            }
+        const std::string column = std::string("\"") + ref.column + "\"";
+        std::string sql = "SELECT DISTINCT " + owner_id + ", " + column + " FROM \"" + ref.table +
+                          "\" WHERE simulation_id = ?1 AND " + column + " IS NOT NULL AND " +
+                          column + " NOT IN ('', '*')";
+        if (*ref.where)
+            sql += std::string(" AND (") + ref.where + ")";
+        auto s = prepare(t.db, sql);
+        bind_text(s.get(), 1, kWorkingCopy);
+        while (sqlite3_step(s.get()) == SQLITE_ROW) {
+            const std::string named = textOf(s.get(), 1);
+            if (objects.count({ref.kind, named}))
+                continue;
+            const std::string who =
+                owner_kind.empty() ? std::string(ref.table) : owner_kind + " " + textOf(s.get(), 0);
+            out.dangling.insert(who + " names " + ref.kind + " " + named + " (" + ref.column +
+                                "), which the model does not have");
+        }
+    }
+    if (t.tables.count("nodes") && t.tables.count("links")) {
+        auto s = prepare(t.db, "SELECT node_id FROM nodes WHERE simulation_id = ?1 AND node_id "
+                               "NOT IN (SELECT from_node FROM links WHERE simulation_id = ?1 "
+                               "UNION SELECT to_node FROM links WHERE simulation_id = ?1)");
+        bind_text(s.get(), 1, kWorkingCopy);
+        while (sqlite3_step(s.get()) == SQLITE_ROW)
+            out.orphans.insert("Node " + textOf(s.get(), 0) + " is joined to no link.");
+    }
+    return out;
+}
+
 /// Check, write, load through the engine, and commit a revision of @p kind when asked.
 ApplyReport applyCore(sqlite3* db, std::string_view text, const ApplyOptions& o,
                       const std::string& kind = "patch") {
+    if (kind != "merge" && mergeInProgress(db))
+        throw HistoryError(Error::Invalid, "a merge is in progress: commit it, or switch with "
+                                           "DISCARD to end it");
     if (o.commit) {
         if (o.who.author.empty())
             throw HistoryError(Error::Invalid, "a revision needs an author");
@@ -1590,7 +1745,8 @@ ApplyReport applyCore(sqlite3* db, std::string_view text, const ApplyOptions& o,
             commit(db, "Model before applying patch: " + title, o.who, "import");
     }
 
-    // Write the changes, keeping the working copy until the result loads.
+    // Write the changes, keeping the working copy until the result loads. A three-way write
+    // must leave no reference dangling that the model did not have before.
     int written = 0;
     {
         gpkg::Transaction tx(db);
@@ -1598,10 +1754,20 @@ ApplyReport applyCore(sqlite3* db, std::string_view text, const ApplyOptions& o,
         clearPartition(db, kBackup);
         ensureSimulationRow(db, kBackup, "model", "");
         copyPartition(db, kWorkingCopy, kBackup);
+        const Findings before = p.three_way ? findings(*p.target) : Findings{};
         written = writeAll(p);
+        if (p.three_way) {
+            const Findings after = findings(*p.target);
+            for (const auto& d : after.dangling)
+                if (!before.dangling.count(d))
+                    r.model_errors.push_back(d);
+            for (const auto& orphan : after.orphans)
+                if (!before.orphans.count(orphan))
+                    r.warnings.push_back(orphan);
+        }
         tx.commit();
     }
-    const bool loads = loadModel(path, r.model_errors, r.model_warnings);
+    const bool loads = r.model_errors.empty() && loadModel(path, r.model_errors, r.model_warnings);
     {
         gpkg::Transaction tx(db);
         exec(db, "PRAGMA defer_foreign_keys = ON");
@@ -1758,6 +1924,14 @@ ApplyReport checkPatch(sqlite3* db, std::string_view text, const ApplyOptions& o
 
 ApplyReport applyPatch(sqlite3* db, std::string_view text, const ApplyOptions& options) {
     return applyCore(db, text, options);
+}
+
+ApplyReport applyMerge(sqlite3* db, std::string_view text, const ApplyOptions& options) {
+    ApplyOptions o = options;
+    o.mode = ApplyMode::ThreeWay;
+    o.commit = false;
+    o.who = {};
+    return applyCore(db, text, o, "merge");
 }
 
 ApplyReport revert(sqlite3* db, const std::string& ref, const std::string& message,

@@ -294,7 +294,7 @@ try:
     from ._geopackage import (
         GeoPackage, History, HistoryError, apply_patch_to_inp, inspect_patch,
         HistoryStatus, HistoryRef, HistoryChange, Revision, JournalEntry, PatchInfo, PatchChange,
-        PatchReport,
+        PatchReport, MergeConflict, MergeResult,
     )
     HAS_GEOPACKAGE = True
 except ModuleNotFoundError as error:
@@ -453,7 +453,7 @@ if not HAS_2D:
 if HAS_GEOPACKAGE:
     __all__ += ["GeoPackage", "History", "HistoryError", "apply_patch_to_inp", "inspect_patch",
                 "HistoryStatus", "HistoryRef", "HistoryChange", "Revision", "JournalEntry",
-                "PatchInfo", "PatchChange", "PatchReport"]
+                "PatchInfo", "PatchChange", "PatchReport", "MergeConflict", "MergeResult"]
 
 from ._process_components import KnownProcessComponent as KnownProcessComponent
 from ._process_components import ComponentLibrary as ComponentLibrary

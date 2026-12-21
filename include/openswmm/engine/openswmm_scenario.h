@@ -91,8 +91,8 @@ extern "C" {
 #define SWMM_SCN_ERR_EXISTS -6          /**< A scenario or milestone of that name exists. */
 #define SWMM_SCN_ERR_INVALID -7         /**< An argument is missing or malformed. */
 #define SWMM_SCN_ERR_CORRUPT -8         /**< A snapshot no longer has the hash it is named for. */
-#define SWMM_SCN_ERR_CONFLICT -9 /**< A patch's conflict has no answer; nothing was written. */
-#define SWMM_SCN_ERR_MODEL -10   /**< The patched model does not load; nothing was kept. */
+#define SWMM_SCN_ERR_CONFLICT -9        /**< A patch's or a merge's conflict has no answer. */
+#define SWMM_SCN_ERR_MODEL -10          /**< The patched model does not load; nothing was kept. */
 
 #define SWMM_SCN_REFUSE 0  /**< swmm_scn_switch: fail when there are uncommitted changes. */
 #define SWMM_SCN_PARK 1    /**< swmm_scn_switch: keep them as a revision no scenario points at. */
@@ -272,6 +272,11 @@ SWMM_ENGINE_API int swmm_scn_status(SWMM_Gpkg g, SWMM_ScnStatus* out);
  * Nothing is written when the working copy equals its base. A project's first commit starts
  * the scenario "Baseline". Journal entries not yet committed are tied to the revision.
  *
+ * During a merge (swmm_scn_merge()) the commit makes a revision of kind merge whose parents are
+ * the base and theirs, even when the model equals the base, and ends the merge. A NULL message
+ * is then "Combine <theirs> into <scenario>". It is refused with SWMM_SCN_ERR_CONFLICT while a
+ * conflict has no answer or the combined model is not written.
+ *
  * @param[in] g Open GeoPackage.
  * @param[in] message Commit message; may be NULL.
  * @param[in] who Author (required), agent session and app.
@@ -287,7 +292,9 @@ SWMM_ENGINE_API int swmm_scn_commit(SWMM_Gpkg g, const char* message, const SWMM
  *
  * A scenario name makes that scenario current; any other ref leaves the working copy on no
  * scenario. A ref to the revision the working copy is based on only changes the current
- * scenario and keeps uncommitted changes. Reload the model afterwards.
+ * scenario and keeps uncommitted changes. Reload the model afterwards. A switch that replaces
+ * the working copy ends a merge in progress; to give a merge up, switch to the current
+ * scenario with SWMM_SCN_DISCARD, which puts its base back.
  *
  * Parked changes become a revision whose author is the author of the newest uncommitted
  * journal entry, or "openswmm.engine" when there is none; swmm_scn_switch_as names the author
@@ -805,6 +812,132 @@ SWMM_ENGINE_API const char* swmm_scn_apply_message(SWMM_ScnApplyReport report, i
 
 /** @brief Free a report; NULL is ignored. */
 SWMM_ENGINE_API void swmm_scn_apply_free(SWMM_ScnApplyReport report);
+
+/* =========================================================================
+ * Merge
+ * ========================================================================= */
+
+/** @brief Opaque state of a merge; free with swmm_scn_merge_free(). */
+typedef void* SWMM_ScnMerge;
+
+/** @brief A merge's revisions and counts. Strings are owned by the merge. */
+typedef struct SWMM_ScnMergeSummary {
+    const char* ours;       /**< The revision the working copy is based on. */
+    const char* theirs;     /**< The revision combined into it. */
+    const char* ancestor;   /**< Their nearest common ancestor. */
+    const char* started_at; /**< When the merge started, UTC. */
+    const char* actor;      /**< Who started it. */
+    int conflicts;          /**< Conflicts found. */
+    int open;               /**< Conflicts without an answer. */
+    int written;            /**< 1 when the combined model is in the working copy and loads. */
+} SWMM_ScnMergeSummary;
+
+/**
+ * @brief One conflict of a merge. Strings are owned by the merge; a member that does not apply
+ *        is NULL.
+ */
+typedef struct SWMM_ScnMergeConflict {
+    int seq;                 /**< Names the conflict to swmm_scn_resolve(). */
+    const char* object_kind; /**< node, link, subcatchment, curve, option, section, ... */
+    const char* object_id;   /**< The object's ID. */
+    const char* table_name;  /**< Table of a value or row; NULL for a whole object. */
+    const char* column_name; /**< Column; NULL for a whole object. */
+    const char* key;         /**< Key of the row within its object; NULL for none. */
+    const char* ancestor;    /**< The common ancestor's value. */
+    const char* ours;        /**< The working copy's value. */
+    const char* theirs;      /**< Theirs' value. */
+    const char* reason;      /**< Why it conflicts. */
+    int choice; /**< -1 while open; SWMM_SCN_KEEP_TARGET (ours), _TAKE_PATCH or _USE_VALUE. */
+    const char* value; /**< The value of a SWMM_SCN_USE_VALUE answer. */
+    int can_take;      /**< 1 when theirs can be taken; known until the merge is written. */
+    int can_value;     /**< 1 when a value can be given; known until the merge is written. */
+} SWMM_ScnMergeConflict;
+
+/**
+ * @brief Combine another revision into the working copy (three-way merge), or report the merge
+ *        in progress.
+ *
+ * @details The merge starts from the nearest common ancestor of the working copy's base (ours)
+ *          and @p theirs_ref (the newest when there are several, as a warning says), and takes
+ *          theirs' changes object by object and column by column: a change only one side made
+ *          is taken, the same change once, rules and text sections merge line by line. The
+ *          same value changed both ways, an object deleted on one side and changed on the
+ *          other, an object added on both sides under one ID, a list changed both ways and
+ *          lines changed both ways are conflicts, which swmm_scn_resolve() answers.
+ *
+ *          The merge is kept in the file between calls. Once no conflict is open, the combined
+ *          model is written to the working copy in one transaction, checked for references it
+ *          left dangling and loaded through the engine; a model that does not load is not kept.
+ *          Then swmm_scn_commit() makes the merge revision; a switch that replaces the working
+ *          copy ends the merge instead. The report's warnings name edits both sides made to
+ *          nodes and links within one link of each other, and nodes no link joins any more.
+ *
+ * @param[in] g Open GeoPackage of a file on disk.
+ * @param[in] theirs_ref Revision, scenario, milestone or run to combine; NULL or "" for the merge
+ *     in progress, which is checked again and written once every conflict has an answer.
+ * @param[out] out The merge; may be NULL. Free with swmm_scn_merge_free().
+ * @return SWMM_SCN_OK when the combined model is written; SWMM_SCN_NOTHING_TO_COMMIT when theirs
+ *     is the base or one of its ancestors; SWMM_SCN_ERR_CONFLICT while a conflict has no
+ *     answer (nothing is written); SWMM_SCN_ERR_MODEL when the combined model does not load
+ *     (nothing is written; a merge without conflicts ends); SWMM_SCN_ERR_DIRTY for uncommitted
+ *     changes; SWMM_SCN_ERR_NOT_FOUND for no merge in progress; SWMM_SCN_ERR_INVALID for a
+ *     revision without shared history, a 2D mesh change, or another revision while a merge is
+ *     in progress; or another negative error code.
+ */
+SWMM_ENGINE_API int swmm_scn_merge(SWMM_Gpkg g, const char* theirs_ref, SWMM_ScnMerge* out);
+
+/**
+ * @brief Answer one conflict of the merge in progress.
+ *
+ * @details An answer can be changed until the combined model is written, which the last answer
+ *          does. swmm_scn_merge() with a NULL ref then reports the merge.
+ *
+ * @param[in] g Open GeoPackage of a file on disk.
+ * @param[in] conflict The conflict's seq.
+ * @param[in] choice SWMM_SCN_KEEP_TARGET keeps ours; SWMM_SCN_TAKE_PATCH takes theirs (for an
+ *     object ours deleted: theirs' whole object; for an object theirs deleted: the deletion);
+ *     SWMM_SCN_USE_VALUE writes @p value (for an object both sides added under one ID: a new ID
+ *     for theirs' object).
+ * @param[in] value The value of a SWMM_SCN_USE_VALUE answer, as text.
+ * @return SWMM_SCN_OK when the answer completed the merge and the combined model is written;
+ *     SWMM_SCN_ERR_CONFLICT when the answer is kept and other conflicts are open;
+ *     SWMM_SCN_ERR_MODEL when the combined model does not load (the answers are kept);
+ *     SWMM_SCN_ERR_NOT_FOUND when no merge is in progress; SWMM_SCN_ERR_INVALID for an unknown
+ *     conflict, an answer it cannot take, or a merge already written; SWMM_SCN_ERR_DIRTY when
+ *     the working copy changed during the merge; or another negative error code.
+ */
+SWMM_ENGINE_API int swmm_scn_resolve(SWMM_Gpkg g, int conflict, int choice, const char* value);
+
+/**
+ * @brief Read a merge's revisions and counts.
+ * @return SWMM_SCN_OK, or SWMM_SCN_ERR_INVALID for a NULL merge or output.
+ */
+SWMM_ENGINE_API int swmm_scn_merge_summary(SWMM_ScnMerge merge, SWMM_ScnMergeSummary* out);
+
+/**
+ * @brief The check or the write of theirs' changes, read with swmm_scn_apply_summary(),
+ *        swmm_scn_apply_get() and swmm_scn_apply_message(). Empty once the combined model is
+ *        written, apart from its warnings.
+ * @return The report, owned by the merge: do not pass it to swmm_scn_apply_free(). NULL for a
+ *     NULL merge.
+ */
+SWMM_ENGINE_API SWMM_ScnApplyReport swmm_scn_merge_report(SWMM_ScnMerge merge);
+
+/** @brief Number of conflicts of a merge, answered ones included; -1 for a NULL merge. */
+SWMM_ENGINE_API int swmm_scn_merge_conflict_count(SWMM_ScnMerge merge);
+
+/**
+ * @brief Read one conflict of a merge.
+ * @param[in] merge The merge.
+ * @param[in] index 0 to count - 1, in seq order.
+ * @param[out] out Filled on success.
+ * @return SWMM_SCN_OK, or SWMM_SCN_ERR_INVALID.
+ */
+SWMM_ENGINE_API int swmm_scn_merge_conflict_get(SWMM_ScnMerge merge, int index,
+                                                SWMM_ScnMergeConflict* out);
+
+/** @brief Free a merge; NULL is ignored. */
+SWMM_ENGINE_API void swmm_scn_merge_free(SWMM_ScnMerge merge);
 
 /* =========================================================================
  * Model export

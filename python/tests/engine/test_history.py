@@ -436,6 +436,93 @@ class TestPatches(HistoryCase):
         self.assertEqual(caught.exception.reason, "invalid")
 
 
+class TestMerge(HistoryCase):
+
+    STEP = ("UPDATE options SET value = '{}' "
+            "WHERE simulation_id = 'default' AND key = 'VARIABLE_STEP'")
+
+    def branches(self, ours_sql, theirs_sql):
+        """Commit the example, then edit Alt one way and Baseline another."""
+        path = self.project()
+        gpkg, history = self.open(path)
+        first = history.commit("Imported", author="Ada Modeler")
+        history.create("Alt")
+        history.switch("Alt")
+        self.edit(gpkg, path, theirs_sql)
+        gpkg, history = self.open(path)
+        alt = history.commit("Alt edit", author="Ada Modeler")
+        history.switch("Baseline")
+        self.edit(gpkg, path, ours_sql)
+        gpkg, history = self.open(path)
+        ours = history.commit("Baseline edit", author="Ada Modeler")
+        return history, first, ours, alt
+
+    def test_changes_on_both_sides_combine_into_a_merge_revision(self):
+        history, first, ours, alt = self.branches(self.ALLOW_PONDING, self.STEP.format("0.5"))
+        self.assertIsNone(history.merge("Baseline"))
+        merge = history.merge("Alt")
+        self.assertEqual((merge.ours, merge.theirs, merge.ancestor), (ours, alt, first))
+        self.assertEqual((merge.open, merge.written, merge.refused, merge.conflicts),
+                         (0, True, None, []))
+        self.assertEqual(merge.report.written, 1)
+        self.assertTrue(history.status().dirty)
+
+        combined = history.commit(None, author="Ada Modeler")
+        revision = history.log()[0]
+        self.assertEqual((revision.revision_id, revision.kind, revision.parents, revision.message),
+                         (combined, "merge", [ours, alt], "Combine Alt into Baseline"))
+        self.assertEqual(sorted(c.object_id for c in history.compare(first, combined)),
+                         ["ALLOW_PONDING", "VARIABLE_STEP"])
+        with self.assertRaises(HistoryError) as caught:
+            history.merge()
+        self.assertEqual(caught.exception.reason, "not_found")
+
+    def test_a_conflict_waits_for_its_answer(self):
+        history, first, ours, alt = self.branches(self.STEP.format("0.6"),
+                                                  self.STEP.format("0.5"))
+        merge = history.merge("Alt")
+        self.assertEqual((merge.open, merge.written, merge.refused), (1, False, "conflict"))
+        conflict = merge.conflicts[0]
+        self.assertEqual((conflict.object_kind, conflict.object_id, conflict.table_name,
+                          conflict.column_name, conflict.ancestor, conflict.ours,
+                          conflict.theirs, conflict.choice),
+                         ("option", "VARIABLE_STEP", "options", "value", "0.75", "0.6", "0.5",
+                          None))
+        self.assertTrue(conflict.can_take and conflict.can_value)
+        self.assertEqual(history.merge().conflicts, merge.conflicts)
+
+        with self.assertRaises(HistoryError) as caught:
+            history.commit("Too soon", author="Ada Modeler")
+        self.assertEqual(caught.exception.reason, "conflict")
+        with self.assertRaises(HistoryError) as caught:
+            history.merge("Baseline")
+        self.assertEqual(caught.exception.reason, "invalid")
+        with self.assertRaises(ValueError):
+            history.resolve(conflict.seq, "both")
+        with self.assertRaises(HistoryError) as caught:
+            history.resolve(conflict.seq + 100, "ours")
+        self.assertEqual(caught.exception.reason, "invalid")
+
+        merge = history.resolve(conflict.seq, ("value", "0.55"))
+        self.assertEqual((merge.open, merge.written, merge.refused), (0, True, None))
+        self.assertEqual((merge.conflicts[0].choice, merge.conflicts[0].value),
+                         ("value", "0.55"))
+        combined = history.commit("Met halfway", author="Ada Modeler")
+        self.assertEqual(history.log()[0].parents, [ours, alt])
+        step = [c for c in history.compare(ours, combined) if c.object_id == "VARIABLE_STEP"]
+        self.assertEqual(step[0].new_value, "0.55")
+
+    def test_switching_with_discard_gives_the_merge_up(self):
+        history, first, ours, alt = self.branches(self.STEP.format("0.6"),
+                                                  self.STEP.format("0.5"))
+        history.merge("Alt")
+        history.switch("Baseline", on_dirty="discard")
+        with self.assertRaises(HistoryError) as caught:
+            history.merge()
+        self.assertEqual(caught.exception.reason, "not_found")
+        self.assertEqual(history.status().base_revision_id, ours)
+
+
 class TestProvenance(HistoryCase):
 
     def test_head_document(self):

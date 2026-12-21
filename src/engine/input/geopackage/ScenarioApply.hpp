@@ -67,6 +67,8 @@ enum class ApplyMode {
     Strict,      ///< Any conflict stops the apply; nothing is written.
     Interactive, ///< Every conflict has a resolution from the caller.
     Force,       ///< Every conflict takes the patch's value.
+    ThreeWay,    ///< As Interactive, with the patch's from state as the common ancestor: texts
+                 ///< merge line by line, and an object the model removed is one conflict.
 };
 
 /// The caller's answer to one conflict, in interactive mode.
@@ -89,7 +91,10 @@ struct ApplyOptions {
     bool commit = false;                 ///< Commit a revision of kind `patch` after writing.
     std::string message;                 ///< Its message; empty for "Apply patch: <title>".
     Actor who;                           ///< Its author; required to commit.
-    std::vector<Resolution> resolutions; ///< Interactive mode.
+    std::vector<Resolution> resolutions; ///< Interactive and three-way modes.
+    /// Three-way mode: the partition that holds the patch's to state, from which an object the
+    /// model removed is taken whole; empty when there is none.
+    std::string theirs_partition;
 };
 
 /// One change of the patch against the target.
@@ -106,11 +111,15 @@ struct ApplyItem {
     std::string target;      ///< What the target holds; empty for nothing.
     std::string patch;       ///< The value the patch writes; empty for none.
     std::string status;      ///< clean, already, conflict or skip.
-    std::string reason;      ///< Why it conflicts or is skipped; empty when clean.
+    std::string reason;      ///< Why it conflicts or is skipped; "merged by line" for a text
+                             ///< both sides changed in other lines; else empty when clean.
     std::string action;      ///< write, keep, take or value once resolved; none when not written.
     std::string written;     ///< A resolution's value, when it is not the patch's.
     bool has_extent = false; ///< True when the object has map geometry in the patch or the target.
     double min_x = 0, min_y = 0, max_x = 0, max_y = 0;
+    bool can_take = false;  ///< A conflict can take the patch's value.
+    bool can_value = false; ///< A conflict can take a value the caller gives (a new ID for an
+                            ///< object a three-way apply adds under an ID in use).
 };
 
 /// What a check or an apply found and did.
@@ -126,7 +135,8 @@ struct ApplyReport {
     std::string applied_in;  ///< A revision that recorded this patch before; else empty.
     std::string revision_id; ///< The `patch` revision, when one was committed.
     std::string refused;     ///< Why nothing was written: "conflict" or "model"; else empty.
-    std::vector<std::string> model_errors;   ///< Loading the result through the engine.
+    std::vector<std::string> model_errors;   ///< Loading the result through the engine; for a
+                                             ///< three-way write, references it left dangling.
     std::vector<std::string> model_warnings; ///< The same load's warnings.
 };
 
@@ -169,6 +179,21 @@ ApplyReport checkPatch(sqlite3* db, std::string_view text, const ApplyOptions& o
  *     changes, so that a `patch` revision holds only the patch.
  */
 ApplyReport applyPatch(sqlite3* db, std::string_view text, const ApplyOptions& options);
+
+/**
+ * @brief Write a merge's combined model: apply the patch from the merge's ancestor to theirs in
+ *        three-way mode, as applyPatch() does, while the merge is in progress.
+ *
+ * @details Only ScenarioMerge calls this; an apply of any other kind is refused while a merge is
+ *          in progress. Nothing is committed and no journal entry is written. References the
+ *          write leaves dangling are model errors, and the working copy is put back.
+ *
+ * @param[in] db Open database of a file on disk.
+ * @param[in] text The patch from the ancestor to theirs.
+ * @param[in] options Three-way mode, theirs' partition and the conflicts' answers.
+ * @return The report.
+ */
+ApplyReport applyMerge(sqlite3* db, std::string_view text, const ApplyOptions& options);
 
 /**
  * @brief Undo a revision: take its changes back out of the working copy as a new revision.

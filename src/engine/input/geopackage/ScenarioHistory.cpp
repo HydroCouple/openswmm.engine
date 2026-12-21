@@ -28,6 +28,7 @@
 #include "ProvenanceSchema.hpp"
 #include "ScenarioCompare.hpp"
 #include "ScenarioDetail.hpp"
+#include "ScenarioMerge.hpp"
 #include "ScenarioProv.hpp"
 #include "ScenarioRegistry.hpp"
 
@@ -234,13 +235,16 @@ void insertRef(sqlite3* db, const std::string& name, const char* kind, const std
 /// Write a revision of an existing snapshot and move the head's scenario to it.
 /// @param move_head False for a parked revision, which no scenario points at.
 /// @param created_at Time of the revision; now when empty.
+/// @param more_parents Parents after the base: theirs, for a merge.
 std::string writeRevision(sqlite3* db, const CommitResult& snapshot, const std::string& kind,
                           const std::string& message, const Actor& who, bool move_head,
-                          const std::string& created_at = {}) {
+                          const std::string& created_at = {},
+                          const std::vector<std::string>& more_parents = {}) {
     const Head head = readHead(db);
     std::vector<std::string> parents;
     if (!head.base_revision_id.empty())
         parents.push_back(head.base_revision_id);
+    parents.insert(parents.end(), more_parents.begin(), more_parents.end());
     const std::string at = created_at.empty() ? nowUtc(db) : created_at;
     const std::string id = revisionId(snapshot.model_hash, parents, who, message, at);
     if (scalar(db, "SELECT 1 FROM prov_revisions WHERE revision_id = ?1", id).empty()) {
@@ -425,9 +429,19 @@ CommitResult commit(sqlite3* db, const std::string& message, const Actor& who,
     exec(db, "PRAGMA defer_foreign_keys=ON");
     if (!hasWorkingCopy(db))
         throw HistoryError(Error::NoWorkingCopy, "the file holds no saved model to commit");
+    // A merge commits as a revision of kind merge with theirs as the second parent, once every
+    // conflict has an answer and the combined model is written.
+    const std::optional<MergeState> merging = readMerge(db);
+    if (merging && !merging->written) {
+        const int open = merging->open();
+        throw HistoryError(Error::Conflict,
+                           open > 0
+                               ? std::to_string(open) + " conflicts of the merge have no answer"
+                               : "the merge's combined model is not written: it did not load");
+    }
     const ObjectHashes objects = hashPartition(db, kWorkingCopy);
     const Head head = readHead(db);
-    if (!head.base_revision_id.empty() && modelHash(objects) == head.base_model_hash) {
+    if (!merging && !head.base_revision_id.empty() && modelHash(objects) == head.base_model_hash) {
         CommitResult unchanged;
         unchanged.revision_id = head.base_revision_id;
         unchanged.model_hash = head.base_model_hash;
@@ -436,7 +450,22 @@ CommitResult commit(sqlite3* db, const std::string& message, const Actor& who,
         return unchanged;
     }
     CommitResult result = storeSnapshot(db, kWorkingCopy, objects);
-    result.revision_id = writeRevision(db, result, kind, message, who, true);
+    if (merging) {
+        std::string theirs = scalar(db,
+                                    "SELECT name FROM prov_refs WHERE revision_id = ?1 AND kind = "
+                                    "'scenario' ORDER BY name LIMIT 1",
+                                    merging->theirs);
+        if (theirs.empty())
+            theirs = merging->theirs.substr(0, 12);
+        const std::string ours =
+            head.scenario.empty() ? head.base_revision_id.substr(0, 12) : head.scenario;
+        result.revision_id = writeRevision(
+            db, result, "merge", message.empty() ? "Combine " + theirs + " into " + ours : message,
+            who, true, {}, {merging->theirs});
+        endMerge(db);
+    } else {
+        result.revision_id = writeRevision(db, result, kind, message, who, true);
+    }
     result.created = true;
     transaction.commit();
     return result;
@@ -738,8 +767,10 @@ std::string switchTo(sqlite3* db, const std::string& ref, OnDirty on_dirty, cons
     const bool scenario =
         !scalar(db, "SELECT 1 FROM prov_refs WHERE name = ?1 AND kind = 'scenario'", ref).empty();
     // The same revision under another name: the working copy and its changes stay. A file with
-    // no working copy (runs adopted, nothing saved) still gets the revision's model below.
-    if (target.revision_id == head.base_revision_id && hasWorkingCopy(db)) {
+    // no working copy (runs adopted, nothing saved) still gets the revision's model below, and
+    // so does a merge discarded by switching to its own base.
+    if (target.revision_id == head.base_revision_id && hasWorkingCopy(db) &&
+        !(on_dirty == OnDirty::Discard && mergeInProgress(db))) {
         writeHead(db, {scenario ? ref : std::string(), target.revision_id, target.model_hash});
         transaction.commit();
         return {};
@@ -779,6 +810,8 @@ std::string switchTo(sqlite3* db, const std::string& ref, OnDirty on_dirty, cons
     if (modelHash(hashPartition(db, kWorkingCopy)) != target.model_hash)
         throw HistoryError(Error::Corrupt, "snapshot " + target.snapshot_id +
                                                " no longer has the hash it is named for");
+    // The working copy a merge was combining into is gone.
+    endMerge(db);
     writeHead(db, {scenario ? ref : std::string(), target.revision_id, target.model_hash});
     transaction.commit();
     return parked;

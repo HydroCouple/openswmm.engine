@@ -159,6 +159,34 @@ CREATE TABLE IF NOT EXISTS prov_ref_moves (
   actor         TEXT NOT NULL,
   PRIMARY KEY (batch_id, name)
 ) WITHOUT ROWID;
+
+-- A merge in progress: at most one, kept in the file between calls (owner decision Q3-1,
+-- 2026-12-20). merged_hash is set once the combined model is in the working copy and loads.
+CREATE TABLE IF NOT EXISTS prov_merge (
+  id                INTEGER PRIMARY KEY CHECK (id = 1),
+  ours_revision     TEXT NOT NULL REFERENCES prov_revisions(revision_id),
+  theirs_revision   TEXT NOT NULL REFERENCES prov_revisions(revision_id),
+  ancestor_revision TEXT NOT NULL REFERENCES prov_revisions(revision_id),
+  started_at        TEXT NOT NULL,
+  actor             TEXT NOT NULL,
+  merged_hash       TEXT
+);
+
+-- The merge's conflicts and the answers given so far
+CREATE TABLE IF NOT EXISTS prov_merge_conflicts (
+  seq            INTEGER PRIMARY KEY,
+  object_kind    TEXT NOT NULL,
+  object_id      TEXT NOT NULL,
+  table_name     TEXT,
+  column_name    TEXT,
+  row_key        TEXT,
+  ancestor_value TEXT,
+  ours_value     TEXT,
+  theirs_value   TEXT,
+  reason         TEXT NOT NULL,
+  choice         TEXT CHECK (choice IN ('ours','theirs','value')),  -- NULL while open
+  value          TEXT
+);
 )SQL";
 
 /// Insert a file-wide gpkg_extensions row unless the extension is registered already. The scope

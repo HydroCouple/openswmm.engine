@@ -614,6 +614,38 @@ class PatchReport(NamedTuple):
     changes: List[PatchChange]
 
 
+class MergeConflict(NamedTuple):
+    """One conflict of a merge; in ``MergeResult.conflicts``."""
+    seq: int
+    object_kind: str
+    object_id: str
+    table_name: Optional[str]
+    column_name: Optional[str]
+    key: Optional[str]
+    ancestor: Optional[str]
+    ours: Optional[str]
+    theirs: Optional[str]
+    reason: Optional[str]
+    choice: Optional[str]
+    value: Optional[str]
+    can_take: bool
+    can_value: bool
+
+
+class MergeResult(NamedTuple):
+    """The merge in progress; from ``History.merge()`` and ``History.resolve()``."""
+    ours: str
+    theirs: str
+    ancestor: str
+    started_at: str
+    actor: str
+    open: int
+    written: bool
+    refused: Optional[str]
+    conflicts: List[MergeConflict]
+    report: PatchReport
+
+
 class History:
     """Scenarios, revisions and the edit journal of one GeoPackage project.
 
@@ -739,6 +771,16 @@ class History:
                     agent_session: Optional[str] = None, app: Optional[str] = None,
                     resolutions: Optional[Dict[int, Any]] = None) -> PatchReport:
         """Apply a patch to the working copy; a refused apply returns its report."""
+        ...
+
+    def merge(self, theirs: Optional[str] = None) -> Optional[MergeResult]:
+        """Combine another revision into the working copy (a three-way merge), or report
+        the merge in progress; ``None`` when there is nothing to combine."""
+        ...
+
+    def resolve(self, conflict: int, choice: Any) -> MergeResult:
+        """Answer one conflict of the merge in progress: ``"ours"``, ``"theirs"`` or
+        ``("value", text)``."""
         ...
 
 

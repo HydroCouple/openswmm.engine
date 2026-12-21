@@ -29,6 +29,7 @@
 #include "ScenarioHistory.hpp"
 #include "ScenarioRegistry.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <functional>
 #include <limits>
@@ -282,28 +283,10 @@ std::vector<std::string> linesOf(const std::string& text) {
     return out;
 }
 
-/// The tables whose rows are a list of points.
-bool isPointList(const std::string& table) {
-    return table == "curves" || table == "input_timeseries" || table == "patterns" ||
-           table == "transects";
-}
-
-int changeRank(const std::string& change) {
-    static const char* const order[] = {"renamed", "added", "removed", "moved", "modified"};
-    for (int i = 0; i < 5; ++i)
-        if (change == order[i])
-            return i;
-    return 5;
-}
-
-} // namespace
-
-bool storedInDisplayUnits(const std::string& table, const std::string& column) {
-    return table == "links" && column.rfind("xsect_geom", 0) == 0;
-}
-
-std::string lineDiff(const std::string& old_text, const std::string& new_text, int context) {
-    const std::vector<std::string> a = linesOf(old_text), b = linesOf(new_text);
+/// Myers' edit script from @p a to @p b: ' ' keeps a line of both, '-' drops a line of @p a and
+/// '+' adds one of @p b. Past 2000 edits, every line between the common head and tail goes and
+/// comes again.
+std::vector<char> editScript(const std::vector<std::string>& a, const std::vector<std::string>& b) {
     // Lines both texts start and end with need no search.
     std::size_t head = 0;
     while (head < a.size() && head < b.size() && a[head] == b[head])
@@ -314,8 +297,6 @@ std::string lineDiff(const std::string& old_text, const std::string& new_text, i
         ++tail;
     const int n = static_cast<int>(a.size() - head - tail),
               m = static_cast<int>(b.size() - head - tail);
-    if (n == 0 && m == 0)
-        return {};
 
     // Myers: v[k] is the furthest x on diagonal k = x - y after d edits; trace keeps each
     // round's v for the walk back.
@@ -365,10 +346,78 @@ std::string lineDiff(const std::string& old_text, const std::string& new_text, i
         std::reverse(ops.begin(), ops.end());
     }
 
-    // The whole edit script, then hunks with their context.
     std::vector<char> script(head, ' ');
     script.insert(script.end(), ops.begin(), ops.end());
     script.insert(script.end(), tail, ' ');
+    return script;
+}
+
+/// A text cut at each line end: joined with "\n", the pieces give the text back.
+std::vector<std::string> pieces(const std::string& text) {
+    std::vector<std::string> out;
+    std::size_t at = 0;
+    for (std::size_t eol; (eol = text.find('\n', at)) != std::string::npos; at = eol + 1)
+        out.push_back(text.substr(at, eol - at));
+    out.push_back(text.substr(at));
+    return out;
+}
+
+/// Lines begin to end of a base text that one side replaced with its own lines.
+struct Hunk {
+    std::size_t begin = 0, end = 0;
+    std::vector<std::string> lines;
+    bool ours = false;
+};
+
+std::vector<Hunk> hunksOf(const std::vector<char>& script, const std::vector<std::string>& side,
+                          bool ours) {
+    std::vector<Hunk> out;
+    std::size_t i = 0, j = 0; // Lines of the base and of the side.
+    for (std::size_t k = 0; k < script.size();) {
+        if (script[k] == ' ') {
+            ++i, ++j, ++k;
+            continue;
+        }
+        Hunk h;
+        h.begin = i;
+        h.ours = ours;
+        for (; k < script.size() && script[k] != ' '; ++k) {
+            if (script[k] == '-')
+                ++i;
+            else
+                h.lines.push_back(side[j++]);
+        }
+        h.end = i;
+        out.push_back(std::move(h));
+    }
+    return out;
+}
+
+/// The tables whose rows are a list of points.
+bool isPointList(const std::string& table) {
+    return table == "curves" || table == "input_timeseries" || table == "patterns" ||
+           table == "transects";
+}
+
+int changeRank(const std::string& change) {
+    static const char* const order[] = {"renamed", "added", "removed", "moved", "modified"};
+    for (int i = 0; i < 5; ++i)
+        if (change == order[i])
+            return i;
+    return 5;
+}
+
+} // namespace
+
+bool storedInDisplayUnits(const std::string& table, const std::string& column) {
+    return table == "links" && column.rfind("xsect_geom", 0) == 0;
+}
+
+std::string lineDiff(const std::string& old_text, const std::string& new_text, int context) {
+    const std::vector<std::string> a = linesOf(old_text), b = linesOf(new_text);
+    const std::vector<char> script = editScript(a, b);
+
+    // Hunks with their context.
     std::string out;
     const std::size_t keep = static_cast<std::size_t>(std::max(context, 0));
     std::size_t i = 0, old_line = 0, new_line = 0, done = 0;
@@ -408,6 +457,61 @@ std::string lineDiff(const std::string& old_text, const std::string& new_text, i
         i = done = last;
     }
     return out;
+}
+
+std::optional<std::string> mergeLines(const std::string& base, const std::string& ours,
+                                      const std::string& theirs) {
+    if (ours == theirs || theirs == base)
+        return ours;
+    if (ours == base)
+        return theirs;
+    const std::vector<std::string> b = pieces(base), o = pieces(ours), t = pieces(theirs);
+    std::vector<Hunk> all = hunksOf(editScript(b, o), o, true);
+    for (auto& h : hunksOf(editScript(b, t), t, false))
+        all.push_back(std::move(h));
+    std::stable_sort(all.begin(), all.end(),
+                     [](const Hunk& x, const Hunk& y) { return x.begin < y.begin; });
+
+    std::vector<std::string> out;
+    std::size_t at = 0; // The next base line to keep.
+    for (std::size_t c = 0; c < all.size();) {
+        // Hunks whose base lines overlap or touch are combined, or conflict, together.
+        std::size_t lo = all[c].begin, hi = all[c].end, e = c;
+        bool by_ours = false, by_theirs = false;
+        for (; e < all.size() && (e == c || all[e].begin <= hi); ++e) {
+            hi = std::max(hi, all[e].end);
+            (all[e].ours ? by_ours : by_theirs) = true;
+        }
+        // One side's lines for base lines lo to hi.
+        auto side = [&](bool ours_side) {
+            std::vector<std::string> v;
+            std::size_t p = lo;
+            for (std::size_t k = c; k < e; ++k) {
+                if (all[k].ours != ours_side)
+                    continue;
+                v.insert(v.end(), b.begin() + static_cast<std::ptrdiff_t>(p),
+                         b.begin() + static_cast<std::ptrdiff_t>(all[k].begin));
+                v.insert(v.end(), all[k].lines.begin(), all[k].lines.end());
+                p = all[k].end;
+            }
+            v.insert(v.end(), b.begin() + static_cast<std::ptrdiff_t>(p),
+                     b.begin() + static_cast<std::ptrdiff_t>(hi));
+            return v;
+        };
+        const std::vector<std::string> mine = side(by_ours);
+        if (by_ours && by_theirs && side(false) != mine)
+            return std::nullopt;
+        out.insert(out.end(), b.begin() + static_cast<std::ptrdiff_t>(at),
+                   b.begin() + static_cast<std::ptrdiff_t>(lo));
+        out.insert(out.end(), mine.begin(), mine.end());
+        at = hi;
+        c = e;
+    }
+    out.insert(out.end(), b.begin() + static_cast<std::ptrdiff_t>(at), b.end());
+    std::string text;
+    for (std::size_t i = 0; i < out.size(); ++i)
+        text += (i ? "\n" : "") + out[i];
+    return text;
 }
 
 ChangeCounts countChanges(const ObjectHashes& from, const ObjectHashes& to) {
