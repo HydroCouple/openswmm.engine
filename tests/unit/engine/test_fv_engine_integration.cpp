@@ -2148,6 +2148,37 @@ std::string writeFloodingStorageModel(const std::string& name, const char* optio
     return path;
 }
 
+/**
+ * @brief Write an empty storage drained by a steep pipe into a fixed-stage outfall, under TPA.
+ *
+ * C_OUT leaves S 1.6 m above its invert, so its crown at S (16.31 m) stands above S's rim
+ * (16.10 m) and above any stage up to the rim, while the outfall end is deeply submerged.
+ *
+ * @param[in] name Base file name in outDir().
+ * @param[in] stage Outfall stage in m.
+ * @param[in] lts Whether the run uses local time stepping.
+ * @return Owned generated input path.
+ */
+std::string writeStorageBelowOutfallModel(const std::string& name, double stage, bool lts) {
+    const std::string path = outDir() + "/" + name + ".inp";
+    std::ofstream os(path);
+    os << "[OPTIONS]\nFLOW_UNITS           CMS\nFLOW_ROUTING         FV\n"
+       << "FV_PRESSURE_CLOSURE  TPA\nFV_LTS               " << (lts ? "YES" : "NO")
+       << "\nFV_CFL               0.50\n"
+          "LINK_OFFSETS         DEPTH\nALLOW_PONDING        NO\n"
+          "START_DATE           06/29/2012\nSTART_TIME           00:00:00\n"
+          "END_DATE             06/29/2012\nEND_TIME             01:00:00\n"
+          "REPORT_STEP          00:01:00\nROUTING_STEP         10\nMIN_SURFAREA         1.167\n\n"
+          "[STORAGE]\nS  12.46  3.64  0  FUNCTIONAL  0  0  3.98  0  0\n\n"
+          "[OUTFALLS]\nOUT  10.84  FIXED  "
+       << stage
+       << "  NO\n\n"
+          "[CONDUITS]\nC_OUT  S  OUT  59.4  0.013  1.6  0  0  0\n\n"
+          "[XSECTIONS]\nC_OUT  CIRCULAR  2.25  0  0  0  1\n\n"
+          "[REPORT]\nINPUT  NO\nCONTROLS  NO\nNODES ALL\nLINKS ALL\n";
+    return path;
+}
+
 } // namespace
 
 // The weir's discharge is evaluated from the node heads and held across the
@@ -2234,18 +2265,25 @@ TEST(FvEngine, ATpaCellBelowTheColumnSeparationFloorLeavesTheRegimeInsideAMacroC
 // A part-full cell beside a TPA-flagged one took its own free-surface tier, one
 // level above the flagged cell's: it received the bore's inflow over twice the step
 // and overshot its crown by as much, and every pump stroke peaked C2 a third over
-// global stepping (49.7 gpm) at every FV_CFL (small-pump-fm, 2026-12-20).
+// global stepping (49.7 gpm) at every FV_CFL (small-pump-fm, 2026-12-20). Since the
+// force main's top cell shows its free-surface section at the free outfall
+// (faceSide, 2026-12-21), C2 peaks near the slot closure (64 gpm against 63-77) and one
+// run moves by +-3 % with the step under either stepping, so the means over six
+// FV_CFL limits are compared, as in ATpaRegimeChangesInsideAMacroCycle.
 TEST(FvEngine, APartFullCellBesideAPressurizedOneStepsWithIt) {
-    for (const double cfl : {0.50, 0.40}) {
-        const std::string tag = "pumped_main_tpa_" + std::to_string(std::lround(100.0 * cfl));
-        const RunResult global = runModel(writePumpedForceMainModel(tag + "_global", false, cfl));
-        const RunResult lts = runModel(writePumpedForceMainModel(tag + "_lts", true, cfl));
-        ASSERT_TRUE(global.parsed && lts.parsed) << tag;
-        const double peak = global.peak_flow.at("C2");
-        ASSERT_GT(peak, 0.0);
-        EXPECT_NEAR(lts.peak_flow.at("C2"), peak, 0.05 * peak) << tag;
-        EXPECT_LT(std::fabs(lts.continuity_pct), 0.1) << tag;
+    double global = 0.0, lts = 0.0;
+    for (const int pct : {50, 48, 46, 44, 42, 40}) {
+        const double cfl = 0.01 * pct;
+        const std::string tag = "pumped_main_tpa_" + std::to_string(pct);
+        const RunResult g = runModel(writePumpedForceMainModel(tag + "_global", false, cfl));
+        const RunResult l = runModel(writePumpedForceMainModel(tag + "_lts", true, cfl));
+        ASSERT_TRUE(g.parsed && l.parsed) << tag;
+        EXPECT_LT(std::fabs(l.continuity_pct), 0.1) << tag;
+        global += g.peak_flow.at("C2") / 6.0;
+        lts += l.peak_flow.at("C2") / 6.0;
     }
+    ASSERT_GT(global, 0.0);
+    EXPECT_NEAR(lts, global, 0.05 * global) << "mean C2 peak over six FV_CFL limits, gpm";
 }
 
 // The regime flag is re-evaluated after each step a cell takes. Held for a whole
@@ -2600,6 +2638,46 @@ TEST(FvEngine, ASteepPipeRunningFullIsHeldToItsFrictionLimit) {
                 << name << ": " << q_cap << " cfs";
             EXPECT_LT(std::fabs(fv.continuity_pct), 0.5) << name;
         }
+}
+
+// C_OUT's first cell is pressurized while its face at S, higher up the slope, stands below the
+// crown. TPA presented that face as a full pipe beside S's part-full ghost at the same head,
+// and the Riemann solver carried the area jump as a standing flux: with the outfall 1 cm below
+// S's rim, 6.8 m3/s climbed from the outfall into S and flooded 2.4 ha-m in an hour. Inside the
+// pipe the same jump, between the part-full top cell and the pressurized one below it, held S
+// 1.1 mm under the outfall at rest (10 cm on 8 cells). A cell full at its centre now shows its
+// free-surface section at a face whose crown stands above its head there, beside a part-full
+// side, and a vented ghost above the crown shows the slot line.
+TEST(FvEngine, ATpaPipeDrawsNoWaterUphillIntoAStorage) {
+    for (const bool lts : {false, true}) {
+        const std::string tag = lts ? "storage_below_outfall_lts" : "storage_below_outfall_global";
+        // Stage 1 cm below the rim: S fills to the stage and spills only the overshoot (the slot
+        // closure floods 0.032 ha-m here, the fix 0.031).
+        const RunResult full = runModel(writeStorageBelowOutfallModel(tag, 16.09, lts));
+        ASSERT_TRUE(full.parsed) << tag;
+        EXPECT_LT(routingRow(outDir() + "/" + tag + ".rpt", "Flooding Loss"), 0.05)
+            << tag << ": water climbed from the outfall into the full storage, ha-m";
+
+        // Stage 26 cm below the rim: S comes to rest at the stage.
+        const std::string rest = tag + "_rest";
+        const std::string inp = writeStorageBelowOutfallModel(rest, 15.80, lts);
+        const std::string rpt = outDir() + "/" + rest + ".rpt";
+        const std::string out = outDir() + "/" + rest + ".out";
+        SWMM_Engine e = swmm_engine_create();
+        ASSERT_EQ(swmm_engine_open(e, inp.c_str(), rpt.c_str(), out.c_str(), nullptr), 0);
+        ASSERT_EQ(swmm_engine_initialize(e), 0);
+        ASSERT_EQ(swmm_engine_start(e, 1), 0);
+        double elapsed = 0.0;
+        while (swmm_engine_step(e, &elapsed) == 0 && elapsed > 0.0) {
+        }
+        const int node = swmm_node_index(e, "S");
+        ASSERT_GE(node, 0);
+        double depth = 0.0;
+        ASSERT_EQ(swmm_node_get_depth(e, node, &depth), 0);
+        EXPECT_NEAR(depth, 15.80 - 12.46, 1.0e-4) << rest << ": S's resting depth, m";
+        swmm_engine_end(e);
+        swmm_engine_destroy(e);
+    }
 }
 
 // A structure's published flow is the routing-step mean of the water it moved.

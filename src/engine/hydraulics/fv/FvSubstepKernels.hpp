@@ -388,24 +388,37 @@ OPENSWMM_KERNEL_FN void faceSide(const Arrays& A, int face, int cell, int node, 
     }
 
     // TPA pressurized side: a cell side follows its own flag; a node ghost follows the interior
-    // cell's flag only when the node is sealed; a closed-end mirror follows the interior cell.
+    // cell's flag when the node is sealed or its head stands above the face's crown; a closed-end
+    // mirror follows the interior cell. A flagged cell full at its centre whose head at the face is
+    // below the crown, beside a part-full cell or a vented node, shows its free-surface section,
+    // so both sides meet on one area-head relation (ExplicitFvSolver::faceSide).
     bool tpa_side = false;
+    bool free_side = false;
     if (A.tpa) {
+        const bool below_crown = eta - zstar < gf.y_full;
         if (cell >= 0) {
             tpa_side = tpaCell(A, cell);
+            if (tpa_side && below_crown && A.cell_h[cell] >= A.geom[gi].y_full) {
+                if (node >= 0) {
+                    free_side = A.node_sur_depth[node] <= 0.0;
+                } else {
+                    const int nb = (A.face_cl[face] == cell) ? A.face_cr[face] : A.face_cl[face];
+                    free_side = nb >= 0 && !tpaCell(A, nb);
+                }
+            }
         } else {
             const int other2 = (A.face_cl[face] >= 0) ? A.face_cl[face] : A.face_cr[face];
             if (other2 >= 0) {
                 const bool interior_tpa = tpaCell(A, other2);
                 if (node >= 0) {
-                    tpa_side = interior_tpa && A.node_sur_depth[node] > 0.0;
+                    tpa_side = interior_tpa && (A.node_sur_depth[node] > 0.0 || !below_crown);
                 } else {
                     tpa_side = interior_tpa;
                 }
             }
         }
     }
-    if (tpa_side) {
+    if (tpa_side && !free_side) {
         i1_raw = k::tpaI1OfDepth(A.geom[gi], eta - z_side);
         const double h_star_t = eta - zstar; // signed; no clamp
         double a_t = k::tpaAreaOfDepth(gf, h_star_t);
@@ -420,7 +433,9 @@ OPENSWMM_KERNEL_FN void faceSide(const Arrays& A, int face, int cell, int node, 
         return;
     }
 
-    if (cell >= 0 && h_raw > k::kDryDepth) {
+    if (free_side) {
+        i1_raw = k::tpaI1OfDepth(A.geom[gi], eta - z_side); // the cell's own TPA moment
+    } else if (cell >= 0 && h_raw > k::kDryDepth) {
         i1_raw = A.cell_i1[uc_cached]; // first order: every cell side is centred
     } else {
         i1_raw = 0.0;
@@ -431,7 +446,7 @@ OPENSWMM_KERNEL_FN void faceSide(const Arrays& A, int face, int cell, int node, 
         out = k::FaceState{};
         return;
     }
-    if (centred && gfi == gi && h_star == h_raw) {
+    if (centred && gfi == gi && h_star == h_raw && !free_side) {
         out.a = A.cell_ah[uc_cached];
         out.u = u;
         out.q = out.a * u;

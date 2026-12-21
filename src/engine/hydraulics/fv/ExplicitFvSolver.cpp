@@ -2008,27 +2008,59 @@ void ExplicitFvSolver::faceSide(int face, int cell, int node, double zstar, int 
     // hs < 0, so neither dry cutoff applies — the pipe is full of water at
     // (possibly sub-atmospheric) piezometric head. Which regime a SIDE uses:
     // a cell side follows its own cell's flag; a node ghost follows the
-    // interior cell's flag only when the node is SEALED (SUR_DEPTH > 0) —
-    // a vented node's ghost carries hs = 0 by construction (plan §A3); a
-    // closed-end mirror ghost mirrors the interior regime.
+    // interior cell's flag when the node is SEALED (SUR_DEPTH > 0) — a vented
+    // node's ghost carries hs = 0 by construction (plan §A3) unless its head
+    // stands above the face's crown (below); a closed-end mirror ghost mirrors
+    // the interior regime.
+    //
+    // Where a pressurization front crosses a cell on a slope, the two sides of
+    // its higher face must still meet on one area-head relation. The flagged
+    // cell is full at its centre, but its head at the raised face bed is below
+    // that face's crown, beside a part-full neighbour or a vented node. On the
+    // TPA line it showed a full pipe there, beside the neighbour's part-full
+    // section at the same head, and HLL carried the area jump at the acoustic
+    // speed as a standing flux. So such a cell shows its free-surface section
+    // at that face, keeping its own TPA moment for the well-balanced
+    // correction. A vented node's ghost whose head stands above the face's
+    // crown, beside a flagged cell, likewise shows the slot line: the closure
+    // table's slot carries a pressure term the TPA line leaves out. A flagged
+    // cell below its own crown is a sealed or not yet vented column and keeps
+    // the line (updateTpaFlags vents it). Without these, a storage drained by
+    // a pipe whose crown at the storage stood above both heads filled from an
+    // outfall 1 cm below its rim at 6.8 m3/s, the same pipe at rest held a
+    // false step of 1 mm to 10 cm with the cell count, and a pumped force main
+    // into a free outfall peaked 20 % under the slot closure (2026-12-21).
     bool tpa_side = false;
+    bool free_side = false;
     if (tpa_) {
+        const bool below_crown = eta - zstar < gf->y_full;
         if (cell >= 0) {
-            tpa_side = tpaCell(static_cast<std::size_t>(cell));
+            const auto uct = static_cast<std::size_t>(cell);
+            tpa_side = tpaCell(uct);
+            if (tpa_side && below_crown && state_->cell_h[uct] >= g->y_full) {
+                if (node >= 0) {
+                    free_side = mesh_->node_sur_depth[static_cast<std::size_t>(node)] <= 0.0;
+                } else {
+                    const int nb =
+                        (mesh_->face_cl[uf] == cell) ? mesh_->face_cr[uf] : mesh_->face_cl[uf];
+                    free_side = nb >= 0 && !tpaCell(static_cast<std::size_t>(nb));
+                }
+            }
         } else {
             const int other2 = (mesh_->face_cl[uf] >= 0) ? mesh_->face_cl[uf] : mesh_->face_cr[uf];
             if (other2 >= 0) {
                 const bool interior_tpa = tpaCell(static_cast<std::size_t>(other2));
                 if (node >= 0) {
-                    tpa_side =
-                        interior_tpa && mesh_->node_sur_depth[static_cast<std::size_t>(node)] > 0.0;
+                    tpa_side = interior_tpa &&
+                               (mesh_->node_sur_depth[static_cast<std::size_t>(node)] > 0.0 ||
+                                !below_crown);
                 } else {
                     tpa_side = interior_tpa;
                 }
             }
         }
     }
-    if (tpa_side) {
+    if (tpa_side && !free_side) {
         // Use the UNCLAMPED piezometric depth (eta − z_side): every h_raw
         // branch above floors at 0, which is wrong for a sub-atmospheric
         // column whose head can sit below the local invert.
@@ -2053,7 +2085,9 @@ void ExplicitFvSolver::faceSide(int face, int cell, int node, double zstar, int 
     // Audusse correction as a cell source and drops a ghost side's i1_raw
     // (`(cl >= 0) ? … : 0.0`), so evaluating it there was pure waste — one
     // area and one I₁ per node face per flux, and per node-solve trial.
-    if (cell >= 0 && h_raw > k::kDryDepth) {
+    if (free_side) {
+        i1_raw = k::tpaI1OfDepth(*g, eta - z_side); // the cell's own TPA moment
+    } else if (cell >= 0 && h_raw > k::kDryDepth) {
         if (centred) {
             i1_raw = cell_i1_[uc_cached]; // I₁(cell_h), cached at the write
         } else {
@@ -2100,7 +2134,7 @@ void ExplicitFvSolver::faceSide(int face, int cell, int node, double zstar, int 
             mesh_->node_sur_depth[static_cast<std::size_t>(node)] <= 0.0)
             o.press = mw_rh_ ? uint8_t{2} : uint8_t{0};
     };
-    if (centred && gf == g && h_star == h_raw) {
+    if (centred && gf == g && h_star == h_raw && !free_side) {
         out.a = cell_ah_[uc_cached];
         out.u = u;
         out.q = out.a * u;
