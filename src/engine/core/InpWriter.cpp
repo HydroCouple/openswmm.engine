@@ -2219,15 +2219,10 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
     const bool force_abs_paths = ctx.options.write_absolute_paths;
 
     sec(f, "TITLE");
-    std::fprintf(f, ";;Project Title/Notes\n");
-    // Skip any re-parsed copies of the section-header comment so repeated
-    // load/save cycles don't accumulate duplicate ";;Project Title/Notes"
-    // lines in the [TITLE] block.
-    for (const auto& line : ctx.title_notes) {
-        if (line == ";;Project Title/Notes")
-            continue;
+    // The lines as the model holds them, comments included: a header of the writer's own would come
+    // back as a title line of a model that had none.
+    for (const auto& line : ctx.title_notes)
         std::fprintf(f, "%s\n", line.c_str());
-    }
 
     // [OPTIONS] — writes every option unconditionally, matching legacy SWMM GUI
     // ExportOptions() structure: core group, ignore group, date/time group,
@@ -5044,7 +5039,8 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
             // written in the legacy GUI's mixed case too, mapped from the parser's
             // uppercase canonical — writing the canonical directly made the second
             // save differ from the first ("None" → "NONE"), the gen2→gen3 drift the
-            // H6b save check caught. Always written; defaults to "None".
+            // H6b save check caught. Written only when the model has units: "None" would come
+            // back as NONE for a model that had none.
             const std::string& mu = ctx.spatial.map_units;
             const char* map_units = "None";
             if (mu == "FEET")
@@ -5055,7 +5051,8 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                 map_units = "Degrees";
             else if (!mu.empty() && mu != "NONE")
                 map_units = mu.c_str();
-            std::fprintf(f, "Units      %s\n", map_units);
+            if (!mu.empty())
+                std::fprintf(f, "Units      %s\n", map_units);
         }
 
         // [COORDINATES] — all nodes (junctions, outfalls, dividers, storage)

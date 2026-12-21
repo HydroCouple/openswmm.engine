@@ -1187,6 +1187,43 @@ TEST(InpWriterRoundTrip, SweepDatesAndMapUnitsAreSaveIdempotent) {
                                    "idempotent over its own output";
 }
 
+// A trip through .inp gives the model back as it was (scenario provenance, phase 2 finding 4). The
+// writer added its own ";;Project Title/Notes" to [TITLE] and dropped any stored one, so a model
+// without it gained a title line; and it wrote "Units None" for a model with no [MAP] units, which
+// came back as NONE.
+TEST(InpWriterRoundTrip, TitleAndMapUnitsComeBackAsTheyWere) {
+    const std::string body = "[OPTIONS]\n"
+                             "FLOW_UNITS           CFS\nFLOW_ROUTING         KINWAVE\n"
+                             "START_DATE           01/01/2026\nSTART_TIME           00:00:00\n"
+                             "END_DATE             01/01/2026\nEND_TIME             01:00:00\n"
+                             "ROUTING_STEP         5\nREPORT_STEP          00:05:00\n\n"
+                             "[JUNCTIONS]\nJ0 10.0 10 0.5 0 0\n\n"
+                             "[OUTFALLS]\nOUT 7.0 FREE NO\n\n"
+                             "[CONDUITS]\nC1 J0 OUT 400 0.013 0 0 0\n\n"
+                             "[XSECTIONS]\nC1 CIRCULAR 1.5 0 0 0\n\n"
+                             "[COORDINATES]\nJ0 0 0\nOUT 100 0\n";
+    {
+        std::ofstream f(data("_title_plain.inp"));
+        f << "[TITLE]\nStorm study\n\n" << body;
+    }
+    {
+        std::ofstream f(data("_title_header.inp"));
+        f << "[TITLE]\n;;Project Title/Notes\nStorm study\n\n" << body;
+    }
+    for (const std::string stem : {"_title_plain", "_title_header"}) {
+        const std::string in = stem + ".inp";
+        const std::string out = stem + "_rt1.inp";
+        writeOnce(in, out);
+        SWMMEngine before;
+        SWMMEngine after;
+        ASSERT_EQ(before.open(data(in).c_str(), data("_" + in + ".rpt").c_str(), nullptr), SWMM_OK);
+        ASSERT_EQ(after.open(data(out).c_str(), data("_" + out + ".rpt").c_str(), nullptr),
+                  SWMM_OK);
+        EXPECT_EQ(after.context().title_notes, before.context().title_notes) << stem;
+        EXPECT_EQ(after.context().spatial.map_units, before.context().spatial.map_units) << stem;
+    }
+}
+
 // ===========================================================================
 // Defect 12 — authored form (offset convention + conduit orientation)
 //
