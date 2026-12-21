@@ -846,6 +846,7 @@ void expectSamePoints(const PointsThroughAnAdapt& r) {
         EXPECT_EQ(a.equalize, b.equalize);
         EXPECT_EQ(a.spread, b.spread);
         EXPECT_EQ(a.tw_relax, b.tw_relax);
+        EXPECT_EQ(a.discharge_only, b.discharge_only);
     }
 }
 
@@ -868,9 +869,9 @@ TEST(AmrDynamic, CouplingPointsKeepTheirResolvedValuesThroughAnAdapt) {
     expectSamePoints(r);
 }
 
-// The map row of a node that does not couple stays dropped through an adapt: here an outfall no
-// link reaches, which initialize() drops with a warning and the outfall exchange refuses.
-TEST(AmrDynamic, ADroppedCouplingRowStaysDroppedThroughAnAdapt) {
+// An outfall no link reaches couples one way (its inflow discharges onto its cells) and stays
+// that way through an adapt: the adapt resolves its point again, as initialize() does.
+TEST(AmrDynamic, ALinklessOutfallStaysDischargeOnlyThroughAnAdapt) {
     Deck d = deck(Momentum2D::FULL_SWE, CellClosure2D::FLAT, "AMR DYNAMIC\n", "00:01:00");
     const auto insertAfter = [&](const std::string& anchor, const std::string& more) {
         const auto at = d.text.find(anchor);
@@ -880,10 +881,14 @@ TEST(AmrDynamic, ADroppedCouplingRowStaysDroppedThroughAnAdapt) {
     insertAfter("O1     -0.5    FREE  NO\n", "O2     -0.5    FREE  NO\n");
     insertAfter("O1  -30.0  20.0\n", "O2  -30.0  10.0\n");
     insertAfter(" J1 0.7 1.0\n", std::to_string(1 * 7 + 2) + " O2 0.7 1.0\n"); // vertex (2, 1)
-    const PointsThroughAnAdapt r = pointsThroughAnAdapt("coupling_points_dropped_row", d);
+    const PointsThroughAnAdapt r = pointsThroughAnAdapt("coupling_points_linkless_outfall", d);
     ASSERT_EQ(r.rc, SWMM_OK) << r.why;
     ASSERT_GE(r.adapts, 1L);
-    ASSERT_EQ(r.before.size(), 1u); // J1's vertex; the outfall's row is dropped
+    ASSERT_EQ(r.before.size(), 2u); // J1's vertex and O2's
+    const auto o2 = std::find_if(r.before.begin(), r.before.end(),
+                                 [](const CouplingPoint& cp) { return cp.is_outfall; });
+    ASSERT_NE(o2, r.before.end());
+    EXPECT_TRUE(o2->discharge_only);
     expectSamePoints(r);
 }
 
