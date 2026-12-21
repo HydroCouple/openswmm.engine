@@ -1931,6 +1931,12 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
                 if (anderson_accel)
                     computeAASkipFlags(ctx);
 
+                // Step 5b: joint Newton step for adjoining slot-sealed junctions (#387).
+                if ((surcharge_method == SurchargeMethod::SLOT ||
+                     surcharge_method == SurchargeMethod::DYNAMIC_SLOT) &&
+                    node_continuity == NodeContinuity::EXPLICIT)
+                    solveSlotSealedHeads(ctx, dt);
+
                 // Reset the shared unconverged tally for Step 6 (behind this
                 // single's implicit barrier, so no thread has started adding).
                 unconv_shared = 0;
@@ -4610,6 +4616,153 @@ void DWSolver::computeAASkipFlags(const SimulationContext& ctx) {
 }
 
 // ============================================================================
+// Slot-sealed junctions (SURCHARGE_METHOD SLOT, DYNAMIC_SLOT)
+// ============================================================================
+
+// A plain junction above its crown for the whole step stores only the slot's plan area As, which
+// the conduits book (setNodeDepth). Storage, chamber, virtual, inlet and capture nodes, a ponded
+// node, a junction with an orifice, weir or outlet attached and an LID's node keep their own update.
+bool DWSolver::slotSealed(const SimulationContext& ctx, std::size_t ui) const noexcept {
+    const NodeTile& t = node_tile_[ui];
+    const uint8_t ncls = node_flags_[ui];
+    const auto& nodes = ctx.nodes;
+    const bool is_ponded =
+        (ncls & kNodeMayPond) && t.ponded_area > 0.0 && nodes.depth[ui] > t.full_depth;
+    return (surcharge_method == SurchargeMethod::SLOT ||
+            surcharge_method == SurchargeMethod::DYNAMIC_SLOT) &&
+           t.is_storage == 0 && t.is_virtual == 0 && (ncls & kNodeNoArea) &&
+           !(ncls & (kNodeChamber | kNodeCapture | kNodeInlet)) &&
+           nodes.type[ui] == NodeType::JUNCTION && !is_ponded && t.y_crown > 0.0 &&
+           nodes.old_depth[ui] > t.y_crown && nodes.depth[ui] > t.y_crown &&
+           !(ui < regulator_node_.size() && regulator_node_[ui] != 0) &&
+           !(any_lid_active_ && lidnode::active(ctx, static_cast<int>(ui)));
+}
+
+// A sealed junction below its flood cap: a flooded one sits at the cap and spills its excess, so its
+// head is fixed, not free.
+bool DWSolver::slotNewtonNode(const SimulationContext& ctx, std::size_t ui) const noexcept {
+    return slotSealed(ctx, ui) && ctx.nodes.depth[ui] < floodLimitDepth(ctx, ui);
+}
+
+// Each slot-sealed junction takes a Newton step on R_i(y) = As_i (y_i - y_old,i) - dV_i(y), but
+// alone it treats its neighbours' heads as fixed. Where two sealed junctions share a conduit, the
+// head each moves to changes the other's inflow, and solving them one at a time converges at
+// sqrt(1/2) per trial or slower along a chain: the #387 decks ran out of trials (extran3-rtc: 48 %
+// of steps unconverged). Solve the adjoining ones together instead, the same Newton step with the
+// conduits' coupling kept:
+//   (As_i + dt/2 sum_k dq_k/dh) dy_i - dt/2 sum_(sealed j) dq_ij/dh dy_j = R_i,
+// a symmetric positive definite system (As > 0, dq/dh >= 0) solved by Jacobi-preconditioned
+// conjugate gradients. A sealed junction with no sealed neighbour keeps its own step unchanged,
+// and so does a flooded one: it sits at its cap and spills its excess, so its head is fixed, and
+// counting it free left its neighbours' mass balances unmet (extran3-rtc continuity -0.56 % to
+// -1.71 %). The fixed point is the one-at-a-time step's: R_i = 0 at every free node.
+void DWSolver::solveSlotSealedHeads(const SimulationContext& ctx, double dt) {
+    const auto un = static_cast<std::size_t>(n_nodes_);
+    if (slot_solved_.size() != un) {
+        slot_solved_.assign(un, 0);
+        slot_dy_.assign(un, 0.0);
+        slot_diag_.assign(un, 0.0);
+        slot_res_.assign(un, 0.0);
+        slot_dir_.assign(un, 0.0);
+        slot_ap_.assign(un, 0.0);
+    }
+    for (const int i : slot_nodes_)
+        slot_solved_[static_cast<std::size_t>(i)] = 0;
+    slot_nodes_.clear();
+    slot_edges_.clear();
+
+    // Candidates (flag 1): sealed, free and with a positive Newton denominator.
+    const auto& nodes = ctx.nodes;
+    for (int i = 0; i < n_nodes_; ++i) {
+        const auto ui = static_cast<std::size_t>(i);
+        if (!slotNewtonNode(ctx, ui))
+            continue;
+        const double as = std::max(xnode_.new_surf_area[ui], 0.0);
+        const double jac = as + 0.5 * dt * xnode_.sumdqdh[ui];
+        if (!(as > 0.0 && jac > 0.0))
+            continue;
+        const double dQ = nodes.inflow[ui] - nodes.outflow[ui];
+        const double dV = 0.5 * (nodes.old_net_inflow[ui] + dQ) * dt;
+        slot_solved_[ui] = 1;
+        slot_nodes_.push_back(i);
+        slot_diag_[ui] = jac;
+        slot_res_[ui] = dV - as * (nodes.depth[ui] - nodes.old_depth[ui]);
+    }
+    if (slot_nodes_.empty())
+        return;
+
+    // Conduits joining two candidates; their ends are solved together (flag 2).
+    for (std::size_t c = 0; c < tile_n1_.size(); ++c) {
+        const int n1 = tile_n1_[c], n2 = tile_n2_[c];
+        if (n1 < 0 || n2 < 0 || n1 == n2)
+            continue;
+        const auto u1 = static_cast<std::size_t>(n1), u2 = static_cast<std::size_t>(n2);
+        if (slot_solved_[u1] && slot_solved_[u2]) {
+            slot_edges_.push_back(static_cast<int>(c));
+            slot_solved_[u1] = slot_solved_[u2] = 2;
+        }
+    }
+    std::size_t kept = 0;
+    for (const int i : slot_nodes_) {
+        const auto ui = static_cast<std::size_t>(i);
+        if (slot_solved_[ui] == 2)
+            slot_nodes_[kept++] = i;
+        else
+            slot_solved_[ui] = 0;
+    }
+    slot_nodes_.resize(kept);
+    if (slot_nodes_.empty())
+        return;
+
+    double rz = 0.0;
+    for (const int i : slot_nodes_) {
+        const auto ui = static_cast<std::size_t>(i);
+        slot_dy_[ui] = 0.0;
+        slot_dir_[ui] = slot_res_[ui] / slot_diag_[ui];
+        rz += slot_res_[ui] * slot_dir_[ui];
+    }
+    // Stop once no node's preconditioned residual (a head change, ft) exceeds 1 % of HEAD_TOL.
+    const double tol = 0.01 * head_tol;
+    const int max_iter = static_cast<int>(std::min<std::size_t>(slot_nodes_.size(), 500));
+    for (int it = 0; it < max_iter && rz > 0.0; ++it) {
+        for (const int i : slot_nodes_)
+            slot_ap_[static_cast<std::size_t>(i)] =
+                slot_diag_[static_cast<std::size_t>(i)] * slot_dir_[static_cast<std::size_t>(i)];
+        for (const int c : slot_edges_) {
+            const auto uc = static_cast<std::size_t>(c);
+            const auto u1 = static_cast<std::size_t>(tile_n1_[uc]);
+            const auto u2 = static_cast<std::size_t>(tile_n2_[uc]);
+            const double g = 0.5 * dt * dqdh_[static_cast<std::size_t>(tile_uj_[uc])];
+            slot_ap_[u1] -= g * slot_dir_[u2];
+            slot_ap_[u2] -= g * slot_dir_[u1];
+        }
+        double pap = 0.0;
+        for (const int i : slot_nodes_)
+            pap += slot_dir_[static_cast<std::size_t>(i)] * slot_ap_[static_cast<std::size_t>(i)];
+        if (!(pap > 0.0))
+            break;
+        const double alpha = rz / pap;
+        double rz_new = 0.0, worst = 0.0;
+        for (const int i : slot_nodes_) {
+            const auto ui = static_cast<std::size_t>(i);
+            slot_dy_[ui] += alpha * slot_dir_[ui];
+            slot_res_[ui] -= alpha * slot_ap_[ui];
+            const double z = slot_res_[ui] / slot_diag_[ui];
+            rz_new += slot_res_[ui] * z;
+            worst = std::max(worst, std::fabs(z));
+        }
+        if (worst <= tol)
+            break;
+        const double beta = rz_new / rz;
+        rz = rz_new;
+        for (const int i : slot_nodes_) {
+            const auto ui = static_cast<std::size_t>(i);
+            slot_dir_[ui] = slot_res_[ui] / slot_diag_[ui] + beta * slot_dir_[ui];
+        }
+    }
+}
+
+// ============================================================================
 // updateNodeDepthsTeam -- per-node, Picard convergence check (team-callable)
 // ============================================================================
 
@@ -5171,13 +5324,7 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
     // capture and ponded nodes keep their own rules, and so does a junction with an orifice,
     // weir or outlet attached, whose regulator flow swings with the head and has only As to
     // damp it.
-    const bool slot_sealed = (surcharge_method == SurchargeMethod::SLOT ||
-                              surcharge_method == SurchargeMethod::DYNAMIC_SLOT) &&
-                             !is_storage && t.is_virtual == 0 && (ncls & kNodeNoArea) &&
-                             nodes.type[ui] == NodeType::JUNCTION && !is_capture &&
-                             !(ncls & kNodeInlet) && !is_ponded && yCrown > 0.0 && y_old > yCrown &&
-                             y_last > yCrown &&
-                             !(ui < regulator_node_.size() && regulator_node_[ui] != 0);
+    const bool slot_sealed = slotSealed(ctx, ui);
 
     double y_new;
 
@@ -5320,7 +5467,11 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
                 // equilibrium lets it hand back water it never held: keep the stock rule.
                 if (as > 0.0 && jac > 0.0) {
                     newton_step = true;
-                    y_new = y_last + (dV - as * (y_last - y_old)) / jac;
+                    // Adjoining sealed junctions took the step together
+                    // (solveSlotSealedHeads, #387).
+                    y_new = y_last + (ui < slot_solved_.size() && slot_solved_[ui] == 2
+                                          ? slot_dy_[ui]
+                                          : (dV - as * (y_last - y_old)) / jac);
                     // Below the crown the junction is no longer sealed: stop there, as
                     // EXTRAN's surcharge branch does, and let the next iteration's
                     // free-surface update take the node down.

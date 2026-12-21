@@ -19,6 +19,7 @@
  *            - Fixed stiffness budget decoupled from VARIABLE_STEP (0.50, 0.75, 1.00, 2.00) and
  *              converging across n in [0.01, 0.10]
  *            - Surcharged node adjoining a submerged orifice (dt-independent regulator dqdh)
+ *            - A chain of slot-sealed junctions taking the Newton step together (#387)
  *            - Street-inlet head-driven exchange (InletTest and Example7-Inlets at 30 s SLOT)
  *            - 2D coupling conductance feeding sumdqdh_reg (when built with 2D support)
  *            - SURCHARGE_METHOD DYNAMIC_SLOT pure-conduit runs staying unshortened
@@ -262,6 +263,49 @@ std::string threePipeSurchargedDeck(const std::string& surcharge_method, double 
           << "QIN     0:10      0.05\n"
           << "QIN     0:11      0.10\n"
           << "QIN     6:00      0.10\n";
+    f << "\n[REPORT]\n"
+      << "NODES ALL\n"
+      << "LINKS ALL\n";
+    return f.str();
+}
+
+// Eight 300 m pipes in series under a fixed outfall stage above their crowns, so every junction
+// stays slot-sealed while a stepped inflow moves the heads (#387).
+std::string sealedChainDeck() {
+    const double q[] = {0.05, 0.3, 0.1, 0.4, 0.05, 0.35, 0.15, 0.4, 0.05};
+    std::ostringstream f;
+    f << "[OPTIONS]\n"
+      << "FLOW_UNITS           CMS\n"
+      << "FLOW_ROUTING         DYNWAVE\n"
+      << "LINK_OFFSETS         DEPTH\n"
+      << "SURCHARGE_METHOD     SLOT\n"
+      << "START_DATE           01/01/2020\n"
+      << "START_TIME           00:00:00\n"
+      << "END_DATE             01/01/2020\n"
+      << "END_TIME             04:00:00\n"
+      << "REPORT_STEP          00:05:00\n"
+      << "ROUTING_STEP         20\n"
+      << "VARIABLE_STEP        0\n"
+      << "LENGTHENING_STEP     0\n"
+      << "MAX_TRIALS           8\n"
+      << "\n[JUNCTIONS]\n";
+    for (int k = 1; k <= 8; ++k)
+        f << "J" << k << "      0     50        2.0\n";
+    f << "\n[OUTFALLS]\n"
+      << "O1      0     FIXED     2.0\n"
+      << "\n[CONDUITS]\n";
+    for (int k = 1; k <= 8; ++k)
+        f << "C" << k << "      J" << k << "    " << (k < 8 ? "J" + std::to_string(k + 1) : "O1")
+          << "  300   0.013  0  0\n";
+    f << "\n[XSECTIONS]\n";
+    for (int k = 1; k <= 8; ++k)
+        f << "C" << k << "      CIRCULAR  1.0  0  0  0\n";
+    f << "\n[INFLOWS]\n"
+      << "J1      FLOW      QIN\n"
+      << "\n[TIMESERIES]\n";
+    for (int k = 0; k < 9; ++k)
+        f << "QIN     " << (k * 30) / 60 << ":" << std::setw(2) << std::setfill('0')
+          << (k * 30) % 60 << std::setfill(' ') << "      " << q[k] << "\n";
     f << "\n[REPORT]\n"
       << "NODES ALL\n"
       << "LINKS ALL\n";
@@ -662,6 +706,29 @@ TEST(SlotVariableStepSurcharged, BudgetDecoupledFromVariableStepAndHighRoughness
         EXPECT_LT(v6.non_conv_pct, 1.0);
         expectSameRoutingSteps(leg, v6, 6.0 * 3600.0);
     }
+}
+
+// Issue #387: each slot-sealed junction's Newton step held its neighbours' heads fixed, so along a
+// run of sealed junctions the trials converged at sqrt(1/2) per trial or slower (this chain: 3.68
+// trials per step, 1.11 % of steps unconverged, -0.060 % continuity). Adjoining sealed junctions
+// now take the step together (2.60 trials, none unconverged), in both engines alike.
+TEST(SlotVariableStepSurcharged, AdjoiningSealedJunctionsConvergeTogether) {
+    CaseDir out_dir("sealed_chain");
+    const std::string deck = sealedChainDeck();
+    const RunMetrics leg = runLegacy(out_dir.dir, "chain", deck);
+    const RunMetrics v6 = runV6(out_dir.dir, "chain", deck);
+    for (const RunMetrics* m : {&leg, &v6}) {
+        const double trials = parseMetricAfter(m->rpt_text, "Routing Time Step Summary",
+                                               "Average Iterations per Step");
+        EXPECT_LT(trials, 3.0);
+        EXPECT_EQ(m->non_conv_pct, 0.0);
+        EXPECT_LT(std::fabs(m->continuity_err_pct), 0.01);
+    }
+    EXPECT_EQ(
+        parseMetricAfter(leg.rpt_text, "Routing Time Step Summary", "Average Iterations per Step"),
+        parseMetricAfter(v6.rpt_text, "Routing Time Step Summary", "Average Iterations per Step"));
+    EXPECT_EQ(leg.continuity_err_pct, v6.continuity_err_pct);
+    expectSameRoutingSteps(leg, v6, 4.0 * 3600.0);
 }
 
 TEST(SlotVariableStepSurcharged, SurchargedOrificeRegulatorDqdhUnscaled) {
