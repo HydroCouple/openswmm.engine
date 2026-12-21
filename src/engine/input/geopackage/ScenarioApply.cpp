@@ -1888,6 +1888,40 @@ bool threeWayPatch(const ApplyOptions& o) {
     return o.mode == ApplyMode::ThreeWay && o.theirs_partition.empty();
 }
 
+/// A new folder `<beside><suffix>`, into which an open restores the model's input files;
+/// removed with everything in it when the guard goes.
+struct UnpackFolder {
+    std::filesystem::path folder;
+    UnpackFolder(const std::string& beside, const std::string& suffix) {
+        for (int n = 0;; ++n) {
+            folder = io::utf8_path(beside + suffix + (n ? "-" + std::to_string(n) : ""));
+            std::error_code ec;
+            if (std::filesystem::create_directory(folder, ec))
+                break;
+            if (ec || n == 99)
+                throw HistoryError(Error::Invalid, "cannot make a folder beside " + beside);
+        }
+    }
+    UnpackFolder(const UnpackFolder&) = delete;
+    UnpackFolder& operator=(const UnpackFolder&) = delete;
+    ~UnpackFolder() {
+        std::error_code ec;
+        std::filesystem::remove_all(folder, ec);
+    }
+};
+
+/// Open one partition of the project on disk through the engine, without moving the working
+/// copy.
+int openPartition(EngineHandle& h, const std::string& file, const std::string& partition,
+                  const UnpackFolder& unpack) {
+    int rc = h.e ? preloadInputPlugin(h.e, kGeoPackagePlugin,
+                                      {partition, "0", io::path_utf8(unpack.folder)})
+                 : SWMM_ERR_BADHANDLE;
+    if (rc == SWMM_OK)
+        rc = swmm_engine_open(h.e, file.c_str(), nullptr, nullptr, kGeoPackagePlugin);
+    return rc;
+}
+
 } // namespace
 
 Patch reversePatch(const Patch& patch) {
@@ -2014,6 +2048,55 @@ ApplyReport applyMerge(sqlite3* db, std::string_view text, const ApplyOptions& o
     return applyCore(db, text, o, "merge");
 }
 
+ApplyReport applyToPartition(sqlite3* db, std::string_view text, const ApplyOptions& options,
+                             const std::string& partition, int first_item) {
+    Plan p = makePlan(db, text, options, partition);
+    ApplyReport& r = p.report;
+    // The answers that name this patch's changes.
+    ApplyOptions o = options;
+    o.resolutions.clear();
+    const int n = static_cast<int>(r.items.size());
+    for (Resolution a : options.resolutions)
+        if (a.item >= first_item && a.item < first_item + n) {
+            a.item -= first_item;
+            o.resolutions.push_back(std::move(a));
+        }
+    if (decide(p, o) > 0) {
+        r.refused = "conflict";
+        return std::move(r);
+    }
+    const Findings before = findings(*p.target);
+    r.written = writeAll(p);
+    const Findings after = findings(*p.target);
+    for (const auto& d : after.dangling)
+        if (!before.dangling.count(d))
+            r.model_errors.push_back(d);
+    for (const auto& orphan : after.orphans)
+        if (!before.orphans.count(orphan))
+            r.warnings.push_back(orphan);
+    return std::move(r);
+}
+
+bool loadPartition(sqlite3* db, const std::string& partition, std::vector<std::string>& errors,
+                   std::vector<std::string>& warnings) {
+    const char* file = sqlite3_db_filename(db, "main");
+    if (!file || !*file)
+        throw HistoryError(Error::Invalid, "the project is not a file");
+    const UnpackFolder unpack(file, ".check");
+    EngineHandle h;
+    if (!h.e) {
+        errors.emplace_back("the engine could not be created");
+        return false;
+    }
+    const int rc = openPartition(h, file, partition, unpack);
+    if (rc != SWMM_OK)
+        errors.push_back(h.why(rc));
+    for (int i = 0, n = swmm_get_warning_count(h.e); i < n; ++i)
+        if (const char* w = swmm_get_warning_at(h.e, i))
+            warnings.emplace_back(w);
+    return rc == SWMM_OK;
+}
+
 ApplyReport revert(sqlite3* db, const std::string& ref, const std::string& message,
                    const Actor& who) {
     if (who.author.empty())
@@ -2133,29 +2216,9 @@ void exportInp(sqlite3* db, const std::string& ref, const std::string& inp_path)
     // The model's input files are restored into a folder of the export's own, not the working
     // copy's <project>.resources: the written .inp takes copies beside itself, and the folder goes
     // when the export is done.
-    namespace fs = std::filesystem;
-    fs::path unpack;
-    for (int n = 0;; ++n) {
-        unpack = io::utf8_path(inp_path + ".unpack" + (n ? "-" + std::to_string(n) : ""));
-        std::error_code ec;
-        if (fs::create_directory(unpack, ec))
-            break;
-        if (ec || n == 99)
-            throw HistoryError(Error::Invalid, "cannot make a folder beside " + inp_path);
-    }
-    struct RemoveFolder {
-        fs::path folder;
-        ~RemoveFolder() {
-            std::error_code ec;
-            fs::remove_all(folder, ec);
-        }
-    } remove{unpack};
+    const UnpackFolder unpack(inp_path, ".unpack");
     EngineHandle h;
-    int rc =
-        h.e ? preloadInputPlugin(h.e, kGeoPackagePlugin, {partition, "0", io::path_utf8(unpack)})
-            : SWMM_ERR_BADHANDLE;
-    if (rc == SWMM_OK)
-        rc = swmm_engine_open(h.e, file, nullptr, nullptr, kGeoPackagePlugin);
+    int rc = openPartition(h, file, partition, unpack);
     if (rc != SWMM_OK)
         throw HistoryError(Error::Invalid, "the model cannot be read: " + h.why(rc));
     rc = swmm_model_write(h.e, inp_path.c_str());

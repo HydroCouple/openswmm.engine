@@ -202,6 +202,42 @@ ApplyReport applyPatch(sqlite3* db, std::string_view text, const ApplyOptions& o
 ApplyReport applyMerge(sqlite3* db, std::string_view text, const ApplyOptions& options);
 
 /**
+ * @brief Apply a patch to a partition that is not the working copy, inside the caller's
+ *        transaction: an update applies a scenario's or its source's changes to a copy of a
+ *        revision's model this way.
+ *
+ * @details The changes are checked and written as applyPatch() does, but nothing is loaded
+ *          through the engine, committed or journaled. When a conflict has no answer nothing is
+ *          written (report.refused = "conflict"). References the write leaves dangling are model
+ *          errors; the caller decides whether to keep the write.
+ *
+ * @param[in,out] db Open writable database, in a transaction with deferred foreign keys.
+ * @param[in] text The patch file's text.
+ * @param[in] options Mode (three-way, with theirs' partition) and answers.
+ * @param[in] partition The partition to apply to; it holds a whole model.
+ * @param[in] first_item The number answers give this patch's first change, when several
+ *     patches' changes are numbered as one list; answers outside this patch are left out.
+ * @return The report; written counts the changes written.
+ * @throws HistoryError as checkPatch(); Invalid for an answer that names a change of this patch
+ *     that is no conflict, or that cannot be written.
+ */
+ApplyReport applyToPartition(sqlite3* db, std::string_view text, const ApplyOptions& options,
+                             const std::string& partition, int first_item = 0);
+
+/**
+ * @brief Load one partition of a project through the engine, as a run of it would, without
+ *        moving the working copy.
+ * @param[in] db Open database of a file on disk, not in a transaction.
+ * @param[in] partition The partition.
+ * @param[out] errors Why it does not load.
+ * @param[out] warnings What the load warned of.
+ * @return True when it loads.
+ * @throws HistoryError Invalid when the project is not a file.
+ */
+bool loadPartition(sqlite3* db, const std::string& partition, std::vector<std::string>& errors,
+                   std::vector<std::string>& warnings);
+
+/**
  * @brief Undo a revision: take its changes back out of the working copy as a new revision.
  *
  * @details The changes are those from the revision's first parent to it, applied in reverse

@@ -33,6 +33,7 @@
 #include "ScenarioMerge.hpp"
 #include "ScenarioPatch.hpp"
 #include "ScenarioProv.hpp"
+#include "ScenarioUpdate.hpp"
 #include "core/FileIO.hpp"
 
 #include <algorithm>
@@ -70,6 +71,10 @@ struct ApplyList {
 struct MergeList {
     scn::MergeState state;
     ApplyList apply;
+};
+/// An update's report.
+struct UpdateList {
+    scn::UpdateReport report;
 };
 
 int codeOf(scn::Error e) {
@@ -250,6 +255,63 @@ int mergeCode(const scn::MergeState& m, std::string& why) {
     }
     why = std::to_string(m.open()) + " conflicts of the merge have no answer";
     return SWMM_SCN_ERR_CONFLICT;
+}
+
+/// The options of an update; an unknown method or choice is refused.
+scn::UpdateOptions updateOptionsOf(const SWMM_ScnUpdateOptions* opt) {
+    scn::UpdateOptions out;
+    if (!opt)
+        return out;
+    switch (opt->method) {
+    case SWMM_SCN_UPDATE_REBASE:
+        out.method = scn::UpdateMethod::Rebase;
+        break;
+    case SWMM_SCN_UPDATE_MERGE:
+        out.method = scn::UpdateMethod::Merge;
+        break;
+    default:
+        throw scn::HistoryError(scn::Error::Invalid, "unknown update method");
+    }
+    for (int i = 0; opt->revisions && i < opt->revision_count; ++i)
+        if (opt->revisions[i] && *opt->revisions[i])
+            out.revisions.emplace_back(opt->revisions[i]);
+    out.include_children = opt->include_children != 0;
+    out.dry_run = opt->dry_run != 0;
+    out.who = actorOf(opt->actor);
+    out.message = text(opt->batch_message);
+    for (int i = 0; opt->resolutions && i < opt->resolution_count; ++i) {
+        const SWMM_ScnUpdateResolution& r = opt->resolutions[i];
+        scn::UpdateResolution answer;
+        answer.scenario = text(r.scenario);
+        answer.change = r.change;
+        switch (r.choice) {
+        case SWMM_SCN_KEEP_SCENARIO:
+            answer.choice = scn::UpdateResolution::Choice::KeepScenario;
+            break;
+        case SWMM_SCN_TAKE_SOURCE:
+            answer.choice = scn::UpdateResolution::Choice::TakeSource;
+            break;
+        case SWMM_SCN_USE_VALUE:
+            answer.choice = scn::UpdateResolution::Choice::Value;
+            answer.value = text(r.value);
+            break;
+        default:
+            throw scn::HistoryError(scn::Error::Invalid, "unknown choice for change " +
+                                                             std::to_string(r.change) + " of " +
+                                                             answer.scenario);
+        }
+        out.resolutions.push_back(std::move(answer));
+    }
+    return out;
+}
+
+/// One scenario of an update's report; nullptr when out of range.
+const scn::UpdateScenario* updateScenarioOf(SWMM_ScnUpdateReport report, int index) {
+    if (!report || index < 0)
+        return nullptr;
+    const auto& rows = static_cast<const UpdateList*>(report)->report.scenarios;
+    return static_cast<std::size_t>(index) < rows.size() ? &rows[static_cast<std::size_t>(index)]
+                                                         : nullptr;
 }
 
 const char* itemOf(const std::vector<std::string>* list, int k) {
@@ -880,6 +942,114 @@ SWMM_ENGINE_API int swmm_scn_merge_conflict_get(SWMM_ScnMerge merge, int index,
 
 SWMM_ENGINE_API void swmm_scn_merge_free(SWMM_ScnMerge merge) {
     delete static_cast<MergeList*>(merge);
+}
+
+SWMM_ENGINE_API int swmm_scn_update_from(SWMM_Gpkg g, const char* source_ref,
+                                         const char* const* targets, int n_targets,
+                                         const SWMM_ScnUpdateOptions* opt,
+                                         SWMM_ScnUpdateReport* out) {
+    if (out)
+        *out = nullptr;
+    if (!source_ref || !*source_ref || n_targets < 0)
+        return SWMM_SCN_ERR_INVALID;
+    return guarded(g, [&](sqlite3* db) {
+        std::vector<std::string> names;
+        for (int i = 0; targets && i < n_targets; ++i)
+            if (targets[i] && *targets[i])
+                names.emplace_back(targets[i]);
+        auto list = std::make_unique<UpdateList>();
+        list->report = scn::updateFrom(db, source_ref, names, updateOptionsOf(opt));
+        const auto& rows = list->report.scenarios;
+        const auto left = std::count_if(rows.begin(), rows.end(), [](const auto& u) {
+            return u.outcome == scn::UpdateOutcome::Conflict ||
+                   u.outcome == scn::UpdateOutcome::CommitFirst;
+        });
+        if (left > 0)
+            as_handle(g)->error_msg =
+                std::to_string(left) + " scenarios have a conflict or uncommitted changes";
+        if (out)
+            *out = list.release();
+        return left > 0 ? SWMM_SCN_ERR_CONFLICT : SWMM_SCN_OK;
+    });
+}
+
+SWMM_ENGINE_API int swmm_scn_update_undo(SWMM_Gpkg g, const char* batch_id) {
+    return guarded(g, [&](sqlite3* db) {
+        scn::undoUpdate(db, text(batch_id));
+        return SWMM_SCN_OK;
+    });
+}
+
+SWMM_ENGINE_API int swmm_scn_update_count(SWMM_ScnUpdateReport report) {
+    return report
+               ? static_cast<int>(static_cast<const UpdateList*>(report)->report.scenarios.size())
+               : -1;
+}
+
+SWMM_ENGINE_API int swmm_scn_update_get(SWMM_ScnUpdateReport report, int index,
+                                        SWMM_ScnUpdateScenario* out) {
+    const scn::UpdateScenario* u = updateScenarioOf(report, index);
+    if (!u || !out)
+        return SWMM_SCN_ERR_INVALID;
+    out->name = u->name.c_str();
+    out->built_on = optional(u->built_on);
+    switch (u->outcome) {
+    case scn::UpdateOutcome::UpToDate:
+        out->outcome = SWMM_SCN_UPDATE_UP_TO_DATE;
+        break;
+    case scn::UpdateOutcome::Clean:
+        out->outcome = SWMM_SCN_UPDATE_CLEAN;
+        break;
+    case scn::UpdateOutcome::Conflict:
+        out->outcome = SWMM_SCN_UPDATE_CONFLICT;
+        break;
+    case scn::UpdateOutcome::CommitFirst:
+        out->outcome = SWMM_SCN_UPDATE_COMMIT_FIRST;
+        break;
+    }
+    out->revision_id = optional(u->revision_id);
+    out->reason = optional(u->reason);
+    return SWMM_SCN_OK;
+}
+
+SWMM_ENGINE_API int swmm_scn_update_change_count(SWMM_ScnUpdateReport report, int scenario) {
+    const scn::UpdateScenario* u = updateScenarioOf(report, scenario);
+    return u ? static_cast<int>(u->changes.size()) : -1;
+}
+
+SWMM_ENGINE_API int swmm_scn_update_change_get(SWMM_ScnUpdateReport report, int scenario, int index,
+                                               SWMM_ScnUpdateChange* out) {
+    const scn::UpdateScenario* u = updateScenarioOf(report, scenario);
+    if (!u || !out || index < 0 || static_cast<std::size_t>(index) >= u->changes.size())
+        return SWMM_SCN_ERR_INVALID;
+    const scn::UpdateChange& c = u->changes[static_cast<std::size_t>(index)];
+    out->object_kind = c.kind.c_str();
+    out->object_id = c.id.c_str();
+    out->table_name = optional(c.table);
+    out->column_name = optional(c.column);
+    out->key = optional(c.key);
+    out->ancestor = optional(c.ancestor);
+    out->source = optional(c.source);
+    out->scenario = optional(c.scenario);
+    out->status = c.status.c_str();
+    out->reason = optional(c.reason);
+    out->choice = c.choice == "scenario" ? SWMM_SCN_KEEP_SCENARIO
+                  : c.choice == "source" ? SWMM_SCN_TAKE_SOURCE
+                  : c.choice == "value"  ? SWMM_SCN_USE_VALUE
+                                         : -1;
+    out->value = optional(c.value);
+    out->can_keep = c.can_keep ? 1 : 0;
+    out->can_take = c.can_take ? 1 : 0;
+    out->can_value = c.can_value ? 1 : 0;
+    return SWMM_SCN_OK;
+}
+
+SWMM_ENGINE_API const char* swmm_scn_update_batch(SWMM_ScnUpdateReport report) {
+    return report ? optional(static_cast<const UpdateList*>(report)->report.batch_id) : nullptr;
+}
+
+SWMM_ENGINE_API void swmm_scn_update_free(SWMM_ScnUpdateReport report) {
+    delete static_cast<UpdateList*>(report);
 }
 
 SWMM_ENGINE_API int swmm_scn_export_inp(SWMM_Gpkg g, const char* ref, const char* inp_path) {

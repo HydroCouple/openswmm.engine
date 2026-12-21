@@ -110,6 +110,17 @@ extern "C" {
 #define SWMM_SCN_ID_SIZE 65    /**< Buffer size for a revision ID or a model hash. */
 #define SWMM_SCN_NAME_SIZE 256 /**< Buffer size for a scenario name in SWMM_ScnStatus. */
 
+#define SWMM_SCN_KEEP_SCENARIO 0 /**< An update's conflict keeps the scenario's value. */
+#define SWMM_SCN_TAKE_SOURCE 1   /**< An update's conflict takes the source's value. */
+
+#define SWMM_SCN_UPDATE_REBASE 0 /**< Re-apply each scenario's own changes on the source. */
+#define SWMM_SCN_UPDATE_MERGE 1  /**< Combine the source's changes into each scenario. */
+
+#define SWMM_SCN_UPDATE_UP_TO_DATE 0   /**< The update would not change the scenario's model. */
+#define SWMM_SCN_UPDATE_CLEAN 1        /**< A new head: no conflict, or every one answered. */
+#define SWMM_SCN_UPDATE_CONFLICT 2     /**< A conflict has no answer, or the model won't load. */
+#define SWMM_SCN_UPDATE_COMMIT_FIRST 3 /**< The open working copy has uncommitted changes. */
+
 /* =========================================================================
  * Types
  * ========================================================================= */
@@ -942,6 +953,173 @@ SWMM_ENGINE_API int swmm_scn_merge_conflict_get(SWMM_ScnMerge merge, int index,
 
 /** @brief Free a merge; NULL is ignored. */
 SWMM_ENGINE_API void swmm_scn_merge_free(SWMM_ScnMerge merge);
+
+/* =========================================================================
+ * Update from Baseline
+ * ========================================================================= */
+
+/** @brief The caller's answer to one conflict of an update, the same under both methods. */
+typedef struct SWMM_ScnUpdateResolution {
+    const char* scenario; /**< The scenario, by name. */
+    int change;           /**< Index of the conflict in that scenario's changes, as a dry run
+                               with the same method and revisions reports them. */
+    int choice;           /**< SWMM_SCN_KEEP_SCENARIO, SWMM_SCN_TAKE_SOURCE or
+                               SWMM_SCN_USE_VALUE. */
+    const char* value;    /**< SWMM_SCN_USE_VALUE: the value as text, "null" for none. */
+} SWMM_ScnUpdateResolution;
+
+/** @brief How to update. A zeroed struct rebases each scenario onto all it lacks. */
+typedef struct SWMM_ScnUpdateOptions {
+    int method;                   /**< SWMM_SCN_UPDATE_REBASE or SWMM_SCN_UPDATE_MERGE. */
+    const char* const* revisions; /**< Only these revisions of the source (refs); NULL for
+                                       every one a scenario lacks. */
+    int revision_count;           /**< Entries in @p revisions. */
+    int include_children; /**< 1 also updates the scenarios built on an updated one, after it. */
+    int dry_run;          /**< 1 reports the outcomes and writes nothing. */
+    const SWMM_ScnActor* actor; /**< Author of the new revisions; NULL for the engine. */
+    const char* batch_message;  /**< Message of every new revision; NULL for one of each. */
+    const SWMM_ScnUpdateResolution* resolutions; /**< Answers to conflicts; may be NULL. */
+    int resolution_count;                        /**< Entries in @p resolutions. */
+} SWMM_ScnUpdateOptions;
+
+/** @brief Opaque report of an update; free with swmm_scn_update_free(). */
+typedef void* SWMM_ScnUpdateReport;
+
+/**
+ * @brief One scenario of an update. Strings are owned by the report; a member that does not
+ *        apply is NULL.
+ */
+typedef struct SWMM_ScnUpdateScenario {
+    const char* name;        /**< The scenario. */
+    const char* built_on;    /**< The scenario it is updated onto when that one is in the
+                                  update too; else the source's revision it is built on. */
+    int outcome;             /**< SWMM_SCN_UPDATE_UP_TO_DATE, _CLEAN, _CONFLICT or
+                                  _COMMIT_FIRST. */
+    const char* revision_id; /**< Its new head; NULL when it did not move or in a dry run. */
+    const char* reason;      /**< Why it is a conflict or must commit first. */
+} SWMM_ScnUpdateScenario;
+
+/**
+ * @brief One change of a scenario's update, with the three values it is decided between.
+ *        Strings are owned by the report; a member that does not apply is NULL.
+ */
+typedef struct SWMM_ScnUpdateChange {
+    const char* object_kind; /**< node, link, subcatchment, curve, option, section, ... */
+    const char* object_id;   /**< The object's ID. */
+    const char* table_name;  /**< Table of a value or row; NULL for a whole object. */
+    const char* column_name; /**< Column; NULL for a whole object. */
+    const char* key;         /**< Key of the row within its object; NULL for none. */
+    const char* ancestor;    /**< The value both started from. */
+    const char* source;      /**< The source's value. */
+    const char* scenario;    /**< The scenario's value. */
+    const char* status;      /**< clean, already, conflict or skip. */
+    const char* reason;      /**< Why it conflicts or is skipped. */
+    int choice;        /**< -1 for no answer; SWMM_SCN_KEEP_SCENARIO, _TAKE_SOURCE or _USE_VALUE. */
+    const char* value; /**< The value of a SWMM_SCN_USE_VALUE answer. */
+    int can_keep;      /**< 1 when the scenario's value can be kept. */
+    int can_take;      /**< 1 when the source's value can be taken. */
+    int can_value;     /**< 1 when a value can be given. */
+} SWMM_ScnUpdateChange;
+
+/**
+ * @brief Update scenarios with a source's revisions (Update scenarios from Baseline).
+ *
+ * @details Each scenario is updated on its snapshots, one transaction a scenario; the working
+ *          copy is not switched, except that the open scenario's follows it when it moves. A
+ *          scenario is built on the scenario whose pointer moves hold the revision it was
+ *          created at (the source first), else on the source. It is updated onto the source's
+ *          revision, or, when the scenario it is built on is updated too, onto that one's new
+ *          head, after it.
+ *
+ *          A rebase makes one revision of kind rebase on top of that revision, holding the
+ *          scenario's own changes since their nearest common ancestor applied three-way, and
+ *          linked to the head it replaces (rebased_from). A merge makes one revision of kind
+ *          merge whose parents are the head and that revision. With the same answers both
+ *          give one model. A scenario with no changes of its own moves to the revision. With
+ *          @p opt revisions, each one's changes against its first parent are applied
+ *          three-way to the head as one revision of kind patch, recorded in
+ *          prov_applied_patches, whatever the method.
+ *
+ *          Every new model is checked for references it leaves dangling and loaded through
+ *          the engine; one that does not load is a conflict. A scenario with a conflict
+ *          without an answer is left as it is. The changes listed are the scenario's own under
+ *          a rebase and the source's under a merge or a selected revision; a resolution names
+ *          one by its index. Every pointer move is recorded under one batch, `update:<n>`,
+ *          which swmm_scn_update_undo() moves back.
+ *
+ * @param[in] g Open GeoPackage of a file on disk.
+ * @param[in] source_ref The source: a scenario (usually Baseline), a milestone or a revision.
+ * @param[in] targets Scenarios to update; NULL for every scenario built on the source.
+ * @param[in] n_targets Entries in @p targets.
+ * @param[in] opt Method, revisions, children, dry run, actor, message and answers; NULL for a
+ *     rebase of every scenario onto everything it lacks.
+ * @param[out] out The report, also on SWMM_SCN_ERR_CONFLICT; may be NULL. Free with
+ *     swmm_scn_update_free().
+ * @return SWMM_SCN_OK when every scenario is up to date or updated (or, in a dry run, would
+ *     be); SWMM_SCN_ERR_CONFLICT when a scenario is left with a conflict or must commit
+ *     first, the others being updated; SWMM_SCN_ERR_NOT_FOUND or SWMM_SCN_ERR_AMBIGUOUS for a
+ *     reference that names no one revision or scenario; SWMM_SCN_ERR_INVALID for a target that
+ *     is not a scenario or is the source, a revision that is not the source's or has no
+ *     parent, or an answer that names no conflict; or another negative error code.
+ */
+SWMM_ENGINE_API int swmm_scn_update_from(SWMM_Gpkg g, const char* source_ref,
+                                         const char* const* targets, int n_targets,
+                                         const SWMM_ScnUpdateOptions* opt,
+                                         SWMM_ScnUpdateReport* out);
+
+/**
+ * @brief Move every scenario of an update back to the head it had before.
+ *
+ * @details The update's revisions stay in history, unreferenced; the moves back are recorded
+ *          as the batch `undo:<n>`. When the open scenario moves back, its working copy
+ *          follows.
+ *
+ * @param[in] g Open GeoPackage of a file on disk.
+ * @param[in] batch_id The update, `update:<n>` from swmm_scn_update_batch(); NULL or "" for
+ *     the newest update not undone.
+ * @return SWMM_SCN_OK; SWMM_SCN_ERR_NOT_FOUND when there is no such update;
+ *     SWMM_SCN_ERR_INVALID for a batch that is not an update, was undone already, or whose
+ *     scenarios moved since; SWMM_SCN_ERR_DIRTY when the open scenario would move and its
+ *     working copy has uncommitted changes; or another negative error code.
+ */
+SWMM_ENGINE_API int swmm_scn_update_undo(SWMM_Gpkg g, const char* batch_id);
+
+/** @brief Number of scenarios in an update's report, parents first; -1 for a NULL report. */
+SWMM_ENGINE_API int swmm_scn_update_count(SWMM_ScnUpdateReport report);
+
+/**
+ * @brief Read one scenario of an update's report.
+ * @param[in] report Report from swmm_scn_update_from().
+ * @param[in] index 0 to count - 1.
+ * @param[out] out Filled on success.
+ * @return SWMM_SCN_OK, or SWMM_SCN_ERR_INVALID.
+ */
+SWMM_ENGINE_API int swmm_scn_update_get(SWMM_ScnUpdateReport report, int index,
+                                        SWMM_ScnUpdateScenario* out);
+
+/** @brief Number of changes of one scenario of a report; -1 for a NULL report or bad index. */
+SWMM_ENGINE_API int swmm_scn_update_change_count(SWMM_ScnUpdateReport report, int scenario);
+
+/**
+ * @brief Read one change of one scenario of an update's report.
+ * @param[in] report Report from swmm_scn_update_from().
+ * @param[in] scenario The scenario's index in the report.
+ * @param[in] index 0 to its change count - 1; a resolution names a change by this index.
+ * @param[out] out Filled on success.
+ * @return SWMM_SCN_OK, or SWMM_SCN_ERR_INVALID.
+ */
+SWMM_ENGINE_API int swmm_scn_update_change_get(SWMM_ScnUpdateReport report, int scenario, int index,
+                                               SWMM_ScnUpdateChange* out);
+
+/**
+ * @brief The batch an update's pointer moves were recorded under, for swmm_scn_update_undo().
+ * @return `update:<n>`, owned by the report; NULL when nothing moved, in a dry run, or for a
+ *     NULL report.
+ */
+SWMM_ENGINE_API const char* swmm_scn_update_batch(SWMM_ScnUpdateReport report);
+
+/** @brief Free an update's report; NULL is ignored. */
+SWMM_ENGINE_API void swmm_scn_update_free(SWMM_ScnUpdateReport report);
 
 /* =========================================================================
  * Model export

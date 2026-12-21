@@ -539,6 +539,104 @@ class TestMerge(HistoryCase):
         self.assertEqual(history.status().base_revision_id, ours)
 
 
+class TestUpdate(HistoryCase):
+
+    STEP = TestMerge.STEP
+
+    def scenarios(self, baseline_sql, alt_sql):
+        """Commit the example, edit scenario Alt one way, then Baseline another; Baseline is
+        open."""
+        path = self.project()
+        gpkg, history = self.open(path)
+        first = history.commit("Imported", author="Ada Modeler")
+        history.create("Alt")
+        history.switch("Alt")
+        self.edit(gpkg, path, alt_sql)
+        gpkg, history = self.open(path)
+        alt = history.commit("Alt edit", author="Ada Modeler")
+        history.switch("Baseline")
+        self.edit(gpkg, path, baseline_sql)
+        gpkg, history = self.open(path)
+        fix = history.commit("Baseline fix", author="Ada Modeler")
+        return history, first, fix, alt
+
+    @staticmethod
+    def head(history, name):
+        return {ref.name: ref.revision_id for ref in history.refs()}[name]
+
+    def test_rebase_carries_the_fix_and_undo_takes_it_back(self):
+        history, first, fix, alt = self.scenarios(self.ALLOW_PONDING, self.STEP.format("0.5"))
+        dry = history.update_from(dry_run=True)
+        self.assertIsNone(dry.batch)
+        self.assertEqual([(u.name, u.built_on, u.outcome, u.revision_id) for u in dry.scenarios],
+                         [("Alt", first, "clean", None)])
+        self.assertEqual(self.head(history, "Alt"), alt)
+
+        result = history.update_from("Baseline", "Alt", author="Ada Modeler",
+                                     app="test_history")
+        self.assertEqual(result.batch, "update:1")
+        alt_now = result.scenarios[0]
+        self.assertEqual((alt_now.outcome, alt_now.reason), ("clean", None))
+        self.assertEqual(self.head(history, "Alt"), alt_now.revision_id)
+        change = alt_now.changes[0]
+        self.assertEqual((change.object_id, change.status, change.ancestor, change.source,
+                          change.scenario, change.choice),
+                         ("VARIABLE_STEP", "clean", "0.75", "0.75", "0.5", None))
+        revision = history.log("Alt")[0]
+        self.assertEqual((revision.kind, revision.parents, revision.author, revision.message),
+                         ("rebase", [fix], "Ada Modeler", "Rebase Alt onto Baseline"))
+        self.assertEqual(sorted(c.object_id for c in history.compare(fix, alt_now.revision_id)),
+                         ["VARIABLE_STEP"])
+        self.assertEqual(history.update_from().scenarios[0].outcome, "up_to_date")
+
+        history.update_undo()
+        self.assertEqual(self.head(history, "Alt"), alt)
+        with self.assertRaises(HistoryError) as caught:
+            history.update_undo()
+        self.assertEqual(caught.exception.reason, "not_found")
+        with self.assertRaises(HistoryError) as caught:
+            history.update_undo("update:1")
+        self.assertEqual(caught.exception.reason, "invalid")
+
+    def test_a_conflict_is_reported_then_answered(self):
+        history, first, fix, alt = self.scenarios(self.STEP.format("0.6"),
+                                                  self.STEP.format("0.5"))
+        result = history.update_from(method="merge")
+        self.assertIsNone(result.batch)
+        alt_now = result.scenarios[0]
+        self.assertEqual((alt_now.outcome, alt_now.revision_id), ("conflict", None))
+        self.assertIn("conflicts have no answer", alt_now.reason)
+        k = next(i for i, c in enumerate(alt_now.changes) if c.status == "conflict")
+        conflict = alt_now.changes[k]
+        self.assertEqual((conflict.object_id, conflict.ancestor, conflict.source,
+                          conflict.scenario, conflict.choice),
+                         ("VARIABLE_STEP", "0.75", "0.6", "0.5", None))
+        self.assertTrue(conflict.can_keep and conflict.can_take and conflict.can_value)
+        self.assertEqual(self.head(history, "Alt"), alt)
+
+        with self.assertRaises(ValueError):
+            history.update_from(method="squash")
+        with self.assertRaises(ValueError):
+            history.update_from(resolutions={("Alt", k): "both"})
+        with self.assertRaises(HistoryError) as caught:
+            history.update_from(method="merge", resolutions={("Alt", k + 100): "source"})
+        self.assertEqual(caught.exception.reason, "invalid")
+        with self.assertRaises(HistoryError) as caught:
+            history.update_from("Nowhere")
+        self.assertEqual(caught.exception.reason, "not_found")
+
+        result = history.update_from(method="merge", author="Ada Modeler",
+                                     resolutions={("Alt", k): ("value", "0.55")})
+        alt_now = result.scenarios[0]
+        self.assertEqual((result.batch, alt_now.outcome), ("update:1", "clean"))
+        self.assertEqual((alt_now.changes[k].choice, alt_now.changes[k].value), ("value", "0.55"))
+        revision = history.log("Alt")[0]
+        self.assertEqual((revision.kind, revision.parents), ("merge", [alt, fix]))
+        step = [c for c in history.compare(fix, alt_now.revision_id)
+                if c.object_id == "VARIABLE_STEP"]
+        self.assertEqual(step[0].new_value, "0.55")
+
+
 class TestProvenance(HistoryCase):
 
     def test_head_document(self):

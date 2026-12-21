@@ -201,6 +201,40 @@ CommitResult commit(sqlite3* db, const std::string& message, const Actor& who,
  */
 CommitResult storeSnapshot(sqlite3* db, const std::string& partition, const ObjectHashes& objects);
 
+/**
+ * @brief Write a revision of a stored snapshot with the given parents, inside the caller's
+ *        transaction. No scenario moves and the working copy is not touched.
+ * @param[in,out] db Open writable database, in a transaction with deferred foreign keys.
+ * @param[in] snapshot From storeSnapshot().
+ * @param[in] kind Revision kind, such as `rebase`, `merge` or `patch`.
+ * @param[in] message Its message; may be empty.
+ * @param[in] who Author (required), agent session and app.
+ * @param[in] parents Parent revision IDs; the first is the line the revision continues.
+ * @param[in] rebased_from The head a rebased revision replaces; empty for none.
+ * @return The revision ID; a revision with that ID already is kept as it is.
+ * @throws HistoryError Invalid without an author.
+ */
+std::string writeRevisionOf(sqlite3* db, const CommitResult& snapshot, const std::string& kind,
+                            const std::string& message, const Actor& who,
+                            const std::vector<std::string>& parents,
+                            const std::string& rebased_from = {});
+
+/**
+ * @brief Point a scenario at a revision and record the move in a batch of prov_ref_moves,
+ *        inside the caller's transaction.
+ * @details When the scenario is the open one, the working copy is replaced with the revision's
+ *          model and becomes based on it: the caller checks first that it has no uncommitted
+ *          changes, and reloads its engine afterwards.
+ * @param[in,out] db Open writable database, in a transaction with deferred foreign keys.
+ * @param[in] name The scenario.
+ * @param[in] to The revision it moves to.
+ * @param[in] batch The batch the move belongs to.
+ * @param[in] actor Who moved it.
+ * @throws HistoryError NotFound for no such scenario or revision.
+ */
+void moveScenario(sqlite3* db, const std::string& name, const std::string& to,
+                  const std::string& batch, const std::string& actor);
+
 /// One entry of the intent journal.
 struct JournalEntry {
     std::string session;       ///< Editing session that wrote it.

@@ -58,6 +58,10 @@ void print_scenario_usage() {
     std::printf("  openswmm scenario log    <project.gpkg> [REF]\n");
     std::printf("  openswmm scenario adopt  <project.gpkg>\n");
     std::printf("  openswmm scenario export <project.gpkg> [REF] -o OUT.inp\n");
+    std::printf("  openswmm scenario update <project.gpkg> --from REF (--all | SCENARIO...)\n");
+    std::printf("                           [--only REV]... [--method rebase|merge]\n");
+    std::printf("                           [--children] [--check] [-m MESSAGE] [--author NAME]\n");
+    std::printf("  openswmm scenario update <project.gpkg> --undo last|BATCH\n");
     std::printf("  openswmm diff            <project.gpkg> [FROM [TO]]\n");
     std::printf("  openswmm patch create    <project.gpkg> -o FILE [--from REF] [--to REF]\n");
     std::printf("                           [--kinds KIND,...] [--ids ID,...] [--title TEXT]\n");
@@ -78,7 +82,14 @@ void print_scenario_usage() {
     std::printf("  (or to -o) and kept as FILE.orig. It writes nothing when a conflict has no\n");
     std::printf("  answer; --force takes the patch's value for every conflict. --three-way\n");
     std::printf("  merges against the patch's from revision, which the project's history must\n");
-    std::printf("  hold. --check writes nothing and exits 1 when the patch has conflicts.\n\n");
+    std::printf("  hold. --check writes nothing and exits 1 when the patch has conflicts.\n");
+    std::printf("  `scenario update` carries REF's revisions into every scenario built on it\n");
+    std::printf("  (--all) or the ones named, as one batch: a rebase (the default) re-applies\n");
+    std::printf("  each scenario's own changes on top of REF, a merge combines REF's changes\n");
+    std::printf("  in, and --only sends just those revisions. --children also updates the\n");
+    std::printf("  scenarios built on an updated one. A scenario with a conflict is left as it\n");
+    std::printf("  is; --check writes nothing and exits 1 when one has a conflict. --undo\n");
+    std::printf("  moves every scenario of an update back.\n\n");
 }
 
 #ifndef OPENSWMM_HAS_GEOPACKAGE
@@ -468,6 +479,97 @@ void printReport(SWMM_ScnApplyReport report) {
                 s.already, s.conflicts, s.skipped);
 }
 
+/// True when `scenario update` has what it needs: --undo alone, or --from with --all or names.
+bool updateArgsOk(const Args& a) {
+    if (a.get("--undo"))
+        return a.positional.empty() && a.options.size() == 1;
+    const auto* method = a.get("--method");
+    return a.get("--from") && (a.get("--all") != nullptr) != !a.positional.empty() &&
+           (!method || *method == "rebase" || *method == "merge");
+}
+
+/// `openswmm scenario update`: update scenarios from a source, or undo an update.
+int update(SWMM_Gpkg g, const Args& a) {
+    if (const auto* undo = a.get("--undo")) {
+        const char* batch = *undo == "last" ? nullptr : undo->c_str();
+        if (swmm_scn_update_undo(g, batch) != SWMM_SCN_OK)
+            return fail(g, "update --undo");
+        std::printf("Undid %s.\n", batch ? batch : "the last update");
+        return 0;
+    }
+    const std::string author = a.get("--author") ? *a.get("--author") : default_author();
+    const std::string app = std::string("openswmm ") + OPENSWMM_VERSION_FULL;
+    const SWMM_ScnActor who = {author.c_str(), nullptr, app.c_str()};
+    std::vector<const char*> only, targets;
+    for (const auto& [name, value] : a.options)
+        if (name == "--only")
+            only.push_back(value.c_str());
+    for (const auto& name : a.positional)
+        targets.push_back(name.c_str());
+    const bool check = a.get("--check") != nullptr;
+    SWMM_ScnUpdateOptions o = {};
+    o.method = a.get("--method") && *a.get("--method") == "merge" ? SWMM_SCN_UPDATE_MERGE
+                                                                  : SWMM_SCN_UPDATE_REBASE;
+    o.revisions = only.empty() ? nullptr : only.data();
+    o.revision_count = static_cast<int>(only.size());
+    o.include_children = a.get("--children") ? 1 : 0;
+    o.dry_run = check ? 1 : 0;
+    o.actor = author.empty() ? nullptr : &who;
+    o.batch_message = a.get("-m") ? a.get("-m")->c_str() : nullptr;
+    SWMM_ScnUpdateReport report = nullptr;
+    const int rc = swmm_scn_update_from(g, a.get("--from")->c_str(),
+                                        targets.empty() ? nullptr : targets.data(),
+                                        static_cast<int>(targets.size()), &o, &report);
+    if (rc != SWMM_SCN_OK && rc != SWMM_SCN_ERR_CONFLICT) {
+        swmm_scn_update_free(report);
+        return fail(g, "update");
+    }
+    static const char* const kOutcomes[] = {"up to date", "clean", "conflict", "commit first"};
+    int moved = 0;
+    for (int i = 0; i < swmm_scn_update_count(report); ++i) {
+        SWMM_ScnUpdateScenario u;
+        if (swmm_scn_update_get(report, i, &u) != SWMM_SCN_OK)
+            continue;
+        std::string built_on = u.built_on ? u.built_on : "";
+        if (built_on.size() == 64)
+            built_on = shortId(u.built_on);
+        std::printf("%s: %s", u.name, kOutcomes[u.outcome]);
+        if (!built_on.empty())
+            std::printf(" (built on %s)", built_on.c_str());
+        if (u.revision_id) {
+            std::printf(" -> %s", shortId(u.revision_id).c_str());
+            ++moved;
+        }
+        if (u.reason)
+            std::printf(": %s", u.reason);
+        std::printf("\n");
+        for (int k = 0; k < swmm_scn_update_change_count(report, i); ++k) {
+            SWMM_ScnUpdateChange c;
+            if (swmm_scn_update_change_get(report, i, k, &c) != SWMM_SCN_OK ||
+                std::strcmp(c.status, "conflict") != 0)
+                continue;
+            std::printf("  %d conflict %s %s", k, c.object_kind, c.object_id);
+            if (c.table_name)
+                std::printf(" %s%s%s.%s", c.table_name, c.key ? "[" : "", c.key ? c.key : "",
+                            c.key ? "]" : "");
+            if (c.column_name)
+                std::printf("%s%s", c.table_name ? "" : " ", c.column_name);
+            std::printf(": was %s, source %s, scenario %s", c.ancestor ? c.ancestor : "(none)",
+                        c.source ? c.source : "(none)", c.scenario ? c.scenario : "(none)");
+            if (c.reason)
+                std::printf(" [%s]", c.reason);
+            std::printf("\n");
+        }
+    }
+    if (const char* batch = swmm_scn_update_batch(report))
+        std::printf("Updated %d scenario%s as %s; undo with --undo %s.\n", moved,
+                    moved == 1 ? "" : "s", batch, batch);
+    else if (!check)
+        std::printf("Nothing was updated.\n");
+    swmm_scn_update_free(report);
+    return rc == SWMM_SCN_OK ? 0 : 1;
+}
+
 /// `openswmm patch apply`: check or apply a patch to a project or an .inp file.
 int applyPatch(const Args& a) {
     const std::string& target = a.positional[0];
@@ -625,6 +727,12 @@ int run_scenario_cli(int argc, char* argv[]) {
         {"scenario", "log", 0, 1, {}, {}},
         {"scenario", "adopt", 0, 0, {}, {}},
         {"scenario", "export", 0, 1, {"-o"}, {}},
+        {"scenario",
+         "update",
+         0,
+         1000,
+         {"--from", "--only", "--method", "-m", "--author", "--undo"},
+         {"--all", "--check", "--children"}},
         {"diff", "", 0, 2, {}, {}},
         {"patch",
          "create",
@@ -645,7 +753,7 @@ int run_scenario_cli(int argc, char* argv[]) {
     }
     const Args a = parse(argc - at - 1, argv + at + 1, v->valued, v->flags);
     if (!a.bad.empty() || a.positional.size() < v->min_args || a.positional.size() > v->max_args ||
-        (a.get("--park") && a.get("--discard")) ||
+        (a.get("--park") && a.get("--discard")) || (verb == "update" && !updateArgsOk(a)) ||
         ((verb == "export" || (verb == "create" && word == "patch")) && !a.get("-o"))) {
         std::fprintf(stderr, "Error: bad arguments for '%s'. Usage:\n",
                      (word == "scenario" ? verb : word + (verb.empty() ? "" : " " + verb)).c_str());
@@ -688,6 +796,8 @@ int run_scenario_cli(int argc, char* argv[]) {
         rc = printLog(g, a);
     else if (verb == "export")
         rc = exportInp(g, a);
+    else if (verb == "update")
+        rc = update(g, a);
     else {
         const int n = swmm_scn_adopt_history(g);
         if (n < 0)

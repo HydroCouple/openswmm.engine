@@ -891,6 +891,44 @@ cdef extern from "openswmm_scenario.h":
         const char* value
         int can_take
         int can_value
+    ctypedef struct SWMM_ScnUpdateResolution:
+        const char* scenario
+        int change
+        int choice
+        const char* value
+    ctypedef struct SWMM_ScnUpdateOptions:
+        int method
+        const char* const* revisions
+        int revision_count
+        int include_children
+        int dry_run
+        const SWMM_ScnActor* actor
+        const char* batch_message
+        const SWMM_ScnUpdateResolution* resolutions
+        int resolution_count
+    ctypedef void* SWMM_ScnUpdateReport
+    ctypedef struct SWMM_ScnUpdateScenario:
+        const char* name
+        const char* built_on
+        int outcome
+        const char* revision_id
+        const char* reason
+    ctypedef struct SWMM_ScnUpdateChange:
+        const char* object_kind
+        const char* object_id
+        const char* table_name
+        const char* column_name
+        const char* key
+        const char* ancestor
+        const char* source
+        const char* scenario
+        const char* status
+        const char* reason
+        int choice
+        const char* value
+        int can_keep
+        int can_take
+        int can_value
 
     int swmm_scn_enable(SWMM_Gpkg g) nogil
     int swmm_scn_adopt_history(SWMM_Gpkg g) nogil
@@ -957,6 +995,17 @@ cdef extern from "openswmm_scenario.h":
     int swmm_scn_merge_conflict_count(SWMM_ScnMerge merge)
     int swmm_scn_merge_conflict_get(SWMM_ScnMerge merge, int index, SWMM_ScnMergeConflict* out)
     void swmm_scn_merge_free(SWMM_ScnMerge merge)
+    int swmm_scn_update_from(SWMM_Gpkg g, const char* source_ref, const char* const* targets,
+                             int n_targets, const SWMM_ScnUpdateOptions* opt,
+                             SWMM_ScnUpdateReport* out) nogil
+    int swmm_scn_update_undo(SWMM_Gpkg g, const char* batch_id) nogil
+    int swmm_scn_update_count(SWMM_ScnUpdateReport report)
+    int swmm_scn_update_get(SWMM_ScnUpdateReport report, int index, SWMM_ScnUpdateScenario* out)
+    int swmm_scn_update_change_count(SWMM_ScnUpdateReport report, int scenario)
+    int swmm_scn_update_change_get(SWMM_ScnUpdateReport report, int scenario, int index,
+                                   SWMM_ScnUpdateChange* out)
+    const char* swmm_scn_update_batch(SWMM_ScnUpdateReport report)
+    void swmm_scn_update_free(SWMM_ScnUpdateReport report)
     int swmm_scn_export_inp(SWMM_Gpkg g, const char* ref, const char* inp_path) nogil
     int swmm_scn_export_prov(SWMM_Gpkg g, const char* simulation_id, const char* path) nogil
 
@@ -970,6 +1019,10 @@ _APPLY_MODES = {"strict": 0, "interactive": 1, "three_way": 2, "force": 3}
 _CHOICES = {"keep": 0, "take": 1}
 _MERGE_CHOICES = {"ours": 0, "theirs": 1}
 _MERGE_CHOICE_NAMES = {0: "ours", 1: "theirs", 2: "value"}
+_UPDATE_METHODS = {"rebase": 0, "merge": 1}
+_UPDATE_CHOICES = {"scenario": 0, "source": 1}
+_UPDATE_CHOICE_NAMES = {0: "scenario", 1: "source", 2: "value"}
+_UPDATE_OUTCOMES = {0: "up_to_date", 1: "clean", 2: "conflict", 3: "commit_first"}
 
 
 class HistoryError(GeoPackageError):
@@ -1175,6 +1228,41 @@ class MergeResult(NamedTuple):
     refused: Optional[str]
     conflicts: list
     report: PatchReport
+
+
+class UpdateChange(NamedTuple):
+    """One change of a scenario's update; in :attr:`UpdateScenario.changes`."""
+    object_kind: str
+    object_id: str
+    table_name: Optional[str]
+    column_name: Optional[str]
+    key: Optional[str]
+    ancestor: Optional[str]
+    source: Optional[str]
+    scenario: Optional[str]
+    status: str
+    reason: Optional[str]
+    choice: Optional[str]
+    value: Optional[str]
+    can_keep: bool
+    can_take: bool
+    can_value: bool
+
+
+class UpdateScenario(NamedTuple):
+    """What an update did to one scenario; in :attr:`UpdateResult.scenarios`."""
+    name: str
+    built_on: Optional[str]
+    outcome: str
+    revision_id: Optional[str]
+    reason: Optional[str]
+    changes: list
+
+
+class UpdateResult(NamedTuple):
+    """The outcome of :meth:`History.update_from`."""
+    batch: Optional[str]
+    scenarios: list
 
 
 cdef class History:
@@ -1847,6 +1935,151 @@ cdef class History:
             self._check(rc, f"Answering conflict {conflict} failed")
         return self.merge()
 
+    def update_from(self, source="Baseline", targets=None, *, method="rebase", revisions=None,
+                    include_children=False, dry_run=False, message=None, author=None,
+                    agent_session=None, app=None, resolutions=None) -> UpdateResult:
+        """Carry a source's revisions into the scenarios built on it.
+
+        Each scenario gets one new revision holding the source's changes and
+        its own: under C{"rebase"} its own changes are applied again on the
+        source's head (a revision of kind C{rebase} that names the head it
+        replaces); under C{"merge"} the source's changes are combined into
+        it (kind C{merge}, parents the scenario's head and the source's).
+        For the same answers both give one model. A scenario built on
+        another one of the update is updated after it, onto its new head.
+        A scenario with a conflict left, a model that does not load, or (the
+        open one) uncommitted changes is left as it is; the others are
+        updated, together one batch that L{update_undo} takes back.
+
+        @param source: The scenario or revision to update from.
+        @param targets: A scenario name, a list of them, or C{None} for every
+            scenario built on the source.
+        @param method: C{"rebase"} or C{"merge"}.
+        @param revisions: Only these revisions of the source (refs), as one
+            revision of kind C{patch} per scenario; C{None} for all a
+            scenario lacks.
+        @param include_children: Also update the scenarios built on an
+            updated one.
+        @param dry_run: Report the outcomes and write nothing.
+        @param message: Message of every new revision; C{None} for one of
+            each.
+        @param author: Person responsible; C{None} for the engine.
+        @param agent_session: Script or AI agent acting for them, or C{None}.
+        @param app: Application name and version, or C{None}.
+        @param resolutions: Answers to conflicts, by C{(scenario, change)}
+            where change is the index in that scenario's C{changes} from a
+            dry run with the same method and revisions: C{"scenario"} keeps
+            the scenario's value, C{"source"} takes the source's,
+            C{("value", text)} gives one.
+        @return: C{batch} (C{"update:<n>"}, or C{None} when nothing moved
+            or in a dry run) and C{scenarios}, parents first: C{name},
+            C{built_on} (the scenario it is updated onto when that one is in
+            the update, else the source's revision it is built on),
+            C{outcome} (C{"up_to_date"}, C{"clean"}, C{"conflict"} or
+            C{"commit_first"}), C{revision_id} (its new head, or C{None}),
+            C{reason}, and C{changes}: under C{"rebase"} the scenario's own,
+            else the source's, each with C{ancestor}, C{source} and
+            C{scenario} values, C{status}, C{reason}, C{choice} (C{None},
+            C{"scenario"}, C{"source"} or C{"value"}), C{value},
+            C{can_keep}, C{can_take} and C{can_value}.
+        @rtype: UpdateResult
+        @raise HistoryError: Reason C{not_found} for an unknown source or
+            scenario; C{invalid} for a target that is no scenario or is the
+            source, a revision the source does not hold, or an answer to a
+            change that is no conflict (nothing is written then).
+        """
+        if method not in _UPDATE_METHODS:
+            raise ValueError(f"method must be 'rebase' or 'merge', not {method!r}")
+        if isinstance(targets, str):
+            targets = [targets]
+        cdef list b_targets = [_enc(t) for t in targets] if targets else []
+        cdef list b_revisions = [_enc(r) for r in revisions] if revisions else []
+        answers = list((resolutions or {}).items())
+        cdef list b_answers = []
+        cdef bytes b_source = _enc(source), b_message = _enc(message)
+        cdef bytes b_author = _enc(author), b_session = _enc(agent_session), b_app = _enc(app)
+        cdef SWMM_ScnActor who
+        who.author = _ptr(b_author)
+        who.agent_session = _ptr(b_session)
+        who.app = _ptr(b_app)
+        cdef SWMM_ScnUpdateOptions o
+        o.method = _UPDATE_METHODS[method]
+        o.revision_count = len(b_revisions)
+        o.include_children = 1 if include_children else 0
+        o.dry_run = 1 if dry_run else 0
+        o.actor = &who if author is not None else NULL
+        o.batch_message = _ptr(b_message)
+        o.resolution_count = len(answers)
+        cdef const char** c_targets = <const char**>malloc(
+            max(1, len(b_targets)) * sizeof(char*))
+        cdef const char** c_revisions = <const char**>malloc(
+            max(1, len(b_revisions)) * sizeof(char*))
+        cdef SWMM_ScnUpdateResolution* c_answers = <SWMM_ScnUpdateResolution*>malloc(
+            max(1, len(answers)) * sizeof(SWMM_ScnUpdateResolution))
+        cdef SWMM_ScnUpdateReport report = NULL
+        cdef SWMM_Gpkg g = self._gpkg._h()
+        cdef const char* c_source = _ptr(b_source)
+        cdef int n_targets = len(b_targets)
+        cdef int rc
+        try:
+            if c_targets == NULL or c_revisions == NULL or c_answers == NULL:
+                raise MemoryError()
+            for k in range(len(b_targets)):
+                c_targets[k] = _ptr(b_targets[k])
+            for k in range(len(b_revisions)):
+                c_revisions[k] = _ptr(b_revisions[k])
+            for k, (where, choice) in enumerate(answers):
+                scenario, change = where
+                b_answers.append(_enc(str(scenario)))
+                c_answers[k].scenario = _ptr(b_answers[-1])
+                c_answers[k].change = int(change)
+                c_answers[k].value = NULL
+                if isinstance(choice, tuple) and len(choice) == 2 and choice[0] == "value":
+                    b_answers.append(_enc(str(choice[1])))
+                    c_answers[k].choice = 2
+                    c_answers[k].value = _ptr(b_answers[-1])
+                elif choice in _UPDATE_CHOICES:
+                    c_answers[k].choice = _UPDATE_CHOICES[choice]
+                else:
+                    raise ValueError(f"answer to change {change} of {scenario} must be "
+                                     f"'scenario', 'source' or ('value', text), not {choice!r}")
+            o.revisions = c_revisions if b_revisions else NULL
+            o.resolutions = c_answers if answers else NULL
+            with nogil:
+                rc = swmm_scn_update_from(g, c_source, c_targets if n_targets else NULL,
+                                          n_targets, &o, &report)
+            if rc < 0 and rc != -9:
+                self._check(rc, f"Updating from {source} failed")
+            return _update_result(report)
+        finally:
+            free(c_targets)
+            free(c_revisions)
+            free(c_answers)
+            swmm_scn_update_free(report)
+
+    def update_undo(self, batch=None):
+        """Put every scenario of an update back where the update found it.
+
+        The update's revisions stay in the history; the pointers move back
+        (a batch C{undo:<n>}), and the open scenario's working copy with
+        them.
+
+        @param batch: The update's batch (C{"update:<n>"}); C{None} for the
+            newest one not undone.
+        @raise HistoryError: Reason C{not_found} when there is no such
+            update, or none left to undo; C{invalid} for a batch that is no
+            update, one undone already, or one with a scenario that moved
+            since; C{dirty} when the open scenario is one of them and has
+            uncommitted changes.
+        """
+        cdef bytes b_batch = _enc(batch)
+        cdef SWMM_Gpkg g = self._gpkg._h()
+        cdef const char* c_batch = _ptr(b_batch)
+        cdef int rc
+        with nogil:
+            rc = swmm_scn_update_undo(g, c_batch)
+        self._check(rc, f"Undoing {batch or 'the last update'} failed")
+
 
 def inspect_patch(str path) -> object:
     """Read a patch file without a model.
@@ -1947,6 +2180,29 @@ cdef object _merge_result(SWMM_ScnMerge merge, int rc):
         started_at=_dec(s.started_at), actor=_dec(s.actor), open=s.open,
         written=bool(s.written), refused={-9: "conflict", -10: "model"}.get(rc),
         conflicts=conflicts, report=_apply_report(swmm_scn_merge_report(merge)))
+
+
+cdef object _update_result(SWMM_ScnUpdateReport report):
+    cdef SWMM_ScnUpdateScenario u
+    cdef SWMM_ScnUpdateChange c
+    scenarios = []
+    for i in range(swmm_scn_update_count(report)):
+        swmm_scn_update_get(report, i, &u)
+        changes = []
+        for k in range(swmm_scn_update_change_count(report, i)):
+            swmm_scn_update_change_get(report, i, k, &c)
+            changes.append(UpdateChange(
+                object_kind=_dec(c.object_kind), object_id=_dec(c.object_id),
+                table_name=_dec(c.table_name), column_name=_dec(c.column_name), key=_dec(c.key),
+                ancestor=_dec(c.ancestor), source=_dec(c.source), scenario=_dec(c.scenario),
+                status=_dec(c.status), reason=_dec(c.reason),
+                choice=_UPDATE_CHOICE_NAMES.get(c.choice), value=_dec(c.value),
+                can_keep=bool(c.can_keep), can_take=bool(c.can_take),
+                can_value=bool(c.can_value)))
+        scenarios.append(UpdateScenario(
+            name=_dec(u.name), built_on=_dec(u.built_on), outcome=_UPDATE_OUTCOMES[u.outcome],
+            revision_id=_dec(u.revision_id), reason=_dec(u.reason), changes=changes))
+    return UpdateResult(batch=_dec(swmm_scn_update_batch(report)), scenarios=scenarios)
 
 
 def _apply_call(History history, inp_in, str path, inp_out, mode, reverse, id_map, commit,

@@ -232,6 +232,51 @@ void insertRef(sqlite3* db, const std::string& name, const char* kind, const std
     checked_model_step(db, ref.get());
 }
 
+/// Insert a revision of an existing snapshot with its parents and what it changed against
+/// each; a revision with the same ID is kept as it is.
+/// @param renames Renames to pair when comparing against the parents.
+/// @param rebased_from The head a rebased revision replaces; empty for none.
+std::string insertRevision(sqlite3* db, const CommitResult& snapshot, const std::string& kind,
+                           const std::string& message, const Actor& who,
+                           const std::vector<std::string>& parents, const std::string& at,
+                           const std::vector<Rename>& renames,
+                           const std::string& rebased_from = {}) {
+    const std::string id = revisionId(snapshot.model_hash, parents, who, message, at);
+    if (scalar(db, "SELECT 1 FROM prov_revisions WHERE revision_id = ?1", id).empty()) {
+        auto revision = prepare(db, "INSERT INTO prov_revisions (revision_id, snapshot_id, kind, "
+                                    "message, author, agent_session, app, created_at, "
+                                    "rebased_from) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)");
+        bind_text(revision.get(), 1, id);
+        bind_text(revision.get(), 2, snapshot.snapshot_id);
+        bind_text(revision.get(), 3, kind);
+        bindOptional(revision.get(), 4, message);
+        bind_text(revision.get(), 5, who.author);
+        bindOptional(revision.get(), 6, who.agent_session);
+        bindOptional(revision.get(), 7, who.app);
+        bind_text(revision.get(), 8, at);
+        bindOptional(revision.get(), 9, rebased_from);
+        checked_model_step(db, revision.get());
+        auto parent = prepare(db, "INSERT INTO prov_revision_parents (revision_id, ordinal, "
+                                  "parent_id) VALUES (?1, ?2, ?3)");
+        for (std::size_t i = 0; i < parents.size(); ++i) {
+            sqlite3_reset(parent.get());
+            bind_text(parent.get(), 1, id);
+            gpkg::bind_int(parent.get(), 2, static_cast<int>(i));
+            bind_text(parent.get(), 3, parents[i]);
+            checked_model_step(db, parent.get());
+            // What the revision changed, for the history list and the map overlay.
+            storeChanges(db, id, parents[i],
+                         comparePartitions(db,
+                                           scalar(db,
+                                                  "SELECT snapshot_id FROM prov_revisions WHERE "
+                                                  "revision_id = ?1",
+                                                  parents[i]),
+                                           snapshot.snapshot_id, renames));
+        }
+    }
+    return id;
+}
+
 /// Write a revision of an existing snapshot and move the head's scenario to it.
 /// @param move_head False for a parked revision, which no scenario points at.
 /// @param created_at Time of the revision; now when empty.
@@ -246,40 +291,9 @@ std::string writeRevision(sqlite3* db, const CommitResult& snapshot, const std::
         parents.push_back(head.base_revision_id);
     parents.insert(parents.end(), more_parents.begin(), more_parents.end());
     const std::string at = created_at.empty() ? nowUtc(db) : created_at;
-    const std::string id = revisionId(snapshot.model_hash, parents, who, message, at);
-    if (scalar(db, "SELECT 1 FROM prov_revisions WHERE revision_id = ?1", id).empty()) {
-        auto revision = prepare(db, "INSERT INTO prov_revisions (revision_id, snapshot_id, kind, "
-                                    "message, author, agent_session, app, created_at) VALUES "
-                                    "(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)");
-        bind_text(revision.get(), 1, id);
-        bind_text(revision.get(), 2, snapshot.snapshot_id);
-        bind_text(revision.get(), 3, kind);
-        bindOptional(revision.get(), 4, message);
-        bind_text(revision.get(), 5, who.author);
-        bindOptional(revision.get(), 6, who.agent_session);
-        bindOptional(revision.get(), 7, who.app);
-        bind_text(revision.get(), 8, at);
-        checked_model_step(db, revision.get());
-        auto parent = prepare(db, "INSERT INTO prov_revision_parents (revision_id, ordinal, "
-                                  "parent_id) VALUES (?1, ?2, ?3)");
-        for (std::size_t i = 0; i < parents.size(); ++i) {
-            sqlite3_reset(parent.get());
-            bind_text(parent.get(), 1, id);
-            gpkg::bind_int(parent.get(), 2, static_cast<int>(i));
-            bind_text(parent.get(), 3, parents[i]);
-            checked_model_step(db, parent.get());
-            // What the revision changed, for the history list and the map overlay.
-            // Renames the journal names apply to a commit of the working copy.
-            storeChanges(db, id, parents[i],
-                         comparePartitions(db,
-                                           scalar(db,
-                                                  "SELECT snapshot_id FROM prov_revisions WHERE "
-                                                  "revision_id = ?1",
-                                                  parents[i]),
-                                           snapshot.snapshot_id,
-                                           move_head ? journalRenames(db) : std::vector<Rename>{}));
-        }
-    }
+    // Renames the journal names apply to a commit of the working copy.
+    const std::string id = insertRevision(db, snapshot, kind, message, who, parents, at,
+                                          move_head ? journalRenames(db) : std::vector<Rename>{});
     if (!move_head)
         return id;
 
@@ -745,6 +759,39 @@ void createScenario(sqlite3* db, const std::string& name, const std::string& fro
     const std::string at = nowUtc(db);
     insertRef(db, name, "scenario", revision, description, at);
     transaction.commit();
+}
+
+std::string writeRevisionOf(sqlite3* db, const CommitResult& snapshot, const std::string& kind,
+                            const std::string& message, const Actor& who,
+                            const std::vector<std::string>& parents,
+                            const std::string& rebased_from) {
+    requireAuthor(who);
+    return insertRevision(db, snapshot, kind, message, who, parents, nowUtc(db), {}, rebased_from);
+}
+
+void moveScenario(sqlite3* db, const std::string& name, const std::string& to,
+                  const std::string& batch, const std::string& actor) {
+    const std::string from =
+        scalar(db, "SELECT revision_id FROM prov_refs WHERE name = ?1 AND kind = 'scenario'", name);
+    if (from.empty())
+        throw HistoryError(Error::NotFound, "no scenario '" + name + "'");
+    const RevisionInfo target = readRevision(db, to);
+    const std::string at = nowUtc(db);
+    auto ref =
+        prepare(db, "UPDATE prov_refs SET revision_id = ?1, updated_at = ?2 WHERE name = ?3");
+    bind_text(ref.get(), 1, to);
+    bind_text(ref.get(), 2, at);
+    bind_text(ref.get(), 3, name);
+    checked_model_step(db, ref.get());
+    recordMove(db, batch, name, from, to, at, actor);
+    // The open scenario's working copy follows it, so that the next commit continues the new
+    // head.
+    if (readHead(db).scenario != name)
+        return;
+    clearPartition(db, kWorkingCopy);
+    ensureSimulationRow(db, kWorkingCopy, "model", {});
+    copyPartition(db, target.snapshot_id, kWorkingCopy);
+    writeHead(db, {name, to, target.model_hash});
 }
 
 void tag(sqlite3* db, const std::string& name, const std::string& ref, const std::string& note) {

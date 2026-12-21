@@ -33,7 +33,8 @@ with ``OPENSWMM_WITH_GEOPACKAGE=ON``.
 """
 
 from types import TracebackType
-from typing import Any, Dict, List, Literal, NamedTuple, Optional, Tuple, Type
+from typing import (Any, Dict, List, Literal, NamedTuple, Optional, Sequence, Tuple, Type,
+                    Union)
 
 from ._exceptions import GeoPackageError
 
@@ -646,6 +647,41 @@ class MergeResult(NamedTuple):
     report: PatchReport
 
 
+class UpdateChange(NamedTuple):
+    """One change of a scenario's update; in ``UpdateScenario.changes``."""
+    object_kind: str
+    object_id: str
+    table_name: Optional[str]
+    column_name: Optional[str]
+    key: Optional[str]
+    ancestor: Optional[str]
+    source: Optional[str]
+    scenario: Optional[str]
+    status: str
+    reason: Optional[str]
+    choice: Optional[str]
+    value: Optional[str]
+    can_keep: bool
+    can_take: bool
+    can_value: bool
+
+
+class UpdateScenario(NamedTuple):
+    """What an update did to one scenario; in ``UpdateResult.scenarios``."""
+    name: str
+    built_on: Optional[str]
+    outcome: str
+    revision_id: Optional[str]
+    reason: Optional[str]
+    changes: List[UpdateChange]
+
+
+class UpdateResult(NamedTuple):
+    """The outcome of ``History.update_from()``."""
+    batch: Optional[str]
+    scenarios: List[UpdateScenario]
+
+
 class History:
     """Scenarios, revisions and the edit journal of one GeoPackage project.
 
@@ -781,6 +817,21 @@ class History:
     def resolve(self, conflict: int, choice: Any) -> MergeResult:
         """Answer one conflict of the merge in progress: ``"ours"``, ``"theirs"`` or
         ``("value", text)``."""
+        ...
+
+    def update_from(self, source: str = "Baseline",
+                    targets: Union[None, str, Sequence[str]] = None, *,
+                    method: str = "rebase", revisions: Optional[Sequence[str]] = None,
+                    include_children: bool = False, dry_run: bool = False,
+                    message: Optional[str] = None, author: Optional[str] = None,
+                    agent_session: Optional[str] = None, app: Optional[str] = None,
+                    resolutions: Optional[Dict[Tuple[str, int], Any]] = None) -> UpdateResult:
+        """Carry a source's revisions into the scenarios built on it, by ``"rebase"`` or
+        ``"merge"``; a scenario with a conflict left is reported and left as it is."""
+        ...
+
+    def update_undo(self, batch: Optional[str] = None) -> None:
+        """Put every scenario of an update (``None``: the newest not undone) back."""
         ...
 
 
