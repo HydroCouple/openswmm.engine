@@ -2510,9 +2510,7 @@ void ExplicitKokkosSurfaceSolver::computeLimitedGradientsSwe(int lo, int hi) {
             }
             // A shoreline cell with two wet neighbors borrows their wet neighbors so its plane is
             // a least-squares fit, not an exact interpolant whose face values take negative
-            // weights (#228 emerged bump; == serial). The first-ring count still decides the
-            // depth positivity scaling.
-            const int ring1 = count;
+            // weights (#228 emerged bump; == serial).
             if (shore && count >= 1 && count < nvv(i)) {
                 int seen[16], nseen = 0;
                 for (int p = begin; p < end; ++p) {
@@ -2566,10 +2564,11 @@ void ExplicitKokkosSurfaceSolver::computeLimitedGradientsSwe(int lo, int hi) {
                 gx[m] = (yy * bx[m] - xy * by[m]) / det;
                 gy[m] = (xx * by[m] - xy * bx[m]) / det;
             }
+            // The depth is not limited on its own: it follows the limited surface (below).
             for (int p = begin; p < end; ++p) {
                 if (!(connected & (1u << (p - begin))))
                     continue;
-                for (int m = 0; m < 4; ++m) {
+                for (int m = 0; m < 3; ++m) {
                     const double wf = wi[m] + gx[m] * arm_x(p) + gy[m] * arm_y(p);
                     const double lim = swe::bjLimiter(wi[m], wf, lo[m], hiw[m]);
                     phi[m] = (lim < phi[m]) ? lim : phi[m];
@@ -2580,7 +2579,7 @@ void ExplicitKokkosSurfaceSolver::computeLimitedGradientsSwe(int lo, int hi) {
             for (int w = wall_ptr(i); w < wall_ptr(i + 1); ++w) {
                 const int slot = wall_slot(w);
                 const double ax = slot_mx(slot) - cx(i), ay = slot_my(slot) - cy(i);
-                for (int m = 0; m < 4; ++m) {
+                for (int m = 0; m < 3; ++m) {
                     const double wf = wi[m] + gx[m] * ax + gy[m] * ay;
                     const double lim = swe::bjLimiter(wi[m], wf, lo[m], hiw[m]);
                     phi[m] = (lim < phi[m]) ? lim : phi[m];
@@ -2607,7 +2606,25 @@ void ExplicitKokkosSurfaceSolver::computeLimitedGradientsSwe(int lo, int hi) {
                     phi[2] = (l2 < phi[2]) ? l2 : phi[2];
                 }
             }
-            if (ring1 < nvc) {
+            // The depth is the limited surface less the cell's own bed slope (#388; == serial).
+            {
+                double px[kMaxCellVerts], py[kMaxCellVerts], pz[kMaxCellVerts];
+                const int v0 = cvv(i * kMaxCellVerts);
+                for (int k = 0; k < nvc; ++k) {
+                    const int v = cvv(i * kMaxCellVerts + k);
+                    px[k] = vx(v) - cx(i);
+                    py[k] = vy(v) - cy(i);
+                    pz[k] = vz(v) - vz(v0);
+                }
+                double bed_gx, bed_gy;
+                swe::cellBedSlope(px, py, pz, nvc, bed_gx, bed_gy);
+                gx[3] = phi[0] * gx[0] - bed_gx;
+                gy[3] = phi[0] * gy[0] - bed_gy;
+                phi[3] = 1;
+            }
+            // No face depth below zero, at every cell now that the depth follows the surface
+            // (== serial).
+            {
                 double positive = 1;
                 for (int e = 0; e < nvc; ++e) {
                     const int a = cvv(i * kMaxCellVerts + e);

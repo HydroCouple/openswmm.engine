@@ -33,6 +33,17 @@ retroactive.
   `many-isolated-nodes-special` to 3.4 trials. A sealed junction with no sealed neighbour, and a flooded one,
   keeps its own step, so models without adjoining sealed junctions give the same results as before. Both
   engines change alike.
+- **2D `RECONSTRUCTION_ORDER 2` takes the face depth from the limited water surface and the cell's bed slope
+  (#388).** The depth was fitted and limited on its own. That clipped the smooth depth maximum of a sloshing
+  basin and left a bed step at every face. The depth is now the limited surface less the slope of the cell's
+  bed: the plane through a triangle's three vertices, or a quad's mean slope. It is kept nonnegative at every
+  face. On a triangle mesh both sides of a face now reconstruct the same bed. On the planar Thacker basin
+  (0.1 m to 0.0125 m cells) the depth error at 4 s falls by 14 % to 37 %. With `DRY_DEPTH` 1e-6 m it falls by
+  13 % to 56 %, and the order of convergence stays between 1.1 and 1.2, where it had fallen to 0.75. On the
+  radial basin the error falls by 4 % to 11 % at 2 s and changes by between -4 % and +4 % at 6 s. At the
+  deck's `DRY_DEPTH` of 1e-4 m the planar basin stays about 3 ms out of phase on every mesh: water shallower
+  than `DRY_DEPTH` carries no momentum. This changes every order-2 2D result. The CPU, Kokkos and WebGPU
+  marchers change together.
 - **Python's `History.switch()` can name the author of parked changes.** `author`, `agent_session` and `app`
   are as for `commit()` and go to `swmm_scn_switch_as()`. Without them the rule is unchanged.
 - **Python's `change_flow_units()` raises for an unknown units code every time.** After another units change
