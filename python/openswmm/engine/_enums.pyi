@@ -1597,3 +1597,48 @@ class SummaryObject(IntEnum):
     NODE = 0
     LINK = 1
     SUBCATCHMENT = 2
+
+
+class ParticleDispersion(IntEnum):
+    """Particle tracker dispersion model (native SWMM_PTRACK_DISPERSION_*)."""
+    CONSTANT = 0
+    ELDER = 1
+    EDDY_VISCOSITY = 2
+    FISCHER = 3
+
+
+class ParticleRelease(IntEnum):
+    """Particle release mode (native SWMM_PTRACK_RELEASE_*)."""
+    PULSE = 0
+    CONSTANT = 1
+
+
+class ParticleSourceKind(IntEnum):
+    """Particle release geometry (native SWMM_PTRACK_SOURCE_*)."""
+    POINT = 0
+    SEGMENT = 1
+    TRIANGLE = 2
+    CELL = 3
+    POLYGON = 4
+
+
+class ParticleState(IntEnum):
+    """Stored particle state (native SWMM_PTRACK_STATE_*)."""
+    PENDING = 0
+    ACTIVE = 1
+    STRANDED = 2
+    EXITED_BOUNDARY = 3
+    EXITED_1D = 4
+    EXPIRED = 5
+    UNPLACED = 6
+
+
+class ParticleBalanceTerm(IntEnum):
+    """Columns of the particle mass balance table (native SWMM_PTRACK_BALANCE_*)."""
+    RELEASED = 0
+    ACTIVE = 1
+    STRANDED = 2
+    EXITED_BOUNDARY = 3
+    EXITED_1D = 4
+    DECAYED = 5
+    EXPIRED = 6

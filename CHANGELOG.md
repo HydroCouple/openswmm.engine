@@ -23,6 +23,18 @@ retroactive.
 
 ## [Unreleased]
 
+- **Particle tracking post-processor and C API.** The 2D mass-tracer random-walk particle
+  tracker that lived in the GUI moved into the engine as a headless post-processor over saved 2D
+  HDF5 results (`src/engine/output/ParticleTracker.*`, `ParticleTraceJob.*`,
+  `ParticleTraceFile.*`): RT0 flux reconstruction on the display fan, Ito random walk with
+  constant/Elder/eddy-viscosity/Fischer dispersion, stranding, decay, expiry, outflow-edge and 1D
+  coupling exits, per-cell concentrations, arrival targets, and the version 1 `.ptrace-<n>.h5`
+  sidecar writer and reader (byte-compatible with the GUI's files). New public header
+  `openswmm_particle_tracking.h`: `swmm_ptrack_*` (open results, settings, schedule, sources,
+  targets, run with a cancellable progress callback, run summary) and `swmm_ptrace_*` (read a
+  sidecar: header, frames, particles, concentration, balance, exits, arrivals). Unit tests
+  `test_particle_tracker` (analytic) and `test_particle_tracking_api` (end to end, artifacts under
+  `tests/output/particle_tracking_2026-12-21/`).
 - **Slot-sealed junctions that share a conduit take their Newton step together (#387).** Under
   `SURCHARGE_METHOD SLOT` (and `DYNAMIC_SLOT`), each junction above its crown took a Newton step with its
   neighbours' heads held fixed. Along a run of such junctions the trials then converged at about 0.71 per trial

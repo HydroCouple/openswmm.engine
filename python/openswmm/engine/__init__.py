@@ -500,6 +500,32 @@ from ._enums import (
 )
 __all__ += ['FlowTracer', 'TraceNode', 'TraceLink', 'TraceOptions', 'TraceInfo', 'TraceNodeAverage', 'TraceLinkAverage', 'TraceValue', 'TraceSummary', 'TraceResult', 'TraceError', 'TraceStatus', 'TraceDirection', 'TraceNodeFlags', 'TraceFlags', 'TraceTerminal']
 
+# Particle tracking on saved 2D results (post-processor over a results file).
+from ._particle_tracking import (
+    ParticleTracker as ParticleTracker,
+    ParticleTrace as ParticleTrace,
+    ParticleSettings as ParticleSettings,
+    ParticleSchedule as ParticleSchedule,
+    ParticleSource as ParticleSource,
+    ArrivalTarget as ArrivalTarget,
+    ParticleResultsInfo as ParticleResultsInfo,
+    ParticleBalance as ParticleBalance,
+    ReleaseTotal as ReleaseTotal,
+    BoundaryExit as BoundaryExit,
+    CouplingExit as CouplingExit,
+    ParticleRunInfo as ParticleRunInfo,
+    ParticleTraceInfo as ParticleTraceInfo,
+    ParticleFrame as ParticleFrame,
+)
+from ._enums import (
+    ParticleDispersion as ParticleDispersion,
+    ParticleRelease as ParticleRelease,
+    ParticleSourceKind as ParticleSourceKind,
+    ParticleState as ParticleState,
+    ParticleBalanceTerm as ParticleBalanceTerm,
+)
+__all__ += ['ParticleTracker', 'ParticleTrace', 'ParticleSettings', 'ParticleSchedule', 'ParticleSource', 'ArrivalTarget', 'ParticleResultsInfo', 'ParticleBalance', 'ReleaseTotal', 'BoundaryExit', 'CouplingExit', 'ParticleRunInfo', 'ParticleTraceInfo', 'ParticleFrame', 'ParticleDispersion', 'ParticleRelease', 'ParticleSourceKind', 'ParticleState', 'ParticleBalanceTerm']
+
 from ._lid_nodes import LidNodeLayer as LidNodeLayer, LidNodeLayerKind as LidNodeLayerKind, LidLayerTreatment as LidLayerTreatment
 
 if HAS_2D:

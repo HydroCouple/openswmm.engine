@@ -96,7 +96,9 @@
   "xsect.from_boundary": "read",
   "xsect.from_link": "read",
   "builder.to_solver": "write",
-  "heat.snapshot": "write"
+  "heat.snapshot": "write",
+  "particle_tracker.available": "read",
+  "particle_tracker.locate": "read"
  },
  "element_names": {
   "nodes": "node",
@@ -225,6 +227,24 @@
      "y",
      "z",
      "triangles"
+    ]
+   }
+  },
+  "particle_tracker": {
+   "class": "ParticleTracker",
+   "construct": {
+    "via": "new",
+    "args": [
+     "results_path"
+    ]
+   }
+  },
+  "particle_trace": {
+   "class": "ParticleTrace",
+   "construct": {
+    "via": "new",
+    "args": [
+     "path"
     ]
    }
   }

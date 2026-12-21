@@ -110,6 +110,7 @@ balance, accumulated statistics.
    output_reader
    results
    trace
+   particle_tracking
    plotting
    hotstart
    massbalance

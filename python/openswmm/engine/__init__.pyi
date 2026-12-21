@@ -317,3 +317,28 @@ from ._statistics import (
     ReportTable as ReportTable, SummaryColumn as SummaryColumn, SummaryRow as SummaryRow,
 )
 from ._enums import SummaryTable as SummaryTable, SummaryObject as SummaryObject
+
+# Particle tracking on saved 2D results (post-processor over a results file).
+from ._particle_tracking import (
+    ParticleTracker as ParticleTracker,
+    ParticleTrace as ParticleTrace,
+    ParticleSettings as ParticleSettings,
+    ParticleSchedule as ParticleSchedule,
+    ParticleSource as ParticleSource,
+    ArrivalTarget as ArrivalTarget,
+    ParticleResultsInfo as ParticleResultsInfo,
+    ParticleBalance as ParticleBalance,
+    ReleaseTotal as ReleaseTotal,
+    BoundaryExit as BoundaryExit,
+    CouplingExit as CouplingExit,
+    ParticleRunInfo as ParticleRunInfo,
+    ParticleTraceInfo as ParticleTraceInfo,
+    ParticleFrame as ParticleFrame,
+)
+from ._enums import (
+    ParticleDispersion as ParticleDispersion,
+    ParticleRelease as ParticleRelease,
+    ParticleSourceKind as ParticleSourceKind,
+    ParticleState as ParticleState,
+    ParticleBalanceTerm as ParticleBalanceTerm,
+)
