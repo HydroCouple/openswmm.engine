@@ -642,7 +642,14 @@ OPENSWMM_KERNEL_FN void relaxOneNode(const Arrays& A, int n, double dt) noexcept
         return;
 
     const double as = A.node_surf_area[n];
-    const double dh = dt * (sum_f + q_lat) / (as + dt * resist);
+    double dh = dt * (sum_f + q_lat) / (as + dt * resist);
+    // A node that cannot pond stops rising at its ceiling and spills the rest
+    // (ExplicitFvSolver::relaxOneNode).
+    const double full = A.node_full_depth[n];
+    if (dh > 0.0 && full > 0.0 && !A.node_can_pond[n]) {
+        const double ceiling = A.node_invert[n] + full + A.node_sur_depth[n];
+        dh = std::min(dh, std::max(0.0, ceiling - h0));
+    }
     if (dh == 0.0)
         return;
 
