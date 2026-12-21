@@ -1876,8 +1876,30 @@ void exportInp(sqlite3* db, const std::string& ref, const std::string& inp_path)
     const char* file = sqlite3_db_filename(db, "main");
     if (!file || !*file)
         throw HistoryError(Error::Invalid, "the project is not a file");
+    // The model's input files are restored into a folder of the export's own, not the working
+    // copy's <project>.resources: the written .inp takes copies beside itself, and the folder goes
+    // when the export is done.
+    namespace fs = std::filesystem;
+    fs::path unpack;
+    for (int n = 0;; ++n) {
+        unpack = io::utf8_path(inp_path + ".unpack" + (n ? "-" + std::to_string(n) : ""));
+        std::error_code ec;
+        if (fs::create_directory(unpack, ec))
+            break;
+        if (ec || n == 99)
+            throw HistoryError(Error::Invalid, "cannot make a folder beside " + inp_path);
+    }
+    struct RemoveFolder {
+        fs::path folder;
+        ~RemoveFolder() {
+            std::error_code ec;
+            fs::remove_all(folder, ec);
+        }
+    } remove{unpack};
     EngineHandle h;
-    int rc = h.e ? preloadInputPlugin(h.e, kGeoPackagePlugin, {partition}) : SWMM_ERR_BADHANDLE;
+    int rc =
+        h.e ? preloadInputPlugin(h.e, kGeoPackagePlugin, {partition, "0", io::path_utf8(unpack)})
+            : SWMM_ERR_BADHANDLE;
     if (rc == SWMM_OK)
         rc = swmm_engine_open(h.e, file, nullptr, nullptr, kGeoPackagePlugin);
     if (rc != SWMM_OK)

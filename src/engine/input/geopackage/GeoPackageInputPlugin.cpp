@@ -25,7 +25,8 @@ namespace openswmm::gpkg {
 
 int GeoPackageInputPlugin::initialize(const std::vector<std::string>& init_args,
                                       const IPluginComponentInfo* /*info*/) {
-    // Optional args: [0] = simulation_id, [1] = srs_id
+    // Optional args: [0] = simulation_id, [1] = srs_id, [2] = folder for the model's stored input
+    // files (empty: <gpkg>.resources, the working copy's)
     if (!init_args.empty())
         simulation_id_ = init_args[0];
     if (init_args.size() > 1) {
@@ -35,6 +36,8 @@ int GeoPackageInputPlugin::initialize(const std::vector<std::string>& init_args,
             srs_id_ = 0;
         }
     }
+    if (init_args.size() > 2)
+        resources_dir_ = init_args[2];
     state_ = PluginState::INITIALIZED;
     return 0;
 }
@@ -94,7 +97,7 @@ int GeoPackageInputPlugin::read(const std::string& path, SimulationContext& ctx)
         // A run of a project with history holds no model rows of its own: its row names the
         // snapshot that does.
         int rc = read_model(db.get(), ctx, scn::modelPartition(db.get(), simulation_id_),
-                            scratchDirFor(path));
+                            scratchDirFor(path), resources_dir_);
         if (rc != 0) {
             error_msg_ =
                 ctx.errors.empty() ? "Failed to read model from GeoPackage" : ctx.errors.back();

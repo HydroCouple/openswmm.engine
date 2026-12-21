@@ -141,6 +141,7 @@ private:
     std::vector<std::string> warnings_;
     std::string simulation_id_ = "default";
     int srs_id_ = 0;
+    std::string resources_dir_; ///< Folder for the model's stored input files; empty: the gpkg's.
 };
 
 } // namespace openswmm::gpkg

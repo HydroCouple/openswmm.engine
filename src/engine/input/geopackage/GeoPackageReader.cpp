@@ -3153,7 +3153,7 @@ static void read_mesh_2d(sqlite3* db, SimulationContext& ctx, const std::string&
 // ============================================================================
 
 int read_model(sqlite3* db, SimulationContext& ctx, const std::string& simulation_id,
-               const std::string& scratch_dir) {
+               const std::string& scratch_dir, const std::string& resources_dir) {
     try {
         // Hard schema-version gate (no backward compatibility). The relational
         // node schema carries storages/outfalls/dividers child tables; a
@@ -3315,6 +3315,8 @@ int read_model(sqlite3* db, SimulationContext& ctx, const std::string& simulatio
                 auto folder =
                     openswmm::io::utf8_path(source && *source ? source : ctx.inp_file_path);
                 folder += ".resources";
+                if (!resources_dir.empty())
+                    folder = openswmm::io::utf8_path(resources_dir);
                 const auto inputs = read_external_inputs(db, simulation_id);
                 if (!inputs.files.empty())
                     folder = container_folder::unpackInto(ctx, folder);

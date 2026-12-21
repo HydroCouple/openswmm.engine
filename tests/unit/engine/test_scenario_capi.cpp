@@ -33,6 +33,7 @@
 
 #include "ScenarioTestSupport.hpp"
 
+#include <fstream>
 #include <functional>
 #include <set>
 #include <string>
@@ -828,6 +829,66 @@ TEST(ScenarioCApi, ExportInp) {
     EXPECT_EQ(readFile(dir / "baseline.inp"), readFile(dir / "two_step_baseline.inp"));
     EXPECT_NE(readFile(dir / "r1.inp"), readFile(dir / "baseline.inp"));
     EXPECT_NE(readFile(dir / "baseline.inp"), readFile(dir / "working.inp"));
+}
+
+// Exporting a revision as .inp reads that revision's input files, not into the working copy's
+// folder (scenario provenance, phase 2 finding 9): they were restored into
+// <project>.resources/inputs, where the working copy's files are, until it was opened again.
+TEST(ScenarioCApi, ExportInpLeavesTheWorkingCopysInputFiles) {
+    const fs::path dir = kOut / "export_inp_inputs";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir / "source", ec);
+    fs::create_directories(dir / "export", ec);
+    const std::string rainA = "01/01/2026 00:00 0.5\n01/01/2026 01:00 0.0\n";
+    const std::string rainB = "01/01/2026 00:00 2.5\n01/01/2026 01:00 0.0\n";
+    auto write = [](const fs::path& file, const std::string& text) {
+        std::ofstream(file, std::ios::binary) << text;
+    };
+    write(dir / "source" / "rain.dat", rainA);
+    write(dir / "source" / "model.inp",
+          "[OPTIONS]\nFLOW_UNITS CFS\nFLOW_ROUTING KINWAVE\nSTART_DATE 01/01/2026\n"
+          "START_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 01:00:00\nROUTING_STEP 5\n"
+          "REPORT_STEP 00:05:00\n\n"
+          "[RAINGAGES]\nG1 INTENSITY 1:00 1.0 TIMESERIES RAIN\n\n"
+          "[JUNCTIONS]\nJ0 10.0 10 0.5 0 0\n\n[OUTFALLS]\nOUT 7.0 FREE NO\n\n"
+          "[CONDUITS]\nC1 J0 OUT 400 0.013 0 0 0\n\n[XSECTIONS]\nC1 CIRCULAR 1.5 0 0 0\n\n"
+          "[TIMESERIES]\nRAIN FILE \"rain.dat\"\n");
+    const fs::path gpkg = dir / "project.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(dir / "source" / "model.inp", gpkg, false), "");
+
+    char r1[SWMM_SCN_ID_SIZE] = "";
+    {
+        SWMM_Gpkg g = swmm_gpkg_open(gpkg.string().c_str());
+        ASSERT_NE(g, nullptr);
+        ASSERT_EQ(swmm_scn_commit(g, "Rain A", &kAda, r1, sizeof(r1)), SWMM_SCN_OK)
+            << swmm_gpkg_last_error(g);
+        swmm_gpkg_close(g);
+    }
+    // The working copy's rain file changes; opening it restores that file.
+    {
+        Db db(gpkg);
+        exec(db.get(), "UPDATE external_input_files SET content = CAST('" + rainB +
+                           "' AS BLOB) WHERE simulation_id = 'default'");
+    }
+    ASSERT_EQ(openAndWrite(gpkg, dir / "working.inp"), "");
+    const fs::path restored = fs::path(gpkg.string() + ".resources") / "inputs" / "rain.dat";
+    ASSERT_EQ(readFile(restored), rainB);
+
+    {
+        SWMM_Gpkg g = swmm_gpkg_open(gpkg.string().c_str());
+        ASSERT_NE(g, nullptr);
+        ASSERT_EQ(swmm_scn_export_inp(g, r1, (dir / "export" / "r1.inp").string().c_str()),
+                  SWMM_SCN_OK)
+            << swmm_gpkg_last_error(g);
+        swmm_gpkg_close(g);
+    }
+    EXPECT_EQ(readFile(restored), rainB) << "the working copy's file is as it was";
+    EXPECT_EQ(readFile(dir / "export" / "rain.dat"), rainA) << "the export has the revision's";
+    std::set<std::string> beside;
+    for (const auto& entry : fs::directory_iterator(dir / "export"))
+        beside.insert(entry.path().filename().string());
+    EXPECT_EQ(beside, (std::set<std::string>{"r1.inp", "rain.dat"})) << "nothing else is left";
 }
 
 // A run ID exports the model that run used.
