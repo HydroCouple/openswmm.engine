@@ -2675,7 +2675,19 @@ void ExplicitFvSolver::relaxOneNode(int n, double dt, const FvStepForcing& forci
         return;
 
     const double as = state_->node_surf_area[un];
-    const double dh = dt * (sum_f + q_lat) / (as + dt * resist);
+    double dh = dt * (sum_f + q_lat) / (as + dt * resist);
+    // A node that cannot pond stops rising at its ceiling (applyNodeCapacity)
+    // and spills the rest, so the faces must not see a head above it. An
+    // uncapped rise pushed the surplus out through the faces instead, by a
+    // share dt·resist / (as + dt·resist) that grows with the step: a small
+    // storage flooding 1 cm above its outfall lost 14 % of its flood volume to
+    // the step under global stepping and 43 % under LTS, whose coarse node tier
+    // takes the longer step (Bellinge G71F320, 2026-12-20).
+    const double full = mesh_->node_full_depth[un];
+    if (dh > 0.0 && full > 0.0 && !mesh_->node_can_pond[un]) {
+        const double ceiling = mesh_->node_invert[un] + full + mesh_->node_sur_depth[un];
+        dh = std::min(dh, std::max(0.0, ceiling - h0));
+    }
     if (dh == 0.0)
         return;
 

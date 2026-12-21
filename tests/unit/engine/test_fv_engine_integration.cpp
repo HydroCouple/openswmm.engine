@@ -2012,6 +2012,48 @@ std::string writeRegulatorModel(const std::string& name, const char* lts_lines) 
     return path;
 }
 
+/**
+ * @brief Write a flooding storage fixture: a small chamber that fills and spills 1 cm above its
+ * outfall.
+ *
+ * Copy of Bellinge's G71F320 in CMS/metres: 14 m3/s for an hour down an 86 m, 2.2 m pipe into
+ * storage S (3.98 m2, 3.64 m deep), which drains by a 59 m, 2.25 m pipe with a 1.6 m inlet offset
+ * to an outfall held 1 cm below S's rim, so nearly all of the inflow floods. A 3 m side pipe sets
+ * a base step well below S's own, which LTS gives S a coarser tier than. FV_PRESSURE_CLOSURE
+ * SLOT, two hours. Truncates the destination input file and returns its path even when stream
+ * creation/write fails; does not run the model.
+ *
+ * @param[in] name Artifact basename, without extension, beneath outDir().
+ * @param[in] option_lines Option lines choosing the stepping, each ending in a newline.
+ * @return Owned generated input path.
+ */
+std::string writeFloodingStorageModel(const std::string& name, const char* option_lines) {
+    const std::string path = outDir() + "/" + name + ".inp";
+    std::ofstream os(path);
+    os << "[OPTIONS]\nFLOW_UNITS           CMS\nFLOW_ROUTING         FV\n"
+       << "FV_PRESSURE_CLOSURE  SLOT\n"
+       << option_lines
+       << "LINK_OFFSETS         DEPTH\nALLOW_PONDING        NO\n"
+          "START_DATE           06/29/2012\nSTART_TIME           00:00:00\n"
+          "END_DATE             06/29/2012\nEND_TIME             02:00:00\n"
+          "REPORT_STEP          00:01:00\nROUTING_STEP         10\nMIN_SURFAREA         1.167\n\n"
+          "[JUNCTIONS]\nJ_UP    12.70  5.0  0  0  0\nJ_SIDE  12.75  5.0  0  0  0\n\n"
+          "[STORAGE]\nS  12.46  3.64  0  FUNCTIONAL  0  0  3.98  0  0\n\n"
+          "[OUTFALLS]\nOUT  10.84  FIXED  16.09  NO\n\n"
+          "[CONDUITS]\nC_IN    J_UP    S     86.4  0.013  0    0  0  0\n"
+          "C_OUT   S       OUT   59.4  0.013  1.6  0  0  0\n"
+          "C_SIDE  J_SIDE  J_UP  3     0.013  0    0  0  0\n\n"
+          "[XSECTIONS]\nC_IN    CIRCULAR  2.2   0  0  0  1\nC_OUT   CIRCULAR  2.25  0  0  0  1\n"
+          "C_SIDE  CIRCULAR  0.3   0  0  0  1\n\n"
+          "[TIMESERIES]\nHYD  06/29/2012  00:00  0.0\nHYD  06/29/2012  00:15  14.0\n"
+          "HYD  06/29/2012  01:15  14.0\nHYD  06/29/2012  01:30  0.0\n"
+          "HYD  06/29/2012  02:00  0.0\n\n"
+          "[INFLOWS]\nJ_UP    FLOW  HYD  FLOW  1.0  1.0  0\n"
+          "J_SIDE  FLOW  \"\"   FLOW  1.0  1.0  0.05\n\n"
+          "[REPORT]\nINPUT  NO\nCONTROLS  NO\nNODES ALL\nLINKS ALL\n";
+    return path;
+}
+
 } // namespace
 
 // The weir's discharge is evaluated from the node heads and held across the
@@ -2190,6 +2232,41 @@ TEST(FvEngine, TheTailOfALtsRoutingStepKeepsTheNodeStepLimit) {
     for (std::size_t i = 0; i < depth[0].size(); ++i)
         worst = std::max(worst, std::fabs(depth[1][i] - depth[0][i]));
     EXPECT_LT(worst, 0.02) << "largest regulator depth difference from global stepping, ft";
+}
+
+// A storage that floods holds its head at the rim and spills the surplus. The
+// node's semi-implicit correction raised the head the faces saw above the rim
+// by a step-sized amount, which pushed part of the surplus out through the
+// outlet instead: S flooded 47.1 ML at FV_CFL 0.5, 50.5 ML at 0.25 and 26.4 ML
+// under LTS, whose coarse node tier takes the longer step. Capped at the
+// ceiling, all three flood 56.17 ML.
+TEST(FvEngine, AFloodingStorageSpillsTheSameVolumeAtAnyStep) {
+    const char* runs[3][2] = {{"flooding_storage_global", "FV_LTS               NO\n"},
+                              {"flooding_storage_half_cfl",
+                               "FV_LTS               NO\nFV_CFL               0.25\n"},
+                              {"flooding_storage_lts", "FV_LTS               YES\n"}};
+    double flooded[3] = {0.0, 0.0, 0.0};
+    for (int i = 0; i < 3; ++i) {
+        const std::string name = runs[i][0];
+        const std::string inp = writeFloodingStorageModel(name, runs[i][1]);
+        const std::string rpt = outDir() + "/" + name + ".rpt";
+        const std::string out = outDir() + "/" + name + ".out";
+        SWMM_Engine e = swmm_engine_create();
+        ASSERT_EQ(swmm_engine_open(e, inp.c_str(), rpt.c_str(), out.c_str(), nullptr), 0);
+        ASSERT_EQ(swmm_engine_initialize(e), 0);
+        ASSERT_EQ(swmm_engine_start(e, 1), 0);
+        double elapsed = 0.0;
+        while (swmm_engine_step(e, &elapsed) == 0 && elapsed > 0.0) {
+        }
+        const int node = swmm_node_index(e, "S");
+        ASSERT_GE(node, 0);
+        ASSERT_EQ(swmm_node_get_stat_vol_flooded(e, node, &flooded[i]), 0);
+        swmm_engine_end(e);
+        swmm_engine_destroy(e);
+    }
+    ASSERT_GT(flooded[0], 0.0);
+    EXPECT_NEAR(flooded[1], flooded[0], 0.01 * flooded[0]) << "S's flood volume at half the CFL";
+    EXPECT_NEAR(flooded[2], flooded[0], 0.01 * flooded[0]) << "S's flood volume under LTS";
 }
 
 // A structure's published flow is the routing-step mean of the water it moved.
