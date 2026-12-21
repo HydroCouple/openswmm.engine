@@ -735,6 +735,32 @@ TEST_F(GeoPackageTest, JunctionsRoundTrip) {
     EXPECT_DOUBLE_EQ(ctx_in.nodes.full_depth[j1], 6.0);
 }
 
+// A link whose end node is not in the model is ERROR 209 with the node's name, as the .inp reader
+// reports it, so a model check that opens the GeoPackage catches it. The file stays under
+// data/gpkg_findings_out/ for review.
+TEST_F(GeoPackageTest, LinkToAMissingNodeIsError209) {
+    const fs::path dir = "gpkg_findings_out";
+    fs::create_directories(dir);
+    const std::string path = (dir / "link_to_missing_node.gpkg").string();
+    fs::remove(path);
+    auto ctx_out = build_test_context();
+    ASSERT_EQ(write_to_file(path, ctx_out, "test_run"), 0);
+    {
+        auto db = open_database(path);
+        exec(db.get(), "UPDATE links SET from_node = 'NO_UPSTREAM' WHERE link_id = 'C1'");
+        exec(db.get(), "UPDATE links SET to_node = 'NO_DOWNSTREAM' WHERE link_id = 'C2'");
+    }
+
+    SimulationContext ctx_in{};
+    read_from_file(path, ctx_in, "test_run");
+    std::string all;
+    for (const auto& e : ctx_in.errors)
+        all += e + "\n";
+    EXPECT_THAT(all, ::testing::HasSubstr("ERROR 209"));
+    EXPECT_THAT(all, ::testing::HasSubstr("NO_UPSTREAM"));
+    EXPECT_THAT(all, ::testing::HasSubstr("NO_DOWNSTREAM"));
+}
+
 // Virtual junctions are JUNCTION-typed, so without dedicated columns a .gpkg
 // round-trip silently demoted them to plain junctions. The rendering-only rim
 // depth (the optional [VIRTUAL_JUNCTIONS] MaxDepth) rides along with the flag.

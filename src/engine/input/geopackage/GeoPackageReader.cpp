@@ -839,6 +839,10 @@ static void read_links(sqlite3* db, SimulationContext& ctx, const std::string& s
         std::string to_name = column_text(stmt.get(), 4);
         int n1 = ctx.node_names.find(from_name);
         int n2 = ctx.node_names.find(to_name);
+        // An end node the model does not hold is ERROR 209, as the .inp reader gives it.
+        for (const auto& [n, node] : {std::pair{n1, &from_name}, std::pair{n2, &to_name}})
+            if (n < 0)
+                ctx.errors.push_back(format_error(ERR_NAME, *node));
         ctx.links.node1[idx] = n1;
         ctx.links.node2[idx] = n2;
 
