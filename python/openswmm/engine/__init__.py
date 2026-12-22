@@ -295,7 +295,7 @@ try:
         GeoPackage, History, HistoryError, apply_patch_to_inp, inspect_patch,
         HistoryStatus, HistoryRef, HistoryChange, Revision, JournalEntry, PatchInfo, PatchChange,
         PatchReport, MergeConflict, MergeResult, UpdateChange, UpdateScenario, UpdateResult,
-        ControlAction, RunEvent,
+        ControlAction, RunEvent, Attachment,
     )
     HAS_GEOPACKAGE = True
 except ModuleNotFoundError as error:
@@ -455,7 +455,8 @@ if HAS_GEOPACKAGE:
     __all__ += ["GeoPackage", "History", "HistoryError", "apply_patch_to_inp", "inspect_patch",
                 "HistoryStatus", "HistoryRef", "HistoryChange", "Revision", "JournalEntry",
                 "PatchInfo", "PatchChange", "PatchReport", "MergeConflict", "MergeResult",
-                "UpdateChange", "UpdateScenario", "UpdateResult", "ControlAction", "RunEvent"]
+                "UpdateChange", "UpdateScenario", "UpdateResult", "ControlAction", "RunEvent",
+                "Attachment"]
 
 from ._process_components import KnownProcessComponent as KnownProcessComponent
 from ._process_components import ComponentLibrary as ComponentLibrary

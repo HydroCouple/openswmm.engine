@@ -924,3 +924,87 @@ TEST(ScenarioCApi, ExportInpOfARun) {
     EXPECT_EQ(files.size(), revisions.size()) << "one file a model";
     swmm_gpkg_close(g);
 }
+
+// Content kept with a revision (#409): one per kind, replaced under the same kind, kept across a
+// reopen, outside the model and its hash, and refused without an author, a kind or a revision.
+TEST(ScenarioCApi, Attachments) {
+    Project p("attachments");
+    const std::string r1 = p.commit("Base");
+    p.edit([](sqlite3* db) { flipPonding(db); });
+    const std::string r2 = p.commit("Flip ponding");
+    SWMM_ScnStatus before;
+    ASSERT_EQ(swmm_scn_status(p.g(), &before), SWMM_SCN_OK);
+
+    using Rows = std::vector<std::vector<std::string>>;
+    const auto list = [&p](const char* ref, const char* kind) {
+        Rows rows;
+        SWMM_ScnAttachments a = nullptr;
+        EXPECT_EQ(swmm_scn_attachments(p.g(), ref, kind, &a), SWMM_SCN_OK)
+            << swmm_gpkg_last_error(p.g());
+        for (int i = 0; i < swmm_scn_attachments_count(a); ++i) {
+            SWMM_ScnAttachment row;
+            EXPECT_EQ(swmm_scn_attachments_get(a, i, &row), SWMM_SCN_OK);
+            rows.push_back({str(row.revision_id), str(row.kind), str(row.content), str(row.actor),
+                            std::to_string(str(row.created_at).size())});
+        }
+        swmm_scn_attachments_free(a);
+        return rows;
+    };
+
+    const std::string view = R"({"layers":["Junctions","Conduits"],"extent":[0,0,10,10]})";
+    EXPECT_EQ(swmm_scn_attach(p.g(), r1.c_str(), "view", view.c_str(), &kAda), SWMM_SCN_OK)
+        << swmm_gpkg_last_error(p.g());
+    EXPECT_EQ(swmm_scn_attach(p.g(), nullptr, "view", R"({"first":1})", &kAda), SWMM_SCN_OK);
+    EXPECT_EQ(swmm_scn_attach(p.g(), "", "note", "Calibrated", &kAda), SWMM_SCN_OK);
+    EXPECT_EQ(list(r1.c_str(), nullptr), (Rows{{r1, "view", view, "Ada Modeler", "20"}}));
+    EXPECT_EQ(list(r1.c_str(), "note"), Rows{});
+
+    // The same kind again replaces the content; the base is Baseline's head, R2.
+    const SWMM_ScnActor grace = {"Grace Hydro", nullptr, nullptr};
+    EXPECT_EQ(swmm_scn_attach(p.g(), "Baseline", "view", R"({"second":2})", &grace), SWMM_SCN_OK);
+    const Rows r2Rows = {{r2, "note", "Calibrated", "Ada Modeler", "20"},
+                         {r2, "view", R"({"second":2})", "Grace Hydro", "20"}};
+    EXPECT_EQ(list(nullptr, nullptr), r2Rows);
+    EXPECT_EQ(list(r2.c_str(), "view"), (Rows{r2Rows[1]}));
+
+    // Not part of the model: the head, its hash and the working copy stay as they were.
+    SWMM_ScnStatus after;
+    ASSERT_EQ(swmm_scn_status(p.g(), &after), SWMM_SCN_OK);
+    EXPECT_STREQ(after.base_revision_id, r2.c_str());
+    EXPECT_STREQ(after.base_model_hash, before.base_model_hash);
+    EXPECT_STREQ(after.model_hash, before.model_hash);
+    EXPECT_EQ(after.dirty, 0);
+    char id[SWMM_SCN_ID_SIZE] = "";
+    EXPECT_EQ(swmm_scn_commit(p.g(), "Nothing", &kAda, id, sizeof(id)), SWMM_SCN_NOTHING_TO_COMMIT);
+    EXPECT_EQ(id, r2);
+
+    // Kept in the file.
+    p.edit([](sqlite3*) {});
+    EXPECT_EQ(list(nullptr, nullptr), r2Rows);
+
+    // Refused: no author, no kind, no content, no such revision.
+    const SWMM_ScnActor nobody = {"", nullptr, nullptr};
+    EXPECT_EQ(swmm_scn_attach(p.g(), nullptr, "view", "{}", nullptr), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_attach(p.g(), nullptr, "view", "{}", &nobody), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_attach(p.g(), nullptr, "", "{}", &kAda), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_attach(p.g(), nullptr, nullptr, "{}", &kAda), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_attach(p.g(), nullptr, "view", nullptr, &kAda), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_attach(p.g(), "Nowhere", "view", "{}", &kAda), SWMM_SCN_ERR_NOT_FOUND);
+    EXPECT_EQ(swmm_scn_attach(nullptr, nullptr, "view", "{}", &kAda), SWMM_SCN_ERR_INVALID);
+    SWMM_ScnAttachments missing = nullptr;
+    EXPECT_EQ(swmm_scn_attachments(p.g(), "Nowhere", nullptr, &missing), SWMM_SCN_ERR_NOT_FOUND);
+    EXPECT_EQ(missing, nullptr);
+    EXPECT_EQ(swmm_scn_attachments(p.g(), nullptr, nullptr, nullptr), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_attachments_count(nullptr), -1);
+    SWMM_ScnAttachment row;
+    EXPECT_EQ(swmm_scn_attachments_get(nullptr, 0, &row), SWMM_SCN_ERR_INVALID);
+    swmm_scn_attachments_free(nullptr);
+    EXPECT_EQ(list(nullptr, nullptr), r2Rows) << "a refused call changes nothing";
+
+    // A file written before attachments gains the table when it is used.
+    p.edit([](sqlite3* db) { exec(db, "DROP TABLE prov_attachments"); });
+    EXPECT_EQ(list(nullptr, nullptr), Rows{});
+    EXPECT_EQ(swmm_scn_attach(p.g(), r1.c_str(), "view", view.c_str(), &kAda), SWMM_SCN_OK)
+        << swmm_gpkg_last_error(p.g());
+    EXPECT_EQ(list(r1.c_str(), "view").size(), 1u);
+}

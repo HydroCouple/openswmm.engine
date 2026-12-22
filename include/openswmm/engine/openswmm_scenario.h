@@ -1122,6 +1122,71 @@ SWMM_ENGINE_API const char* swmm_scn_update_batch(SWMM_ScnUpdateReport report);
 SWMM_ENGINE_API void swmm_scn_update_free(SWMM_ScnUpdateReport report);
 
 /* =========================================================================
+ * Attachments
+ * ========================================================================= */
+
+/** @brief Opaque list of a revision's attachments; free with swmm_scn_attachments_free(). */
+typedef void* SWMM_ScnAttachments;
+
+/** @brief Content kept with a revision under a kind. Strings are owned by the list. */
+typedef struct SWMM_ScnAttachment {
+    const char* revision_id; /**< The revision it belongs to. */
+    const char* kind;        /**< What the content is, for example "view". */
+    const char* content;     /**< The content, as it was attached. */
+    const char* created_at;  /**< UTC, ISO 8601. */
+    const char* actor;       /**< Who attached it. */
+} SWMM_ScnAttachment;
+
+/**
+ * @brief Keep content with a revision under a kind, such as SWMMVis's map view.
+ *
+ * @details Replaces what the revision had under that kind. The content is not part of the
+ *          model: the revision's ID and model hash do not change, and no compare, patch or
+ *          merge sees it.
+ *
+ * @param[in] g Open GeoPackage.
+ * @param[in] ref Revision, scenario, milestone or run; NULL or "" for the working copy's base.
+ * @param[in] kind What the content is; not empty.
+ * @param[in] content The content, UTF-8 text such as JSON.
+ * @param[in] who Who attaches it; the author is required.
+ * @return SWMM_SCN_OK; SWMM_SCN_ERR_INVALID for no author, kind or content;
+ *     SWMM_SCN_ERR_NOT_FOUND or SWMM_SCN_ERR_AMBIGUOUS for a reference that names no one
+ *     revision; or another negative error code.
+ */
+SWMM_ENGINE_API int swmm_scn_attach(SWMM_Gpkg g, const char* ref, const char* kind,
+                                    const char* content, const SWMM_ScnActor* who);
+
+/**
+ * @brief List a revision's attachments, by kind.
+ *
+ * @param[in] g Open GeoPackage.
+ * @param[in] ref Revision, scenario, milestone or run; NULL or "" for the working copy's base.
+ * @param[in] kind Only this kind; NULL or "" for every kind.
+ * @param[out] out The list, empty when the revision has none; free with
+ *     swmm_scn_attachments_free().
+ * @return SWMM_SCN_OK; SWMM_SCN_ERR_NOT_FOUND or SWMM_SCN_ERR_AMBIGUOUS for a reference that
+ *     names no one revision; or another negative error code.
+ */
+SWMM_ENGINE_API int swmm_scn_attachments(SWMM_Gpkg g, const char* ref, const char* kind,
+                                         SWMM_ScnAttachments* out);
+
+/** @brief Number of attachments; -1 for a NULL list. */
+SWMM_ENGINE_API int swmm_scn_attachments_count(SWMM_ScnAttachments list);
+
+/**
+ * @brief Read one attachment.
+ * @param[in] list List from swmm_scn_attachments().
+ * @param[in] index 0 to count - 1.
+ * @param[out] out Filled on success.
+ * @return SWMM_SCN_OK, or SWMM_SCN_ERR_INVALID.
+ */
+SWMM_ENGINE_API int swmm_scn_attachments_get(SWMM_ScnAttachments list, int index,
+                                             SWMM_ScnAttachment* out);
+
+/** @brief Free a list from swmm_scn_attachments(); NULL is ignored. */
+SWMM_ENGINE_API void swmm_scn_attachments_free(SWMM_ScnAttachments list);
+
+/* =========================================================================
  * Model export
  * ========================================================================= */
 

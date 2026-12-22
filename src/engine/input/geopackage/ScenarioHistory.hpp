@@ -458,6 +458,38 @@ std::vector<RefInfo> refs(sqlite3* db);
  */
 std::string runRevision(sqlite3* db, const std::string& simulation_id);
 
+/// Content a client keeps with a revision under a kind, such as SWMMVis's map view.
+struct Attachment {
+    std::string revision_id; ///< The revision it belongs to.
+    std::string kind;        ///< What the content is, in the client's words.
+    std::string content;     ///< The content, as it was attached.
+    std::string created_at;  ///< UTC, ISO 8601.
+    std::string actor;       ///< Who attached it.
+};
+
+/**
+ * @brief Keep content with a revision under a kind, replacing what it had under that kind.
+ * @details The content is not part of the model: the revision's ID and model hash stay.
+ * @param[in,out] db Open writable database.
+ * @param[in] ref Revision, scenario, milestone or run; empty for the working copy's base.
+ * @param[in] kind What the content is; not empty.
+ * @param[in] content The content.
+ * @param[in] who Who attaches it; the author is required.
+ * @throws HistoryError Invalid, NotFound, Ambiguous.
+ */
+void attach(sqlite3* db, const std::string& ref, const std::string& kind,
+            const std::string& content, const Actor& who);
+
+/**
+ * @brief A revision's attachments, by kind.
+ * @param[in] db Open database with the provenance tables.
+ * @param[in] ref Revision, scenario, milestone or run; empty for the working copy's base.
+ * @param[in] kind Only this kind; empty for every kind.
+ * @return The attachments; empty when the revision has none.
+ * @throws HistoryError NotFound, Ambiguous.
+ */
+std::vector<Attachment> attachments(sqlite3* db, const std::string& ref, const std::string& kind);
+
 } // namespace openswmm::scn
 
 #endif // OPENSWMM_GEOPACKAGE_SCENARIO_HISTORY_HPP

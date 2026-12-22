@@ -76,6 +76,9 @@ struct MergeList {
 struct UpdateList {
     scn::UpdateReport report;
 };
+struct AttachmentList {
+    std::vector<scn::Attachment> rows;
+};
 
 int codeOf(scn::Error e) {
     switch (e) {
@@ -1050,6 +1053,50 @@ SWMM_ENGINE_API const char* swmm_scn_update_batch(SWMM_ScnUpdateReport report) {
 
 SWMM_ENGINE_API void swmm_scn_update_free(SWMM_ScnUpdateReport report) {
     delete static_cast<UpdateList*>(report);
+}
+
+SWMM_ENGINE_API int swmm_scn_attach(SWMM_Gpkg g, const char* ref, const char* kind,
+                                    const char* content, const SWMM_ScnActor* who) {
+    if (!content)
+        return SWMM_SCN_ERR_INVALID;
+    return guarded(g, [&](sqlite3* db) {
+        scn::attach(db, text(ref), text(kind), content, actorOf(who));
+        return SWMM_SCN_OK;
+    });
+}
+
+SWMM_ENGINE_API int swmm_scn_attachments(SWMM_Gpkg g, const char* ref, const char* kind,
+                                         SWMM_ScnAttachments* out) {
+    if (!out)
+        return SWMM_SCN_ERR_INVALID;
+    *out = nullptr;
+    return guarded(g, [&](sqlite3* db) {
+        scn::enable(db);
+        *out = new AttachmentList{scn::attachments(db, text(ref), text(kind))};
+        return SWMM_SCN_OK;
+    });
+}
+
+SWMM_ENGINE_API int swmm_scn_attachments_count(SWMM_ScnAttachments list) {
+    return list ? static_cast<int>(static_cast<AttachmentList*>(list)->rows.size()) : -1;
+}
+
+SWMM_ENGINE_API int swmm_scn_attachments_get(SWMM_ScnAttachments list, int index,
+                                             SWMM_ScnAttachment* out) {
+    if (!list || !out || index < 0 || index >= swmm_scn_attachments_count(list))
+        return SWMM_SCN_ERR_INVALID;
+    const scn::Attachment& a =
+        static_cast<AttachmentList*>(list)->rows[static_cast<std::size_t>(index)];
+    out->revision_id = a.revision_id.c_str();
+    out->kind = a.kind.c_str();
+    out->content = a.content.c_str();
+    out->created_at = a.created_at.c_str();
+    out->actor = a.actor.c_str();
+    return SWMM_SCN_OK;
+}
+
+SWMM_ENGINE_API void swmm_scn_attachments_free(SWMM_ScnAttachments list) {
+    delete static_cast<AttachmentList*>(list);
 }
 
 SWMM_ENGINE_API int swmm_scn_export_inp(SWMM_Gpkg g, const char* ref, const char* inp_path) {

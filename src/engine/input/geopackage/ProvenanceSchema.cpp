@@ -196,6 +196,17 @@ CREATE TABLE IF NOT EXISTS prov_merge_conflicts (
   choice         TEXT CHECK (choice IN ('ours','theirs','value')),  -- NULL while open
   value          TEXT
 );
+
+-- Content a client keeps with a revision, one per kind, such as SWMMVis's map view (owner
+-- decision Q3-6, 2026-12-21). It is not part of the model: no hash covers it.
+CREATE TABLE IF NOT EXISTS prov_attachments (
+  revision_id TEXT NOT NULL REFERENCES prov_revisions(revision_id),
+  kind        TEXT NOT NULL,
+  content     TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  actor       TEXT NOT NULL,
+  PRIMARY KEY (revision_id, kind)
+) WITHOUT ROWID;
 )SQL";
 
 /// Insert a file-wide gpkg_extensions row unless the extension is registered already. The scope

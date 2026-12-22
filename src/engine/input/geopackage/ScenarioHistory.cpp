@@ -1084,4 +1084,37 @@ std::string runRevision(sqlite3* db, const std::string& simulation_id) {
     return textOf(s.get(), 0);
 }
 
+void attach(sqlite3* db, const std::string& ref, const std::string& kind,
+            const std::string& content, const Actor& who) {
+    if (who.author.empty())
+        throw HistoryError(Error::Invalid, "an attachment needs an author");
+    if (kind.empty())
+        throw HistoryError(Error::Invalid, "an attachment needs a kind");
+    enable(db);
+    gpkg::Transaction transaction(db);
+    auto row = prepare(db, "INSERT OR REPLACE INTO prov_attachments "
+                           "(revision_id, kind, content, created_at, actor) "
+                           "VALUES (?1, ?2, ?3, ?4, ?5)");
+    bind_text(row.get(), 1, resolveOrBase(db, ref));
+    bind_text(row.get(), 2, kind);
+    bind_text(row.get(), 3, content);
+    bind_text(row.get(), 4, nowUtc(db));
+    bind_text(row.get(), 5, who.author);
+    checked_model_step(db, row.get());
+    transaction.commit();
+}
+
+std::vector<Attachment> attachments(sqlite3* db, const std::string& ref, const std::string& kind) {
+    auto s = prepare(db, "SELECT revision_id, kind, content, created_at, actor "
+                         "FROM prov_attachments WHERE revision_id = ?1 AND (?2 = '' OR kind = ?2) "
+                         "ORDER BY kind");
+    bind_text(s.get(), 1, resolveOrBase(db, ref));
+    bind_text(s.get(), 2, kind);
+    std::vector<Attachment> out;
+    while (sqlite3_step(s.get()) == SQLITE_ROW)
+        out.push_back({textOf(s.get(), 0), textOf(s.get(), 1), textOf(s.get(), 2),
+                       textOf(s.get(), 3), textOf(s.get(), 4)});
+    return out;
+}
+
 } // namespace openswmm::scn

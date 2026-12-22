@@ -689,6 +689,43 @@ class TestExport(HistoryCase):
         self.assertFalse(os.path.exists(missing))
 
 
+class TestAttachments(HistoryCase):
+
+    def test_attach_list_and_replace(self):
+        path = self.project()
+        gpkg, history = self.open(path)
+        first = history.commit("Imported", author="Ada Modeler")
+        self.edit(gpkg, path, self.ALLOW_PONDING)
+        gpkg, history = self.open(path)
+        second = history.commit("Allow ponding", author="Ada Modeler")
+        before = history.status()
+        view = json.dumps({"layers": ["Junctions", "Conduits"], "extent": [0, 0, 10, 10]})
+        history.attach("view", view, author="Ada Modeler", ref=first)
+        history.attach("view", "{}", author="Ada Modeler")
+        history.attach("view", '{"again": true}', author="Grace Hydro", ref="Baseline")
+        history.attach("note", "", author="Ada Modeler")
+        (only,) = history.attachments(first)
+        self.assertEqual((only.revision_id, only.kind, only.content, only.actor),
+                         (first, "view", view, "Ada Modeler"))
+        self.assertRegex(only.created_at, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual([(a.revision_id, a.kind, a.content, a.actor)
+                          for a in history.attachments()],
+                         [(second, "note", "", "Ada Modeler"),
+                          (second, "view", '{"again": true}', "Grace Hydro")])
+        self.assertEqual([a.kind for a in history.attachments(second, kind="view")], ["view"])
+        self.assertEqual(history.attachments(first, kind="note"), [])
+        self.assertEqual(history.status(), before)
+        cases = [(lambda: history.attach("", "{}", author="Ada Modeler"), "invalid"),
+                 (lambda: history.attach("view", "{}", author=""), "invalid"),
+                 (lambda: history.attach("view", "{}", author="Ada Modeler", ref="nowhere"),
+                  "not_found"),
+                 (lambda: history.attachments("nowhere"), "not_found")]
+        for call, reason in cases:
+            with self.assertRaises(HistoryError) as caught:
+                call()
+            self.assertEqual(caught.exception.reason, reason)
+
+
 @unittest.skipUnless(os.path.exists(PRE_PROVENANCE_GPKG), "engine test data not present")
 class TestAdopt(HistoryCase):
 

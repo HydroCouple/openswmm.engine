@@ -22,8 +22,9 @@
  * @details The provenance tables hold the revision graph of a project GeoPackage: content-
  *          addressed model snapshots, revisions and their parents, scenario and milestone
  *          names, the working copy's base, materialized compares, the intent journal, applied
- *          patches and pointer moves. They are registered as the GeoPackage extension
- *          `openswmm_provenance`. The history module is their only writer.
+ *          patches, pointer moves and content attached to revisions. They are registered as the
+ *          GeoPackage extension `openswmm_provenance`. The history module is their only
+ *          writer.
  *
  * @author    Caleb Buahin <caleb.buahin@gmail.com>
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.

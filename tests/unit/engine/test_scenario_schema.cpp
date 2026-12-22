@@ -121,7 +121,8 @@ TEST(ScenarioSchema, CreatingItTwiceChangesNothing) {
 
 // Every provenance table has the plan's columns, types and keys, plus the hash_version the
 // owner added to prov_snapshots (2026-12-18), the merge tables kept in the file (owner
-// decision Q3-1, 2026-12-20) and the tables a snapshot shares (owner decision Q3-5, 2026-12-21).
+// decision Q3-1, 2026-12-20), the tables a snapshot shares (owner decision Q3-5, 2026-12-21) and
+// the attachments of revisions (owner decision Q3-6, 2026-12-21).
 TEST(ScenarioSchema, TablesMatchThePlan) {
     const fs::path file = freshFolder("tables") / "model.gpkg";
     createFile(file);
@@ -172,7 +173,10 @@ TEST(ScenarioSchema, TablesMatchThePlan) {
          {"seq:INTEGER:0:1", "object_kind:TEXT:1:0", "object_id:TEXT:1:0", "table_name:TEXT:0:0",
           "column_name:TEXT:0:0", "row_key:TEXT:0:0", "ancestor_value:TEXT:0:0",
           "ours_value:TEXT:0:0", "theirs_value:TEXT:0:0", "reason:TEXT:1:0", "choice:TEXT:0:0",
-          "value:TEXT:0:0"}}};
+          "value:TEXT:0:0"}},
+        {"prov_attachments",
+         {"revision_id:TEXT:1:1", "kind:TEXT:1:2", "content:TEXT:1:0", "created_at:TEXT:1:0",
+          "actor:TEXT:1:0"}}};
     std::set<std::string> found;
     for (const auto& table : tablesOf(db.get()))
         if (table.rfind("prov_", 0) == 0)

@@ -575,6 +575,15 @@ class JournalEntry(NamedTuple):
     revision_id: Optional[str]
 
 
+class Attachment(NamedTuple):
+    """Content kept with a revision under a kind; from ``History.attachments()``."""
+    revision_id: str
+    kind: str
+    content: str
+    created_at: str
+    actor: str
+
+
 class PatchInfo(NamedTuple):
     """A patch file's header and block counts; from ``inspect_patch()``. Absent text is ``""``."""
     patch_id: str
@@ -862,6 +871,16 @@ class History:
 
     def update_undo(self, batch: Optional[str] = None) -> None:
         """Put every scenario of an update (``None``: the newest not undone) back."""
+        ...
+
+    def attach(self, kind: str, content: str, author: str, ref: Optional[str] = None,
+               agent_session: Optional[str] = None, app: Optional[str] = None) -> None:
+        """Keep content with a revision under a kind, replacing what it had under that kind."""
+        ...
+
+    def attachments(self, ref: Optional[str] = None,
+                    kind: Optional[str] = None) -> List[Attachment]:
+        """A revision's attachments, by kind; ``kind`` picks one."""
         ...
 
 

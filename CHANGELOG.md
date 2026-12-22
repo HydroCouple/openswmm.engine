@@ -23,6 +23,13 @@ retroactive.
 
 ## [Unreleased]
 
+- **A revision can keep content that is not part of the model (#409).** `swmm_scn_attach()` keeps
+  text with a revision under a kind, one per kind (attaching again replaces it), and
+  `swmm_scn_attachments()` lists a revision's attachments, all of them or one kind. They are stored
+  in a new provenance table, `prov_attachments`, which an older file gains the next time its
+  history is used. No hash, compare, patch or merge sees them. SWMMVis will keep its map view
+  there. Python: `History.attach()` and `History.attachments()`, which return `Attachment`
+  records.
 - **Each platform's engine package has its own file name (2026-12-21).** The packages are now
   `openswmm-engine-<version>-<os>-<arch>` (`linux-x64`, `macos-arm64`, `macos-x64`,
   `windows-x64`), and the folder inside each archive carries the same name. They were all

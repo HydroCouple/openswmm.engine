@@ -1124,6 +1124,21 @@ cdef extern from "openswmm_scenario.h":
                                    SWMM_ScnUpdateChange* out)
     const char* swmm_scn_update_batch(SWMM_ScnUpdateReport report)
     void swmm_scn_update_free(SWMM_ScnUpdateReport report)
+    ctypedef void* SWMM_ScnAttachments
+    ctypedef struct SWMM_ScnAttachment:
+        const char* revision_id
+        const char* kind
+        const char* content
+        const char* created_at
+        const char* actor
+    int swmm_scn_attach(SWMM_Gpkg g, const char* ref, const char* kind, const char* content,
+                        const SWMM_ScnActor* who) nogil
+    int swmm_scn_attachments(SWMM_Gpkg g, const char* ref, const char* kind,
+                             SWMM_ScnAttachments* out) nogil
+    int swmm_scn_attachments_count(SWMM_ScnAttachments attachments)
+    int swmm_scn_attachments_get(SWMM_ScnAttachments attachments, int index,
+                                 SWMM_ScnAttachment* out)
+    void swmm_scn_attachments_free(SWMM_ScnAttachments attachments)
     int swmm_scn_export_inp(SWMM_Gpkg g, const char* ref, const char* inp_path) nogil
     int swmm_scn_export_prov(SWMM_Gpkg g, const char* simulation_id, const char* path) nogil
 
@@ -1244,6 +1259,15 @@ class JournalEntry(NamedTuple):
     object_refs: Optional[str]
     undone: bool
     revision_id: Optional[str]
+
+
+class Attachment(NamedTuple):
+    """Content kept with a revision under a kind; from :meth:`History.attachments`."""
+    revision_id: str
+    kind: str
+    content: str
+    created_at: str
+    actor: str
 
 
 class PatchInfo(NamedTuple):
@@ -2197,6 +2221,64 @@ cdef class History:
         with nogil:
             rc = swmm_scn_update_undo(g, c_batch)
         self._check(rc, f"Undoing {batch or 'the last update'} failed")
+
+    def attach(self, str kind, str content, str author, ref=None, agent_session=None,
+               app=None):
+        """Keep content with a revision under a kind, such as SWMMVis's map view.
+
+        It replaces what the revision had under that kind. The content is not
+        part of the model: the revision's ID and model hash do not change.
+
+        @param kind: What the content is, for example C{"view"}.
+        @param content: The content, text such as JSON.
+        @param author: Person responsible.
+        @param ref: The revision; C{None} for the working copy's base.
+        @param agent_session: Script or AI agent acting for them, or C{None}.
+        @param app: Application name and version, or C{None}.
+        @raise HistoryError: Reason C{invalid} for an empty kind or author;
+            C{not_found} or C{ambiguous} for a ref that names no one revision.
+        """
+        cdef bytes b_ref = _enc(ref), b_kind = _enc(kind), b_content = _enc(content)
+        cdef bytes b_author = _enc(author), b_session = _enc(agent_session), b_app = _enc(app)
+        cdef SWMM_ScnActor who
+        who.author = _ptr(b_author)
+        who.agent_session = _ptr(b_session)
+        who.app = _ptr(b_app)
+        cdef SWMM_Gpkg g = self._gpkg._h()
+        cdef const char* c_ref = _ptr(b_ref)
+        cdef const char* c_kind = _ptr(b_kind)
+        cdef const char* c_content = _ptr(b_content)
+        cdef int rc
+        with nogil:
+            rc = swmm_scn_attach(g, c_ref, c_kind, c_content, &who)
+        self._check(rc, f"Attaching {kind} failed")
+
+    def attachments(self, ref=None, kind=None) -> list:
+        """A revision's attachments, by kind.
+
+        @param ref: The revision; C{None} for the working copy's base.
+        @param kind: Only this kind; C{None} for every kind.
+        @return: One L{Attachment} per kind: C{revision_id}, C{kind},
+            C{content}, C{created_at}, C{actor}; empty when there is none.
+        @rtype: list
+        @raise HistoryError: Reason C{not_found} or C{ambiguous} for a ref that
+            names no one revision.
+        """
+        cdef bytes b_ref = _enc(ref), b_kind = _enc(kind)
+        cdef SWMM_ScnAttachments list_ = NULL
+        cdef SWMM_ScnAttachment a
+        self._check(swmm_scn_attachments(self._gpkg._h(), _ptr(b_ref), _ptr(b_kind), &list_),
+                    "Listing attachments failed")
+        out = []
+        try:
+            for i in range(swmm_scn_attachments_count(list_)):
+                swmm_scn_attachments_get(list_, i, &a)
+                out.append(Attachment(revision_id=_dec(a.revision_id), kind=_dec(a.kind),
+                                      content=_dec(a.content), created_at=_dec(a.created_at),
+                                      actor=_dec(a.actor)))
+        finally:
+            swmm_scn_attachments_free(list_)
+        return out
 
 
 def inspect_patch(str path) -> object:
