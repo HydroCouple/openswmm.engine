@@ -16,14 +16,16 @@
 
 /**
  * @file      test_2d_transport_attached.cpp
- * @brief     Hydraulic variables and attached (WALL) species in the mesh's reaction stage.
+ * @brief     Hydraulic variables, attached (WALL) species and particle rules on the mesh.
  *
  * @details Two parts. The hydraulic variables: pipe expressions on a cell read its depth, speed,
  *          shear velocity, Reynolds number and friction factor in project units, current at every
  *          reaction stage and not only on the statistics cadence, and `Q` is refused by name.
  *          The attached species: a WALL species is a density on the cell's plan area that only
  *          the reaction stage changes, so an exchange written with AV conserves mass between the
- *          water and the bed, flow cannot move it, and a dry cell keeps it.
+ *          water and the bed, flow cannot move it, and a dry cell keeps it. The particle rules of
+ *          [REACTION_PARTICLES] are the exception: infiltrating water and a cell that goes dry
+ *          leave a particle species on the bed instead of taking it away or holding it.
  *
  *          Decks and engine files are written to tests/output/mesh_attached for review.
  *
@@ -45,6 +47,7 @@
 #include <vector>
 
 #include <openswmm/engine/openswmm_2d.h>
+#include <openswmm/engine/openswmm_coupling.h>
 #include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_hotstart.h>
 #include <openswmm/engine/openswmm_nodes.h>
@@ -585,4 +588,252 @@ TEST(MeshAttachedSpecies, PolicyCountsTheRowsAndNamesTheBed) {
     EXPECT_EQ(cell.state, CellState::ENABLED);
     EXPECT_EQ(cell.count, 1);
     EXPECT_NE(cell.reason.find("held on the bed"), std::string::npos) << cell.reason;
+}
+
+// ---------------------------------------------------------------------------
+// Particle rules, [REACTION_PARTICLES]
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// A particle S with its bed B and a dissolved D, no kinetics. `paired` writes the section.
+std::string particles(bool paired) {
+    return std::string("[REACTION_SPECIES]\nWALL B MG\nBULK S MG\nBULK D MG\n\n") +
+           (paired ? "[REACTION_PARTICLES]\nS B\n\n" : "") +
+           "[2D_INITIAL_QUALITY]\n* S 4\n* D 3\n\n";
+}
+
+const std::string kInfiltration = "[2D_INFILTRATION_DEFAULTS]\n* CONSTANT 300 - - - -\n\n";
+
+/// The cells' masses of one row.
+std::vector<double> rowMass(const Model& m, const std::string& species) {
+    const auto first = m.tr().cell_mass.begin() + m.tr().idx(m.tr().rowIndex(species), 0);
+    return {first, first + m.tr().n_cells};
+}
+
+} // namespace
+
+// Water infiltrates from a sloshing pan under every scheme the CPU marcher has. It takes the
+// dissolved species with it, exactly as without the section, and leaves the particles: at one
+// concentration ratio throughout, the bed holds 4/3 of what the dissolved species lost.
+TEST(MeshParticleRules, InfiltrationLeavesParticlesOnTheBed) {
+    const std::vector<std::pair<std::string, std::string>> schemes = {
+        {"li", "MOMENTUM_EQUATION LOCAL_INERTIAL\n"},
+        {"li_lts", "MOMENTUM_EQUATION LOCAL_INERTIAL\nLTS_TIERS 4\n"},
+        {"dw", "MOMENTUM_EQUATION DIFFUSIVE_WAVE\n"},
+        {"swe", "MOMENTUM_EQUATION FULL_SWE\n"},
+        {"hancock",
+         "MOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER 2\nORDER2_TIME_SCHEME HANCOCK\n"},
+        {"rk2", "MOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER 2\nORDER2_TIME_SCHEME RK2\n"}};
+    for (const auto& [name, options] : schemes) {
+        SCOPED_TRACE(name);
+        Grid g;
+        g.depth = [](double x, double) { return x < 10.0 ? 0.6 : 0.2; };
+        g.options_2d = options;
+        g.sections = particles(true) + kInfiltration;
+        Model r("infiltration_" + name, gridDeck(g));
+        g.sections = particles(false) + kInfiltration;
+        Model plain("infiltration_" + name + "_plain", gridDeck(g));
+        ASSERT_TRUE(r.started && plain.started) << r.error << plain.error;
+        const double total = r.rowTotal("S");
+        const auto s = static_cast<std::size_t>(r.tr().rowIndex("S"));
+        const auto d = static_cast<std::size_t>(r.tr().rowIndex("D"));
+        while (r.step())
+            ASSERT_NEAR(r.rowTotal("S") + r.attachedTotal("B"), total, 1e-9 * total);
+        plain.finish();
+        EXPECT_TRUE(r.error.empty()) << r.error;
+        EXPECT_EQ(r.tr().lost_infiltration[s], 0.0);
+        EXPECT_GT(r.attachedTotal("B"), 0.05 * total);
+        EXPECT_NEAR(r.attachedTotal("B"), r.tr().lost_infiltration[d] * 4.0 / 3.0, 1e-9 * total);
+        // One booking on each side, and the row's budget closes through the C ledger too.
+        EXPECT_NEAR(r.tr().settled[s], r.tr().attached_gained[0], 1e-12 * total);
+        EXPECT_NEAR(r.tr().totalIncludingLedgers(static_cast<int>(s)), total, 1e-9 * total);
+        double settled = 0.0;
+        ASSERT_EQ(swmm_2d_get_species_ledger(r.e, static_cast<int>(s), 12, &settled), SWMM_OK);
+        EXPECT_EQ(settled, r.tr().settled[s]);
+        // The water and the dissolved species are bit for bit the run without the section, where
+        // the particles left with the water.
+        EXPECT_EQ(r.surface().volume, plain.surface().volume);
+        EXPECT_EQ(rowMass(r, "D"), rowMass(plain, "D"));
+        EXPECT_EQ(rowMass(r, "S"), rowMass(plain, "S"));
+        EXPECT_EQ(r.tr().lost_infiltration[d], plain.tr().lost_infiltration[d]);
+        EXPECT_GT(plain.tr().lost_infiltration[s], 0.05 * total);
+        EXPECT_EQ(plain.attachedTotal("B"), 0.0);
+    }
+}
+
+// A pan dries, by evaporation or by infiltration, and rain fills it again. Its particles are all on
+// the bed from the step it goes dry and stay there; the dissolved species does what it did.
+TEST(MeshParticleRules, ACellThatGoesDryDepositsItsParticles) {
+    for (const bool evaporation : {true, false}) {
+        SCOPED_TRACE(evaporation ? "evaporation" : "infiltration");
+        Grid g;
+        g.depth = [](double, double) { return 0.01; };
+        g.end_time = "00:20:00";
+        g.options_2d = "RAINFALL_MODE SYSTEM\nEVAPORATION CLIMATE\n";
+        const std::string climate =
+            (evaporation ? "[EVAPORATION]\nCONSTANT 10000\n\n" : kInfiltration) +
+            "[RAINGAGES]\nRG1 INTENSITY 0:05 1.0 TIMESERIES RAIN\n\n"
+            "[TIMESERIES]\nRAIN 0:00 0\nRAIN 0:10 3000\nRAIN 0:15 3000\nRAIN 0:20 0\n\n";
+        const std::string tag = evaporation ? "dry_evaporation" : "dry_infiltration";
+        g.sections = particles(true) + climate;
+        Model r(tag, gridDeck(g));
+        g.sections = particles(false) + climate;
+        Model plain(tag + "_plain", gridDeck(g));
+        ASSERT_TRUE(r.started && plain.started) << r.error << plain.error;
+        const double total = r.rowTotal("S");
+        int dry_steps = 0, wet_again = 0;
+        while (r.step()) {
+            ASSERT_TRUE(plain.step());
+            ASSERT_NEAR(r.rowTotal("S") + r.attachedTotal("B"), total, 1e-9 * total);
+            ASSERT_EQ(rowMass(r, "D"), rowMass(plain, "D"));
+            const bool dry = !(r.surface().volume[0] > 0.001 * r.area()[0]);
+            if (!dry && dry_steps == 0) {
+                ASSERT_GT(r.rowTotal("S"), 0.0);
+                continue;
+            }
+            for (double mass : rowMass(r, "S"))
+                ASSERT_EQ(mass, 0.0);
+            ++(dry ? dry_steps : wet_again);
+        }
+        EXPECT_TRUE(r.error.empty()) << r.error;
+        EXPECT_GT(dry_steps, 100);
+        EXPECT_GT(wet_again, 100);
+        EXPECT_GT(plain.rowTotal("S"), 0.0) << "without the rule the dry cell holds it";
+        EXPECT_EQ(r.surface().volume, plain.surface().volume);
+    }
+}
+
+// With kinetics beside the rules, a bowl whose rim wets and dries, and infiltration, the water's
+// and the bed's mass together stay what they were and every ledger closes.
+TEST(MeshParticleRules, TheRulesAndTheReactionsShareTheBed) {
+    Grid g;
+    g.nx = g.ny = 6;
+    g.bed = [](double x, double y) {
+        return 0.004 * ((x - 15.0) * (x - 15.0) + (y - 15.0) * (y - 15.0));
+    };
+    g.depth = [&](double x, double y) { return x < 20.0 ? std::max(0.0, 0.8 - g.bed(x, y)) : 0.0; };
+    g.options_2d = "MOMENTUM_EQUATION FULL_SWE\n";
+    g.sections = exchange("FT2", settlingPerArea("FT2"), 2e-3) + "[REACTION_PARTICLES]\nA W\n\n" +
+                 "[2D_INITIAL_QUALITY]\n* A 4\n* W 5\n\n" + kInfiltration;
+    Model r("bowl_rules", gridDeck(g));
+    ASSERT_TRUE(r.started) << r.error;
+    const double water0 = r.rowTotal("A"), bed0 = r.attachedTotal("W");
+    while (r.step())
+        ASSERT_NEAR(r.rowTotal("A") + r.attachedTotal("W"), water0 + bed0, 1e-9 * (water0 + bed0));
+    EXPECT_TRUE(r.error.empty()) << r.error;
+    const auto a = static_cast<std::size_t>(r.tr().rowIndex("A"));
+    EXPECT_GT(r.tr().settled[a], 1e-3 * water0);
+    EXPECT_NE(r.tr().reacted[a], 0.0);
+    EXPECT_NEAR(r.tr().totalIncludingLedgers(static_cast<int>(a)), water0, 1e-9 * water0);
+    EXPECT_NEAR(r.tr().settled[a] + r.tr().reacted[a], r.tr().attached_gained[0], 1e-9 * water0);
+}
+
+// An aquifer under the mesh receives the dissolved species with the water and no particles.
+TEST(MeshParticleRules, AnAquiferReceivesNoParticles) {
+    Grid g;
+    g.sections = particles(true) + kInfiltration;
+    g.after_mesh = "[2D_AQUIFER_OPTIONS]\nCLOSURE CLOSED_FORM\nNODE_ENROLMENT ROWS\n\n"
+                   "[2D_AQUIFER]\n* 36.0 1.0 0.45 0.10 2.0 HG0 0.2\n\n";
+    Model r("aquifer", gridDeck(g));
+    ASSERT_TRUE(r.started) << r.error;
+    const double total = r.rowTotal("S");
+    r.finish();
+    EXPECT_TRUE(r.error.empty()) << r.error;
+    const auto& gw = r.router().subsurface().transport();
+    ASSERT_GE(gw.rowIndex("S"), 0);
+    EXPECT_EQ(gw.gained_infil[static_cast<std::size_t>(gw.rowIndex("S"))], 0.0);
+    EXPECT_GT(gw.gained_infil[static_cast<std::size_t>(gw.rowIndex("D"))], 0.0);
+    EXPECT_GT(r.attachedTotal("B"), 1e-3 * total);
+    EXPECT_NEAR(r.rowTotal("S") + r.attachedTotal("B"), total, 1e-9 * total);
+}
+
+// Where nothing infiltrates and nothing dries the section changes no bit, and without it none of
+// the rules' state exists.
+TEST(MeshParticleRules, TheSectionAloneChangesNothing) {
+    Grid g;
+    g.depth = [](double x, double) { return x < 10.0 ? 0.6 : 0.2; };
+    const std::string base =
+        exchange("FT2", settlingPerArea("FT2"), 2e-3) + "[2D_INITIAL_QUALITY]\n* A 4\n\n";
+    g.sections = base;
+    Model plain("identity_no_section", gridDeck(g));
+    g.sections = base + "[REACTION_PARTICLES]\nA W\n\n";
+    Model paired("identity_section", gridDeck(g));
+    ASSERT_TRUE(plain.started && paired.started) << plain.error << paired.error;
+    EXPECT_TRUE(plain.tr().particle_bed.empty() && plain.tr().infiltration_left.empty() &&
+                plain.tr().particle_wet.empty() && plain.tr().settled.empty());
+    plain.finish();
+    paired.finish();
+    EXPECT_EQ(paired.tr().settled[static_cast<std::size_t>(paired.tr().rowIndex("A"))], 0.0);
+    EXPECT_EQ(plain.surface().volume, paired.surface().volume);
+    EXPECT_EQ(plain.tr().cell_mass, paired.tr().cell_mass);
+    EXPECT_EQ(plain.tr().attached_density, paired.tr().attached_density);
+    EXPECT_EQ(plain.tr().attached_gained, paired.tr().attached_gained);
+}
+
+// A run saved while its particles settle and continued from the file ends where the whole run does.
+TEST(MeshParticleRules, HotStartContinuesWithAPair) {
+    Grid g;
+    g.depth = [](double, double) { return 0.01; };
+    g.sections = particles(true) + kInfiltration;
+    const std::string deck = gridDeck(g);
+    const std::string file = (kOutDir / "particles.hs").string();
+    std::vector<double> density, mass;
+    double total = 0.0;
+    {
+        Model r("particles_save", deck);
+        ASSERT_TRUE(r.started) << r.error;
+        total = r.rowTotal("S");
+        for (int k = 0; k < 60; ++k)
+            ASSERT_TRUE(r.step()) << r.error;
+        density = r.tr().attached_density;
+        mass = r.tr().cell_mass;
+        ASSERT_EQ(swmm_hotstart_save(r.e, file.c_str()), SWMM_OK);
+    }
+    ASSERT_GT(density[0], 0.0);
+    ASSERT_GT(mass[0], 0.0);
+    Model r("particles_use", deck, file);
+    ASSERT_TRUE(r.started) << r.error;
+    EXPECT_EQ(r.tr().attached_density, density);
+    EXPECT_EQ(r.tr().cell_mass, mass);
+    r.finish();
+    EXPECT_TRUE(r.error.empty()) << r.error;
+    EXPECT_FALSE(r.surface().volume[0] > 0.001 * r.area()[0]) << "the pan did not dry";
+    EXPECT_EQ(r.rowTotal("S"), 0.0);
+    EXPECT_NEAR(r.attachedTotal("B"), total, 1e-9 * total);
+}
+
+// What cannot carry the rules refuses the model by the section's name and says what to change.
+TEST(MeshParticleRules, PathsWithoutTheRulesRefuseTheModel) {
+    Grid rk2;
+    rk2.options_2d = "MOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER 2\nORDER2_TIME_SCHEME RK2\n";
+    rk2.after_mesh = "[2D_AQUIFER_OPTIONS]\nCLOSURE CLOSED_FORM\nNODE_ENROLMENT ROWS\n\n"
+                     "[2D_AQUIFER]\n* 36.0 1.0 0.45 0.10 2.0 HG0 0.2\n\n";
+    Grid amr;
+    amr.options_2d = "MOMENTUM_EQUATION FULL_SWE\nAMR DYNAMIC\n";
+    const std::string plain = gridDeck(amr);
+    // An unsplit tree: every triangle is its own base.
+    std::istringstream rows(plain.substr(plain.find("[2D_TRIANGLES]")));
+    std::string row;
+    std::getline(rows, row);
+    amr.after_mesh = "[2D_REFINEMENT]\n";
+    for (int a, b, c; std::getline(rows, row) && std::istringstream(row) >> a >> b >> c;)
+        amr.after_mesh +=
+            "BASE " + std::to_string(a) + " " + std::to_string(b) + " " + std::to_string(c) + "\n";
+    amr.after_mesh += "\n";
+    // Each message names a remedy, and the deck with the remedy starts.
+    const auto refused = [](Grid g, const std::string& tag, const std::string& from,
+                            const std::string& remedy) {
+        SCOPED_TRACE(tag);
+        g.sections = particles(true);
+        Model r(tag, gridDeck(g));
+        EXPECT_FALSE(r.started);
+        EXPECT_NE(r.error.find("[REACTION_PARTICLES]"), std::string::npos) << r.error;
+        EXPECT_NE(r.error.find(remedy), std::string::npos) << r.error;
+        g.options_2d.replace(g.options_2d.find(from), from.size(), remedy);
+        Model fixed(tag + "_fixed", gridDeck(g));
+        EXPECT_TRUE(fixed.started) << fixed.error;
+    };
+    refused(rk2, "refused_rk2_aquifer", "ORDER2_TIME_SCHEME RK2", "ORDER2_TIME_SCHEME HANCOCK");
+    refused(amr, "refused_amr", "AMR DYNAMIC", "AMR OFF");
 }

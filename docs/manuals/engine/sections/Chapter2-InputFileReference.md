@@ -3936,7 +3936,7 @@ matter.
 
 | Component id | Configuration file | Sections | Status |
 |---|---|---|---|
-| `org.hydrocouple.openswmm.reactions` | `model.rxn` (or embedded in the `.inp`) | `[REACTION_OPTIONS]` `[REACTION_SPECIES]` `[REACTION_COEFFICIENTS]` `[REACTION_TERMS]` `[REACTION_PIPES]` `[REACTION_TANKS]` `[REACTION_QUALITY]`; `[REACTION_SOURCES]` `[REACTION_PARAMETERS]` `[REACTION_PATTERNS]` `[REACTION_REPORT]` are supported as described below; `[REACTION_SUBCATCHMENTS]` supplies wet non-LID pool laws | \status{Implemented} |
+| `org.hydrocouple.openswmm.reactions` | `model.rxn` (or embedded in the `.inp`) | `[REACTION_OPTIONS]` `[REACTION_SPECIES]` `[REACTION_COEFFICIENTS]` `[REACTION_TERMS]` `[REACTION_PIPES]` `[REACTION_TANKS]` `[REACTION_QUALITY]`; `[REACTION_SOURCES]` `[REACTION_PARAMETERS]` `[REACTION_PATTERNS]` `[REACTION_REPORT]` are supported as described below; `[REACTION_SUBCATCHMENTS]` supplies wet non-LID pool laws; `[REACTION_PARTICLES]` marks particle species for the 2D mesh | \status{Implemented} |
 | `org.hydrocouple.openswmm.transport.ard` | `model.ard` | `[TRANSPORT_OPTIONS]` `[CONDUIT_DISPERSION]` `[TRANSPORT_BOUNDARIES]` `[TRANSPORT_SOURCES]`; `[STORAGE_MIXING]` is refused until phase E2b | \status{Implemented} |
 | `org.hydrocouple.openswmm.transport.lard` | none | none — the Lagrangian engine is selected by `[OPTIONS] QUALITY_SOLVER LAGRANGIAN` (alias `LARD`) and reads no component file; registering this id is refused with "arrives with plan phase T5" | \status{Planned} |
 | `org.hydrocouple.openswmm.heat` | `model.heat` | `[HEAT_SOURCES]` `[HEAT_FLUXES]` `[RADIATIVE_FLUXES]` `[SOLAR_RADIATION]` `[CLOUD_COVER]` `[SEDIMENT_EXCHANGE]` | \status{Implemented} |
@@ -4455,6 +4455,48 @@ Full reaction continuation currently qualifies native CPU 1D chemistry without
 pollutants, heat/age, active 2D surface chemistry, subsurface laws or detailed
 ARD/LID output. It preserves source clocks, inventories, ledgers and native
 output prefixes; changed chemistry or corrupt state is refused before install.
+
+### Component section: [REACTION_PARTICLES] {#engine_manual_sect_REACTION_PARTICLES}
+
+Purpose: \status{Implemented}
+Declares that a BULK species stands for particles, and names the WALL species that holds it once
+it is on the bed.
+
+Format:
+```
+BulkSpecies   AttachedSpecies
+```
+
+Parameters:
+
+| Parameter | Meaning | Units / values | Default |
+|---|---|---|---|
+| `BulkSpecies` | A BULK species of [REACTION_SPECIES], in one row at most. | text | required |
+| `AttachedSpecies` | A WALL species with the same units. Several bulk species may share it. | text | required |
+
+Remarks:
+On the 2D mesh, water that infiltrates leaves the particles on the bed of the cell, and a cell that
+falls to DRY_DEPTH or below deposits all it still holds in suspension. Nothing returns to the water by
+these rules when the cell is wet again; write a reaction for that. The water quality reference manual
+(section 10.2.7) gives the rules and the models that are refused.
+
+The 1D network does not act on the section: it is read, checked and saved, and pipe, node,
+subcatchment and LID results are the same with it and without it. A species without a row is dissolved.
+
+An unknown species, a first species that is WALL, a second that is BULK, a second row for one bulk
+species, and a pair with different units are errors.
+
+Example:
+```
+[REACTION_SPECIES]
+BULK  SS   MG
+WALL  BED  MG
+
+[REACTION_PARTICLES]
+SS    BED
+```
+
+<!-- source: src/engine/transport/components/ReactionModule/ReactionsComponent.cpp (parseParticles) -->
 
 ### Component section: [HEAT_SOURCES] {#engine_manual_sect_HEAT_SOURCES}
 

@@ -236,7 +236,8 @@ SWMM_ENGINE_API int swmm_coupling_get_infiltration_receipt(SWMM_Engine engine, i
  * @param[in] species Zero-based surface transport row index.
  * @param[in] term Ledger selector: 0 storage, 1 external in, 2 external out, 3 boundary in, 4
  *     boundary out, 5 rainfall in, 6 infiltration out, 7 native coupling in, 8 native coupling out,
- *     9 exfiltration in, 10 generated age, 11 signed reaction loss.
+ *     9 exfiltration in, 10 generated age, 11 signed reaction loss, 12 particles settled to the
+ *     bed ([REACTION_PARTICLES]; zero without it).
  * @param[out] value Non-null destination in native concentration-unit*m3. Generated age is RK2
  *     age-volume (otherwise zero); qualified coupled RK2 reaction production is negative loss.
  * @return SWMM_OK on success; SWMM_ERR_BADHANDLE for null engine, SWMM_ERR_LIFECYCLE for

@@ -129,7 +129,7 @@ struct SurfaceTransportState {
     /// [a * n_cells + c] species mass per [REACTION_OPTIONS] AREA_UNITS of the
     /// cell's plan area (the density a WALL species holds in the network).
     std::vector<double> attached_density;
-    /// [a] net kinetic gain, m³·conc, cumulative.
+    /// [a] net gain from the reaction stage and the particle rules, m³·conc, cumulative.
     std::vector<double> attached_gained;
     /// [s] net loss of each row to the reaction stage (kinetics and pollutant
     /// decay), m³·conc, cumulative. Booked only beside an attached inventory,
@@ -138,6 +138,16 @@ struct SurfaceTransportState {
     /// m³·conc held per m² of cell at unit density: AREA_UNITS per m² over the
     /// 1000 litres of a cubic metre.
     double attached_factor = 0.0;
+    // ---- Particle rules, [REACTION_PARTICLES]: all empty without the section ----
+    /// [s] attached species a row's particles settle to, or -1 for a row that is no particle.
+    std::vector<int> particle_bed;
+    /// [s * n_cells + c] particles that infiltrating water left behind since the last advance,
+    /// m³·conc. The marcher fills it; the router empties it onto the bed after the advance.
+    std::vector<double> infiltration_left;
+    /// [c] the cell held more than DRY_DEPTH when the particle rules last looked.
+    std::vector<unsigned char> particle_wet;
+    /// [s] mass of each row the particle rules moved to the bed, m³·conc, cumulative.
+    std::vector<double> settled;
     /**
      * @brief Map a reaction-species row to its species.
      * @param[in] m Offset in [0, n_msx) from the first reaction-species row.
@@ -328,6 +338,10 @@ struct SurfaceTransportState {
         attached_gained.clear();
         reacted.clear();
         attached_factor = 0.0;
+        particle_bed.clear();
+        infiltration_left.clear();
+        particle_wet.clear();
+        settled.clear();
         const auto ns = static_cast<std::size_t>(n_species);
         cell_mass.assign(ns * static_cast<std::size_t>(n_cells), 0.0);
         lost_infiltration.assign(ns, 0.0);
@@ -400,7 +414,8 @@ struct SurfaceTransportState {
      * @param[in] s Valid zero-based species row with all mandatory ledger arrays sized,
      * unchecked.
      * @return Sum of stored inventory plus infiltration/boundary/coupling/external losses (and
-     * the net kinetic loss, where attached species make the router book it) minus
+     * the net kinetic loss, where attached species make the router book it, and the particles
+     * settled to the bed) minus
      * external/rain/boundary/coupling/washoff/exfiltration/age-production gains, in native
      * concentration*m3.
      * @note Optional missing gain arrays contribute zero. gained_bed is not included by this
@@ -417,7 +432,8 @@ struct SurfaceTransportState {
         // Sources are SUBTRACTED so the quantity is "what was there at t=0":
         // surface + everything that left − everything that arrived.
         return m + lost_infiltration[us] + lost_boundary[us] + lost_coupling[us] +
-               lost_external[us] + (us < reacted.size() ? reacted[us] : 0.0) - gained_external[us] -
+               lost_external[us] + (us < reacted.size() ? reacted[us] : 0.0) +
+               (us < settled.size() ? settled[us] : 0.0) - gained_external[us] -
                (us < gained_rainfall.size() ? gained_rainfall[us] : 0.0) -
                (us < gained_boundary.size() ? gained_boundary[us] : 0.0) -
                (us < gained_coupling.size() ? gained_coupling[us] : 0.0) -

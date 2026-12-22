@@ -1010,6 +1010,51 @@ void parseRainfall(SimulationContext& ctx, const std::vector<std::string>& lines
 }
 
 /**
+ * @brief Install [REACTION_PARTICLES] rows: `bulk_species attached_species`.
+ * @param[in,out] ctx Setup-only reaction metadata with its species parsed; receives particle_pairs.
+ * @param[in] lines Stable tokenizable source rows, input retained.
+ * @param[in,out] err Receives each refused row's error at its row; later rows are still read.
+ * @details The first species must be BULK and appear once, the second WALL (it may serve several
+ * bulk species), and both must have one mass unit, compared without case: the mesh moves mass
+ * between them and converts nothing.
+ */
+void parseParticles(SimulationContext& ctx, const std::vector<std::string>& lines, RowErrors& err) {
+    constexpr const char* sec = "[REACTION_PARTICLES]";
+    auto& rx = ctx.reactions;
+    for (const auto& line : lines) {
+        err.row(lines, line);
+        const auto tok = Tokenizer::tokenize(line);
+        if (tok.empty())
+            continue;
+        if (tok.size() < 2) {
+            err.push(itemsErr(sec, "bulk_species attached_species"));
+            continue;
+        }
+        const int bulk = rx.find_species(tok[0]), attached = rx.find_species(tok[1]);
+        if (bulk < 0 || attached < 0) {
+            err.push(tokErr(ERR_NAME, tok[bulk < 0 ? 0 : 1], sec, "species"));
+            continue;
+        }
+        const auto& units = rx.species_units;
+        if (rx.species_is_wall[bulk])
+            err.push("[REACTION_PARTICLES] '" + tok[0] +
+                     "' is a WALL species; the first species of a row must be BULK.");
+        else if (!rx.species_is_wall[attached])
+            err.push("[REACTION_PARTICLES] '" + tok[1] +
+                     "' is a BULK species; the second species of a row must be WALL.");
+        else if (std::any_of(rx.particle_pairs.begin(), rx.particle_pairs.end(),
+                             [&](const auto& p) { return p.bulk == bulk; }))
+            err.push("[REACTION_PARTICLES] duplicate row for '" + tok[0] + "'.");
+        else if (Tokenizer::to_upper(units[bulk]) != Tokenizer::to_upper(units[attached]))
+            err.push("[REACTION_PARTICLES] '" + tok[0] + "' is in " + units[bulk] + " and '" +
+                     tok[1] + "' in " + units[attached] +
+                     "; a particle and its bed species need one mass unit.");
+        else
+            rx.particle_pairs.push_back({bulk, attached});
+    }
+}
+
+/**
  * @brief recompileReactionSystem's body. With @p rows (an apply), each error is placed at its
  *     expression's row (benchmarks #10 P9b slice d2); without (the API), it is appended as written.
  *     An expression the compiler refuses is ERROR 233 (invalid math expression, as [TREATMENT]),
@@ -1179,7 +1224,7 @@ const std::vector<std::string>& reactionSectionTags() {
         "REACTION_SOURCES",  "REACTION_QUALITY",    "REACTION_PARAMETERS",
         "REACTION_PATTERNS", "REACTION_REPORT",     "REACTION_SUBCATCHMENTS",
         "REACTION_RAINFALL", "REACTION_SUBSURFACE", "REACTION_WALLS",
-        "REACTION_LIDS",     "REACTION_BUILDUP"};
+        "REACTION_LIDS",     "REACTION_BUILDUP",    "REACTION_PARTICLES"};
     return tags;
 }
 
@@ -1394,6 +1439,8 @@ void applyReactionSections(SimulationContext& ctx,
     ctx.reactions.rain_conc.assign(static_cast<std::size_t>(ctx.reactions.n_species()), 0.0);
     if (const auto* r = read("REACTION_RAINFALL"))
         parseRainfall(ctx, *r, rows);
+    if (const auto* r = read("REACTION_PARTICLES"))
+        parseParticles(ctx, *r, rows);
 
     if (const auto* r = read("REACTION_PATTERNS"))
         parsePatterns(ctx, *r, rows);
@@ -1526,7 +1573,7 @@ void applyReactionSections(SimulationContext& ctx,
             rows.expr.lid.push_back(rows.line());
         }
     if (!ctx.reactions.wall_geometry && ctx.reactions.buildup_laws.empty() &&
-        ctx.reactions.area_units != ReactionAreaUnits::FT2)
+        ctx.reactions.particle_pairs.empty() && ctx.reactions.area_units != ReactionAreaUnits::FT2)
         ctx.warnings.push_back(std::string("[REACTION_OPTIONS] AREA_UNITS ") +
                                (ctx.reactions.area_units == ReactionAreaUnits::M2 ? "M2" : "CM2") +
                                " has no effect unless WALL_GEOMETRY YES is selected.");

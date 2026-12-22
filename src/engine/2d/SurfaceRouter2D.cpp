@@ -1340,6 +1340,14 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     const bool gw_wanted =
         options_.groundwater < 0 ? !aquifer_cfg_.empty() : options_.groundwater > 0;
     attachSolver(ctx);
+    // The CPU marcher is where infiltrating water leaves its particles behind.
+    if (!state_.transport.particle_bed.empty() &&
+        dynamic_cast<ExplicitInertialSolver*>(solver_.get()) == nullptr)
+        throw std::runtime_error("[REACTION_PARTICLES] runs on the CPU marcher only; this run "
+                                 "selected the '" +
+                                 backend_name_ +
+                                 "' backend. Set [2D_OPTIONS] BACKEND CPU (or the environment "
+                                 "variable OPENSWMM_2D_BACKEND=cpu).");
 
     // G1: the two-zone groundwater kernel, if [2D_AQUIFER] was authored. It
     // shares the marcher's unique-edge topology (one graph, one orientation
@@ -3123,6 +3131,7 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
                                      cell.error);
     }
     sim_time_ += dt;
+    settleParticles();
     applyAgingAndReactions(ctx, dt); // S4: Lie-split after the advance
 
     // Junction ledger: the marcher integrated ∫Q_k dt (m³, + = 2D→1D drain)
@@ -4558,8 +4567,8 @@ void SurfaceRouter2D::nodeRowValues(const SimulationContext& ctx, int node, doub
  * Converts volume to ft3 for native balance while concentrations retain native values; age/temp
  * rows do not react. WALL species join the same cell solve as densities on the cell's plan area,
  * which AV relates to its water, so what the water loses the bed gains. A dry cell does not react
- * and keeps its bed. No water/engine clock change. Allocates scratch and may throw after
- * age/earlier ledger changes; requires exclusive native workspace/context and exactly-once
+ * and keeps its bed; settleParticles() has already moved what the particle rules move. No
+ * water/engine clock change. Allocates scratch and may throw after age/earlier ledger changes; requires exclusive native workspace/context and exactly-once
  * accepted-step ownership.
  */
 void SurfaceRouter2D::applyAgingAndReactions(SimulationContext& ctx, double dt) {
@@ -4736,6 +4745,15 @@ void SurfaceRouter2D::attachReactionSpecies(SimulationContext& ctx, int n_attach
                 "[2D_OPTIONS] TRANSPORT_MSX NO.");
     if (n_attached == 0)
         return;
+    const bool particles = tr.n_msx > 0 && !rx.particle_pairs.empty();
+    if (particles && amr_dynamic_)
+        throw std::runtime_error("[2D_OPTIONS] AMR DYNAMIC does not carry the particle rules of "
+                                 "[REACTION_PARTICLES]; set AMR OFF.");
+    if (particles && options_.rk2Stages() && options_.groundwater != 0 && !aquifer_cfg_.empty())
+        throw std::runtime_error(
+            "[2D_OPTIONS] ORDER2_TIME_SCHEME RK2 with a [2D_AQUIFER] does not carry the particle "
+            "rules of [REACTION_PARTICLES]; set ORDER2_TIME_SCHEME HANCOCK or "
+            "RECONSTRUCTION_ORDER 1.");
     if (!tr.active()) {
         ctx.warnings.push_back("2D transport: the reaction system's WALL species are not held on "
                                "the mesh, which transports no other row for them to react with.");
@@ -4757,6 +4775,51 @@ void SurfaceRouter2D::attachReactionSpecies(SimulationContext& ctx, int n_attach
     tr.reacted.assign(static_cast<std::size_t>(tr.n_species), 0.0);
     tr.attached_factor = transport::reactionAreaFactor(rx.area_units) /
                          transport::reactionAreaFactor(ReactionAreaUnits::M2) / kLitresPerM3;
+    if (!particles)
+        return;
+    tr.particle_bed.assign(static_cast<std::size_t>(tr.n_species), -1);
+    for (const auto& p : rx.particle_pairs)
+        tr.particle_bed[static_cast<std::size_t>(tr.rowIndex(rx.species_name[p.bulk]))] =
+            tr.attachedIndex(rx.species_name[p.attached]);
+    tr.infiltration_left.assign(tr.cell_mass.size(), 0.0);
+    tr.settled.assign(static_cast<std::size_t>(tr.n_species), 0.0);
+    markParticleWetCells();
+}
+
+void SurfaceRouter2D::markParticleWetCells() {
+    auto& tr = state_.transport;
+    if (tr.particle_bed.empty())
+        return;
+    tr.particle_wet.resize(static_cast<std::size_t>(tr.n_cells));
+    for (std::size_t c = 0; c < tr.particle_wet.size(); ++c)
+        tr.particle_wet[c] = state_.volume[c] > options_.dry_depth * mesh_.tri_area[c];
+}
+
+void SurfaceRouter2D::settleParticles() {
+    auto& tr = state_.transport;
+    if (tr.particle_bed.empty())
+        return;
+    for (int s = 0; s < tr.n_species; ++s) {
+        const int a = tr.particle_bed[static_cast<std::size_t>(s)];
+        if (a < 0)
+            continue;
+        for (int c = 0; c < tr.n_cells; ++c) {
+            const auto uc = static_cast<std::size_t>(c), k = tr.idx(s, c);
+            double mass = tr.infiltration_left[k];
+            tr.infiltration_left[k] = 0.0;
+            if (tr.particle_wet[uc] &&
+                !(state_.volume[uc] > options_.dry_depth * mesh_.tri_area[uc])) { // went dry
+                mass += tr.cell_mass[k];
+                tr.cell_mass[k] = 0.0;
+            }
+            if (mass == 0.0)
+                continue;
+            tr.attached_density[tr.idx(a, c)] += mass / (mesh_.tri_area[uc] * tr.attached_factor);
+            tr.attached_gained[static_cast<std::size_t>(a)] += mass;
+            tr.settled[static_cast<std::size_t>(s)] += mass;
+        }
+    }
+    markParticleWetCells();
 }
 
 /**
@@ -4938,6 +5001,7 @@ void SurfaceRouter2D::surfaceRestoredFromHotstart(SimulationContext& ctx) {
     if (!active_ || !solver_)
         return;
     solver_->resyncFromVolumes(sim_time_);
+    markParticleWetCells();
     ledgersChangedOnHost(ISurfaceSolver::kLedgerAll | ISurfaceSolver::kHostTransport |
                          ISurfaceSolver::kHostEdgeFlux);
     if (amr_dynamic_) { // the restore wrote the run state (hotstartState): republish from it

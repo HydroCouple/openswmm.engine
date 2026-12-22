@@ -395,6 +395,9 @@ SWMM_ENGINE_API int swmm_reaction_species_remove(SWMM_Engine engine, int idx) {
     for (const auto& source : rx.sources)
         if (source.species == idx)
             return SWMM_ERR_BADPARAM;
+    for (const auto& pair : rx.particle_pairs)
+        if (pair.bulk == idx || pair.attached == idx)
+            return SWMM_ERR_BADPARAM;
     // D-RC3: refuse while any compiled expression references the species.
     if (pool_references(rx, openswmm::RxToken::PUSH_SPECIES, idx))
         return SWMM_ERR_BADPARAM;
@@ -411,6 +414,10 @@ SWMM_ENGINE_API int swmm_reaction_species_remove(SWMM_Engine engine, int idx) {
     for (auto& source : rx.sources)
         if (source.species > idx)
             --source.species;
+    for (auto& pair : rx.particle_pairs) {
+        pair.bulk -= pair.bulk > idx;
+        pair.attached -= pair.attached > idx;
+    }
     rx.species_name.erase(rx.species_name.begin() + u);
     if (u < rx.report_enabled.size())
         rx.report_enabled.erase(rx.report_enabled.begin() + u);

@@ -131,7 +131,7 @@ is not entered.
 |---|---|---|---|
 | Rainfall | At the `[POLLUTANTS]` rain concentration; MSX rows rain in clean | Age 0 | The `RAINFALL` source temperature of `[HEAT_SOURCES]` |
 | Evaporation | Removes water and **no** solute — the concentration rises | Removed at the cell's mean age | Removed at the cell's mean temperature |
-| Infiltration | Removes mass at the cell concentration; booked to a named ledger | Same | Same |
+| Infiltration | Removes mass at the cell concentration; booked to a named ledger. A particle species stays on the bed (§10.2.7) | Same | Same |
 | Boundary outflow | Leaves at the cell concentration | Same | Same |
 | Boundary inflow | At the `[2D_BOUNDARY_QUALITY]` value, else clean | Same | Same |
 | 1D coupling | §10.4 | §10.4 | §10.4 |
@@ -163,8 +163,8 @@ reads it is refused at initialisation by species name.
 A `WALL` species is an **attached inventory**: a density per `AREA_UNITS` of
 the cell's plan area, outside the transported rows. Advection, dispersion,
 rain, evaporation, infiltration and the 1D coupling do not touch it; only the
-reaction stage changes it, and a dry cell keeps it unchanged until it is wet
-again. With `WALL_GEOMETRY YES`, `AV` is the cell's plan area over the litres
+reaction stage and the particle rules of §10.2.7 change it, and a dry cell
+keeps it unchanged until it is wet again. With `WALL_GEOMETRY YES`, `AV` is the cell's plan area over the litres
 on it, \f$1/D\f$ in the chosen units. A settling and resuspension pair written
 as for a conduit,
 
@@ -174,14 +174,65 @@ RATE  B     vs*C - kr*B
 ```
 
 therefore conserves the species between water and bed at any depth. `[2D_INITIAL_QUALITY]` seeds the density, a hot start carries
-it, and `swmm_2d_get_cell_attached` reads it. Infiltrating water still removes
-a `BULK` species with it, whether or not it stands for particles.
+it, and `swmm_2d_get_cell_attached` reads it. Infiltrating water removes a
+`BULK` species with it unless the species is declared a particle (§10.2.7).
 
 Three combinations are refused by name rather than run without a part of the
 chemistry. The second-order `RK2` stepping coupled to an aquifer supplies
 only `DT` and `TEMP` and carries no attached species; `ORDER2_TIME_SCHEME
 HANCOCK` does both. `AMR DYNAMIC` does not transfer attached species. The third is
 `Q`, above.
+
+### 10.2.7 Particle species
+
+`[REACTION_PARTICLES]` (@ref engine_manual_sect_REACTION_PARTICLES) declares
+that a `BULK` species \f$s\f$ stands for particles and names the `WALL` species
+\f$b\f$ that holds it once on the bed. A species without a row is dissolved and
+follows §10.2.5 and §10.2.6 unchanged. A particle species differs in two places.
+
+**Infiltration.** The bed filters the water. The mass the infiltrated volume
+\f$V_{\inf}\f$ would have carried off at the cell concentration,
+\f$c_s V_{\inf}\f$, goes to the bed of the same cell instead:
+
+\f[
+\Delta M_s = -c_s V_{\inf}, \qquad
+\Delta \rho_b = \frac{c_s V_{\inf}}{f A_i}
+\f]
+
+where \f$\rho_b\f$ is the bed density, \f$A_i\f$ the plan area and \f$f\f$ the
+conversion from `AREA_UNITS` and litres. The suspended concentration therefore
+stays what it was, and the infiltration ledger, and an aquifer under the cell,
+receive nothing of the species.
+
+**Drying.** When a cell goes from above `DRY_DEPTH` to at or below it, all the
+mass still suspended in it goes to the bed. Rewetting returns nothing by
+itself: re-entrainment is a reaction the modeller writes. The rule acts on the
+crossing. Particles that later reach a cell that is still dry stay in its water
+row until the cell has been wet and dries again.
+
+Both are applied after each surface advance (one routing step, or one
+`COUPLING_SYNC` batch), before the reaction stage. The infiltrated mass is
+summed over every substep of the advance; the crossing is judged between the
+ends of two advances, so a cell that dries and rewets within one is not seen.
+The mass is booked once as a loss of the bulk row
+(`swmm_2d_get_species_ledger` term 12) and once as a gain of the attached
+species, so water and bed together conserve it.
+
+The bed is only the attached inventory: there is no layering, no hiding and no
+limit on what it holds. Every other sink still takes particles at the cell
+concentration: a boundary outflow, a drain to a node and a runtime water
+withdrawal. The diffusive exchange with a mesh bed's porewater treats a particle
+species as it does any other.
+
+The rules run on the CPU marcher, at either `RECONSTRUCTION_ORDER` and over a
+first-order aquifer. A model that declares a particle species is refused at
+initialisation, by the section's name, under `RK2` stepping coupled to an
+aquifer, under `AMR DYNAMIC`, and on a GPU, Kokkos, Metal or WebGPU backend
+(set `BACKEND CPU`); a common source stage refuses it when attached. With
+`TRANSPORT_MSX NO` the mesh carries no reaction species and the section does
+nothing. The 1D network does not act on it.
+
+<!-- source: src/engine/2d/SurfaceRouter2D.cpp (attachReactionSpecies, settleParticles); src/engine/2d/solver/ExplicitInertialSolver.cpp (applyCellSourceRow) -->
 
 <!-- source: src/engine/2d/data/SurfaceTransportState.hpp:17-50, 69-100, 137-143, 178-222; src/engine/2d/solver/ExplicitInertialSolver.cpp:158-168, 301-316, 318-400, 1163-1275, 1611-1637; src/engine/2d/SurfaceRouter2D.cpp:764-794, 1789-1840, 1892-1903; src/engine/2d/input/SectionHandlers2D.cpp:120-125; plans/transport/OVERLAND_TRANSPORT_HEAT_MSX_PLAN_2026-09-01.md:51-125, 139-169 -->
 
@@ -499,6 +550,7 @@ water only), and Python and MCP mirrors of the coverage API.
 | Per-cell surface heat fluxes and shading (S5), then a cell-resolved bed layer | \status{Planned} | The `CELL2D` token exists; no flux evaluation on cells |
 | GPU transport kernels (S6) | \status{Planned} | Rows run on the CPU marcher |
 | `WALL` species as a bed inventory per cell; `D`, `U`, `US`, `RE`, `FF` in cell expressions | \status{Implemented} | §10.2.6 |
+| Particle species: infiltration and drying leave them on the bed | \status{Implemented} | §10.2.7 |
 | Bed inventory in the `.h5` and `.rpt` results; kinetics in dry cells and in the built-up store | \status{Planned} | §10.2.6 and §10.9 |
 | `Mesh2_face_washoff`, hotstart carry, 2D species continuity rows | \status{Planned} | §10.10 |
 

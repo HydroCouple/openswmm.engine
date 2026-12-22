@@ -1524,6 +1524,9 @@ void SurfaceRouter2D::attachCommonSourceStage(SimulationContext& ctx, CommonSour
         !cell_subcatch_.empty() || surface_quality_.active() || runtimeActive())
         throw std::invalid_argument(
             "Router source attachment requires its initial CPU/all-cell profile and matching exchange scope.");
+    if (!state_.transport.particle_bed.empty())
+        throw std::invalid_argument("A common source stage does not carry the particle rules of "
+                                    "[REACTION_PARTICLES]; remove the section.");
     const bool ordinary_bed = std::any_of(
         subsurface_.nodeBeds().begin(), subsurface_.nodeBeds().end(), [&ctx](const auto& bed) {
             return bed.exchange && bed.cell >= 0 &&

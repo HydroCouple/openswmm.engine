@@ -238,7 +238,8 @@ SWMM_ENGINE_API int swmm_reaction_species_add(SWMM_Engine engine, const char* na
 /**
  * @brief Remove an unreferenced species and renumber dependent reaction indices.
  *
- * Refuses a species referenced by compiled expressions, subsurface laws or source rows. Removes its
+ * Refuses a species referenced by compiled expressions, subsurface laws, source rows or
+ * [REACTION_PARTICLES] rows. Removes its
  * expression/init/law rows, prunes matching [INITIAL_QUALITY] species rows, shifts later species
  * indices and rebuilds the registry. Recompilation restores reaction/registry snapshots on refusal;
  * the [INITIAL_QUALITY] pruning is performed separately by this implementation and is not part of

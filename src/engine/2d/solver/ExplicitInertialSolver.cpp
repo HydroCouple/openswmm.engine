@@ -944,7 +944,7 @@ ExplicitInertialSolver::applyCellSourceRow(int i, int r, double& mass,
         if (!tr.signedRow(r) && requested > 0)
             concentration = std::min(concentration, std::max(0., mass) / requested);
     }
-    const double mi = concentration * source.infil;
+    double mi = concentration * source.infil;
     if (r == tr.temp_row && state_->heat.ground_column)
         advectStandaloneGround(state_->heat, i, source.infil, concentration);
     const double mc = concentration * source.out;
@@ -953,6 +953,11 @@ ExplicitInertialSolver::applyCellSourceRow(int i, int r, double& mass,
     mass -= mi + mc + me;
     if (!tr.signedRow(r) && mass < 0.0)
         mass = 0.0;
+    if (!tr.particle_bed.empty() && tr.particle_bed[r] >= 0) {
+        // The bed holds particles back: the water infiltrates without them.
+        tr.infiltration_left[tr.idx(r, i)] += mi;
+        mi = 0.0;
+    }
     book(SourceLedger::Infiltration, r, mi);
     book(SourceLedger::CouplingOut, r, mc);
     if (rk_transport_stage_)
@@ -4295,7 +4300,8 @@ void ExplicitInertialSolver::runRk2Step(double interval, double start, unsigned 
                   &SurfaceTransportState::gained_boundary, &SurfaceTransportState::gained_coupling,
                   &SurfaceTransportState::gained_exfiltration,
                   &SurfaceTransportState::gained_washoff, &SurfaceTransportState::cell_runoff_vol,
-                  &SurfaceTransportState::generated_age}) {
+                  &SurfaceTransportState::generated_age,
+                  &SurfaceTransportState::infiltration_left}) {
                 if (live_ledgers && (member == &SurfaceTransportState::lost_coupling ||
                                      member == &SurfaceTransportState::exch_mass ||
                                      member == &SurfaceTransportState::exch_spill ||

@@ -2774,7 +2774,7 @@ TEST(NumberFields, SixOnlyReactionReadersNameWords) {
         "REACTION_WALLS",    "REACTION_QUALITY",       "REACTION_RAINFALL",
         "REACTION_PATTERNS", "REACTION_SOURCES",       "REACTION_PARAMETERS",
         "REACTION_REPORT",   "REACTION_SUBCATCHMENTS", "REACTION_BUILDUP",
-        "REACTION_LIDS",     "REACTION_SUBSURFACE"};
+        "REACTION_LIDS",     "REACTION_SUBSURFACE",    "REACTION_PARTICLES"};
     int mutants = 0;
     Lines misses = sweepComponentFile(deck, "six_reaction.rxn", reactionTokenSkipped, mutants);
     EXPECT_GE(mutants, 90);

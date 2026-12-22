@@ -132,6 +132,12 @@ struct ReactionData {
         std::string expression;
         RxExprSpan compiled;
     };
+    /// [REACTION_PARTICLES]: a BULK species that stands for particles and the WALL
+    /// species that holds it once on the bed. Only the 2D mesh acts on it.
+    struct ParticlePair {
+        int bulk, attached;
+    };
+    std::vector<ParticlePair> particle_pairs;
     std::vector<int> lid_controls;
     std::vector<LidLaw> lid_laws;
     struct LidState {

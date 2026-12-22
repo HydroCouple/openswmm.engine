@@ -716,7 +716,7 @@ int swmm_2d_get_species_ledger(SWMM_Engine h, int s, int term, double* value) {
     if (rc)
         return rc;
     const auto& tr = eng->surfaceRouter2D().state().transport;
-    if (!value || s < 0 || s >= tr.n_species || term < 0 || term > 11)
+    if (!value || s < 0 || s >= tr.n_species || term < 0 || term > 12)
         return SWMM_ERR_BADPARAM;
     if (term == 10) {
         *value = tr.generated_age.empty() ? 0 : tr.generated_age[s];
@@ -724,6 +724,10 @@ int swmm_2d_get_species_ledger(SWMM_Engine h, int s, int term, double* value) {
     }
     if (term == 11) {
         *value = eng->surfaceRouter2D().surfaceReactionLoss(s);
+        return SWMM_OK;
+    }
+    if (term == 12) {
+        *value = tr.settled.empty() ? 0 : tr.settled[s];
         return SWMM_OK;
     }
     if (term == 0) {

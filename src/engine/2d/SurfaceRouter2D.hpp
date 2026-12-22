@@ -2170,10 +2170,19 @@ private:
      * @param[in,out] ctx Compiled reaction system; receives a warning when nothing can react
      * with the inventory.
      * @param[in] n_attached WALL species the transport policy enables on the mesh.
-     * @throws std::runtime_error When a pipe expression reads Q, or attached species meet AMR
-     * DYNAMIC, whose transfers do not move them.
+     * @throws std::runtime_error When a pipe expression reads Q, attached species meet AMR
+     * DYNAMIC, whose transfers do not move them, or [REACTION_PARTICLES] meets RK2 with an aquifer.
      */
     void attachReactionSpecies(SimulationContext& ctx, int n_attached);
+    /// Record which cells hold more than DRY_DEPTH, the state settleParticles() compares with.
+    void markParticleWetCells();
+    /**
+     * @brief Apply the [REACTION_PARTICLES] rules after a surface advance.
+     * @note Moves to each particle species' bed the mass infiltrating water left behind and, in a
+     * cell that went from above DRY_DEPTH to at or below it since the last call, everything still
+     * in the water. Books both in settled and attached_gained. Does nothing without the section.
+     */
+    void settleParticles();
 
     /// Sim time since the last statistics/continuity sample (30 s cadence).
     double co_refresh_elapsed_ = 0.0;

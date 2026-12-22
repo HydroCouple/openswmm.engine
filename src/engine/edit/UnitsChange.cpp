@@ -1680,6 +1680,7 @@ const std::vector<SectionNote>& unitlessSections() {
         {"REACTION_LIDS", kReactionFile},
         {"REACTION_OPTIONS", kReactionFile},
         {"REACTION_PARAMETERS", kReactionFile},
+        {"REACTION_PARTICLES", kReactionFile},
         {"REACTION_PATTERNS", kReactionFile},
         {"REACTION_QUALITY", kReactionFile},
         {"REACTION_RAINFALL", kReactionFile},

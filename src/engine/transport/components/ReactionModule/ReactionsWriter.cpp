@@ -113,7 +113,7 @@ const char* form_tok(ReactionExprForm f) {
  * species/coefficient/element/control names, initial-quality ownership and retained expression
  * source strings.
  * @return Owning REACTION_OPTIONS/SPECIES plus nonempty
- * coefficient/pattern/source/LID/wall/parameter/
+ * particle/coefficient/pattern/source/LID/wall/parameter/
  * report/term/pipe/tank/subcatch/buildup/subsurface/rain/initial sections; unconfigured
  * zero-species empty.
  * @note Emits stored declared units and elapsed timestep seconds, preserves source expressions
@@ -162,6 +162,13 @@ std::string serializeReactionSystem(const SimulationContext& ctx) {
         else
             row(out, rx.species_is_wall[u] ? "WALL" : "BULK", rx.species_name[u],
                 rx.species_units[u]);
+    }
+
+    if (!rx.particle_pairs.empty()) {
+        out += "\n[REACTION_PARTICLES]\n";
+        out += ";;Bulk           Attached\n";
+        for (const auto& p : rx.particle_pairs)
+            row(out, rx.species_name[p.bulk].c_str(), rx.species_name[p.attached]);
     }
 
     if (!rx.coef_name.empty()) {

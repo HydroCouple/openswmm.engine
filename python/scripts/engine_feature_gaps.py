@@ -214,6 +214,7 @@ SECTION_API: dict[str, list[str]] = {
     # These authored domains are exposed through the transactional text API.
     "REACTION_BUILDUP": [r"^swmm_reactions_(apply_text|serialize)$"],
     "REACTION_LIDS": [r"^swmm_reactions_(apply_text|serialize)$"],
+    "REACTION_PARTICLES": [r"^swmm_reactions_(apply_text|serialize)$"],
     "REACTION_SUBSURFACE": [r"^swmm_reactions_(apply_text|serialize)$"],
     "REACTION_WALLS": [r"^swmm_reactions_(apply_text|serialize)$"],
     "REACTION_RAINFALL": [r"^swmm_reaction_rain_conc_", r"^swmm_reactions_(apply_text|serialize)$"],

@@ -784,6 +784,88 @@ TEST_F(ReactionsConfigTest, ExtendedSectionsValidateTransactionally) {
     }
 }
 
+// [REACTION_PARTICLES]: rows survive the writer, each bad row is refused by the names in it, and a
+// pair follows its species through an API edit.
+TEST_F(ReactionsConfigTest, ParticlePairsRoundTripAndRefuseByName) {
+    cleanup_prefixes_.push_back("_rx_particles");
+    const std::string species = "[REACTION_SPECIES]\nBULK D MG\nWALL B MG\nBULK S mg\n"
+                                "BULK P MG\nWALL U UG\n\n[REACTION_PARTICLES]\n";
+    write_rxn("_rx_particles.rxn", species + "S B\nP B\n");
+    write_deck("_rx_particles.inp",
+               "org.hydrocouple.openswmm.reactions config=\"_rx_particles.rxn\"");
+    ASSERT_EQ(open_deck("_rx_particles.inp", "_rx_particles.rpt", "_rx_particles.out"), SWMM_OK);
+    auto& ctx = as_cpp_engine(engine_).context();
+    const auto pairs = [&] {
+        std::vector<std::string> out;
+        for (const auto& p : ctx.reactions.particle_pairs)
+            out.push_back(ctx.reactions.species_name[p.bulk] + " " +
+                          ctx.reactions.species_name[p.attached]);
+        return out;
+    };
+    const std::vector<std::string> authored = {"S B", "P B"};
+    EXPECT_EQ(pairs(), authored);
+    char error[1024] = {};
+    const auto text = openswmm::transport::serializeReactionSystem(ctx);
+    ASSERT_EQ(swmm_reactions_apply_text(engine_, text.c_str(), error, sizeof(error)), SWMM_OK)
+        << error;
+    EXPECT_EQ(pairs(), authored);
+    EXPECT_EQ(openswmm::transport::serializeReactionSystem(ctx), text);
+
+    const std::vector<std::pair<std::string, std::vector<std::string>>> refused = {
+        {"S", {"ERROR 203", "[REACTION_PARTICLES]"}},
+        {"Sand B", {"undefined object Sand", "[REACTION_PARTICLES]"}},
+        {"S Bed", {"undefined object Bed", "[REACTION_PARTICLES]"}},
+        {"B B", {"[REACTION_PARTICLES]", "'B' is a WALL species", "must be BULK"}},
+        {"S P", {"[REACTION_PARTICLES]", "'P' is a BULK species", "must be WALL"}},
+        {"S B\nS B", {"[REACTION_PARTICLES]", "duplicate row for 'S'"}},
+        {"P U", {"[REACTION_PARTICLES]", "'P' is in MG", "'U' in UG"}}};
+    for (const auto& [rows, words] : refused) {
+        SCOPED_TRACE(rows);
+        EXPECT_NE(swmm_reactions_apply_text(engine_, (species + rows + "\n").c_str(), error,
+                                            sizeof(error)),
+                  SWMM_OK);
+        for (const auto& word : words)
+            EXPECT_NE(std::string(error).find(word), std::string::npos) << error;
+        EXPECT_EQ(openswmm::transport::serializeReactionSystem(ctx), text);
+    }
+
+    // A paired species cannot be removed; removing another keeps the pairs on their species.
+    EXPECT_EQ(swmm_reaction_species_remove(engine_, 1), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_reaction_species_remove(engine_, 2), SWMM_ERR_BADPARAM);
+    ASSERT_EQ(swmm_reaction_species_remove(engine_, 0), SWMM_OK);
+    EXPECT_EQ(pairs(), authored);
+}
+
+// The network does not act on the section: it changes no node or link result.
+TEST_F(ReactionsConfigTest, ParticlePairsDoNotChangeTheNetwork) {
+    cleanup_prefixes_.push_back("_rx_particles_1d");
+    const std::string rxn = "[REACTION_SPECIES]\nBULK S MG\nWALL B MG\n\n[REACTION_PIPES]\n"
+                            "RATE S -0.5*S\nRATE B 0.1*S\n\n[REACTION_QUALITY]\nGLOBAL S 5\n";
+    write_deck("_rx_particles_1d.inp",
+               "org.hydrocouple.openswmm.reactions config=\"_rx_particles_1d.rxn\"");
+    std::vector<double> node[2], link[2];
+    for (const int paired : {0, 1}) {
+        write_rxn("_rx_particles_1d.rxn", rxn + (paired ? "\n[REACTION_PARTICLES]\nS B\n" : ""));
+        openswmm::SWMMEngine engine;
+        ASSERT_EQ(
+            engine.open("_rx_particles_1d.inp", "_rx_particles_1d.rpt", "_rx_particles_1d.out"), 0);
+        ASSERT_EQ(engine.initialize(), 0);
+        ASSERT_EQ(engine.start(0), 0);
+        double elapsed = 0.0;
+        do
+            ASSERT_EQ(engine.step(&elapsed), 0);
+        while (elapsed > 0.0);
+        node[paired] = engine.context().reactions.msx_node_conc;
+        link[paired] = engine.context().reactions.msx_link_conc;
+        engine.end();
+        engine.close();
+    }
+    ASSERT_FALSE(link[0].empty());
+    EXPECT_GT(link[0][1], 0.0);
+    EXPECT_EQ(node[0], node[1]);
+    EXPECT_EQ(link[0], link[1]);
+}
+
 TEST_F(ReactionsConfigTest, SourceMassUnitsAndPatternClockDoNotAccumulateAcrossSteps) {
     cleanup_prefixes_.push_back("_rx_source");
     write_rxn("_rx_source.rxn", "[REACTION_OPTIONS]\nPATTERN_TIMESTEP 60\nRATE_UNITS DAY\n"
