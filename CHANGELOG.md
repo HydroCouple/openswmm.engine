@@ -23,6 +23,16 @@ retroactive.
 
 ## [Unreleased]
 
+- **The Windows and Linux engine packages carry the CUDA plugin (2026-12-21).** `deployment.yml`
+  installs the CUDA Toolkit's compiler on the hosted runners (CUDA 13.3; no GPU or driver is
+  needed to compile), builds `openswmm_gpu_cuda` in a second build tree with the `Windows-cuda` or
+  new `Linux-cuda` preset, and installs it with its CUDA runtime library beside the OpenMP plugin
+  through the new `OPENSWMM_GPU_EXTRA_PLUGIN_DIR` option. The engine accepts the plugin because
+  both trees share the compiler and flags of the build contract. The plugin is compiled only: no
+  workflow runs it, and it needs the user's NVIDIA driver. Linux CUDA builds now compile device
+  code through CMake's CUDA language, as Windows does, so they carry all six GPU architectures
+  (Turing to Blackwell) instead of one and no longer use `nvcc_wrapper` as the C++ compiler
+  (Kokkos overlay port-version 4). The Python wheels are unchanged and have no CUDA plugin.
 - **Particle tracking post-processor and C API.** The 2D mass-tracer random-walk particle
   tracker that lived in the GUI moved into the engine as a headless post-processor over saved 2D
   HDF5 results (`src/engine/output/ParticleTracker.*`, `ParticleTraceJob.*`,

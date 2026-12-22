@@ -37,6 +37,11 @@ env:
   # (pyproject [tool.cibuildwheel.macos].environment). Must be ≤ every bundled
   # dylib's minimum or delocate/CPack will ship libs that won't load on 11.x.
   MACOSX_DEPLOYMENT_TARGET: "11.0"
+  # CUDA Toolkit the Linux and Windows engine packages compile their CUDA plugin
+  # with. Device code for Blackwell GPUs (10.0, 12.0) needs 12.8 or later. vcpkg
+  # does not rebuild Kokkos when only the toolkit changes: bump the overlay
+  # port's port-version with this.
+  CUDA_VERSION: "13.3.1"
 
 jobs:
   python-contracts:
@@ -103,6 +108,7 @@ jobs:
           - os: ubuntu-latest
             alias: Linux-x64
             cmake_preset: Linux
+            cuda_preset: Linux-cuda
             shell_ext: .sh
             vcpkg_triplet: x64-linux
             cmake_osx_arch: ""
@@ -125,6 +131,7 @@ jobs:
           - os: windows-latest
             alias: Windows-x64
             cmake_preset: Windows
+            cuda_preset: Windows-cuda
             shell_ext: .bat
             vcpkg_triplet: x64-windows
             cmake_osx_arch: ""
@@ -247,6 +254,92 @@ jobs:
         shell: pwsh
         run: echo "VCPKG_ROOT=${{ github.workspace }}\vcpkg" >> $env:GITHUB_ENV
 
+      # The CUDA plugin is compiled here and never run. Compiling takes the
+      # toolkit's compiler, headers and link libraries, not a GPU or a driver,
+      # and the hosted runners have neither.
+      - name: Install the CUDA compiler (Linux)
+        if: matrix.cuda_preset && runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          series="${CUDA_VERSION%.*}"
+          . /etc/os-release
+          repo="https://developer.download.nvidia.com/compute/cuda/repos/ubuntu${VERSION_ID//./}/x86_64"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cuda-keyring.deb" "$repo/cuda-keyring_1.1-1_all.deb"
+          sudo dpkg -i "$RUNNER_TEMP/cuda-keyring.deb"
+          sudo apt-get update
+          # nvcc brings its CRT headers, NVVM, the runtime link libraries and the CCCL headers.
+          sudo apt-get install -y --no-install-recommends "cuda-nvcc-${series/./-}"
+          root="/usr/local/cuda-$series"
+          echo "CUDA_PATH=$root" >> "$GITHUB_ENV"
+          echo "$root/bin" >> "$GITHUB_PATH"
+          printf '__global__ void kernel() {}\nint main() { return 0; }\n' > "$RUNNER_TEMP/cuda_smoke.cu"
+          "$root/bin/nvcc" --version
+          "$root/bin/nvcc" -c "$RUNNER_TEMP/cuda_smoke.cu" -o "$RUNNER_TEMP/cuda_smoke.o"
+
+      - name: Install the CUDA compiler (Windows)
+        if: matrix.cuda_preset && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $series = ($env:CUDA_VERSION -split '\.')[0..1] -join '.'
+          $installer = Join-Path $env:RUNNER_TEMP 'cuda_network.exe'
+          $url = "https://developer.download.nvidia.com/compute/cuda/$($env:CUDA_VERSION)/network_installers/cuda_$($env:CUDA_VERSION)_windows_network.exe"
+          foreach ($attempt in 1..3) {
+            try { Invoke-WebRequest -Uri $url -OutFile $installer; break }
+            catch {
+              if ($attempt -eq 3) { throw }
+              Write-Host "attempt $attempt of 3 failed: $url"
+              Start-Sleep -Seconds 20
+            }
+          }
+          # Run the installer only if NVIDIA signed it.
+          $signature = Get-AuthenticodeSignature $installer
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'NVIDIA Corporation') {
+            Write-Host "::error::the CUDA installer is not signed by NVIDIA (signature: $($signature.Status))"
+            exit 1
+          }
+          # The compiler with its CRT headers and code generators, the runtime
+          # link libraries and the CCCL headers. No driver, no math libraries.
+          $packages = 'nvcc', 'crt', 'nvvm', 'nvptxcompiler', 'cudart', 'cccl' | ForEach-Object { "${_}_$series" }
+          $install = Start-Process -FilePath $installer -ArgumentList (@('-s', '-n') + $packages) -Wait -PassThru
+          if ($install.ExitCode -ne 0) {
+            Write-Host "::error::the CUDA installer exited with $($install.ExitCode)"
+            exit 1
+          }
+          $root = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v$series"
+          "CUDA_PATH=$root" >> $env:GITHUB_ENV
+          "$root\bin" >> $env:GITHUB_PATH
+          Set-Content -Path "$env:RUNNER_TEMP\cuda_smoke.cu" -Value "__global__ void kernel() {}`nint main() { return 0; }"
+          & "$root\bin\nvcc.exe" --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & "$root\bin\nvcc.exe" -c "$env:RUNNER_TEMP\cuda_smoke.cu" -o "$env:RUNNER_TEMP\cuda_smoke.obj"
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::nvcc could not compile a kernel: the installed CUDA sub-packages are incomplete"
+            exit 1
+          }
+
+      # A build has one GPU backend, so the CUDA plugin comes from a second build
+      # tree of the same source, compiler and flags (the engine refuses a plugin
+      # built otherwise: cmake/GpuContract.cmake). Only the plugin is built there.
+      # It is staged with its CUDA runtime library, and the package build below
+      # installs the staged files beside the OpenMP plugin.
+      - name: Build the CUDA plugin
+        if: matrix.cuda_preset
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --preset=${{ matrix.cuda_preset }} -B build-cuda \
+            -DOPENSWMM_GPU_PLUGIN_INSTALL_DESTINATION=. \
+            -DOPENSWMM_BUILD_TESTS=OFF \
+            -DOPENSWMM_BUILD_UNIT_TESTS=OFF \
+            -DOPENSWMM_BUILD_REGRESSION_TESTS=OFF \
+            -DOPENSWMM_BUILD_BENCHMARKS=OFF
+          cmake --build build-cuda --config Release --target openswmm_gpu_cuda
+          cmake --install build-cuda/src/engine/2d/gpu --config Release --prefix "$PWD/cuda-plugin"
+          ls -l cuda-plugin
+          if [ "$RUNNER_OS" = Linux ]; then
+            readelf -d cuda-plugin/libopenswmm_gpu_cuda.so | grep -E 'NEEDED|RUNPATH|RPATH'
+          fi
+
       - name: Configure (Release)
         # Release packaging skips the test/benchmark targets so vcpkg pulls only
         # the runtime deps. Kokkos is a vcpkg/CMake default, but requested
@@ -268,6 +361,7 @@ jobs:
           -DOPENSWMM_BUILD_BENCHMARKS=OFF
           -DCMAKE_OSX_ARCHITECTURES=${{ matrix.cmake_osx_arch }}
           ${{ env.OPENSWMM_METAL_ARGS }}
+          ${{ matrix.cuda_preset && format('"-DOPENSWMM_GPU_EXTRA_PLUGIN_DIR={0}/cuda-plugin"', github.workspace) || '' }}
 
       - name: Build and package
         run: cmake --build build-${{ matrix.vcpkg_triplet }} --target package --config Release
@@ -328,6 +422,21 @@ jobs:
             exit 1
           }
           Write-Host "Kokkos plugin built: $($plugin.FullName)"
+
+      # Gate: the package itself must hold the CUDA plugin beside the OpenMP one.
+      - name: Verify the package carries the CUDA plugin
+        if: matrix.cuda_preset
+        shell: bash
+        run: |
+          set -euo pipefail
+          listing=$(unzip -Z1 build-${{ matrix.vcpkg_triplet }}/*.zip)
+          for backend in omp cuda; do
+            if ! grep -E "(^|/)(lib)?openswmm_gpu_$backend\.(so|dll)$" <<<"$listing"; then
+              echo "::error::the package has no openswmm_gpu_$backend plugin"
+              exit 1
+            fi
+          done
+          grep -i cudart <<<"$listing" || echo "::notice::no CUDA runtime library in the package: the plugin links it statically"
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@v5
