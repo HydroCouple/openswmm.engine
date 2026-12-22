@@ -6,6 +6,7 @@
 #include "../gw/GwBoundaryForcing.hpp"
 #include "core/ProcessPerf.hpp"
 #include <atomic>
+#include <cstdlib>
 
 namespace openswmm::twoD {
 
@@ -19,6 +20,7 @@ void SubsurfaceSolver::prepareClock(double epoch) {
     state.link_out.assign(state_.n_cells, 0.);
     state.receipt_limit.assign(state_.n_cells, 1e30);
     state.budget_active.assign(state_.n_cells, 0);
+    state.scan_idle.assign(state_.n_cells, 0);
     std::vector<double> bounds, accuracy, accuracy_floor;
     // GW_BASE_STEP AUTO refines the base step for the node beds only. Every
     // other cell keeps the base step AUTO would choose without beds as its
@@ -77,6 +79,8 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
         for (const auto& edge : work) {
             ids.push_back(state.faces[edge.id]);
             elapsed.push_back(edge.end - edge.start);
+            state.scan_idle[gw.edges_->cL[ids.back()]] = 0;
+            state.scan_idle[gw.edges_->cR[ids.back()]] = 0;
         }
         if (gw.tr_.n_layers > 0 && gw.heat_.active()) {
             std::vector<int> neighbours;
@@ -118,6 +122,7 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
         for (const auto& interval : work) {
             const int cell = state.cells[interval.id];
             ids.push_back(cell);
+            state.scan_idle[cell] = 0;
             rates.push_back(gw.clockBudgets(cell, through.value_or(-1.)));
             for (auto& b : rates.back()) {
                 b.in /= interval.end - interval.start;
@@ -217,12 +222,21 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
         scheduled.assign(state.cells.size(), 0);
         for (int id : due)
             scheduled[id] = 1;
+        // Only the bulk profile's cells may go idle: there every amount a look reads is
+        // booked through recordClockAmount or by a face firing. Layered contacts, LID bed
+        // receipts, ground heat and RK2 stages keep every look.
+        const bool may_idle = gw.tr_.n_layers == 0 && !gw.lid_receipts_enabled_ &&
+                              !gw.heat_.active() && !(gw.opts_ && gw.opts_->rk2Stages());
+        static const bool verify = std::getenv("OPENSWMM_GW_SCAN_VERIFY") != nullptr;
         for (std::size_t rung = 0; rung < groups.size(); ++rung) {
             if (groups[rung].empty() || !crossed(rung))
                 continue;
             for (int id : groups[rung]) {
                 const int cell = state.cells[id];
                 if (scheduled[id] || state.schedule->completed(id) == end)
+                    continue;
+                const bool idle = state.scan_idle[cell] != 0;
+                if (idle && !verify)
                     continue;
                 bool trigger = false;
                 double excess_in = 0, excess_out = 0, ratio = 0;
@@ -237,8 +251,17 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
                         if (v > room)
                             ratio = std::max(ratio, room > 0 ? (v - room) / room : 1e30);
                 }
-                if (!trigger)
+                if (idle && trigger)
+                    throw std::logic_error("GW clock: an idle cell's budget was spent");
+                if (!trigger) {
+                    // Idle from here if no amount this look read can still mature.
+                    bool final_amounts =
+                        may_idle && !gw.source_owned_[cell] && gw.source_receipts_[cell].empty();
+                    for (const auto& slot : state.receipts[cell])
+                        final_amounts = final_amounts && slot.packets.back().first <= end;
+                    state.scan_idle[cell] = final_amounts;
                     continue;
+                }
                 due.push_back(state.dense[cell]); // GwClock sorts/deduplicates in O(N log N)
                 state.budget_active[cell] = 1;
                 if (gw.clock_telemetry_.active())
@@ -298,6 +321,7 @@ void SubsurfaceSolver::advanceClock(double end, SurfaceStateData& surface, bool 
 void SubsurfaceSolver::landClockCells(std::span<const int> mesh_cells, SurfaceStateData& surface) {
     if (!clock_state_ || mesh_cells.empty())
         return;
+    std::fill(clock_state_->scan_idle.begin(), clock_state_->scan_idle.end(), 0);
     std::vector<int> dense;
     for (int cell : mesh_cells)
         if (covers(cell))
@@ -324,6 +348,7 @@ void SubsurfaceSolver::landClockCells(std::span<const int> mesh_cells, SurfaceSt
 void SubsurfaceSolver::refreshClockAfterEdit(SurfaceStateData& surface) {
     if (!clock_state_)
         return;
+    std::fill(clock_state_->scan_idle.begin(), clock_state_->scan_idle.end(), 0);
     IndependentOwner owner(*this, surface);
     clock_state_->schedule->refresh(owner);
 }
@@ -524,6 +549,7 @@ void SubsurfaceSolver::recordClockAmount(int cell, GwSlot type, std::size_t inde
                              [&](const auto& s) { return s.field == type && s.index == index; });
     if (amount == 0)
         return;
+    clock_state_->scan_idle[cell] = 0;
     if (slot == row.end()) {
         row.push_back({type, index, {}});
         std::atomic_ref(clock_state_->pending_slots).fetch_add(1, std::memory_order_relaxed);

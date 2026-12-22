@@ -121,6 +121,9 @@ struct ColumnStep {
     /// upward (0 for an empty table), under every GW_ET mode.
     double q0_min = -1.0e300;
     bool capillary = false; ///< CAPILLARY_DIFF: the implicit capillary (Darcy) column
+    /// false leaves `dt_limit` at its default: the bound costs 2m retention inverses, a third
+    /// of a firing on Bellinge, and the cell kernel does not read it.
+    bool courant_bound = true;
 
     const std::vector<double>* layer_inflow =
         nullptr;                          ///< accepted internal contact water depths (m)

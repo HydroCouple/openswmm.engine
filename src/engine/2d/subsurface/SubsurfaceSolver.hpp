@@ -1539,6 +1539,10 @@ private:
     double producer_end_ = 0.0;
     double clock_cutoff_ = -1.0;
     void refreshCellBound(int cell, const MeshData&, const InertialEdges&);
+    /// refreshCellBound's SIGMA column bound, reused while the cell's inputs are unchanged.
+    double columnBound(int cell, const soil::Params&, double L, double Ldot);
+    /// columnBound's last value per cell and the inputs it came from. A cache, not state.
+    std::vector<double> column_bound_, column_bound_key_;
     void fireGwFaceList(std::span<const int>, double dt, std::span<const double> elapsed);
     /**
      * @brief GW_FACE_CAP RATIO face pass (F-5): every face of a donor is scaled by one ratio.

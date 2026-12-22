@@ -720,7 +720,8 @@ static void advancePreparedColumn(const soil::Params& p, double* theta, int m, i
     const double L1 = std::max(st.L_new, 0.0);
     const double Ldot = st.forward_euler ? st.grid_rate : (L1 - L0) / st.dt;
 
-    if (!prepared) {
+    if (!st.courant_bound) {
+    } else if (!prepared) {
         st.dt_limit = columnDtLimit(p, theta, m, stride, L0, Ldot, 1.0);
     } else if (prepared->fixed_velocity) {
         st.dt_limit = prepared->dt_limit;

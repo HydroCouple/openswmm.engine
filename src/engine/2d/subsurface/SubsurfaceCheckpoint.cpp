@@ -799,6 +799,7 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model,
             },
             true);
         if (a.reading()) {
+            std::fill(state.scan_idle.begin(), state.scan_idle.end(), 0);
             state.pending_slots = 0;
             const std::array<const std::vector<double>*, static_cast<std::size_t>(GwSlot::count)>
                 fields{&s.xacc_from_surface,

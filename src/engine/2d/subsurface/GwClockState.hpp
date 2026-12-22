@@ -43,6 +43,11 @@ struct GwClockState {
     std::vector<double> link_out;      // gross paid bulk withdrawals awaiting their cell
     std::vector<double> receipt_limit; // next period from delivered directional rates
     std::vector<unsigned char> budget_active;
+    // 1 while the budget scan need not look at a cell again: its last look found no spent
+    // budget on amounts that were all final, and nothing that look read has changed since.
+    // Cleared by a booking, by a firing of the cell or of one of its faces, and wholesale by a
+    // restore or an edit. Not checkpointed: a restored clock looks at every cell once.
+    std::vector<unsigned char> scan_idle;
     std::vector<std::vector<GwDatedSlot>> receipts;
     std::size_t pending_slots = 0; // surface workers update disjoint rows concurrently
     std::array<std::uint64_t, 3> firings{}, subcycles{};

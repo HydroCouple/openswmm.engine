@@ -80,6 +80,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <limits>
 #include <numeric>
@@ -333,6 +334,8 @@ std::string SubsurfaceSolver::initialize(const MeshData& mesh, const InertialEdg
     heat_node_out_volume_.clear();
     heat_node_gathered_out_.clear();
     clock_state_.reset();
+    column_bound_.clear();
+    column_bound_key_.clear();
     heat_faces_.clear();
     heat_pending_left_.clear();
     heat_pending_right_.clear();
@@ -531,6 +534,13 @@ void SubsurfaceSolver::refreshDtCell(const MeshData& mesh, const InertialEdges& 
     if (!state_.active)
         return;
     const int n = state_.n_cells;
+    // columnBound's store, sized here because the cells below are refreshed across threads. A
+    // NaN key matches no column: its soil law entry is never NaN.
+    if (const auto keys = (static_cast<std::size_t>(state_.m_layers) + 12) * n;
+        column_bound_.size() != static_cast<std::size_t>(n) || column_bound_key_.size() != keys) {
+        column_bound_.assign(n, 0.0);
+        column_bound_key_.assign(keys, std::numeric_limits<double>::quiet_NaN());
+    }
     const int threads = opts_ ? std::max(1, opts_->num_threads) : 1;
     if (threads > 1 && n >= 512) {
 #pragma omp parallel for schedule(static) num_threads(threads)
@@ -540,6 +550,41 @@ void SubsurfaceSolver::refreshDtCell(const MeshData& mesh, const InertialEdges& 
         for (int i = 0; i < n; ++i)
             refreshCellBound(i, mesh, edges);
     clock_telemetry_.rebuilt(covered_, state_.closure);
+}
+
+// The column bound is a pure function of the cell's own soil, column and table rate. After an
+// event the independent clock re-evaluates every neighbour of a fired cell, whose own inputs
+// have not changed, and on the Bellinge Richards window that evaluation was three quarters of
+// the clock's reselection time. A cell whose inputs are the same bits as at its last
+// evaluation reuses the value.
+double SubsurfaceSolver::columnBound(int i, const soil::Params& p, double L, double Ldot) {
+    const int m = state_.m_layers, n = state_.n_cells;
+    constexpr std::size_t kScalars = 12;
+    const std::size_t width = static_cast<std::size_t>(m) + kScalars;
+    const auto compute = [&] {
+        return sigma::columnDtLimit(p, &state_.theta_sigma[static_cast<std::size_t>(i)], m, n, L,
+                                    Ldot, options_.c_col);
+    };
+    // refreshDtCell sizes the store; until then, and for more layers than fit, compute.
+    constexpr std::size_t kMaxWidth = 128 + kScalars; // M_LAYERS is at most 128
+    if (width > kMaxWidth || column_bound_.size() != static_cast<std::size_t>(n) ||
+        column_bound_key_.size() != width * static_cast<std::size_t>(n))
+        return compute();
+    static_assert(sizeof(soil::Params) == 9 * sizeof(double), "columnBound's key lists Params");
+    double key[kMaxWidth];
+    for (int j = 0; j < m; ++j)
+        key[j] = state_.theta_sigma[static_cast<std::size_t>(j) * n + i];
+    const double scalars[kScalars] = {
+        L,       Ldot,      options_.c_col, static_cast<double>(p.law),
+        p.Ks,    p.theta_s, p.theta_r,      p.alpha,
+        p.psi_b, p.lambda,  p.vg_n,         p.vg_L};
+    std::copy(scalars, scalars + kScalars, key + m);
+    double* stored = &column_bound_key_[width * static_cast<std::size_t>(i)];
+    if (std::memcmp(stored, key, width * sizeof(double)) != 0) {
+        column_bound_[i] = compute();
+        std::memcpy(stored, key, width * sizeof(double));
+    }
+    return column_bound_[i];
 }
 
 void SubsurfaceSolver::refreshCellBound(int i, const MeshData& mesh, const InertialEdges& edges) {
@@ -619,8 +664,7 @@ void SubsurfaceSolver::refreshCellBound(int i, const MeshData& mesh, const Inert
         // velocity implied by q0_last, which is the term that actually
         // drives it.
         const double Ldot = -state_.q0_last[u] / Sy;
-        dt_u = sigma::columnDtLimit(p, &state_.theta_sigma[u], state_.m_layers, n, L, Ldot,
-                                    options_.c_col);
+        dt_u = columnBound(i, p, L, Ldot);
     } else if (cl == GwClosure::CLOSED_FORM) {
         // The closed form is a relaxation ẏ = −C·(y − y*). fireCell integrates it
         // exactly over the firing (2026-11-27), so the column sets no step bound; the
@@ -2333,6 +2377,8 @@ std::string SubsurfaceSolver::configureSourceReceipts(const std::vector<int>& ce
     }
     for (int i : cells)
         source_owned_[i] = true;
+    if (clock_state_)
+        std::fill(clock_state_->scan_idle.begin(), clock_state_->scan_idle.end(), 0);
     source_species_ = tr_.row_names;
     return {};
 }
@@ -3349,6 +3395,7 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
                 cs.transfers = &column_transfers;
             cs.wilting_suction = options_.wilting_suction;
             cs.capillary = options_.capillary_diff;
+            cs.courant_bound = false; // dt_limit is not read here
             // Most firings need only one trial, or one trial plus its receipt capture.
             // Avoid preparing unused invariants on those paths.
             if (++trial_count <= 2) {
