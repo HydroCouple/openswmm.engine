@@ -58,6 +58,14 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
     GwClockState& state;
     IndependentOwner(SubsurfaceSolver& kernel, SurfaceStateData& s)
         : gw(kernel), surface(s), state(*kernel.clock_state_) {}
+    // The telemetry part of entry k of a cell's clockBudgets: the last entry is
+    // the saturated zone's; a SIGMA cell's first is its column ET and the ones
+    // between are column intake.
+    static unsigned char budgetPart(std::size_t k, std::size_t count, bool in) {
+        if (k + 1 == count)
+            return in ? GwClockTelemetry::kSaturatedIn : GwClockTelemetry::kSaturatedOut;
+        return k == 0 && !in ? GwClockTelemetry::kColumnEt : GwClockTelemetry::kColumnIntake;
+    }
     void faces(std::span<const GwClock::Interval> work) override {
         if (work.empty())
             return;
@@ -106,6 +114,7 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
         std::vector<int> ids;
         std::vector<std::vector<ClockBudget>> rates;
         std::set<int> rungs;
+        perf::ProcessTimer sizing(perf::ProcessPhase::gw_clock_budgets);
         for (const auto& interval : work) {
             const int cell = state.cells[interval.id];
             ids.push_back(cell);
@@ -116,6 +125,9 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
             }
             const int rung = state.schedule->rung(interval.id);
             rungs.insert(rung);
+            gw.clock_telemetry_.attributed(cell, !gw.cell_beds_[cell].empty(),
+                                           state.budget_active[cell] != 0,
+                                           interval.end - interval.start);
             const double bound = state.schedule->committedBound(interval.id);
             const double ratio = bound / state.schedule->period(rung);
             constexpr std::array<double, 5> edges{1., 2., 4., 8., 16.};
@@ -124,11 +136,13 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
                               : std::upper_bound(edges.begin(), edges.end(), ratio) - edges.begin();
             ++state.stability_to_period[bin];
         }
+        sizing.stop();
         if (work.empty())
             return;
         gw.source_firing_end_ = work.front().end;
         gw.fireGwCellList(ids, 0., surface, 0., work.front().end, GwFiringOrigin::direct,
                           through.value_or(-1.));
+        perf::ProcessTimer resizing(perf::ProcessPhase::gw_clock_budgets);
         for (std::size_t j = 0; j < ids.size(); ++j) {
             const int cell = ids[j];
             // Re-size after gathering: future reservations remain physically
@@ -143,6 +157,22 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
             }
             state.receipt_limit[cell] = limit;
             state.budget_active[cell] = 0;
+            if (gw.clock_telemetry_.active()) {
+                // Which budget that limit came from, by the same comparisons.
+                unsigned char part = GwClockTelemetry::kNone;
+                double smallest = 1e30;
+                for (std::size_t k = 0; k < budgets.size(); ++k) {
+                    if (rates[j][k].in > 0 && budgets[k].room_in / rates[j][k].in < smallest) {
+                        smallest = budgets[k].room_in / rates[j][k].in;
+                        part = budgetPart(k, budgets.size(), true);
+                    }
+                    if (rates[j][k].out > 0 && budgets[k].room_out / rates[j][k].out < smallest) {
+                        smallest = budgets[k].room_out / rates[j][k].out;
+                        part = budgetPart(k, budgets.size(), false);
+                    }
+                }
+                gw.clock_telemetry_.cells[cell].receipt = part;
+            }
         }
         for (int rung : rungs)
             ++state.rung_batches[rung];
@@ -154,8 +184,19 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
     }
     double accuracy(int id) const override {
         const int cell = state.cells[id];
-        return std::max(gw.options_.base_step,
-                        std::min(gw.clockAccuracyLimit(cell), state.receipt_limit[cell]));
+        auto& telemetry = gw.clock_telemetry_;
+        if (!telemetry.active())
+            return std::max(gw.options_.base_step,
+                            std::min(gw.clockAccuracyLimit(cell), state.receipt_limit[cell]));
+        unsigned char largest = GwClockTelemetry::kNone;
+        const double head = gw.clockAccuracyLimit(cell, &largest);
+        telemetry.pending_accuracy =
+            state.receipt_limit[cell] < head ? telemetry.cells[cell].receipt : largest;
+        return std::max(gw.options_.base_step, std::min(head, state.receipt_limit[cell]));
+    }
+    void selected(int id, GwClock::Limit limit, int rung, int wanted) override {
+        const int cell = state.cells[id];
+        gw.clock_telemetry_.selected(cell, limit, wanted - rung, gw.state_.dt_cell[cell]);
     }
     void early(double end, std::vector<int>& due) override {
         // A budget wake is an accuracy firing, so each cell is checked at its own
@@ -170,6 +211,7 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
         };
         if (groups.empty() || !crossed(0))
             return;
+        perf::ProcessTimer timer(perf::ProcessPhase::gw_clock_scan);
         static thread_local std::vector<unsigned char> scheduled;
         static thread_local std::vector<ClockBudget> budgets;
         scheduled.assign(state.cells.size(), 0);
@@ -199,6 +241,16 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
                     continue;
                 due.push_back(state.dense[cell]); // GwClock sorts/deduplicates in O(N log N)
                 state.budget_active[cell] = 1;
+                if (gw.clock_telemetry_.active())
+                    for (std::size_t k = budgets.size(); k-- > 0;) {
+                        // The first budget in list order that is spent.
+                        const auto& b = budgets[k];
+                        auto& wake = gw.clock_telemetry_.cells[cell].wake;
+                        if (b.out > 0 && b.out >= b.room_out)
+                            wake = budgetPart(k, budgets.size(), false);
+                        if (b.in > 0 && b.in >= b.room_in)
+                            wake = budgetPart(k, budgets.size(), true);
+                    }
                 const auto k = gw.state_.closure[cell];
                 state.excess_in[k] = std::max(state.excess_in[k], excess_in);
                 state.excess_out[k] = std::max(state.excess_out[k], excess_out);
@@ -218,7 +270,17 @@ void SubsurfaceSolver::advanceClock(double end, SurfaceStateData& surface, bool 
     prepareClock();
     IndependentOwner owner(*this, surface);
     const double previous = clock_state_->schedule->time();
-    clock_state_->schedule->check(end, owner, gw_only, finish, publish);
+    if (!perf::enabled())
+        clock_state_->schedule->check(end, owner, gw_only, finish, publish);
+    else {
+        // The same check, with its scheduling and its published surface work timed.
+        perf::ProcessTimer timer(perf::ProcessPhase::gw_clock);
+        const std::function<void()> timed = [&] {
+            perf::ProcessTimer published(perf::ProcessPhase::gw_clock_publish);
+            publish();
+        };
+        clock_state_->schedule->check(end, owner, gw_only, finish, publish ? timed : publish);
+    }
     // Publish on absolute INFIL_STEP crossings, independent of 1D windows.
     // Each cell retains its authored interval, including a resumed run.
     if (clock_state_->cells.empty())
@@ -388,9 +450,10 @@ void SubsurfaceSolver::clockBudgets(int i, double through, std::vector<ClockBudg
          budget(unreservedDrainableWater(i, yield))});
 }
 
-double SubsurfaceSolver::clockAccuracyLimit(int i) const {
+double SubsurfaceSolver::clockAccuracyLimit(int i, unsigned char* largest) const {
     const double A = state_.area[i], zs = state_.zs[i];
     double incoming = 0., outgoing = state_.c_loss[i] * state_.hg[i] / zs * A;
+    const double loss = outgoing;
     const double head = state_.z_bed[i] + state_.hg[i];
     const auto add = [&](double flow) {
         incoming += std::max(0., flow);
@@ -414,6 +477,7 @@ double SubsurfaceSolver::clockAccuracyLimit(int i) const {
         recharge = std::min(recharge, std::max(0., state_.hu[i] - state_.theta_r[i] * length) /
                                           options_.base_step);
     add(recharge * A);
+    const double in_recharge = incoming, out_recharge = outgoing; // running sums
     if (!state_.eacc_L.empty())
         for (int p = edges_->cell_ptr[i]; p < edges_->cell_ptr[i + 1]; ++p) {
             const int e = edges_->cell_edge[p],
@@ -426,6 +490,7 @@ double SubsurfaceSolver::clockAccuracyLimit(int i) const {
             add(K * (dh > 0 ? state_.hg[j] : state_.hg[i]) * edges_->xi[e] * edges_->inv_dx[e] *
                 dh);
         }
+    const double in_lateral = incoming, out_lateral = outgoing;
     const double t = cell_completed_.empty() ? 0. : cell_completed_[i];
     if (std::size_t(i) < cell_boundaries_.size())
         for (auto id : cell_boundaries_[i]) {
@@ -434,6 +499,16 @@ double SubsurfaceSolver::clockAccuracyLimit(int i) const {
             incoming += pulse.in;
             outgoing += pulse.out;
         }
+    if (largest) {
+        // Deep loss and boundary pulses are what recharge and lateral flow leave.
+        const bool in = incoming >= outgoing;
+        const double r = in ? in_recharge : out_recharge - loss,
+                     l = in ? in_lateral - in_recharge : out_lateral - out_recharge,
+                     rest = in ? incoming - in_lateral : outgoing - out_lateral + loss;
+        *largest = r >= l && r >= rest ? GwClockTelemetry::kHeadRecharge
+                   : l >= rest         ? GwClockTelemetry::kHeadLateral
+                                       : GwClockTelemetry::kHeadBoundary;
+    }
     const double speed = std::max(incoming, outgoing) / (A * yield);
     return speed > 0 ? options_.budget_fraction * options_.head_tolerance *
                            std::max(.01, state_.hg[i]) / speed

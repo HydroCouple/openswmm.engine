@@ -1939,7 +1939,9 @@ private:
     void clockBudgets(int cell, double through, std::vector<ClockBudget>& result) const;
     double clockAmount(int cell, GwSlot field, const std::vector<double>& values, std::size_t index,
                        double through) const;
-    double clockAccuracyLimit(int cell) const;
+    // `largest`, if given, receives the GwClockTelemetry part of the largest
+    // term on the side that set the head rate. Diagnostic only.
+    double clockAccuracyLimit(int cell, unsigned char* largest = nullptr) const;
     std::vector<std::vector<std::size_t>> cell_beds_;
     RuntimeSources runtime_sources_;
     std::vector<GwResolvedBoundary> boundaries_;

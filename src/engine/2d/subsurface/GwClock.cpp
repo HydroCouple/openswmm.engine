@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "GwClock.hpp"
 #include "../../core/CompletedSourceArchive.hpp"
+#include "../../core/ProcessPerf.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -36,7 +37,7 @@ double GwClock::producerStep() const {
     return std::min(options_.base_step, period(select(infinity, infinity)));
 }
 
-int GwClock::select(double bound, double accuracy, int floor) const {
+int GwClock::select(double bound, double accuracy, int floor, Limit* why) const {
     if (!(bound > 0))
         throw std::invalid_argument("GW clock: nonpositive or NaN stability bound");
     const auto quantize = [&](double limit) {
@@ -56,18 +57,32 @@ int GwClock::select(double bound, double accuracy, int floor) const {
     int k = quantize(fine_cap ? cap : cap - cap_margin);
     if (fine_cap)
         k = std::min(k, -1);
-    if (bound < cap && bound - margin() < options_.base_step)
-        k = std::min(k, std::min(quantize(bound), -1));
-    else if (bound < cap && period(k) > bound - margin())
+    Limit limit = Limit::ceiling;
+    if (bound < cap && bound - margin() < options_.base_step) {
+        const int stable = std::min(quantize(bound), -1);
+        if (stable < k)
+            limit = Limit::stability;
+        k = std::min(k, stable);
+    } else if (bound < cap && period(k) > bound - margin()) {
         k = quantize(bound - margin());
+        limit = Limit::stability;
+    }
     // Accuracy alone never creates stiff numerical subcycles. Its finest
     // period is the cell's floor (the authored base check unless the owner
     // gave a coarser one); physical stability remains exact.
     if (!(accuracy > 0))
         throw std::invalid_argument("GW clock: invalid accuracy limit");
     const double limit_accuracy = std::max(period(floor), accuracy - margin());
-    if (accuracy < cap && period(k) > limit_accuracy)
-        k = std::min(k, std::max(floor, quantize(limit_accuracy)));
+    if (accuracy < cap && period(k) > limit_accuracy) {
+        const int accurate = std::max(floor, quantize(limit_accuracy));
+        if (accurate < k)
+            limit = accuracy - margin() > period(floor) ? Limit::accuracy
+                    : accuracy > period(floor)          ? Limit::floor_margin
+                                                        : Limit::floor;
+        k = std::min(k, accurate);
+    }
+    if (why)
+        *why = limit;
     return k;
 }
 
@@ -186,12 +201,15 @@ void GwClock::event(double t, std::vector<int> ids, std::optional<double> extern
     // Observe all new heads before re-evaluating neighbours. A neighbour's
     // *next* rung may tighten, but its previous committed bound is historical.
     uniqueIds(affected);
+    perf::ProcessTimer timer(perf::ProcessPhase::gw_clock_reselect);
     for (int i : affected) {
         auto& c = cells_[i];
         const double bound = owner.stability(i);
-        int k = select(bound, owner.accuracy(i), floorRung(i));
+        Limit why;
+        int k = select(bound, owner.accuracy(i), floorRung(i), &why);
         if (c.last == t) {
             c.committed_bound = bound;
+            const int wanted = k;
             // Loosen only when the nominal deadline is shared with the slower
             // rung. A delayed coupled observation need not itself be on-grid.
             if (k > c.rung &&
@@ -199,15 +217,18 @@ void GwClock::event(double t, std::vector<int> ids, std::optional<double> extern
                                          period(k), options_.epoch) != due_[i]))
                 k = c.rung;
             schedule(i, k, t);
+            owner.selected(i, k < wanted ? Limit::held : why, k, wanted);
         } else if (k < c.rung) {
             // If the old coarse firing is already owed at the imminent check,
             // preserve it. Substituting a deadline later than the old deadline
             // can skip that firing even though the requested rung is finer.
-            if (due_[i] > t)
+            if (due_[i] > t) {
                 schedule(i, k, t);
-            else if (k < 0) {
+                owner.selected(i, why, k, k);
+            } else if (k < 0) {
                 landing.insert(i);
                 schedule(i, k, t); // honour finer interior ticks and the owed endpoint
+                owner.selected(i, why, k, k);
             }
         }
     }
@@ -279,10 +300,13 @@ void GwClock::refresh(Owner& owner) {
         const double bound = owner.stability(i);
         if (cells_[i].last == time_)
             cells_[i].committed_bound = bound;
-        const int k = select(bound, owner.accuracy(i), floorRung(i));
+        Limit why;
+        const int k = select(bound, owner.accuracy(i), floorRung(i), &why);
         // Rebuild the hard limit even when an edited bound leaves the rung
         // unchanged. Only tighten a held owner's selected period.
-        schedule(i, std::min(k, cells_[i].rung), time_);
+        const int held = cells_[i].rung;
+        schedule(i, std::min(k, held), time_);
+        owner.selected(i, k > held ? Limit::held : why, std::min(k, held), k);
     }
 }
 

@@ -138,6 +138,15 @@ enum class ProcessPhase : std::size_t {
     dw_structures,
     dw_node_depths,
     dw_bypass,
+    // The independent groundwater clock's own work (self times): one check's
+    // scheduling, the step-bound and rung reselection after each event, the
+    // budget sizing around a cell batch, the early budget-wake scan, and the
+    // surface work the check publishes that no surface scope claims.
+    gw_clock,
+    gw_clock_reselect,
+    gw_clock_budgets,
+    gw_clock_scan,
+    gw_clock_publish,
     count
 };
 struct ProcessPhaseName {
@@ -231,7 +240,12 @@ inline constexpr std::array<ProcessPhaseName, std::size_t(ProcessPhase::count)> 
      {"DW", "gather"},
      {"DW", "structures"},
      {"DW", "node_depths"},
-     {"DW", "bypass"}}};
+     {"DW", "bypass"},
+     {"GW2D", "clock"},
+     {"GW2D", "clock_reselect"},
+     {"GW2D", "clock_budgets"},
+     {"GW2D", "clock_scan"},
+     {"GW2D", "clock_publish"}}};
 inline std::array<std::atomic<double>, std::size_t(ProcessPhase::count)> process_seconds{};
 inline std::array<std::atomic<unsigned long long>, std::size_t(ProcessPhase::count)>
     process_calls{};
@@ -331,6 +345,16 @@ enum class ProcessCounter : std::size_t {
     // plan: a full macro cycle fit (so the global tail ran after it), or the aligned cycle needed
     // more halvings of the window than the rebuild assigned the tiers for.
     lts_align_cliffs,
+    // The surface marcher under an independent groundwater clock: steps whose
+    // finest substep was the clock's check interval (a whole tiered cycle, or a
+    // tail landing on the next check), steps the clock left alone, and over the
+    // bound steps the sums of floor(surface step / check interval) and of the
+    // cells on the clock's base rung.
+    gw_check_cycles,
+    gw_check_tails,
+    gw_check_free,
+    gw_check_step_ratio,
+    gw_check_base_cells,
     count
 };
 inline constexpr std::array<const char*, std::size_t(ProcessCounter::count)> process_counter_names{
@@ -394,7 +418,12 @@ inline constexpr std::array<const char*, std::size_t(ProcessCounter::count)> pro
      "runoff.idle_sources",
      "runoff.zero_deliveries",
      "outfall.zero_volume",
-     "lts.align_cliffs"}};
+     "lts.align_cliffs",
+     "gw_check.cycles",
+     "gw_check.tails",
+     "gw_check.free",
+     "gw_check.step_ratio",
+     "gw_check.base_cells"}};
 inline std::array<std::atomic<unsigned long long>, std::size_t(ProcessCounter::count)>
     process_counts{};
 

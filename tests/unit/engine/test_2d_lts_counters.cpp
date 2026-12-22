@@ -31,7 +31,7 @@
 namespace fs = std::filesystem;
 namespace perf = openswmm::perf;
 
-static_assert(std::string_view(perf::process_names.back().key) == "bypass",
+static_assert(std::string_view(perf::process_names.back().key) == "clock_publish",
               "every ProcessPhase needs its name: the printer walks the table by enum index");
 
 namespace {

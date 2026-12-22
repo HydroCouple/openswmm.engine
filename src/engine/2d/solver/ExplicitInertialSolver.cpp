@@ -5049,6 +5049,16 @@ double ExplicitInertialSolver::advanceImpl(double t_current, double t_target) {
             // the last of several fine GW steps, spoiling convergence.
             const double p = gw_->clockState()->schedule->producerStep();
             const double next = (std::floor(t / p) + 1) * p;
+            if (perf::enabled()) {
+                if (dt0_ > p && next > t) {
+                    perf::count(perf::ProcessCounter::gw_check_step_ratio,
+                                static_cast<unsigned long long>(dt0_ / p));
+                    perf::count(perf::ProcessCounter::gw_check_base_cells,
+                                gw_->clockState()->schedule->baseCells());
+                } else {
+                    perf::count(perf::ProcessCounter::gw_check_free);
+                }
+            }
             if (dt0_ > p && next > t) {
                 // On a check instant with room for a whole cycle, run the tiered
                 // cycle with the check cadence as its finest step: every substep
@@ -5062,12 +5072,14 @@ double ExplicitInertialSolver::advanceImpl(double t_current, double t_target) {
                     std::abs(index - std::round(index)) <=
                     64 * std::numeric_limits<double>::epsilon() * std::max(1., std::abs(index));
                 if (on_check && !rk2_ && nsub_full * p <= t_target - t) {
+                    perf::count(perf::ProcessCounter::gw_check_cycles);
                     runMacroCycle(p, nsub_full, t);
                     t += nsub_full * p;
                     last_dt_ = p;
                     ++cycles_since_rebuild;
                     continue;
                 }
+                perf::count(perf::ProcessCounter::gw_check_tails);
                 target = std::min(target, next);
             }
         }

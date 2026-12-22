@@ -26,6 +26,20 @@ public:
         int id;
         double start, end;
     };
+    // The term of select() that set a rung. Diagnostic: reported to the owner
+    // and never read back. floor_margin is an accuracy limit above the cell's
+    // floor period but within margin() of it; held is a looser rung refused
+    // because the cell's deadline is not on that rung's grid; initial is a
+    // rung from construction or a restore.
+    enum class Limit : unsigned char {
+        ceiling,
+        stability,
+        accuracy,
+        floor_margin,
+        floor,
+        held,
+        initial
+    };
     struct Owner {
         virtual ~Owner() = default;
         virtual void faces(std::span<const Interval> intervals) = 0;
@@ -37,6 +51,8 @@ public:
         virtual double stability(int cell) const = 0;
         virtual double accuracy(int) const { return 1e30; }
         virtual void early(double, std::vector<int>&) {}
+        // The cell adopted `rung` at an event; `wanted` exceeds it when held.
+        virtual void selected(int /*cell*/, Limit, int /*rung*/, int /*wanted*/) {}
     };
     // accuracy_floor: per cell, the finest period accuracy alone may select
     // (default the base step). Physical stability is never floored.
@@ -59,6 +75,7 @@ public:
     double margin() const noexcept;
     bool hasFineCells() const noexcept { return !fine_.empty(); }
     bool needsBaseCheck() const noexcept { return hasFineCells() || base_cells_ != 0; }
+    std::size_t baseCells() const noexcept { return base_cells_; }
     // An authored fine ceiling also refines external delivery. Physical
     // subcycles alone retain the base producer cadence.
     double producerStep() const;
@@ -89,7 +106,7 @@ private:
     std::vector<int> floor_;                    // per-cell accuracy floor rung; empty = base
     std::vector<std::vector<int>> floor_cells_; // derived from floor_ at construction
 
-    int select(double bound, double accuracy = 1e30, int floor = 0) const;
+    int select(double bound, double accuracy = 1e30, int floor = 0, Limit* why = nullptr) const;
     double next(double after, int rung) const;
     void schedule(int id, int rung, double after);
     void event(double t, std::vector<int> ids, std::optional<double> external_through, Owner& owner,
