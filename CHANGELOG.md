@@ -45,7 +45,29 @@ retroactive.
   code through CMake's CUDA language, as Windows does, so they carry all six GPU architectures
   (Turing to Blackwell) instead of one and no longer use `nvcc_wrapper` as the C++ compiler
   (Kokkos overlay port-version 6, which also backports upstream's fix for an
-  MSVC error in `ViewCtorProp` under nvcc). The Python wheels are unchanged and have no CUDA plugin.
+  MSVC error in `ViewCtorProp` under nvcc).
+- **The Linux x86_64 and Windows Python wheels carry the CUDA plugin (2026-12-22).** The
+  `manylinux` x86_64 and `win_amd64` wheels now hold `openswmm_gpu_cuda` in `openswmm/engine/`,
+  where `import openswmm` already registers plugins, so a model run from Python on a machine with
+  an NVIDIA GPU and driver can use it with no other install. The plugin is built in the wheel
+  build itself, from a second configure of `python/` with the same compiler and flags
+  (`scripts/build_wheel_cuda_plugin.py`, which also installs the CUDA compiler from NVIDIA's
+  per-component archives after checking each against NVIDIA's SHA-256): in the `manylinux`
+  container on Linux, in a workflow step on Windows. The engine package's plugin could not be
+  reused, because the build contract ties a plugin to one compiler and set of flags. The NVIDIA
+  driver library is kept out of the wheel (`auditwheel repair --exclude libcuda.so.1`). These
+  wheels hold the CUDA plugin only, so `import openswmm` now also registers the
+  `openswmm-gpu-omp` companion beside them; it is still left out when the wheel has its own
+  OpenMP plugin. The `musllinux`, aarch64 and macOS wheels are unchanged. On a machine without
+  an NVIDIA driver the plugin cannot load and the run uses the CPU, as before. No workflow runs
+  the plugin.
+- **Release builds check that a packaged GPU plugin matches its engine (2026-12-22).**
+  `scripts/check_gpu_plugin_contract.py` reads the build contract from the engine library and
+  from each `openswmm_gpu_<backend>` plugin in a wheel, archive or directory, without loading
+  them, and fails when a required plugin is missing or was built for another engine. The engine
+  refuses such a plugin at run time and runs on the CPU, which no build step showed before.
+  `deployment.yml` runs it on the Linux and Windows engine packages and on the wheels that carry
+  the CUDA plugin.
 - **Particle tracking post-processor and C API.** The 2D mass-tracer random-walk particle
   tracker that lived in the GUI moved into the engine as a headless post-processor over saved 2D
   HDF5 results (`src/engine/output/ParticleTracker.*`, `ParticleTraceJob.*`,

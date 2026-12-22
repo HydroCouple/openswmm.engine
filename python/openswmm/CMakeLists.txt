@@ -93,6 +93,19 @@ if(NOT OPENSWMM_USE_PREBUILT_ENGINE)
         set_target_properties(openswmm_gpu_omp PROPERTIES EXCLUDE_FROM_ALL FALSE)
         get_target_property(_openswmm_gpu_dir openswmm_gpu_omp BINARY_DIR)
         install(SCRIPT "${_openswmm_gpu_dir}/cmake_install.cmake")
+    elseif(OPENSWMM_GPU_EXTRA_PLUGIN_DIR)
+        # Plugins for other backends, built from this project in another build tree with the same
+        # compiler and flags (scripts/build_wheel_cuda_plugin.py; the build contract in
+        # cmake/GpuContract.cmake). The plugin directory's rule for this variable is among the
+        # install rules that do not run here, so the files are installed from here.
+        file(TO_CMAKE_PATH "${OPENSWMM_GPU_EXTRA_PLUGIN_DIR}" _openswmm_gpu_extra_dir)
+        file(GLOB _openswmm_gpu_extra_files LIST_DIRECTORIES false "${_openswmm_gpu_extra_dir}/*")
+        if(NOT _openswmm_gpu_extra_files)
+            message(FATAL_ERROR "OPENSWMM_GPU_EXTRA_PLUGIN_DIR holds no files: ${_openswmm_gpu_extra_dir}")
+        endif()
+        message(STATUS "GPU plugins added to the wheel: ${_openswmm_gpu_extra_files}")
+        install(PROGRAMS ${_openswmm_gpu_extra_files}
+            DESTINATION "${OPENSWMM_GPU_PLUGIN_INSTALL_DESTINATION}")
     endif()
 elseif(OPENSWMM_EXTERNAL_ENGINE)
     # No engine library in the wheel. A marker records the ABI tag the

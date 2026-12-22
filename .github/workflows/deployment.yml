@@ -457,6 +457,10 @@ jobs:
             fi
           done
           grep -i cudart <<<"$listing" || echo "::notice::no CUDA runtime library in the package: the plugin links it statically"
+          # Both plugins were built for this package's engine: the engine compares
+          # the build contracts before it loads one, and runs on the CPU when they differ.
+          py=python3; [ "$RUNNER_OS" = Windows ] && py=python
+          "$py" scripts/check_gpu_plugin_contract.py build-${{ matrix.vcpkg_triplet }}/*.zip --require omp --require cuda
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@v5
@@ -591,12 +595,37 @@ jobs:
             echo "CIBW_REPAIR_WHEEL_COMMAND_MACOS=DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/opt/libomp/lib delocate-wheel --require-archs {delocate_archs} -w {dest_dir} -v {wheel}"
           } >> "$GITHUB_ENV"
 
+      # The Linux x86_64 and Windows wheels carry the CUDA plugin beside the engine.
+      # A wheel build has one GPU backend, so the plugin comes from a second
+      # configure of the same python/ project with the compiler and flags of the
+      # wheel builds (the engine refuses a plugin built otherwise:
+      # cmake/GpuContract.cmake). It is compiled and never run, which takes the
+      # CUDA compiler and no GPU. On Linux this happens inside the manylinux
+      # container (before-all in python/pyproject.toml, switched on by
+      # OPENSWMM_WHEEL_CUDA_VERSION below); on Windows, here. The wheel builds
+      # install the staged files (python/CMakeLists.txt).
+      - name: Build the CUDA plugin for the wheels (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+          VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet 'cmake>=4.3' ninja 'Cython>=3.0.12' numpy
+          python scripts/build_wheel_cuda_plugin.py --cuda-version "$CUDA_VERSION" \
+            --stage "$GITHUB_WORKSPACE/wheel-gpu-plugins"
+          echo "OPENSWMM_WHEEL_GPU_PLUGIN_DIR=$GITHUB_WORKSPACE/wheel-gpu-plugins" >> "$GITHUB_ENV"
+
       - name: Build wheels
         uses: pypa/cibuildwheel@v3.1.4
         with:
           package-dir: ./python
           output-dir:  ./wheelhouse
         env:
+          # Read by the Linux before-all, which builds the CUDA plugin in the
+          # manylinux x86_64 container only (pyproject's environment-pass).
+          OPENSWMM_WHEEL_CUDA_VERSION: ${{ env.CUDA_VERSION }}
           # Host-side VCPKG_ROOT consumed by macOS/Windows builds.
           # Linux ignores this (VCPKG_ROOT is set to /host/vcpkg inside
           # the container by pyproject.toml's before-all hook).
@@ -616,6 +645,40 @@ jobs:
       - name: Check wheels for CPU-specific instructions
         if: runner.os == 'Linux'
         run: python3 scripts/check_wheel_isa.py wheelhouse/*.whl
+
+      # Gate: the wheels that must carry the CUDA plugin do, and the plugin was
+      # built for the engine beside it. The engine compares the two build
+      # contracts before it loads a plugin and runs on the CPU when they differ,
+      # so a mismatch would otherwise show only on a user's GPU machine. The
+      # contracts are read from the files; nothing is loaded, so no GPU is needed.
+      - name: Check the wheels carry a CUDA plugin built for their engine
+        if: matrix.os == 'ubuntu-24.04' || runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = Linux ]; then
+            py=python3; wheels=(wheelhouse/*manylinux*x86_64.whl)
+          else
+            py=python; wheels=(wheelhouse/*win_amd64.whl)
+          fi
+          "$py" scripts/check_gpu_plugin_contract.py "${wheels[@]}" --require cuda
+          if [ "$RUNNER_OS" = Linux ]; then
+            # Every library the plugin needs is in the wheel or on any Linux,
+            # apart from the NVIDIA driver's, which the wheel must not carry.
+            rm -rf wheel-check && mkdir wheel-check
+            unzip -q "${wheels[0]}" -d wheel-check
+            plugin=$(find wheel-check -name 'libopenswmm_gpu_cuda.so')
+            ldd "$plugin"
+            missing=$(ldd "$plugin" | grep 'not found' | grep -v 'libcuda\.so\.1' || true)
+            if [ -n "$missing" ]; then
+              echo "::error::the CUDA plugin needs libraries the wheel does not carry: $missing"
+              exit 1
+            fi
+            if find wheel-check -name 'libcuda.so*' | grep .; then
+              echo "::error::the wheel carries the NVIDIA driver library"
+              exit 1
+            fi
+          fi
 
       # Gate: each macOS 26 wheel is tagged macosx_26_0_arm64 and carries the worker beside the engine,
       # with only bundle-relative loads, valid signatures, the Metal device library and the license texts.

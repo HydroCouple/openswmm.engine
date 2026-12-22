@@ -134,16 +134,20 @@ def _in_wheel_plugin_dir() -> "str | None":
 
 def _register_gpu_plugin() -> None:
     in_wheel = _in_wheel_plugin_dir()
+    # The companion holds the OpenMP plugin, so it is left out only when the wheel
+    # has its own OpenMP plugin (the note above). The Linux x86_64 and Windows
+    # wheels carry the CUDA plugin alone, and take OpenMP from the companion.
+    if in_wheel is None or not any("openswmm_gpu_omp" in n for n in os.listdir(in_wheel)):
+        try:
+            import openswmm_gpu_omp
+        except ImportError:
+            pass  # no OpenMP plugin anywhere → 2D runs on the serial CPU solver
+        else:
+            plugin_dir = os.path.dirname(os.path.abspath(openswmm_gpu_omp.__file__))
+            if os.path.isdir(plugin_dir):
+                _prepend_plugin_dir(plugin_dir)
     if in_wheel is not None:
-        _prepend_plugin_dir(in_wheel)
-        return  # do NOT also register the companion — see the note above
-    try:
-        import openswmm_gpu_omp
-    except ImportError:
-        return  # no plugin anywhere → 2D runs on the serial CPU solver
-    plugin_dir = os.path.dirname(os.path.abspath(openswmm_gpu_omp.__file__))
-    if os.path.isdir(plugin_dir):
-        _prepend_plugin_dir(plugin_dir)
+        _prepend_plugin_dir(in_wheel)  # last, so the engine searches it first
 
 
 # An external-engine build writes openswmm/_external_engine.py (python/openswmm/CMakeLists.txt);
