@@ -5138,10 +5138,9 @@ int ExplicitFvSolver::assignTiers(double& dt0, int k_cap_override) {
                 b = &node_tier_[static_cast<std::size_t>(nd)];
             if (!a || !b)
                 continue;
-            const bool same =
-                (cl >= 0 && cr >= 0)
-                    ? tpaCell(static_cast<std::size_t>(cl)) != tpaCell(static_cast<std::size_t>(cr))
-                    : node_tpa[static_cast<std::size_t>(nd)] != 0;
+            const bool same = (cl >= 0 && cr >= 0) ? tpaCell(static_cast<std::size_t>(cl)) !=
+                                                         tpaCell(static_cast<std::size_t>(cr))
+                                                   : node_tpa[static_cast<std::size_t>(nd)] != 0;
             const int span = same ? 0 : 1;
             if (*a > *b + span) {
                 *a = static_cast<std::uint8_t>(*b + span);

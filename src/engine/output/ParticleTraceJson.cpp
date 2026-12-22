@@ -330,7 +330,9 @@ const Json& Json::value(const std::string& key) const {
 double Json::number(const std::string& key, double fallback) const {
     return value(key).toNumber(fallback);
 }
-int Json::integer(const std::string& key, int fallback) const { return value(key).toInt(fallback); }
+int Json::integer(const std::string& key, int fallback) const {
+    return value(key).toInt(fallback);
+}
 bool Json::boolean(const std::string& key, bool fallback) const {
     return value(key).toBool(fallback);
 }

@@ -63,8 +63,8 @@ void writeIntAttr(hid_t file, const char* object, const char* name, int v) {
 /** @brief nx x ny unit quads, depth 1 m, uniform velocity (u, 0), open boundaries, one frame
  * every @p stepSeconds. Cells are CCW (v0 v1 v2 v3) and edge e joins v[(e+1)%4], v[(e+2)%4],
  * so the right edge (e = 0) carries +u and the left (e = 2) -u. */
-void writeResults(const std::string& path, int nx, int ny, double u, int frames,
-                  double stepSeconds, bool edgeFlux = true) {
+void writeResults(const std::string& path, int nx, int ny, double u, int frames, double stepSeconds,
+                  bool edgeFlux = true) {
     const int nv = (nx + 1) * (ny + 1), nc = nx * ny;
     std::vector<double> x, y, z(size_t(nv), 0.);
     for (int j = 0; j <= ny; ++j)
@@ -105,8 +105,8 @@ void writeResults(const std::string& path, int nx, int ny, double u, int frames,
     writeDataset(file, "Mesh2_face_depth", H5T_NATIVE_FLOAT, {hsize_t(frames), hsize_t(nc)},
                  depth.data());
     if (edgeFlux)
-        writeDataset(file, "Mesh2_edge_flux", H5T_NATIVE_FLOAT,
-                     {hsize_t(frames), hsize_t(nc), 4}, flux.data());
+        writeDataset(file, "Mesh2_edge_flux", H5T_NATIVE_FLOAT, {hsize_t(frames), hsize_t(nc), 4},
+                     flux.data());
     writeDataset(file, "Mesh2_face_mannings_n", H5T_NATIVE_DOUBLE, {hsize_t(nc)}, manning.data());
     {
         const int zero = 0;
@@ -114,8 +114,8 @@ void writeResults(const std::string& path, int nx, int ny, double u, int frames,
         writeStringAttr(file, "crs", "model_crs", "EPSG:32617");
         hid_t obj = H5Oopen(file, "crs", H5P_DEFAULT);
         hid_t space = H5Screate(H5S_SCALAR);
-        hid_t attr = H5Acreate2(obj, "metres_per_model_unit", H5T_NATIVE_DOUBLE, space,
-                                H5P_DEFAULT, H5P_DEFAULT);
+        hid_t attr = H5Acreate2(obj, "metres_per_model_unit", H5T_NATIVE_DOUBLE, space, H5P_DEFAULT,
+                                H5P_DEFAULT);
         const double one = 1;
         H5Awrite(attr, H5T_NATIVE_DOUBLE, &one);
         H5Aclose(attr);
@@ -350,13 +350,12 @@ TEST(ParticleTrackingApi, UniformFlowRunAndRead) {
     EXPECT_EQ(back.source_id, 7);
     EXPECT_DOUBLE_EQ(back.x[0], 1.5);
     EXPECT_EQ(ringCount, 0);
-    EXPECT_EQ(swmm_ptrace_get_source(reader, 1, &back, nullptr, 0, &ringCount),
-              SWMM_ERR_BADINDEX);
+    EXPECT_EQ(swmm_ptrace_get_source(reader, 1, &back, nullptr, 0, &ringCount), SWMM_ERR_BADINDEX);
     char name[32];
     int cells[10], cellCount = 0;
-    ASSERT_EQ(swmm_ptrace_get_target(reader, 0, name, sizeof name, &required, cells, 10,
-                                     &cellCount),
-              SWMM_OK);
+    ASSERT_EQ(
+        swmm_ptrace_get_target(reader, 0, name, sizeof name, &required, cells, 10, &cellCount),
+        SWMM_OK);
     EXPECT_STREQ(name, "column 15");
     EXPECT_EQ(cellCount, 10);
     EXPECT_EQ(cells[9], 195);
@@ -530,8 +529,7 @@ TEST(ParticleTrackingApi, PolygonSourceCancelAndRefusals) {
     SWMM_ParticleSource back{};
     int ringCount = 0;
     double ringBack[8];
-    EXPECT_EQ(swmm_ptrace_get_source(reader, 0, &back, ringBack, 2, &ringCount),
-              SWMM_ERR_BUFSIZE);
+    EXPECT_EQ(swmm_ptrace_get_source(reader, 0, &back, ringBack, 2, &ringCount), SWMM_ERR_BUFSIZE);
     EXPECT_EQ(ringCount, 4);
     ASSERT_EQ(swmm_ptrace_get_source(reader, 0, &back, ringBack, 4, &ringCount), SWMM_OK);
     EXPECT_EQ(back.kind, SWMM_PTRACK_SOURCE_POLYGON);

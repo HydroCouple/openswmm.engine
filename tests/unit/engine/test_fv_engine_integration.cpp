@@ -1677,7 +1677,8 @@ TEST(FvEngine, AFloodingPassThroughJunctionKeepsItsHeadSoTheDeadEndBehindItFlood
     // total volume, flow balance error %. Before the fix: -22.5 % (DW 0.06 %).
     const double jm_err = tableField(rpt_fv, "Node Inflow Summary", "JM", 8);
     EXPECT_LT(std::fabs(jm_err), 1.0) << "JM flow balance error " << jm_err << " %";
-    EXPECT_LT(std::fabs(fv.continuity_pct), 0.5) << "routing continuity " << fv.continuity_pct << " %";
+    EXPECT_LT(std::fabs(fv.continuity_pct), 0.5)
+        << "routing continuity " << fv.continuity_pct << " %";
 }
 
 // Under FV the report said "STEADY", classified every conduit as 100 % dry,
@@ -2339,8 +2340,8 @@ TEST(FvEngine, TheTailOfALtsRoutingStepKeepsTheNodeStepLimit) {
     std::vector<double> depth[2];
     for (const bool lts : {false, true}) {
         const std::string name = lts ? "regulator_lts" : "regulator_global_steps";
-        const std::string inp = writeRegulatorModel(
-            name, lts ? "FV_LTS               YES\n" : "FV_LTS               NO\n");
+        const std::string inp = writeRegulatorModel(name, lts ? "FV_LTS               YES\n"
+                                                              : "FV_LTS               NO\n");
         const std::string rpt = outDir() + "/" + name + ".rpt";
         const std::string out = outDir() + "/" + name + ".out";
         SWMM_Engine e = swmm_engine_create();
@@ -2373,10 +2374,10 @@ TEST(FvEngine, TheTailOfALtsRoutingStepKeepsTheNodeStepLimit) {
 // under LTS, whose coarse node tier takes the longer step. Capped at the
 // ceiling, all three flood 56.17 ML.
 TEST(FvEngine, AFloodingStorageSpillsTheSameVolumeAtAnyStep) {
-    const char* runs[3][2] = {{"flooding_storage_global", "FV_LTS               NO\n"},
-                              {"flooding_storage_half_cfl",
-                               "FV_LTS               NO\nFV_CFL               0.25\n"},
-                              {"flooding_storage_lts", "FV_LTS               YES\n"}};
+    const char* runs[3][2] = {
+        {"flooding_storage_global", "FV_LTS               NO\n"},
+        {"flooding_storage_half_cfl", "FV_LTS               NO\nFV_CFL               0.25\n"},
+        {"flooding_storage_lts", "FV_LTS               YES\n"}};
     double flooded[3] = {0.0, 0.0, 0.0};
     for (int i = 0; i < 3; ++i) {
         const std::string name = runs[i][0];

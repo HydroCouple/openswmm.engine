@@ -50,11 +50,11 @@ constexpr double kSecondsPerDay = constants::SEC_PER_DAY;
 
 int64_t fileModifiedMs(const std::string& path) {
 #ifdef _WIN32
-    struct _stat64 st {};
+    struct _stat64 st{};
     if (_stat64(path.c_str(), &st) != 0)
         return 0;
 #else
-    struct stat st {};
+    struct stat st{};
     if (stat(path.c_str(), &st) != 0)
         return 0;
 #endif
@@ -63,8 +63,8 @@ int64_t fileModifiedMs(const std::string& path) {
 
 /** @brief The elevation-ordered quad diagonal of QuadVfr.hpp::quadVfrPrecompute (and the
  * GUI's mesh::cellGeom): sub-triangles in the same order and corner order. */
-void splitQuad(const std::array<int, 4>& v, const std::vector<double>& z,
-               std::array<int, 3>& first, std::array<int, 3>& second) {
+void splitQuad(const std::array<int, 4>& v, const std::vector<double>& z, std::array<int, 3>& first,
+               std::array<int, 3>& second) {
     int p[4] = {0, 1, 2, 3};
     for (int i = 1; i < 4; ++i) {
         const int key = p[i];
@@ -133,7 +133,8 @@ struct TraceResults::Private {
         reader.read(name, start.data(), count.data(), stride.data(), out.data(), total, true);
         return out;
     }
-    std::string attributeOr(const char* object, const char* name, const std::string& fallback) const {
+    std::string attributeOr(const char* object, const char* name,
+                            const std::string& fallback) const {
         try {
             return reader.attribute(object, name);
         } catch (const std::out_of_range&) {
@@ -176,10 +177,12 @@ bool TraceResults::open(const std::string& path, std::string* error) {
         std::vector<double> vz(size_t(nVert), 0.);
         if (d->has("/Mesh2_node_z"))
             vz = d->readDoubles("/Mesh2_node_z", {0}, {uint64_t(nVert)});
-        const auto raw = d->readInts("/Mesh2_face_nodes", {0, 0}, {uint64_t(nFace), uint64_t(width)});
+        const auto raw =
+            d->readInts("/Mesh2_face_nodes", {0, 0}, {uint64_t(nFace), uint64_t(width)});
         // Padding: UGRID `_FillValue` (the engine writes -1) or any negative entry;
         // /Mesh2_face_nv (int8, 3|4), when present, is authoritative.
-        const int64_t fill = std::strtoll(d->attributeOr("/Mesh2_face_nodes", "_FillValue", "-1").c_str(), nullptr, 10);
+        const int64_t fill = std::strtoll(
+            d->attributeOr("/Mesh2_face_nodes", "_FillValue", "-1").c_str(), nullptr, 10);
         std::vector<int64_t> nvs;
         if (width == 4 && d->has("/Mesh2_face_nv"))
             nvs = d->readInts("/Mesh2_face_nv", {0}, {uint64_t(nFace)});
@@ -195,7 +198,8 @@ bool TraceResults::open(const std::string& path, std::string* error) {
                 cells[size_t(c)][size_t(k)] = int(v);
             }
             if (cells[size_t(c)][2] < 0)
-                return fail("Mesh2_face_nodes row " + std::to_string(c) + " has fewer than 3 vertices");
+                return fail("Mesh2_face_nodes row " + std::to_string(c) +
+                            " has fewer than 3 vertices");
         }
         // start_index "1" shifts to zero-based; without it, be liberal for third-party UGRID
         // files that clearly use the 1-based convention.
@@ -219,7 +223,8 @@ bool TraceResults::open(const std::string& path, std::string* error) {
                         v -= startIndex;
         for (const auto& cell : cells)
             for (int k = 0; k < 4; ++k)
-                if ((k < 3 || cell[size_t(k)] >= 0) && (cell[size_t(k)] < 0 || cell[size_t(k)] >= nVert))
+                if ((k < 3 || cell[size_t(k)] >= 0) &&
+                    (cell[size_t(k)] < 0 || cell[size_t(k)] >= nVert))
                     return fail("Mesh2_face_nodes vertex index out of range");
         // Display fan.
         std::vector<std::array<int, 3>> triangles;
@@ -264,17 +269,39 @@ bool TraceResults::open(const std::string& path, std::string* error) {
     }
 }
 
-const std::string& TraceResults::path() const { return d->path; }
-const TracerMesh& TraceResults::mesh() const { return d->mesh; }
-const std::vector<double>& TraceResults::days() const { return d->days; }
-bool TraceResults::hasEdgeFlux() const { return d->has("/Mesh2_edge_flux"); }
-bool TraceResults::hasManningN() const { return d->has("/Mesh2_face_mannings_n"); }
-bool TraceResults::hasEddyViscosity() const { return d->has("/Mesh2_face_eddy_viscosity"); }
-bool TraceResults::hasCouplingFlux() const { return d->has("/Mesh2_face_coupling_flux"); }
-const std::string& TraceResults::crs() const { return d->crs; }
-double TraceResults::metresPerModelUnit() const { return d->metresPerModelUnit; }
-int64_t TraceResults::fileSize() const { return d->size; }
-int64_t TraceResults::modifiedMs() const { return d->modified; }
+const std::string& TraceResults::path() const {
+    return d->path;
+}
+const TracerMesh& TraceResults::mesh() const {
+    return d->mesh;
+}
+const std::vector<double>& TraceResults::days() const {
+    return d->days;
+}
+bool TraceResults::hasEdgeFlux() const {
+    return d->has("/Mesh2_edge_flux");
+}
+bool TraceResults::hasManningN() const {
+    return d->has("/Mesh2_face_mannings_n");
+}
+bool TraceResults::hasEddyViscosity() const {
+    return d->has("/Mesh2_face_eddy_viscosity");
+}
+bool TraceResults::hasCouplingFlux() const {
+    return d->has("/Mesh2_face_coupling_flux");
+}
+const std::string& TraceResults::crs() const {
+    return d->crs;
+}
+double TraceResults::metresPerModelUnit() const {
+    return d->metresPerModelUnit;
+}
+int64_t TraceResults::fileSize() const {
+    return d->size;
+}
+int64_t TraceResults::modifiedMs() const {
+    return d->modified;
+}
 
 bool TraceResults::loadManningN(std::string* error) {
     const Lock lock(io::resultHdf5Mutex());
@@ -430,7 +457,7 @@ TraceReply runTrace(TraceResults& results, const TraceRequest& request,
         if (!frameError.empty() && reply.result.error.find("result frame") != std::string::npos)
             why += " (" + frameError + ")";
         return refuse(sinkError.empty() && frameError.empty() ? TraceFailure::Request
-                                                               : TraceFailure::Io,
+                                                              : TraceFailure::Io,
                       why);
     }
     if (!writer.finish(reply.result, request.targets, &error))

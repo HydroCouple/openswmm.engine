@@ -51,7 +51,9 @@ public:
     bool isArray() const { return type_ == Type::Array; }
 
     // Scalars (with fallbacks when the value has another type).
-    double toNumber(double fallback = 0) const { return type_ == Type::Number ? number_ : fallback; }
+    double toNumber(double fallback = 0) const {
+        return type_ == Type::Number ? number_ : fallback;
+    }
     int toInt(int fallback = 0) const;
     bool toBool(bool fallback = false) const { return type_ == Type::Bool ? bool_ : fallback; }
     std::string toString(const std::string& fallback = {}) const {

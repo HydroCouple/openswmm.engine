@@ -95,8 +95,7 @@ TracerFrame analyticFrame(const Grid& g, double time, const Velocity& u, const D
                 continue;
             const Point d = b - a;
             const Point n{d.y, -d.x}; // outward for CCW, length |d|
-            f.edgeFlux[size_t(c) * TracerMesh::kEdgeStride + size_t(e)] =
-                float(dot(u(mid), n) * h);
+            f.edgeFlux[size_t(c) * TracerMesh::kEdgeStride + size_t(e)] = float(dot(u(mid), n) * h);
         }
     }
     return f;
@@ -122,7 +121,8 @@ TEST(ParticleTracker, UniformFlowIsExact) {
         const Point start{1.3, 2.7};
         const int tri = g.mesh.locate(start);
         ASSERT_GE(tri, 0);
-        EXPECT_EQ(g.mesh.triangleCell[size_t(tri)], triangleCells ? 2 * (2 * 20 + 1) + 1 : 2 * 20 + 1);
+        EXPECT_EQ(g.mesh.triangleCell[size_t(tri)],
+                  triangleCells ? 2 * (2 * 20 + 1) + 1 : 2 * 20 + 1);
         const TracerWalk walk = advect(g.mesh, field, tri, start, 4);
         EXPECT_EQ(walk.fate, TracerFate::Moving);
         const Point expected = start + u * 4;

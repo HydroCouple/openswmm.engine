@@ -47,7 +47,9 @@ std::string format(const char* text, long a, long b = 0, long c = 0) {
 const char* const kBalanceTermNames[BalanceTermCount] = {
     "released", "active", "stranded", "exited_boundary", "exited_1d", "decayed", "expired"};
 
-double norm(Point a) { return std::hypot(a.x, a.y); }
+double norm(Point a) {
+    return std::hypot(a.x, a.y);
+}
 
 double TracerTensor::largestEigenvalue() const {
     const double mean = (xx + yy) * .5, half = (xx - yy) * .5;
@@ -226,8 +228,9 @@ bool TracerMesh::build(const std::vector<double>& vx, const std::vector<double>&
             const int a = triangles[size_t(t)][(e + 1) % 3], b = triangles[size_t(t)][(e + 2) % 3];
             edges.push_back({std::min(a, b), std::max(a, b), t * 3 + e});
         }
-    std::sort(edges.begin(), edges.end(),
-              [](const Edge& a, const Edge& b) { return a.lo < b.lo || (a.lo == b.lo && a.hi < b.hi); });
+    std::sort(edges.begin(), edges.end(), [](const Edge& a, const Edge& b) {
+        return a.lo < b.lo || (a.lo == b.lo && a.hi < b.hi);
+    });
     out.neighbors.assign(size_t(nt), {-1, -1, -1});
     for (size_t i = 0; i < edges.size();) {
         size_t end = i + 1;
@@ -582,9 +585,8 @@ TracerWalk walkDisplacement(const TracerMesh& mesh, const TracerField& field, in
     return out;
 }
 
-TracerWalk transport(const TracerMesh& mesh, const TracerField& field, int tri, Point x,
-                     double dt, TracerRng& rng, const TracerStepLimits& limits,
-                     std::vector<int>* visited) {
+TracerWalk transport(const TracerMesh& mesh, const TracerField& field, int tri, Point x, double dt,
+                     TracerRng& rng, const TracerStepLimits& limits, std::vector<int>* visited) {
     TracerWalk state;
     state.triangle = tri;
     state.position = x;
@@ -738,9 +740,9 @@ bool expandReleaseSources(const std::vector<ReleaseSource>& sources, const Trace
             }
             if (tris.empty()) {
                 if (error)
-                    *error = format(
-                        "Release polygon %1 contains no cell center; draw it over the mesh.",
-                        s.sourceId);
+                    *error =
+                        format("Release polygon %1 contains no cell center; draw it over the mesh.",
+                               s.sourceId);
                 return false;
             }
             append(s, tris);
@@ -956,8 +958,7 @@ TracerRunResult TracerRun::run(const FrameProvider& frames, const OutputSink& si
                     p.age += lived;
                     if (settings_.decayRate > 0 &&
                         (p.state == ParticleState::Active || settings_.decayWhileStranded)) {
-                        const double lost =
-                            p.mass * (1 - std::exp(-settings_.decayRate * lived));
+                        const double lost = p.mass * (1 - std::exp(-settings_.decayRate * lived));
                         p.mass -= lost;
                         balance[DecayedMass] += lost;
                     }

@@ -130,9 +130,9 @@ TracerSettings fromC(const SWMM_ParticleSettings& c) {
     require(c.dispersion >= 0 && c.dispersion <= int(DispersionSource::Fischer),
             "Unknown dispersion model");
     require(finite(c.dry_depth_m) && c.dry_depth_m >= 0, "dry_depth_m must be finite and >= 0");
-    for (double v : {c.longitudinal_m2s, c.transverse_m2s, c.elder_longitudinal,
-                     c.elder_transverse, c.schmidt, c.fischer_width_m, c.fischer_transverse,
-                     c.decay_rate_per_s, c.max_life_s, c.max_step_s})
+    for (double v :
+         {c.longitudinal_m2s, c.transverse_m2s, c.elder_longitudinal, c.elder_transverse, c.schmidt,
+          c.fischer_width_m, c.fischer_transverse, c.decay_rate_per_s, c.max_life_s, c.max_step_s})
         require(finite(v) && v >= 0, "Dispersion, decay and time settings must be finite and >= 0");
     require(finite(c.courant) && c.courant > 0, "courant must be positive");
     require(finite(c.diffusion_number) && c.diffusion_number > 0,
@@ -210,7 +210,8 @@ ReleaseSource fromC(const SWMM_ParticleSource& c, const double* ring, int ringCo
     s.sourceId = c.source_id;
     s.weight = c.weight;
     for (int k = 0; k < ReleaseSource::pointCount(s.kind); ++k) {
-        require(std::isfinite(c.x[k]) && std::isfinite(c.y[k]), "Source coordinates must be finite");
+        require(std::isfinite(c.x[k]) && std::isfinite(c.y[k]),
+                "Source coordinates must be finite");
         s.points[size_t(k)] = {c.x[k], c.y[k]};
     }
     if (s.kind == ReleaseSource::Kind::Cell) {
@@ -247,8 +248,12 @@ struct Tracker {
 struct Trace {
     ParticleTraceReader reader;
 };
-Tracker& tracker(SWMM_ParticleTracker h) { return *static_cast<Tracker*>(h); }
-Trace& trace(SWMM_ParticleTrace h) { return *static_cast<Trace*>(h); }
+Tracker& tracker(SWMM_ParticleTracker h) {
+    return *static_cast<Tracker*>(h);
+}
+Trace& trace(SWMM_ParticleTrace h) {
+    return *static_cast<Trace*>(h);
+}
 
 void checkedRead(bool ok, const std::string& why) {
     if (!ok)
@@ -272,7 +277,9 @@ int swmm_ptrack_available(void) {
 #endif
 }
 
-const char* swmm_ptrack_error(void) { return error.c_str(); }
+const char* swmm_ptrack_error(void) {
+    return error.c_str();
+}
 
 void swmm_ptrack_default_settings(SWMM_ParticleSettings* settings) {
     if (settings)
@@ -468,8 +475,8 @@ int swmm_ptrack_locate(SWMM_ParticleTracker h, double x, double y, int* triangle
 #endif
 }
 
-int swmm_ptrack_run(SWMM_ParticleTracker h, const char* output_path,
-                    SWMM_ParticleProgress progress, void* user) {
+int swmm_ptrack_run(SWMM_ParticleTracker h, const char* output_path, SWMM_ParticleProgress progress,
+                    void* user) {
 #ifdef OPENSWMM_HAS_2D_HDF5_OUTPUT
     error.clear();
     if (!h) {
@@ -557,8 +564,8 @@ int swmm_ptrack_output_path(SWMM_ParticleTracker h, char* buffer, size_t capacit
 #endif
 }
 
-int swmm_ptrack_get_boundary_exits(SWMM_ParticleTracker h, int* triangle, int* edge,
-                                   double* mass, int capacity) {
+int swmm_ptrack_get_boundary_exits(SWMM_ParticleTracker h, int* triangle, int* edge, double* mass,
+                                   int capacity) {
 #ifdef OPENSWMM_HAS_2D_HDF5_OUTPUT
     return invoke(h, [&] {
         const auto& exits = tracker(h).run().result.boundaryExits;
@@ -579,8 +586,7 @@ int swmm_ptrack_get_boundary_exits(SWMM_ParticleTracker h, int* triangle, int* e
 #endif
 }
 
-int swmm_ptrack_get_coupling_exits(SWMM_ParticleTracker h, int* cell, double* mass,
-                                   int capacity) {
+int swmm_ptrack_get_coupling_exits(SWMM_ParticleTracker h, int* cell, double* mass, int capacity) {
 #ifdef OPENSWMM_HAS_2D_HDF5_OUTPUT
     return invoke(h, [&] {
         const auto& exits = tracker(h).run().result.couplingExits;
@@ -599,8 +605,8 @@ int swmm_ptrack_get_coupling_exits(SWMM_ParticleTracker h, int* cell, double* ma
 #endif
 }
 
-int swmm_ptrack_get_released(SWMM_ParticleTracker h, int* source_id, int* particles,
-                             double* mass, int capacity) {
+int swmm_ptrack_get_released(SWMM_ParticleTracker h, int* source_id, int* particles, double* mass,
+                             int capacity) {
 #ifdef OPENSWMM_HAS_2D_HDF5_OUTPUT
     return invoke(h, [&] {
         const auto& released = tracker(h).run().result.released;
@@ -674,8 +680,7 @@ int swmm_ptrace_get_info(SWMM_ParticleTrace h, SWMM_ParticleTraceInfo* info) {
         info->held_warnings = hd.heldWarnings;
         info->has_extent = hd.hasExtent ? 1 : 0;
         std::vector<float> probe;
-        info->has_arrival_mass =
-            !hd.targets.size() ? 0 : (r.readArrivalMass(0, probe) ? 1 : 0);
+        info->has_arrival_mass = !hd.targets.size() ? 0 : (r.readArrivalMass(0, probe) ? 1 : 0);
         info->metres_per_model_unit = hd.metresPerModelUnit;
         info->time_origin_days = hd.timeOriginDays;
         info->results_size = double(hd.resultsSize);
@@ -703,9 +708,8 @@ int swmm_ptrace_get_info(SWMM_ParticleTrace h, SWMM_ParticleTraceInfo* info) {
 int swmm_ptrace_results_path(SWMM_ParticleTrace h, char* buffer, size_t capacity,
                              size_t* required) {
 #ifdef OPENSWMM_HAS_2D_HDF5_OUTPUT
-    return invoke(h, [&] {
-        copyText(trace(h).reader.header().resultsPath, buffer, capacity, required);
-    });
+    return invoke(
+        h, [&] { copyText(trace(h).reader.header().resultsPath, buffer, capacity, required); });
 #else
     (void)h, (void)buffer, (void)capacity, (void)required;
     return unavailable();
@@ -773,8 +777,7 @@ int swmm_ptrace_get_source(SWMM_ParticleTrace h, int index, SWMM_ParticleSource*
 }
 
 int swmm_ptrace_get_target(SWMM_ParticleTrace h, int index, char* name, size_t name_capacity,
-                           size_t* name_required, int* cells, int cell_capacity,
-                           int* cell_count) {
+                           size_t* name_required, int* cells, int cell_capacity, int* cell_count) {
 #ifdef OPENSWMM_HAS_2D_HDF5_OUTPUT
     return invoke(h, [&] {
         require(name_required != nullptr && cell_count != nullptr, "Count pointers are null");
@@ -904,8 +907,7 @@ int swmm_ptrace_read_frame(SWMM_ParticleTrace h, int frame, SWMM_ParticleRecord*
 #endif
 }
 
-int swmm_ptrace_read_concentration(SWMM_ParticleTrace h, int frame, float* values,
-                                   int capacity) {
+int swmm_ptrace_read_concentration(SWMM_ParticleTrace h, int frame, float* values, int capacity) {
 #ifdef OPENSWMM_HAS_2D_HDF5_OUTPUT
     return invoke(h, [&] {
         require(values != nullptr, "Output array is null");
@@ -978,8 +980,8 @@ int swmm_ptrace_read_coupling_exits(SWMM_ParticleTrace h, int* cell, double* mas
 #endif
 }
 
-int swmm_ptrace_read_arrivals(SWMM_ParticleTrace h, int target, float* first_arrival_s,
-                              float* mass, int capacity) {
+int swmm_ptrace_read_arrivals(SWMM_ParticleTrace h, int target, float* first_arrival_s, float* mass,
+                              int capacity) {
 #ifdef OPENSWMM_HAS_2D_HDF5_OUTPUT
     return invoke(h, [&] {
         const auto& r = trace(h).reader;

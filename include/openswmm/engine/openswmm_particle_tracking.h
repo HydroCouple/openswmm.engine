@@ -56,10 +56,11 @@ typedef int (*SWMM_ParticleProgress)(double fraction, const char* stage, void* u
 
 /** @brief Dispersion model (SWMM_ParticleSettings.dispersion). */
 enum {
-    SWMM_PTRACK_DISPERSION_CONSTANT = 0,       /**< user longitudinal and transverse coefficients */
-    SWMM_PTRACK_DISPERSION_ELDER = 1,          /**< D_L = a_L u* h, D_T = a_T u* h from Manning's n */
-    SWMM_PTRACK_DISPERSION_EDDY_VISCOSITY = 2, /**< isotropic nu_t / Sc from the saved eddy viscosity */
-    SWMM_PTRACK_DISPERSION_FISCHER = 3         /**< D_L = 0.011 U^2 W^2 / (h u*), D_T = a_T u* h */
+    SWMM_PTRACK_DISPERSION_CONSTANT = 0, /**< user longitudinal and transverse coefficients */
+    SWMM_PTRACK_DISPERSION_ELDER = 1,    /**< D_L = a_L u* h, D_T = a_T u* h from Manning's n */
+    SWMM_PTRACK_DISPERSION_EDDY_VISCOSITY =
+        2,                             /**< isotropic nu_t / Sc from the saved eddy viscosity */
+    SWMM_PTRACK_DISPERSION_FISCHER = 3 /**< D_L = 0.011 U^2 W^2 / (h u*), D_T = a_T u* h */
 };
 /** @brief Release mode (SWMM_ParticleSchedule.mode). */
 enum {
@@ -98,24 +99,24 @@ enum {
 
 /** @brief Tracker numerics; swmm_ptrack_default_settings() fills the defaults. */
 typedef struct SWMM_ParticleSettings {
-    double dry_depth_m;         /**< a cell shallower than this is dry (default 0.001) */
-    int dispersion;             /**< SWMM_PTRACK_DISPERSION_* */
-    double longitudinal_m2s;    /**< CONSTANT: D_L */
-    double transverse_m2s;      /**< CONSTANT: D_T */
-    double elder_longitudinal;  /**< ELDER: a_L (5.93) */
-    double elder_transverse;    /**< ELDER: a_T (0.15) */
-    double schmidt;             /**< EDDY_VISCOSITY: Schmidt number divisor (1) */
-    double fischer_width_m;     /**< FISCHER: channel width W (10) */
-    double fischer_transverse;  /**< FISCHER: a_T (0.6) */
-    double courant;             /**< sub-step <= courant * altitude / |u + drift| (0.25) */
-    double diffusion_number;    /**< sub-step <= number * altitude^2 / (2 D_max) (0.1) */
-    int max_substeps;           /**< per particle and step; hitting it holds the particle */
-    double decay_rate_per_s;    /**< first-order decay; 0 = none */
-    int decay_while_stranded;   /**< nonzero: stranded particles decay too (default 1) */
-    double max_life_s;          /**< particle expiry; 0 = unlimited */
-    double max_step_s;          /**< cap on the step between field rebuilds; 0 = frame interval */
-    int output_stride;          /**< write an output frame every n result frames (1) */
-    uint64_t seed;              /**< random stream seed (1) */
+    double dry_depth_m;        /**< a cell shallower than this is dry (default 0.001) */
+    int dispersion;            /**< SWMM_PTRACK_DISPERSION_* */
+    double longitudinal_m2s;   /**< CONSTANT: D_L */
+    double transverse_m2s;     /**< CONSTANT: D_T */
+    double elder_longitudinal; /**< ELDER: a_L (5.93) */
+    double elder_transverse;   /**< ELDER: a_T (0.15) */
+    double schmidt;            /**< EDDY_VISCOSITY: Schmidt number divisor (1) */
+    double fischer_width_m;    /**< FISCHER: channel width W (10) */
+    double fischer_transverse; /**< FISCHER: a_T (0.6) */
+    double courant;            /**< sub-step <= courant * altitude / |u + drift| (0.25) */
+    double diffusion_number;   /**< sub-step <= number * altitude^2 / (2 D_max) (0.1) */
+    int max_substeps;          /**< per particle and step; hitting it holds the particle */
+    double decay_rate_per_s;   /**< first-order decay; 0 = none */
+    int decay_while_stranded;  /**< nonzero: stranded particles decay too (default 1) */
+    double max_life_s;         /**< particle expiry; 0 = unlimited */
+    double max_step_s;         /**< cap on the step between field rebuilds; 0 = frame interval */
+    int output_stride;         /**< write an output frame every n result frames (1) */
+    uint64_t seed;             /**< random stream seed (1) */
 } SWMM_ParticleSettings;
 
 /** @brief Release schedule; swmm_ptrack_default_schedule() fills the defaults. */
@@ -140,23 +141,23 @@ typedef struct SWMM_ParticleSource {
 
 /** @brief What swmm_ptrack_open() found in the results file. */
 typedef struct SWMM_ParticleResultsInfo {
-    int cell_count;              /**< file cells */
-    int triangle_count;          /**< display triangles (one per triangle cell, two per quad) */
+    int cell_count;     /**< file cells */
+    int triangle_count; /**< display triangles (one per triangle cell, two per quad) */
     int vertex_count;
-    int frame_count;             /**< saved result frames */
-    int has_edge_flux;           /**< Mesh2_edge_flux present (required to run) */
-    int has_mannings_n;          /**< Mesh2_face_mannings_n present (Elder, Fischer) */
-    int has_eddy_viscosity;      /**< Mesh2_face_eddy_viscosity present (EDDY_VISCOSITY) */
-    int has_coupling_flux;       /**< Mesh2_face_coupling_flux present (1D removal) */
-    double time_origin_days;     /**< first frame, days since 1899-12-30 */
-    double duration_s;           /**< last frame minus first, seconds */
+    int frame_count;         /**< saved result frames */
+    int has_edge_flux;       /**< Mesh2_edge_flux present (required to run) */
+    int has_mannings_n;      /**< Mesh2_face_mannings_n present (Elder, Fischer) */
+    int has_eddy_viscosity;  /**< Mesh2_face_eddy_viscosity present (EDDY_VISCOSITY) */
+    int has_coupling_flux;   /**< Mesh2_face_coupling_flux present (1D removal) */
+    double time_origin_days; /**< first frame, days since 1899-12-30 */
+    double duration_s;       /**< last frame minus first, seconds */
     double metres_per_model_unit;
-    double extent[4];            /**< mesh bounds {minx, miny, maxx, maxy} */
+    double extent[4]; /**< mesh bounds {minx, miny, maxx, maxy} */
 } SWMM_ParticleResultsInfo;
 
 /** @brief Summary of the last successful swmm_ptrack_run(). */
 typedef struct SWMM_ParticleRunInfo {
-    int output_frames;       /**< frames written to the trace file */
+    int output_frames; /**< frames written to the trace file */
     int particle_count;
     int unplaced;            /**< particles whose release point was outside the mesh */
     int held_warnings;       /**< particle steps held at the step or reflection cap */
@@ -170,23 +171,23 @@ typedef struct SWMM_ParticleRunInfo {
 /** @brief Header of an opened trace file. */
 typedef struct SWMM_ParticleTraceInfo {
     int format_version;
-    int results_frames;          /**< frames in the results file the trace was computed from */
+    int results_frames; /**< frames in the results file the trace was computed from */
     int cell_count;
-    int frame_count;             /**< output frames stored */
+    int frame_count; /**< output frames stored */
     int source_count;
     int target_count;
-    int released_count;          /**< rows of swmm_ptrace_get_released() */
-    int particle_count;          /**< particles scheduled (columns of the arrival tables) */
-    int unplaced;                /**< -1 when the trace predates the attribute */
-    int held_warnings;           /**< -1 when the trace predates the attribute */
+    int released_count; /**< rows of swmm_ptrace_get_released() */
+    int particle_count; /**< particles scheduled (columns of the arrival tables) */
+    int unplaced;       /**< -1 when the trace predates the attribute */
+    int held_warnings;  /**< -1 when the trace predates the attribute */
     int has_extent;
-    int has_arrival_mass;        /**< arrival mass table present */
+    int has_arrival_mass; /**< arrival mass table present */
     double metres_per_model_unit;
-    double time_origin_days;     /**< results frame 0, days since 1899-12-30 */
-    double results_size;         /**< bytes of the results file when traced; -1 unknown */
-    double results_modified_ms;  /**< its modification time, ms since the epoch; 0 unknown */
-    double extent[4];            /**< mesh bounds {minx, miny, maxx, maxy} */
-    double range_age[2];         /**< whole-run [min, max] of each particle field */
+    double time_origin_days;    /**< results frame 0, days since 1899-12-30 */
+    double results_size;        /**< bytes of the results file when traced; -1 unknown */
+    double results_modified_ms; /**< its modification time, ms since the epoch; 0 unknown */
+    double extent[4];           /**< mesh bounds {minx, miny, maxx, maxy} */
+    double range_age[2];        /**< whole-run [min, max] of each particle field */
     double range_mass[2];
     double range_speed[2];
     double range_depth[2];
@@ -196,10 +197,10 @@ typedef struct SWMM_ParticleTraceInfo {
 /** @brief One stored particle of an output frame (active and stranded particles only). */
 typedef struct SWMM_ParticleRecord {
     int id;
-    int source;    /**< source_id of the release element */
-    int state;     /**< SWMM_PTRACK_STATE_* */
-    int cell;      /**< file cell holding the particle */
-    double x, y;   /**< stored coordinates */
+    int source;  /**< source_id of the release element */
+    int state;   /**< SWMM_PTRACK_STATE_* */
+    int cell;    /**< file cell holding the particle */
+    double x, y; /**< stored coordinates */
     double age_s;
     double mass;
     double speed_mps;
@@ -343,8 +344,8 @@ SWMM_ENGINE_API int swmm_ptrack_get_schedule(SWMM_ParticleTracker tracker,
  * @retval SWMM_ERR_BADINDEX A CELL source outside the mesh.
  */
 SWMM_ENGINE_API int swmm_ptrack_add_source(SWMM_ParticleTracker tracker,
-                                           const SWMM_ParticleSource* source,
-                                           const double* ring_xy, int ring_count);
+                                           const SWMM_ParticleSource* source, const double* ring_xy,
+                                           int ring_count);
 
 /**
  * @brief Remove every release source.
@@ -594,8 +595,8 @@ SWMM_ENGINE_API int swmm_ptrace_get_source(SWMM_ParticleTrace trace, int index,
  * @retval SWMM_ERR_BUFSIZE A non-null destination is too short; the counts are still set.
  */
 SWMM_ENGINE_API int swmm_ptrace_get_target(SWMM_ParticleTrace trace, int index, char* name,
-                                           size_t name_capacity, size_t* name_required,
-                                           int* cells, int cell_capacity, int* cell_count);
+                                           size_t name_capacity, size_t* name_required, int* cells,
+                                           int cell_capacity, int* cell_count);
 
 /**
  * @brief Copy the particles and mass each source id placed over the run.
@@ -633,8 +634,7 @@ SWMM_ENGINE_API int swmm_ptrace_times(SWMM_ParticleTrace trace, double* days, in
  * @retval SWMM_ERR_BADPARAM Null frames.
  * @retval SWMM_ERR_BUFSIZE Too short.
  */
-SWMM_ENGINE_API int swmm_ptrace_result_frames(SWMM_ParticleTrace trace, int* frames,
-                                              int capacity);
+SWMM_ENGINE_API int swmm_ptrace_result_frames(SWMM_ParticleTrace trace, int* frames, int capacity);
 
 /**
  * @brief Count the particle records stored for one output frame.
@@ -663,8 +663,7 @@ SWMM_ENGINE_API int swmm_ptrace_frame_size(SWMM_ParticleTrace trace, int frame, 
  * @retval SWMM_ERR_IO The file could not be read.
  */
 SWMM_ENGINE_API int swmm_ptrace_read_frame(SWMM_ParticleTrace trace, int frame,
-                                           SWMM_ParticleRecord* records, int capacity,
-                                           int* count);
+                                           SWMM_ParticleRecord* records, int capacity, int* count);
 
 /**
  * @brief Copy one output frame's concentration per cell (mass per m3 of water, 0 when dry).
@@ -693,8 +692,7 @@ SWMM_ENGINE_API int swmm_ptrace_read_concentration(SWMM_ParticleTrace trace, int
  * @retval SWMM_ERR_BUFSIZE Too short.
  * @retval SWMM_ERR_IO The file could not be read.
  */
-SWMM_ENGINE_API int swmm_ptrace_read_balance(SWMM_ParticleTrace trace, double* rows,
-                                             int capacity);
+SWMM_ENGINE_API int swmm_ptrace_read_balance(SWMM_ParticleTrace trace, double* rows, int capacity);
 
 /**
  * @brief Copy the mass that left through each outflow boundary edge.

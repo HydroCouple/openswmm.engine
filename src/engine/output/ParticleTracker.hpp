@@ -38,11 +38,21 @@ namespace openswmm::ptrack {
 struct Point {
     double x = 0, y = 0;
 };
-inline Point operator+(Point a, Point b) { return {a.x + b.x, a.y + b.y}; }
-inline Point operator-(Point a, Point b) { return {a.x - b.x, a.y - b.y}; }
-inline Point operator-(Point a) { return {-a.x, -a.y}; }
-inline Point operator*(Point a, double s) { return {a.x * s, a.y * s}; }
-inline Point operator/(Point a, double s) { return {a.x / s, a.y / s}; }
+inline Point operator+(Point a, Point b) {
+    return {a.x + b.x, a.y + b.y};
+}
+inline Point operator-(Point a, Point b) {
+    return {a.x - b.x, a.y - b.y};
+}
+inline Point operator-(Point a) {
+    return {-a.x, -a.y};
+}
+inline Point operator*(Point a, double s) {
+    return {a.x * s, a.y * s};
+}
+inline Point operator/(Point a, double s) {
+    return {a.x / s, a.y / s};
+}
 inline Point& operator+=(Point& a, Point b) {
     a.x += b.x;
     a.y += b.y;
@@ -53,8 +63,12 @@ inline Point& operator-=(Point& a, Point b) {
     a.y -= b.y;
     return a;
 }
-inline double dot(Point a, Point b) { return a.x * b.x + a.y * b.y; }
-inline double cross(Point a, Point b) { return a.x * b.y - a.y * b.x; }
+inline double dot(Point a, Point b) {
+    return a.x * b.x + a.y * b.y;
+}
+inline double cross(Point a, Point b) {
+    return a.x * b.y - a.y * b.x;
+}
 double norm(Point a);
 
 /** @brief Uniform grid over triangle bounding boxes answering "which triangles may hold p". */
@@ -75,17 +89,17 @@ struct PointGrid {
 struct TracerMesh {
     static constexpr int kEdgeStride = 4; ///< flux layout [cell * 4 + localEdge]
 
-    std::vector<Point> vertices;                 ///< metres
-    std::vector<std::array<int, 3>> triangles;   ///< display fan
-    std::vector<std::array<int, 3>> neighbors;   ///< across edge e (opposite corner e), or -1
-    std::vector<int> triangleCell;               ///< display triangle -> file cell
-    std::vector<std::array<int, 3>> edgeSlot;    ///< flux slot per edge, -1 for a quad diagonal
-    std::vector<double> triangleArea;            ///< m2, positive
-    std::vector<double> cellArea;                ///< m2 per file cell
-    std::vector<double> minAltitude;             ///< per triangle, m: 2A / longest edge
-    std::vector<int> vertexTriangleOffset;       ///< CSR vertex -> incident triangles
+    std::vector<Point> vertices;               ///< metres
+    std::vector<std::array<int, 3>> triangles; ///< display fan
+    std::vector<std::array<int, 3>> neighbors; ///< across edge e (opposite corner e), or -1
+    std::vector<int> triangleCell;             ///< display triangle -> file cell
+    std::vector<std::array<int, 3>> edgeSlot;  ///< flux slot per edge, -1 for a quad diagonal
+    std::vector<double> triangleArea;          ///< m2, positive
+    std::vector<double> cellArea;              ///< m2 per file cell
+    std::vector<double> minAltitude;           ///< per triangle, m: 2A / longest edge
+    std::vector<int> vertexTriangleOffset;     ///< CSR vertex -> incident triangles
     std::vector<int> vertexTriangleIndex;
-    std::vector<float> manningN;                 ///< optional per cell, for Elder and Fischer
+    std::vector<float> manningN; ///< optional per cell, for Elder and Fischer
     PointGrid grid;
     int cellCount = 0;
 
@@ -236,8 +250,8 @@ struct TracerStepLimits {
 /** @brief Move one particle over @p dt seconds: Ito-Euler random walk with midpoint advection.
  * X' = X + (u(X_mid) + drift(X)) dt + B xi, B B^T = 2 D(X) dt, xi two standard normals drawn
  * from @p rng only when the local dispersion is positive. */
-TracerWalk transport(const TracerMesh& mesh, const TracerField& field, int tri, Point x,
-                     double dt, TracerRng& rng, const TracerStepLimits& limits = {},
+TracerWalk transport(const TracerMesh& mesh, const TracerField& field, int tri, Point x, double dt,
+                     TracerRng& rng, const TracerStepLimits& limits = {},
                      std::vector<int>* visited = nullptr);
 
 /** @brief Pure advection: transport() on a field whose dispersion model is empty. */

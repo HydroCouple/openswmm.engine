@@ -378,7 +378,7 @@ bool linkExists(hid_t file, const std::string& path) {
     size_t from = 0;
     while (from < path.size()) {
         const size_t slash = path.find('/', from);
-        const std::string prefix = path.substr(0, slash);  // to the end when there is no slash
+        const std::string prefix = path.substr(0, slash); // to the end when there is no slash
         if (H5Lexists(file, prefix.c_str(), H5P_DEFAULT) <= 0)
             return false;
         if (slash == std::string::npos)
@@ -481,7 +481,9 @@ ParticleTraceWriter::~ParticleTraceWriter() {
         abandon();
 }
 
-const std::string& ParticleTraceWriter::path() const { return d->path; }
+const std::string& ParticleTraceWriter::path() const {
+    return d->path;
+}
 
 bool ParticleTraceWriter::create(const std::string& path, const TraceFileHeader& header,
                                  std::string* error) {
@@ -507,9 +509,9 @@ bool ParticleTraceWriter::create(const std::string& path, const TraceFileHeader&
               writeDoubleAttr(d->file, "metres_per_model_unit", {header.metresPerModelUnit}) &&
               writeDoubleAttr(d->file, "time_origin_days", {header.timeOriginDays});
     if (ok && header.hasExtent)
-        ok = writeDoubleAttr(d->file, "extent",
-                             {header.extent[0], header.extent[1], header.extent[2],
-                              header.extent[3]});
+        ok = writeDoubleAttr(
+            d->file, "extent",
+            {header.extent[0], header.extent[1], header.extent[2], header.extent[3]});
     if (ok) {
         hid_t group = H5Gcreate2(d->file, "particles", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
         ok = group >= 0;
@@ -530,8 +532,7 @@ bool ParticleTraceWriter::create(const std::string& path, const TraceFileHeader&
         d->balance =
             createExtendable(d->file, "balance", H5T_NATIVE_DOUBLE, BalanceTermCount, kFrameChunk);
         ok = d->time >= 0 && d->resultFrame >= 0 && d->frameOffset >= 0 && d->concentration >= 0 &&
-             d->balance >= 0 &&
-             writeStringAttr(d->time, "units", "days since 1899-12-30 00:00:00");
+             d->balance >= 0 && writeStringAttr(d->time, "units", "days since 1899-12-30 00:00:00");
         std::string terms;
         for (const char* name : kBalanceTermNames) {
             if (!terms.empty())
@@ -616,8 +617,10 @@ bool ParticleTraceWriter::finish(const TracerRunResult& result,
         return fail(error, "The trace file is not open");
     bool ok = true;
     hid_t exits = H5Gcreate2(d->file, "exits", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
-    hid_t boundary = exits < 0 ? -1 : H5Gcreate2(exits, "boundary", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
-    hid_t coupling = exits < 0 ? -1 : H5Gcreate2(exits, "coupling", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+    hid_t boundary =
+        exits < 0 ? -1 : H5Gcreate2(exits, "boundary", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+    hid_t coupling =
+        exits < 0 ? -1 : H5Gcreate2(exits, "coupling", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
     ok = exits >= 0 && boundary >= 0 && coupling >= 0;
     if (ok) {
         std::vector<int> triangle, edge;
@@ -710,7 +713,9 @@ struct ParticleTraceReader::Private {
 };
 
 ParticleTraceReader::ParticleTraceReader() : d(std::make_unique<Private>()) {}
-ParticleTraceReader::~ParticleTraceReader() { close(); }
+ParticleTraceReader::~ParticleTraceReader() {
+    close();
+}
 
 bool ParticleTraceReader::open(const std::string& path, std::string* error) {
     const Lock lock(io::resultHdf5Mutex());
@@ -785,12 +790,24 @@ void ParticleTraceReader::close() {
     d->header = {};
 }
 
-bool ParticleTraceReader::isOpen() const { return d->file >= 0; }
-const std::string& ParticleTraceReader::path() const { return d->path; }
-const TraceFileHeader& ParticleTraceReader::header() const { return d->header; }
-int ParticleTraceReader::frameCount() const { return int(d->times.size()); }
-const std::vector<double>& ParticleTraceReader::timesDays() const { return d->times; }
-const std::vector<int>& ParticleTraceReader::resultFrames() const { return d->resultFrames; }
+bool ParticleTraceReader::isOpen() const {
+    return d->file >= 0;
+}
+const std::string& ParticleTraceReader::path() const {
+    return d->path;
+}
+const TraceFileHeader& ParticleTraceReader::header() const {
+    return d->header;
+}
+int ParticleTraceReader::frameCount() const {
+    return int(d->times.size());
+}
+const std::vector<double>& ParticleTraceReader::timesDays() const {
+    return d->times;
+}
+const std::vector<int>& ParticleTraceReader::resultFrames() const {
+    return d->resultFrames;
+}
 int ParticleTraceReader::frameSize(int index) const {
     if (index < 0 || index >= frameCount())
         return 0;
@@ -825,8 +842,8 @@ bool ParticleTraceReader::readFrame(int index, ParticleFrameData& out, std::stri
     for (int f = 0; f < kParticleFieldCount; ++f)
         if (!readRows(d->file, (std::string("particles/") + kParticleFields[f]).c_str(),
                       fieldType(f), start, count, data[f]))
-            return fail(error, std::string("Could not read ") + kParticleFields[f] +
-                                   " of frame " + std::to_string(index));
+            return fail(error, std::string("Could not read ") + kParticleFields[f] + " of frame " +
+                                   std::to_string(index));
     return true;
 }
 
@@ -864,7 +881,8 @@ bool ParticleTraceReader::readBoundaryExits(std::vector<int>& triangle, std::vec
     triangle.clear();
     edge.clear();
     mass.clear();
-    const auto dims = d->file < 0 ? std::vector<hsize_t>{} : nestedDims(d->file, "exits/boundary/mass");
+    const auto dims =
+        d->file < 0 ? std::vector<hsize_t>{} : nestedDims(d->file, "exits/boundary/mass");
     if (dims.empty())
         return fail(error, "No boundary exits in the trace file");
     if (dims.front() == 0)
@@ -879,7 +897,8 @@ bool ParticleTraceReader::readCouplingExits(std::vector<int>& cell, std::vector<
     const Lock lock(io::resultHdf5Mutex());
     cell.clear();
     mass.clear();
-    const auto dims = d->file < 0 ? std::vector<hsize_t>{} : nestedDims(d->file, "exits/coupling/mass");
+    const auto dims =
+        d->file < 0 ? std::vector<hsize_t>{} : nestedDims(d->file, "exits/coupling/mass");
     if (dims.empty())
         return fail(error, "No coupling exits in the trace file");
     if (dims.front() == 0)
@@ -901,7 +920,8 @@ bool ParticleTraceReader::readArrivals(int target, std::vector<float>& firstArri
     firstArrival.clear();
     const auto dims = d->file < 0 ? std::vector<hsize_t>{} : datasetDims(d->file, "arrivals");
     if (dims.size() != 2 || target < 0 || hsize_t(target) >= dims[0])
-        return fail(error, "Target " + std::to_string(target) + " has no arrivals in the trace file");
+        return fail(error,
+                    "Target " + std::to_string(target) + " has no arrivals in the trace file");
     firstArrival.resize(size_t(dims[1]));
     return readRows(d->file, "arrivals", H5T_NATIVE_FLOAT, hsize_t(target), 1, firstArrival.data());
 }
