@@ -44,7 +44,7 @@ WALL X_bf MG
 CONSTANT D_MIN 0.01        ; floor on the settling depth, m
 CONSTANT WS 5.0e-5         ; settling velocity of background solids and aggregates, m/s
 CONSTANT KERO 2.0e-5       ; erosion of each bed store at twice the critical shear, 1/s
-CONSTANT US_C 0.06         ; critical shear velocity for erosion, m/s
+PARAMETER US_C 0.06        ; critical shear velocity for erosion, m/s (C3 overridden below)
 CONSTANT ALPHA 0.1         ; attachment efficiency, -
 CONSTANT BETA 1.0e-12      ; collision kernel, m3/s
 CONSTANT RHO_BG 2650       ; background particle density, kg/m3
@@ -90,6 +90,9 @@ RATE C_dis  dis - srp
 RATE C_sorb srp - ks * C_sorb
 RATE S_BED  ks * C_sorb * area
 RATE X_bf   MU * X_bf * (1 - X_bf / XMAX) - KDET * X_bf
+
+[REACTION_PARAMETERS]
+LINK C3 US_C 0.09
 
 [REACTION_WALLS]
 NODE Pond 200              ; pond bed area, m2
