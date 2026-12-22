@@ -23,6 +23,11 @@ retroactive.
 
 ## [Unreleased]
 
+- **Each platform's engine package has its own file name (2026-12-21).** The packages are now
+  `openswmm-engine-<version>-<os>-<arch>` (`linux-x64`, `macos-arm64`, `macos-x64`,
+  `windows-x64`), and the folder inside each archive carries the same name. They were all
+  `openswmm-engine-<version>`, so the GitHub Release, where a name can be used once, kept one
+  platform's `.zip` and one `.tar.gz`: `v6.0.0-alpha.3` has a single engine zip.
 - **The Windows and Linux engine packages carry the CUDA plugin (2026-12-21).** `deployment.yml`
   installs the CUDA Toolkit's compiler on the hosted runners (CUDA 13.3; no GPU or driver is
   needed to compile), builds `openswmm_gpu_cuda` in a second build tree with the `Windows-cuda` or
