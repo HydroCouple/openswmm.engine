@@ -1667,6 +1667,7 @@ const std::vector<SectionNote>& unitlessSections() {
         {"2D_EDGE_CONVEYANCE", "fractions"},
         {"2D_INFILTRATION_OPTIONS", "seconds"},
         {"2D_COVERAGES", "percents"},
+        {"2D_RAINFALL", "tag and gage names, dimensionless factors"},
         {"2D_INITIAL_QUALITY", "concentrations, hours, deg C"},
         {"2D_INITIAL_BED_QUALITY", "concentrations"},
         {"2D_BOUNDARY_QUALITY", "concentrations"},

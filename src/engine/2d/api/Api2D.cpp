@@ -68,6 +68,10 @@ int inactive2DError(openswmm::SWMMEngine& eng) {
     if (!router2d.isActive())                                                                      \
     return inactive2DError(*eng)
 
+// Forcing guard: the setters write host arrays only, so they pull nothing. Going through
+// CHECK_2D_ACTIVE cost a device round trip per cell (#411).
+#define CHECK_2D_FORCING(eng) CHECK_2D_COUNTERS(eng)
+
 // Mesh-data edit/query guard: requires a parsed mesh but NOT an initialized
 // solver, so these operations work in the OPENED state the GUI keeps the
 // engine in. Solver-state readers keep using CHECK_2D_ACTIVE.
@@ -802,6 +806,18 @@ int swmm_2d_get_rainfall_weights(SWMM_Engine engine, int idx, int* method, int* 
     if (!method || !count || capacity < 0 || (capacity > 0 && (!gage_indices || !weights)))
         return SWMM_ERR_BADPARAM;
 
+    const auto& tagged = router2d.tagRain();
+    const auto at = std::lower_bound(tagged.cell.begin(), tagged.cell.end(), idx);
+    if (at != tagged.cell.end() && *at == idx) {
+        const auto k = static_cast<std::size_t>(at - tagged.cell.begin());
+        *method = 3;
+        *count = 1;
+        if (capacity > 0) {
+            gage_indices[0] = tagged.gage[k];
+            weights[0] = tagged.factor[k];
+        }
+        return SWMM_OK;
+    }
     const auto mode = router2d.options().rainfall_mode;
     const auto& interp = router2d.rainfallInterpolator();
     if ((mode != openswmm::twoD::RainfallMode::NATURAL_NEIGHBOUR &&
@@ -1392,7 +1408,7 @@ static bool forcingOwned(const openswmm::twoD::SurfaceRouter2D& router, int chan
 
 int swmm_2d_force_rainfall(SWMM_Engine engine, int idx, double value, int mode, int persist) {
     GET_ENGINE(engine);
-    CHECK_2D_ACTIVE(eng);
+    CHECK_2D_FORCING(eng);
     if (router2d.amrDynamic())
         return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     CHECK_TRI_IDX(idx, router2d);
@@ -1417,7 +1433,7 @@ int swmm_2d_force_rainfall(SWMM_Engine engine, int idx, double value, int mode, 
 
 int swmm_2d_force_rainfall_uniform(SWMM_Engine engine, double value, int mode, int persist) {
     GET_ENGINE(engine);
-    CHECK_2D_ACTIVE(eng);
+    CHECK_2D_FORCING(eng);
     if (router2d.amrDynamic())
         return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     if (!std::isfinite(value) || mode < SWMM_FORCING_NONE || mode > SWMM_FORCING_ADD ||
@@ -1442,9 +1458,53 @@ int swmm_2d_force_rainfall_uniform(SWMM_Engine engine, double value, int mode, i
     return SWMM_OK;
 }
 
+int swmm_2d_force_rainfall_bulk(SWMM_Engine engine, const int* idx, const double* values, int count,
+                                int mode, int persist) {
+    GET_ENGINE(engine);
+    CHECK_2D_FORCING(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
+    const int nt = router2d.mesh().n_triangles();
+    if (count < 0 || (count > 0 && !values) || (!idx && count != nt) || mode < SWMM_FORCING_NONE ||
+        mode > SWMM_FORCING_ADD ||
+        (persist != SWMM_FORCING_RESET && persist != SWMM_FORCING_PERSIST))
+        return SWMM_ERR_BADPARAM;
+    // Every entry is checked before any is stored: a refused call changes nothing.
+    for (int k = 0; k < count; ++k) {
+        if (idx && (idx[k] < 0 || idx[k] >= nt))
+            return SWMM_ERR_BADINDEX;
+        if (!std::isfinite(values[k]))
+            return SWMM_ERR_BADPARAM;
+    }
+    if (count == 0)
+        return SWMM_OK;
+    if (!router2d.state().runtime_forcings.rows.empty()) {
+        if (!idx && forcingOwned(router2d, 1, -1))
+            return SWMM_ERR_BADPARAM;
+        for (int k = 0; idx && k < count; ++k)
+            if (forcingOwned(router2d, 1, idx[k]))
+                return SWMM_ERR_BADPARAM;
+    }
+    if (eng->livePassiveExchange() && eng->livePassiveExchange()->preflightsHistory())
+        return SWMM_ERR_LIFECYCLE;
+    router2d.prepareOneShotForcing(eng->context());
+
+    auto& s = const_cast<openswmm::twoD::SurfaceStateData&>(router2d.state());
+    for (int k = 0; k < count; ++k) {
+        const auto i = static_cast<std::size_t>(idx ? idx[k] : k);
+        s.rainfall_forced.set(i, static_cast<int8_t>(mode));
+        s.rainfall_force_val.set(i, values[k]);
+        s.rainfall_persist.set(i, static_cast<int8_t>(persist));
+    }
+    s.forcing_dirty = true;
+    s.forcing_step_sync = true;
+    s.forcing_ever_set = true;
+    return SWMM_OK;
+}
+
 int swmm_2d_force_evap(SWMM_Engine engine, int idx, double value, int mode, int persist) {
     GET_ENGINE(engine);
-    CHECK_2D_ACTIVE(eng);
+    CHECK_2D_FORCING(eng);
     if (router2d.amrDynamic())
         return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     CHECK_TRI_IDX(idx, router2d);
@@ -1469,7 +1529,7 @@ int swmm_2d_force_evap(SWMM_Engine engine, int idx, double value, int mode, int 
 
 int swmm_2d_force_evap_uniform(SWMM_Engine engine, double value, int mode, int persist) {
     GET_ENGINE(engine);
-    CHECK_2D_ACTIVE(eng);
+    CHECK_2D_FORCING(eng);
     if (router2d.amrDynamic())
         return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     if (!std::isfinite(value) || mode < SWMM_FORCING_NONE || mode > SWMM_FORCING_ADD ||
@@ -1496,7 +1556,7 @@ int swmm_2d_force_evap_uniform(SWMM_Engine engine, double value, int mode, int p
 
 int swmm_2d_force_coupling_flux(SWMM_Engine engine, int idx, double value, int mode, int persist) {
     GET_ENGINE(engine);
-    CHECK_2D_ACTIVE(eng);
+    CHECK_2D_FORCING(eng);
     if (router2d.amrDynamic())
         return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     CHECK_TRI_IDX(idx, router2d);
@@ -1519,7 +1579,7 @@ int swmm_2d_force_coupling_flux(SWMM_Engine engine, int idx, double value, int m
 
 int swmm_2d_force_clear_all(SWMM_Engine engine) {
     GET_ENGINE(engine);
-    CHECK_2D_ACTIVE(eng);
+    CHECK_2D_FORCING(eng);
     if (router2d.amrDynamic())
         return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     if (eng->livePassiveExchange() && eng->livePassiveExchange()->preflightsHistory())

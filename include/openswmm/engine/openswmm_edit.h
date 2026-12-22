@@ -83,7 +83,8 @@ typedef enum SWMM_RefType {
     SWMM_REF_STREET = 18,       /**< A street holds a reference. */
     SWMM_REF_INLET_DESIGN = 19, /**< An inlet design holds a reference. */
     SWMM_REF_LANDUSE = 20,      /**< A land use holds a reference. */
-    SWMM_REF_CONTROL_RULE = 21  /**< A control rule references the object by name. */
+    SWMM_REF_CONTROL_RULE = 21, /**< A control rule references the object by name. */
+    SWMM_REF_RAINFALL_2D = 22   /**< A [2D_RAINFALL] row holds a reference. */
 } SWMM_RefType;
 
 /**

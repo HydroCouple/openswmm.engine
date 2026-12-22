@@ -23,6 +23,17 @@ retroactive.
 
 ## [Unreleased]
 
+- **Rainfall per region of the 2D mesh (#411).** A new section, `[2D_RAINFALL]`
+  (`TAG GAGE [FACTOR]`), gives the cells carrying a tag their own rain gage and factor; the other
+  cells follow `RAINFALL_MODE`. A tag on no cell is an error at initialize. C API
+  `swmm_2d_rainfall_tags_count/get_tag/get/set/remove`; Python `surface2d.rainfall_tags`.
+- **Bulk 2D rainfall forcing (#411).** `swmm_2d_force_rainfall_bulk()` (Python
+  `surface2d.force_rainfall_bulk()`) sets the rate of every cell, or of a list of cells, in one
+  call, and changes nothing if any entry is refused.
+- **2D forcing setters no longer pull the surface from the GPU (#411).** Each call transferred and
+  cleared the applied infiltration and coupling of every cell, so forcing a mesh cell by cell cost
+  a device round trip per cell. The setters now read nothing back, and the Kokkos solver drains
+  those arrays at most once between advances, which also helps loops over the per-cell getters.
 - **A revision can keep content that is not part of the model (#409).** `swmm_scn_attach()` keeps
   text with a revision under a kind, one per kind (attaching again replaces it), and
   `swmm_scn_attachments()` lists a revision's attachments, all of them or one kind. They are stored

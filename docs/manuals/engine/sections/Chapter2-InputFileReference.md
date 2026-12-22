@@ -2617,7 +2617,7 @@ Rainfall, evaporation and infiltration
 
 | Keyword | Values | Default | Description |
 |---|---|---|---|
-| RAINFALL_MODE | NATURAL_NEIGHBOUR (NATURAL_NEIGHBOR) / NEAREST_NEIGHBOUR (NEAREST_NEIGHBOR) / SYSTEM / NONE | NATURAL_NEIGHBOUR | How rain gage rainfall is mapped onto the cells: natural-neighbour interpolation of the located gages (inverse-distance outside their hull), the closest located gage (first-listed wins a tie), the uniform mean of all gages, or no rain on the mesh. Use NONE when subcatchments already capture the storm. The OPENSWMM_2D_RAINFALL_MODE environment variable overrides the key. |
+| RAINFALL_MODE | NATURAL_NEIGHBOUR (NATURAL_NEIGHBOR) / NEAREST_NEIGHBOUR (NEAREST_NEIGHBOR) / SYSTEM / NONE | NATURAL_NEIGHBOUR | How rain gage rainfall is mapped onto the cells: natural-neighbour interpolation of the located gages (inverse-distance outside their hull), the closest located gage (first-listed wins a tie), the uniform mean of all gages, or no rain on the mesh. Cells whose tag has a [2D_RAINFALL] row take that row's gage instead, under every mode. Use NONE when subcatchments already capture the storm. The OPENSWMM_2D_RAINFALL_MODE environment variable overrides the key. |
 | EVAPORATION | NO / OFF / YES / ON / FORCING / CLIMATE | YES | NO zeroes the mesh evaporation sink. YES applies only per-cell forcing supplied through the API. CLIMATE evaporates every unforced cell at the project [EVAPORATION] rate; forcing still overrides it. |
 | INFILTRATION | YES / ON / NO / OFF / AUTO | AUTO | Process enable for mesh infiltration. AUTO runs it when any [2D_INFILTRATION_DEFAULTS] or [2D_INFILTRATION] row resolves or a [2D_AQUIFER] row covers a cell; NO keeps the rows but deactivates them for the run, and also stops every aquifer-owned cell taking in water, so a [2D_AQUIFER] receives no recharge (a warning says so); YES warns when nothing resolves. |
 | INFIL_STEP | HH:MM:SS, HH:MM or seconds | 0 (unset) | Infiltration update cadence. Unset falls back to [2D_INFILTRATION_OPTIONS] INFIL_STEP, then to the project WET_STEP. When both are present this key wins. |
@@ -2742,7 +2742,7 @@ Parameters:
 V1, V2, V3    0-based indices of the three vertices, from [2D_VERTICES].
 ManningsN    Manning's roughness coefficient (n) of the cell.
 InitDepth    initial water depth in the mesh's length units (ft or m); must be >= 0 (default 0 = dry).
-Tag    optional classification name of the cell, matched by [2D_INFILTRATION_DEFAULTS] and by the TAG scope of the aquifer, quality and groundwater sections, and usable instead of the index in [2D_TRIANGLE_NODE_MAP].
+Tag    optional classification name of the cell, matched by [2D_INFILTRATION_DEFAULTS], [2D_RAINFALL] and by the TAG scope of the aquifer, quality and groundwater sections, and usable instead of the index in [2D_TRIANGLE_NODE_MAP].
 
 Remarks:
 Cells are numbered 0, 1, 2, ... in file order, triangles first and then every [2D_QUADS] row; that unified 0-based index is the TRI column of [2D_INITIAL_VELOCITY], [2D_BOUNDARY_CONDITIONS] and [2D_BOUNDARY_QUALITY] and the Cell column of [2D_INITIAL_HGL], and the CELL column (1-based) of the other cell-addressed sections. A triangle row that follows a quad row is a parse error.
@@ -2825,7 +2825,7 @@ Parameters:
 Path    absolute path, or a path relative to the directory of the input file. Surrounding double quotes are stripped; an unquoted path containing spaces is rejoined from its tokens.
 
 Remarks:
-Only the first FILE line of the section is read. The conventional extension is `.2dm`, but the file is plain input-file text: any of [2D_OPTIONS], [2D_VERTICES], [2D_TRIANGLES], [2D_QUADS], [2D_REFINEMENT], [2D_INITIAL_VELOCITY], [2D_INITIAL_HGL], [2D_VERTEX_NODE_MAP], [2D_TRIANGLE_NODE_MAP], [2D_SUBCATCHMENT_CELL_MAP], [2D_BOUNDARY_CONDITIONS], [2D_EDGE_CONVEYANCE], [2D_INITIAL_QUALITY], [2D_INITIAL_BED_QUALITY], [2D_BOUNDARY_QUALITY], [2D_INFILTRATION_OPTIONS], [2D_INFILTRATION_DEFAULTS] and [2D_INFILTRATION], with the same grammar as here. It may not contain [2D_MESH_FILE] itself, and it does not carry the aquifer, coverage, loading, curb-length or [GW_*] sections, which stay in the main file.
+Only the first FILE line of the section is read. The conventional extension is `.2dm`, but the file is plain input-file text: any of [2D_OPTIONS], [2D_VERTICES], [2D_TRIANGLES], [2D_QUADS], [2D_REFINEMENT], [2D_INITIAL_VELOCITY], [2D_INITIAL_HGL], [2D_VERTEX_NODE_MAP], [2D_TRIANGLE_NODE_MAP], [2D_SUBCATCHMENT_CELL_MAP], [2D_BOUNDARY_CONDITIONS], [2D_EDGE_CONVEYANCE], [2D_INITIAL_QUALITY], [2D_INITIAL_BED_QUALITY], [2D_BOUNDARY_QUALITY], [2D_INFILTRATION_OPTIONS], [2D_INFILTRATION_DEFAULTS] and [2D_INFILTRATION], with the same grammar as here. It may not contain [2D_MESH_FILE] itself, and it does not carry the [2D_RAINFALL], aquifer, coverage, loading, curb-length or [GW_*] sections, which stay in the main file.
 
 The external file is parsed after the main file. Per section, the external file wins: a section present in both replaces the inline rows rather than adding to them, and its [2D_OPTIONS] values override inline ones. Its own `;; UNITS:` header is honoured (see [2D_VERTICES]). A missing or unreadable file is fatal when the model is opened for a run.
 
@@ -3107,6 +3107,40 @@ INFIL_STEP is the only keyword accepted; any other is a parse error. [2D_OPTIONS
 This section has no counterpart in SWMM 5.
 
 <!-- source: src/engine/2d/input/SectionHandlers2D.cpp:1053-1071 (registration 1290-1291) -->
+
+### Section: [2D_RAINFALL] {#engine_manual_sect_2D_RAINFALL}
+
+Purpose:
+Assigns a rain gage and a factor to every cell that carries a given tag.
+
+Format:
+```
+Tag  Gage  (Factor)
+```
+
+Parameters:
+Tag    a cell tag from [2D_TRIANGLES] or [2D_QUADS].
+Gage    name of a rain gage in [RAINGAGES].
+Factor    dimensionless factor on the gage's rainfall; must be >= 0 (default 1).
+
+Remarks:
+A tagged cell takes its gage's rainfall times Factor, whatever the gage's location. Every other cell follows [2D_OPTIONS] RAINFALL_MODE, so under NONE only the tagged cells receive rain. Each tag may have one row. A tag that is on no cell is an initialise error. Deleting a gage deletes its rows.
+
+When the gages already hold rainfall excess (losses subtracted), give the tagged cells the method NONE in [2D_INFILTRATION_DEFAULTS], or the losses are taken twice.
+
+Rainfall forced at run time applies on top of the row: an override replaces it and an addition adds to it. The section stays in the main input file when the mesh is external.
+
+Example:
+```
+[2D_RAINFALL]
+;;Tag    Gage        Factor
+URBAN    RG_Paved    1.0
+PARK     RG_Pervious 0.8
+```
+
+This section has no counterpart in SWMM 5.
+
+<!-- source: src/engine/core/Rainfall2D.cpp (reader); src/engine/2d/SurfaceRouter2D.cpp (resolveTagRain, gageRatesToCells) -->
 
 ### Section: [2D_INFILTRATION_DEFAULTS] {#engine_manual_sect_2D_INFILTRATION_DEFAULTS}
 
@@ -3604,7 +3638,7 @@ Percent    percent of the cell's area covered by that land use; >= 0, and the pe
 Remarks:
 A row carries the whole coverage set of its scope: a later row with the same scope replaces the earlier one rather than adding to it, and the scopes resolve `*`, then TAG, then CELL, the most specific winning. An unknown land use, a tag that matches no cell or a cell beyond the mesh is fatal at initialise, as is a model with no [LANDUSES] or no transported species.
 
-Buildup accrues per cell, land use and species with the land use's [BUILDUP] function, is swept on the [LANDUSES] schedule and washed off by the cell's own runoff (its net outflow per runoff step) into the cell's species row. Under [2D_OPTIONS] RAINFALL_MODE NONE the rows are inert (the subcatchments own the surface); a covered cell that lies inside a subcatchment which itself has [COVERAGES] raises a double-counting warning. A land use whose buildup is normalised per curb length needs a [2D_CURB_LENGTH] on every cell it covers.
+Buildup accrues per cell, land use and species with the land use's [BUILDUP] function, is swept on the [LANDUSES] schedule and washed off by the cell's own runoff (its net outflow per runoff step) into the cell's species row. Under [2D_OPTIONS] RAINFALL_MODE NONE without [2D_RAINFALL] rows the rows are inert (the subcatchments own the surface); a covered cell that lies inside a subcatchment which itself has [COVERAGES] raises a double-counting warning. A land use whose buildup is normalised per curb length needs a [2D_CURB_LENGTH] on every cell it covers.
 
 This section has no counterpart in SWMM 5.
 

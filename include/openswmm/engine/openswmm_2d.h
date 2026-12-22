@@ -1145,10 +1145,10 @@ SWMM_ENGINE_API int swmm_2d_get_rainfall(SWMM_Engine engine, int idx, double* ra
  *  @ingroup engine_2d
  *
  * @param[out] method Required method-code destination: 0 natural neighbour, 1 IDW fallback, 2
- * nearest, or -1 without per-cell weights.
+ * nearest, 3 a [2D_RAINFALL] row, or -1 without per-cell weights.
  * @param[out] gage_indices Writable capacity-int array; may be NULL only when capacity is zero.
- * @param[out] weights Writable capacity-double array of matching normalized weights; NULL only
- * for zero capacity.
+ * @param[out] weights Writable capacity-double array of matching normalized weights (for method 3
+ * the row's factor); NULL only for zero capacity.
  * @param[in] capacity Nonnegative array capacity; only min(capacity, *count) rows are copied.
  * @param[out] count Required total contributor count, possibly greater than capacity.
  * @param[in] engine Borrowed live engine handle; all caller storage remains caller-owned.
@@ -1897,6 +1897,105 @@ SWMM_ENGINE_API int swmm_2d_force_rainfall(SWMM_Engine engine, int idx, double v
  */
 SWMM_ENGINE_API int swmm_2d_force_rainfall_uniform(SWMM_Engine engine, double value, int mode,
                                                    int persist);
+
+/**
+ * @brief Force rainfall on many cells in one call: every cell, or a list of them.
+ *
+ * Equivalent to ::swmm_2d_force_rainfall on each cell in turn, with one synchronization for the
+ * whole call. Use it for gridded rain or rain computed during a run; for a fixed gage per region
+ * see ::swmm_2d_rainfall_tags_set.
+ *  @ingroup engine_2d
+ *
+ * @param[in] engine Borrowed live engine handle; all caller storage remains caller-owned.
+ * Serialize calls with stepping and other engine edits.
+ * @param[in] idx count zero-based cell indices, or NULL for every cell in index order. Cells not
+ * listed keep their forcing. A repeated index takes its last value.
+ * @param[in] values count finite rates in m/s.
+ * @param[in] count Number of values; must equal the cell count when @p idx is NULL. A list of zero
+ * cells is accepted and changes nothing.
+ * @param[in] mode SWMM_FORCING_NONE to clear, SWMM_FORCING_OVERRIDE to replace, or
+ * SWMM_FORCING_ADD to add.
+ * @param[in] persist SWMM_FORCING_RESET for one routing window or SWMM_FORCING_PERSIST until
+ * cleared.
+ * @note Requires an active surface router, as ::swmm_2d_force_rainfall does. A refused call changes
+ * nothing.
+ * @return SWMM_OK; SWMM_ERR_BADHANDLE; SWMM_ERR_BADINDEX for a cell index out of range;
+ * SWMM_ERR_BADPARAM for a null or non-finite value, a wrong count, an unknown mode or persist, or a
+ * cell whose rainfall a named runtime source owns; SWMM_ERR_LIFECYCLE before initialization and
+ * under [2D_OPTIONS] AMR DYNAMIC.
+ */
+SWMM_ENGINE_API int swmm_2d_force_rainfall_bulk(SWMM_Engine engine, const int* idx,
+                                                const double* values, int count, int mode,
+                                                int persist);
+
+/* =========================================================================
+ * Rainfall by region tag — `[2D_RAINFALL]`
+ * ========================================================================= */
+
+/** @brief Number of `[2D_RAINFALL]` rows.
+ *
+ *  Each row gives the cells carrying one region tag their own rain gage and a factor; every other
+ *  cell follows `[2D_OPTIONS] RAINFALL_MODE`. The rows are model data, available with or without a
+ *  mesh.
+ *
+ *  @param[in] engine Engine handle.
+ *  @param[out] count Row count.
+ *  @returns `SWMM_OK`; `SWMM_ERR_BADHANDLE`; `SWMM_ERR_BADPARAM` on NULL @p count;
+ *           `SWMM_ERR_LIFECYCLE` before a model is open.
+ *  @ingroup engine_2d */
+SWMM_ENGINE_API int swmm_2d_rainfall_tags_count(SWMM_Engine engine, int* count);
+
+/** @brief Read the tag of one `[2D_RAINFALL]` row.
+ *
+ *  Copies up to `buflen-1` bytes and always NUL-terminates (the ::swmm_2d_get_triangle_tag
+ *  convention).
+ *
+ *  @param[in] engine Engine handle.
+ *  @param[in] row    Row in `[0, swmm_2d_rainfall_tags_count)`.
+ *  @param[out] buf   Caller-allocated output buffer.
+ *  @param[in] buflen Capacity of @p buf in bytes; must be > 0.
+ *  @returns `SWMM_OK`; `SWMM_ERR_BADHANDLE`; `SWMM_ERR_BADINDEX`; `SWMM_ERR_BADPARAM`;
+ *           `SWMM_ERR_LIFECYCLE` before a model is open.
+ *  @ingroup engine_2d */
+SWMM_ENGINE_API int swmm_2d_rainfall_tags_get_tag(SWMM_Engine engine, int row, char* buf,
+                                                  int buflen);
+
+/** @brief Read the gage and factor of one `[2D_RAINFALL]` row.
+ *
+ *  @param[in] engine    Engine handle.
+ *  @param[in] row       Row in `[0, swmm_2d_rainfall_tags_count)`.
+ *  @param[out] gage_idx Rain gage index.
+ *  @param[out] factor   Dimensionless factor on the gage's rainfall.
+ *  @returns `SWMM_OK`; `SWMM_ERR_BADHANDLE`; `SWMM_ERR_BADINDEX`; `SWMM_ERR_BADPARAM` on a NULL
+ *           output; `SWMM_ERR_LIFECYCLE` before a model is open.
+ *  @ingroup engine_2d */
+SWMM_ENGINE_API int swmm_2d_rainfall_tags_get(SWMM_Engine engine, int row, int* gage_idx,
+                                              double* factor);
+
+/** @brief Add or replace the `[2D_RAINFALL]` row of a tag.
+ *
+ *  The tag is matched exactly against the cells' tags at initialize, where a tag on no cell is an
+ *  error; it is not checked here, so rows may be set before the mesh. Deleting a gage deletes its
+ *  rows.
+ *
+ *  @param[in] engine   Engine handle.
+ *  @param[in] tag      Region tag; no white space, `;` or `"`, and not starting with `[`.
+ *  @param[in] gage_idx Rain gage index.
+ *  @param[in] factor   Finite factor of 0 or more on the gage's rainfall.
+ *  @returns `SWMM_OK`; `SWMM_ERR_BADHANDLE`; `SWMM_ERR_BADINDEX` for an unknown gage;
+ *           `SWMM_ERR_BADPARAM` for a bad tag or factor; `SWMM_ERR_LIFECYCLE` once initialized.
+ *  @ingroup engine_2d */
+SWMM_ENGINE_API int swmm_2d_rainfall_tags_set(SWMM_Engine engine, const char* tag, int gage_idx,
+                                              double factor);
+
+/** @brief Remove the `[2D_RAINFALL]` row of a tag; its cells follow `RAINFALL_MODE` again.
+ *
+ *  @param[in] engine Engine handle.
+ *  @param[in] tag    Tag to remove; must be non-empty.
+ *  @returns `SWMM_OK` (also when the tag has no row); `SWMM_ERR_BADHANDLE`; `SWMM_ERR_BADPARAM` on
+ *           a NULL or empty tag; `SWMM_ERR_LIFECYCLE` once initialized.
+ *  @ingroup engine_2d */
+SWMM_ENGINE_API int swmm_2d_rainfall_tags_remove(SWMM_Engine engine, const char* tag);
 
 /**
  * @brief Force evaporation on a specific triangle.

@@ -771,6 +771,14 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
                                    std::to_string(d.idwCells) +
                                    " cells outside the gage hull or with degenerate weights.");
     }
+    tag_rain_ = resolveTagRain(ctx, mesh_);
+    for (const auto& row : ctx.rainfall_2d) {
+        bool used = false;
+        for (std::size_t i = 0; !used && i < mesh_.tri_tag.size(); ++i)
+            used = mesh_.tri_tag[i] == row.tag;
+        if (!used)
+            throw std::runtime_error("[2D_RAINFALL] tag '" + row.tag + "' is on no mesh cell.");
+    }
 
     // Resolve deferred coupling node names → indices
     for (int v = 0; v < mesh_.n_vertices(); ++v) {
@@ -4965,7 +4973,7 @@ void SurfaceRouter2D::gageRatesToCells(const SimulationContext& ctx,
     const RainfallInterpolator& interp = authored ? authored_interp_ : interp_;
     out.resize(static_cast<std::size_t>(msh.n_triangles()));
 
-    if (n_gages <= 0 || options_.rainfall_mode == RainfallMode::NONE) {
+    if (n_gages <= 0) {
         std::fill(out.begin(), out.end(), 0.0);
         return;
     }
@@ -4980,9 +4988,11 @@ void SurfaceRouter2D::gageRatesToCells(const SimulationContext& ctx,
     for (int g = 0; g < n_gages; ++g)
         rain_si[static_cast<std::size_t>(g)] = rates[static_cast<std::size_t>(g)] * to_ms;
 
-    if ((options_.rainfall_mode == RainfallMode::NATURAL_NEIGHBOUR ||
-         options_.rainfall_mode == RainfallMode::NEAREST_NEIGHBOUR) &&
-        interp.ready()) {
+    if (options_.rainfall_mode == RainfallMode::NONE) {
+        std::fill(out.begin(), out.end(), 0.0);
+    } else if ((options_.rainfall_mode == RainfallMode::NATURAL_NEIGHBOUR ||
+                options_.rainfall_mode == RainfallMode::NEAREST_NEIGHBOUR) &&
+               interp.ready()) {
         // Natural-neighbour (Laplace) interpolation inside the gage hull, IDW
         // outside — applied as the precomputed per-cell sparse weighted sum.
         interp.apply(rain_si, out);
@@ -4994,6 +5004,32 @@ void SurfaceRouter2D::gageRatesToCells(const SimulationContext& ctx,
         mean /= static_cast<double>(n_gages);
         std::fill(out.begin(), out.end(), mean);
     }
+
+    // [2D_RAINFALL]: the tagged cells take their own gage.
+    const TagRain& tagged = authored ? authored_tag_rain_ : tag_rain_;
+    for (std::size_t k = 0; k < tagged.cell.size(); ++k)
+        out[static_cast<std::size_t>(tagged.cell[k])] =
+            rain_si[static_cast<std::size_t>(tagged.gage[k])] * tagged.factor[k];
+}
+
+SurfaceRouter2D::TagRain SurfaceRouter2D::resolveTagRain(const SimulationContext& ctx,
+                                                         const MeshData& mesh) {
+    TagRain out;
+    if (ctx.rainfall_2d.empty())
+        return out;
+    std::unordered_map<std::string, const Rainfall2DRow*> row_of;
+    for (const auto& row : ctx.rainfall_2d)
+        row_of.emplace(row.tag, &row);
+    const int n = std::min(mesh.n_triangles(), static_cast<int>(mesh.tri_tag.size()));
+    for (int i = 0; i < n; ++i) {
+        const auto it = row_of.find(mesh.tri_tag[static_cast<std::size_t>(i)]);
+        if (it == row_of.end())
+            continue;
+        out.cell.push_back(i);
+        out.gage.push_back(it->second->gage);
+        out.factor.push_back(it->second->factor);
+    }
+    return out;
 }
 
 /**
@@ -6075,6 +6111,7 @@ void SurfaceRouter2D::amrAttach(SimulationContext& ctx, double mesh_to_si) {
     amr_streak_.assign(static_cast<std::size_t>(forest_->nodeCount()), 0);
     amr_gage_to_si_ = mesh_to_si;
     authored_interp_ = interp_;
+    authored_tag_rain_ = tag_rain_;
     published_ = state_;
     published_stale_ = true;
     const int n = mesh_.n_cells();
@@ -6532,6 +6569,7 @@ void SurfaceRouter2D::amrApply(SimulationContext& ctx, const std::vector<int>& t
                   options_.rainfall_mode == RainfallMode::NEAREST_NEIGHBOUR
                       ? RainfallInterpolator::Method::NearestNeighbour
                       : RainfallInterpolator::Method::NaturalNeighbour);
+    tag_rain_ = resolveTagRain(ctx, mesh_);
     rain_gage_last_.clear(); // the next batch maps the gage rates onto the new cells
     reconstructVertexHeads(mesh_, state_, options_.num_threads);
     refreshOutputGradients(mesh_, state_, options_);

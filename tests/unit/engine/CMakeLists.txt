@@ -1397,6 +1397,14 @@ if(OPENSWMM_BUILD_2D)
     # Rainfall→mesh interpolation (natural-neighbour / IDW) + RAINFALL_MODE
     # option round-trip. Pure geometry over the engine-exported interpolator.
     add_gtest_unit(test_engine_2d_rainfall_interp test_2d_rainfall_interp.cpp)
+    # [2D_RAINFALL] gage and factor per region tag (#411): parse, C API, gage delete and undo,
+    # .inp / GeoPackage round trip, the rain on the cells, and the bulk rainfall setter.
+    add_gtest_unit(test_engine_2d_rainfall_tags test_2d_rainfall_tags.cpp)
+    if(NOT WIN32 AND OPENSWMM_BUILD_GPU_PLUGIN AND OPENSWMM_GPU_BACKEND STREQUAL "omp"
+            AND TARGET openswmm_gpu_omp)
+        target_compile_definitions(test_engine_2d_rainfall_tags PRIVATE OPENSWMM_TEST_HAVE_OMP_PLUGIN)
+        add_dependencies(test_engine_2d_rainfall_tags openswmm_gpu_omp)
+    endif()
     # VFR (volume–free-surface) closure + VFR_FACE edge gate: closure math
     # (round-trip / monotone / C¹ / dry anchor), lake-at-rest C-property at a
     # shoreline (zero fluxes under VFR, spurious under FLAT — the uphill-creep

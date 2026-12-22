@@ -60,6 +60,7 @@
 #include "core/FileIO.hpp" // issue #7: UTF-8 paths on Windows
 #include "Constants.hpp"
 #include "NodeCoupling2D.hpp"
+#include "Rainfall2D.hpp"
 #include "PathResolver.hpp"
 #include "SimulationContext.hpp"
 #include "../data/StorageGeometry.hpp"
@@ -5508,6 +5509,17 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
             std::fprintf(f, ";;%-14s %-8s %s\n", "Node", "Type", "KEY=VALUE ...");
             for (int r = 0; r < ctx.node_coupling_2d.count(); ++r)
                 std::fprintf(f, "%s\n", nodecoupling2d::formatRow(ctx, r).c_str());
+        }
+    }
+    // [2D_RAINFALL] — names gages, so it stays in the main file when the mesh is external.
+    if (!ctx.rainfall_2d.empty()) {
+        if (swmm5) {
+            note("SWMM 5 export omits [2D_RAINFALL]");
+        } else {
+            sec(f, "2D_RAINFALL");
+            std::fprintf(f, ";;%-14s %-16s %s\n", "Tag", "Gage", "Factor");
+            for (int r = 0; r < static_cast<int>(ctx.rainfall_2d.size()); ++r)
+                std::fprintf(f, "%s\n", rainfall2d::formatRow(ctx, r).c_str());
         }
     }
     if (!swmm5 && !write2DSections(f, ctx, dst_dir, force_abs_paths, warnings, opts))

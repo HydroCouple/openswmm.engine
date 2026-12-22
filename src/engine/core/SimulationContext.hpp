@@ -108,6 +108,7 @@
 #include "../data/InflowData.hpp"
 #include "../data/InfraData.hpp"
 #include "../data/NodeCoupling2DData.hpp"
+#include "../data/Rainfall2DData.hpp"
 #include "../hydraulics/Transect.hpp"
 #include "../hydraulics/XSectBoundary.hpp"
 #include "../hydraulics/ChebSection.hpp"
@@ -1528,6 +1529,10 @@ struct SimulationContext {
      *          drops and renumbers.
      */
     NodeCoupling2DRows node_coupling_2d;
+
+    /// [2D_RAINFALL] rows: the gage and factor of each mesh region tag, one row per tag
+    /// (core/Rainfall2D.hpp). Model data, kept with or without a mesh.
+    std::vector<Rainfall2DRow> rainfall_2d;
 
     /**
      * @brief Per-node flag: 1 if the node is a 2D-coupled junction (a non-outfall

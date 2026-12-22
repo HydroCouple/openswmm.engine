@@ -1489,6 +1489,15 @@ public:
      */
     const RainfallInterpolator& rainfallInterpolator() const noexcept { return interp_; }
 
+    /// The [2D_RAINFALL] cells of one mesh, ascending: cell[k] takes gage[k] times factor[k]
+    /// whatever RAINFALL_MODE maps onto the others.
+    struct TagRain {
+        std::vector<int> cell, gage;
+        std::vector<double> factor;
+    };
+    /// The run mesh's [2D_RAINFALL] cells, resolved at initialize().
+    const TagRain& tagRain() const noexcept { return tag_rain_; }
+
     /**
      * @brief Per-row buffer for `[2D_BOUNDARY_CONDITIONS]` parse output.
      *
@@ -1909,6 +1918,7 @@ private:
     /// sum), and per run cell the applied depth of the routing step being booked.
     std::vector<double> amr_infil_rate_, amr_applied_run_;
     RainfallInterpolator authored_interp_;
+    TagRain authored_tag_rain_;
     bool solver_announced_ = false;
     void amrAttach(SimulationContext& ctx, double mesh_to_si);
     void amrAdaptIfDue(SimulationContext& ctx, double dt, bool final_batch);
@@ -2424,6 +2434,10 @@ private:
     /// initialize() (gage positions are fixed for a run); applied each step in
     /// updateRainfall() for RainfallMode::NATURAL_NEIGHBOUR.
     RainfallInterpolator interp_;
+
+    /// Match the [2D_RAINFALL] tags to the cells of @p mesh.
+    static TagRain resolveTagRain(const SimulationContext& ctx, const MeshData& mesh);
+    TagRain tag_rain_;
 
     /// Gage rainfall (user units) the current cell field was built from. A
     /// change forces a refresh ahead of the 30 s cadence, so the field never

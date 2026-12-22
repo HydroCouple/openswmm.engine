@@ -78,6 +78,12 @@ and the number of cells that received inverse-distance weights. The
 environment variable `OPENSWMM_2D_RAINFALL_MODE` (`natural`, `nearest`,
 `system`, `none`) overrides the deck key at initialisation.
 
+A `[2D_RAINFALL]` row (`TAG GAGE [FACTOR]`) takes precedence over every mode
+for the cells carrying its tag: they receive that gage's intensity times the
+factor, with no interpolation. The other cells keep the mode's value, so
+`NONE` with rows rains on the tagged regions only. See
+@ref engine_manual_sect_2D_RAINFALL "[2D_RAINFALL]".
+
 ### 8.2.2 The weights
 
 Gage positions do not change during a run, so the interpolation is split into

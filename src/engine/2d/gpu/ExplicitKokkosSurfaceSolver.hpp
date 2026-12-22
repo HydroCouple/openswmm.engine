@@ -552,6 +552,10 @@ private:
     std::vector<double> fold_out_host_, pin_coupling_host_;
     /// The state arrays hold pending applied values: the next fold uploads them whole.
     bool host_applied_dirty_ = true;
+    /// The device may hold applied depths no reader has drained: set by whatever fires sources,
+    /// cleared by the drain in ensureHost, so repeated host reads between advances cost nothing
+    /// (#411). Conservative: it may be set over a ledger of zeros.
+    bool applied_host_stale_ = true;
     bool cum_host_stale_ = false, memory_host_stale_ = false, subcatch_host_stale_ = false;
     /// Size each mirror to its bound vector, uploading the host contents on a shape change.
     void syncLedgerMirrors();

@@ -518,7 +518,7 @@ std::vector<std::string> SurfaceQuality2D::resolve(const SimulationContext& ctx,
     }
 
     // ---- ownership (D-A23) ---------------------------------------------------
-    if (opts.rainfall_mode == RainfallMode::NONE) {
+    if (opts.rainfall_mode == RainfallMode::NONE && ctx.rainfall_2d.empty()) {
         out.push_back("[2D_COVERAGES] authored but RAINFALL_MODE NONE — the subcatchments own the "
                       "surface (no rain on the mesh); cell buildup / washoff is inert this run.");
         return out;

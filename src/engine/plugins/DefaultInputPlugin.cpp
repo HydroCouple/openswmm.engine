@@ -33,6 +33,7 @@
 #include "../input/PostParseResolver.hpp"
 #include "../core/InpWriter.hpp"
 #include "../core/NodeCoupling2D.hpp"
+#include "../core/Rainfall2D.hpp"
 #include "../core/SimulationContext.hpp"
 
 // Section handler includes
@@ -185,6 +186,8 @@ void DefaultInputPlugin::register_builtin_handlers() {
     registry_.register_builtin("2D_SNOW", input::handle_mesh_snow_cells);
     // Per-node 1D↔2D coupling type: node data, read with or without a mesh.
     registry_.register_builtin("2D_NODE_COUPLING", nodecoupling2d::readSection);
+    // Gage and factor per mesh region tag: names a gage, read with or without a mesh.
+    registry_.register_builtin("2D_RAINFALL", rainfall2d::readSection);
 
     // Inflows / loading
     registry_.register_builtin("INFLOWS", input::handle_inflows);

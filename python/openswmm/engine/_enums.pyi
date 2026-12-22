@@ -945,6 +945,7 @@ class RefType(IntEnum):
     INLET_DESIGN = 19
     LANDUSE = 20
     CONTROL_RULE = 21
+    RAINFALL_2D = 22
 
 
 class TableType(IntEnum):

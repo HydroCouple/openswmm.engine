@@ -813,6 +813,7 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
     d_infil_host_ = DView("infil_host", nt);
     d_coupling_host_ = DView("coupling_host", nt);
     host_applied_dirty_ = true;
+    applied_host_stale_ = true;
     cum_host_stale_ = memory_host_stale_ = subcatch_host_stale_ = false;
     // Plan S4: the host arrays are the source at initialize, so they are current; the reader
     // cell list is rebuilt once the router has registered its cells and the pins are known.
@@ -1339,6 +1340,7 @@ void ExplicitKokkosSurfaceSolver::lazySourcesDev(double t) {
     const double dt_lazy = t - t_last_sync_;
     if (dt_lazy <= 0.0)
         return;
+    applied_host_stale_ = true;
     const int nt = mesh_->n_triangles();
     auto vol = d_volume_, head = d_head_, depth = d_depth_;
     auto rain = d_rain_, coup = d_coup_, evap = d_evap_, infil = d_infil_;
@@ -4895,6 +4897,7 @@ double ExplicitKokkosSurfaceSolver::advance(double t_current, double t_target) {
     if (!initialized_ || t_target <= t_current)
         return t_target;
     kperf::count_advance();
+    applied_host_stale_ = true;
 
     double t = t_current;
     if (t_last_sync_ > t_current)
@@ -5458,7 +5461,7 @@ void ExplicitKokkosSurfaceSolver::ensureHostUnguarded(unsigned fields) {
         if (v && !v->empty() && v->size() == d.extent(0))
             hostRefresh(*v, d);
     };
-    if (fields & kLedgerApplied) {
+    if ((fields & kLedgerApplied) && applied_host_stale_) {
         // What the publish drained before the ledgers stayed on the device: the pending applied
         // depths and volumes added into the state arrays, the evaporation into its total.
         Kokkos::fence();
@@ -5481,6 +5484,7 @@ void ExplicitKokkosSurfaceSolver::ensureHostUnguarded(unsigned fields) {
         for (int b = 0; b < nblocks; ++b)
             evaporation += fold_out_host_[3 * static_cast<std::size_t>(b) + 2];
         state_->evap_loss_total += evaporation;
+        applied_host_stale_ = false;
     }
     // Plan S4: the surface arrays, whole, when a reader wants more than the registered cells.
     if (const unsigned want = fields & (kHostSurface | kHostTransport) & ~host_valid_) {
@@ -5976,6 +5980,7 @@ void ExplicitKokkosSurfaceSolver::statsEnvelopesDev(double span) {
 }
 
 void ExplicitKokkosSurfaceSolver::markHostStale() {
+    applied_host_stale_ = true; // again after advance(): a read during it cleared the flag
     host_valid_ = 0;
     host_list_valid_ = 0;
     // OPENSWMM_2D_HOST_EAGER=1: pull everything at every publish, as before plan S4. A fallback

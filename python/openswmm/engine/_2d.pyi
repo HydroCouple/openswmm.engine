@@ -863,6 +863,19 @@ class Surface2D:
         """
         ...
 
+    def force_rainfall_bulk(
+        self,
+        values: npt.ArrayLike,
+        cells: npt.ArrayLike | None = ...,
+        *,
+        mode: SurfaceForcingMode = ...,
+        persist: ForcingPersist = ...,
+    ) -> None:
+        """Force rainfall (m/s) on every triangle, or on the listed C{cells},
+        in one call. A refused call changes nothing.
+        """
+        ...
+
     def force_evap(
         self,
         idx: int,
@@ -1289,6 +1302,11 @@ class Surface2D:
     # ====================================================================
 
     @property
+    def rainfall_tags(self) -> Rainfall2DTags:
+        """``surface2d.rainfall_tags`` — region tag → L{Rainfall2DRow} mapping."""
+        ...
+
+    @property
     def infiltration(self) -> "Infiltration2DView":
         """``surface2d.infiltration`` — the per-cell infiltration sub-view.
 
@@ -1316,6 +1334,33 @@ class Infil2DCell(NamedTuple):
 
     row: Infil2DRow
     is_override: bool
+
+
+class Rainfall2DRow(NamedTuple):
+    """One C{[2D_RAINFALL]} row: a rain gage index and a factor on its rainfall."""
+
+    gage: int
+    factor: float = ...
+
+
+class Rainfall2DTags(MutableMapping[str, Rainfall2DRow]):
+    """``surface2d.rainfall_tags`` — region tag → L{Rainfall2DRow} mapping.
+
+    Mirrors C{[2D_RAINFALL]}. Cells without a row follow C{RAINFALL_MODE}.
+    """
+
+    def __init__(self, owner: Solver | ModelBuilder | int) -> None: ...
+    def __len__(self) -> int: ...
+    def __iter__(self) -> Iterator[str]: ...
+    def __getitem__(self, key: str) -> Rainfall2DRow: ...
+    def __setitem__(
+        self,
+        key: str,
+        value: Rainfall2DRow | tuple[int | str, float] | Mapping[str, Any],
+    ) -> None:
+        """Set the row of a tag. The gage is an index or a gage ID; a mapping may omit C{factor}."""
+        ...
+    def __delitem__(self, key: str) -> None: ...
 
 
 class Infil2DDefaults(MutableMapping[str, Infil2DRow]):

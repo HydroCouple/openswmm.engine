@@ -37,7 +37,7 @@ from libc.stdlib cimport calloc, free
 from libc.string cimport memcpy
 
 from collections import namedtuple
-from collections.abc import MutableMapping
+from collections.abc import Mapping, MutableMapping
 
 from ._2d cimport *
 from ._enums import (SurfaceForcingMode, ForcingPersist, SurfaceBoundaryType,
@@ -46,7 +46,7 @@ from ._enums import (SurfaceForcingMode, ForcingPersist, SurfaceBoundaryType,
 
 from ._common cimport (_check, _read_engine_index_string, _TextBufs, _tb_open,
                        _tb_retry, _tb_str, _tb_close)
-from ._common cimport SWMM_Engine, SWMM_NodeCoupling2DParam, swmm_node_validate_2d_coupling, swmm_node_replace_2d_coupling, swmm_node_count
+from ._common cimport SWMM_Engine, swmm_gage_index, SWMM_NodeCoupling2DParam, swmm_node_validate_2d_coupling, swmm_node_replace_2d_coupling, swmm_node_count
 from ._access import resolve_owner
 from ._exceptions import StaleObjectError, raise_for_code
 
@@ -81,11 +81,13 @@ cdef class Surface2D:
     cdef long long _generation
     cdef object _groundwater
     cdef object _infiltration
+    cdef object _rainfall_tags
 
     def __cinit__(self, owner):
         self._owner = resolve_owner(owner)
         self._generation = self._owner.generation
         self._infiltration = None
+        self._rainfall_tags = None
         self._groundwater = None
 
     @property
@@ -254,7 +256,8 @@ cdef class Surface2D:
     def rainfall_weights(self, int cell):
         """Return (method, gage indices, weights) as owned snapshots.
 
-        Method: 0 natural neighbour, 1 IDW, 2 nearest, -1 not applicable.
+        Method: 0 natural neighbour, 1 IDW, 2 nearest, 3 the cell's
+        C{[2D_RAINFALL]} row (weight = its factor), -1 not applicable.
         """
         cdef int method = -1
         cdef int count = 0
@@ -1756,6 +1759,57 @@ cdef class Surface2D:
         _check(swmm_2d_force_rainfall_uniform(self._h(), value,
                                               int(mode), int(persist)))
 
+    def force_rainfall_bulk(self, values, cells=None, *,
+                            mode=SurfaceForcingMode.OVERRIDE,
+                            persist=ForcingPersist.RESET):
+        """Force rainfall on every triangle, or on a list of them, in one call.
+
+        The same as L{force_rainfall} on each cell in turn, but the solver
+        synchronizes once for the whole call, which matters on a GPU. For a
+        fixed gage per region use L{rainfall_tags} instead.
+
+        @param values: Rainfall rates (m/s): one per triangle, or one per
+            entry of C{cells}.
+        @type values: collections.abc.Sequence or np.ndarray
+        @param cells: Triangle indices, or C{None} for every triangle in
+            index order. Triangles not listed keep their forcing.
+        @type cells: collections.abc.Sequence or np.ndarray or None
+        @param mode: How the values are applied (C{OVERRIDE} or C{ADD}).
+        @type mode: L{SurfaceForcingMode}
+        @param persist: C{PERSIST} to hold until cleared; C{RESET} for a
+            single step.
+        @type persist: L{ForcingPersist}
+        @raise ValueError: If C{values} has the wrong length.
+        @raise EngineError: If the C API rejects the forcing; nothing has
+            changed then.
+        """
+        cdef np.ndarray[double, ndim=1] v = np.ascontiguousarray(
+            values, dtype=np.float64).reshape(-1)
+        cdef np.ndarray[np.int32_t, ndim=1] c
+        cdef const int* idx = NULL
+        cdef int n = <int>v.shape[0]
+        cdef int expected
+        if cells is None:
+            expected = self.n_triangles
+        else:
+            c = np.ascontiguousarray(cells, dtype=np.int32).reshape(-1)
+            expected = <int>c.shape[0]
+            idx = <const int*>c.data
+        if n != expected:
+            raise ValueError(
+                f"force_rainfall_bulk expects {expected} values, got {n}")
+        if n == 0:
+            return
+        cdef void* eng = self._h()
+        cdef const double* p = <const double*>v.data
+        cdef int m = int(mode)
+        cdef int hold = int(persist)
+        cdef int err
+        with self._owner._operation(<uintptr_t>eng):
+            with nogil:
+                err = swmm_2d_force_rainfall_bulk(eng, idx, p, n, m, hold)
+        _check(err)
+
     def force_evap(self, int idx, double value, *,
                    mode=SurfaceForcingMode.OVERRIDE,
                    persist=ForcingPersist.RESET):
@@ -2380,6 +2434,125 @@ cdef class Surface2D:
         if self._infiltration is None:
             self._infiltration = Infiltration2DView(self._owner)
         return self._infiltration
+
+    @property
+    def rainfall_tags(self):
+        """``surface2d.rainfall_tags`` — region tag → L{Rainfall2DRow} mapping.
+
+        @return: The cached L{Rainfall2DTags} for this mesh.
+        @rtype: Rainfall2DTags
+        """
+        self._h()
+        if self._rainfall_tags is None:
+            self._rainfall_tags = Rainfall2DTags(self._owner)
+        return self._rainfall_tags
+
+
+# ========================================================================
+# Rainfall by region tag — [2D_RAINFALL]
+# ========================================================================
+
+Rainfall2DRow = namedtuple("Rainfall2DRow", "gage factor", defaults=(1.0,))
+Rainfall2DRow.__doc__ = """One C{[2D_RAINFALL]} row: a rain gage index and a factor on its rainfall."""
+
+
+class Rainfall2DTags(MutableMapping):
+    """``surface2d.rainfall_tags`` — region tag → L{Rainfall2DRow} mapping.
+
+    Mirrors C{[2D_RAINFALL]}: every cell carrying the tag takes the gage's
+    rainfall times the factor, and every other cell follows
+    C{[2D_OPTIONS] RAINFALL_MODE}.
+
+    .. code-block:: python
+
+        tags = solver.surface2d.rainfall_tags
+        tags["URBAN"] = Rainfall2DRow(gage=1, factor=0.8)
+        tags["PARK"] = {"gage": "RG2"}      # a gage ID works too; factor 1
+        del tags["PARK"]
+
+    Assignment is only accepted before the solver initializes, when the tags
+    are matched to the mesh; a tag on no cell is an error there.
+    """
+
+    def __init__(self, owner):
+        self._owner = resolve_owner(owner)
+        self._generation = self._owner.generation
+
+    def _address(self):
+        if self._generation != self._owner.generation:
+            raise StaleObjectError("Rainfall tags were invalidated")
+        return self._owner.handle
+
+    def __len__(self):
+        cdef void* eng = <void*><uintptr_t>self._address()
+        cdef int n = 0
+        _check(swmm_2d_rainfall_tags_count(eng, &n))
+        return n
+
+    def _tags(self):
+        """Return the tags in file order."""
+        cdef void* eng = <void*><uintptr_t>self._address()
+        cdef int n = 0
+        cdef _TextBufs t
+        cdef int i
+        _check(swmm_2d_rainfall_tags_count(eng, &n))
+        out = []
+        _tb_open(&t, 1)
+        try:
+            for i in range(n):
+                while True:
+                    _check(swmm_2d_rainfall_tags_get_tag(eng, i, t.p[0], t.size))
+                    if not _tb_retry(&t):
+                        break
+                out.append(_tb_str(&t, 0))
+        finally:
+            _tb_close(&t)
+        return out
+
+    def __iter__(self):
+        return iter(self._tags())
+
+    def __getitem__(self, key):
+        cdef void* eng = <void*><uintptr_t>self._address()
+        cdef int gage = -1
+        cdef double factor = 0.0
+        cdef int i
+        tags = self._tags()
+        for i in range(len(tags)):
+            if tags[i] != key:
+                continue
+            _check(swmm_2d_rainfall_tags_get(eng, i, &gage, &factor))
+            return Rainfall2DRow(gage, factor)
+        raise KeyError(key)
+
+    def __setitem__(self, key, value):
+        cdef void* eng = <void*><uintptr_t>self._address()
+        cdef bytes tag = str(key).encode("utf-8")
+        cdef bytes gage_id
+        cdef int gage
+        row = Rainfall2DRow(**value) if isinstance(value, Mapping) else Rainfall2DRow(*value)
+        if isinstance(row.gage, str):
+            gage_id = row.gage.encode("utf-8")
+            gage = swmm_gage_index(eng, gage_id)
+            if gage < 0:
+                raise KeyError(row.gage)
+        else:
+            gage = int(row.gage)
+        _check(swmm_2d_rainfall_tags_set(eng, tag, gage, float(row.factor)))
+
+    def __delitem__(self, key):
+        cdef void* eng = <void*><uintptr_t>self._address()
+        cdef bytes tag
+        if key not in self:
+            raise KeyError(key)
+        tag = str(key).encode("utf-8")
+        _check(swmm_2d_rainfall_tags_remove(eng, tag))
+
+    def __repr__(self):
+        try:
+            return f"<Rainfall2DTags {sorted(self)}>"
+        except Exception:
+            return "<Rainfall2DTags (unavailable)>"
 
 
 # ========================================================================

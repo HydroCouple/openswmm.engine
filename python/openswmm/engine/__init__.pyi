@@ -147,6 +147,8 @@ from ._spatial import Spatial as Spatial
 from ._2d import Surface2D as Surface2D
 from ._2d import Infiltration2DView as Infiltration2DView
 from ._2d import Infil2DDefaults as Infil2DDefaults
+from ._2d import Rainfall2DRow as Rainfall2DRow
+from ._2d import Rainfall2DTags as Rainfall2DTags
 from ._2d import Infil2DRow as Infil2DRow
 from ._2d import Infil2DCell as Infil2DCell
 

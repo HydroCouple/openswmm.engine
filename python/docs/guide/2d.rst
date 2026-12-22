@@ -248,6 +248,8 @@ uses the 2-D-specific enums:
      - Rainfall on one triangle.
    * - ``force_rainfall_uniform(value, *, mode, persist)``
      - Rainfall on every triangle.
+   * - ``force_rainfall_bulk(values, cells=None, *, mode, persist)``
+     - One rate per triangle, or per listed triangle, in one call.
    * - ``force_evap(idx, value, *, mode, persist)``
      - Evaporation on one triangle.
    * - ``force_evap_uniform(value, *, mode, persist)``
@@ -256,6 +258,20 @@ uses the 2-D-specific enums:
      - Coupling flux on one triangle.
    * - ``force_clear_all()``
      - Remove every 2-D forcing.
+
+----
+
+Rainfall by region
+------------------
+
+``surface2d.rainfall_tags`` maps a region tag of the mesh to a rain gage and a
+factor (``[2D_RAINFALL]``). Triangles whose tag has no row follow
+``RAINFALL_MODE``. Set the rows before the solver initializes:
+
+.. code-block:: python
+
+    tags = solver.surface2d.rainfall_tags
+    tags["URBAN"] = Rainfall2DRow(gage=1, factor=0.8)
 
 ----
 
