@@ -302,7 +302,8 @@ TEST(ParticleTrackingApi, UniformFlowRunAndRead) {
     EXPECT_EQ(swmm_ptrack_default_path(results.c_str(), next.data(), next.size(), &required),
               SWMM_OK);
     next.resize(required - 1);
-    EXPECT_EQ(next, kDir + "/uniform_results.ptrace-2.h5");
+    // As paths: on Windows the engine joins the file name with a backslash.
+    EXPECT_EQ(fs::path(next), fs::path(kDir) / "uniform_results.ptrace-2.h5");
     swmm_ptrack_close(tracker);
 
     // ---- read the trace back through the reader API
@@ -504,7 +505,7 @@ TEST(ParticleTrackingApi, PolygonSourceCancelAndRefusals) {
     EXPECT_EQ(swmm_ptrack_get_run_info(tracker, &runInfo), SWMM_ERR_LIFECYCLE);
 
     ASSERT_EQ(swmm_ptrack_run(tracker, nullptr, nullptr, nullptr), SWMM_OK) << swmm_ptrack_error();
-    EXPECT_EQ(text(swmm_ptrack_output_path, tracker), trace);
+    EXPECT_EQ(fs::path(text(swmm_ptrack_output_path, tracker)), fs::path(trace));
     ASSERT_EQ(swmm_ptrack_get_run_info(tracker, &runInfo), SWMM_OK);
     EXPECT_EQ(runInfo.released_count, 2);
     EXPECT_NEAR(runInfo.balance[SWMM_PTRACK_BALANCE_RELEASED], 4, 1e-9);
