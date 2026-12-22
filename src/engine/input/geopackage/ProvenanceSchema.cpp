@@ -209,22 +209,34 @@ CREATE TABLE IF NOT EXISTS prov_attachments (
 ) WITHOUT ROWID;
 )SQL";
 
-/// Insert a file-wide gpkg_extensions row unless the extension is registered already. The scope
-/// is write-only: a reader that does not know the extension still reads the file safely, so GIS
-/// tools open it without a warning (owner decision at gate G1, 2026-12-19). A row an earlier
-/// build wrote as read-write is moved to write-only.
-static void register_extension(sqlite3* db, const char* name, const char* definition) {
-    auto row = prepare(db, "INSERT INTO gpkg_extensions "
-                           "(table_name, column_name, extension_name, definition, scope) "
-                           "SELECT NULL, NULL, ?1, ?2, 'write-only' WHERE NOT EXISTS "
-                           "(SELECT 1 FROM gpkg_extensions WHERE extension_name = ?1)");
-    bind_text(row.get(), 1, name);
-    bind_text(row.get(), 2, definition);
-    checked_model_step(db, row.get());
-    auto scope = prepare(db, "UPDATE gpkg_extensions SET scope = 'write-only' "
-                             "WHERE extension_name = ?1 AND scope IS NOT 'write-only'");
-    bind_text(scope.get(), 1, name);
-    checked_model_step(db, scope.get());
+/// Register the engine's two extensions on the provenance tables (the prov_ tables, which the
+/// history module alone writes) unless they are registered there already. The rows name tables,
+/// not the whole file (#410): GDAL warns about a whole-file extension it does not know each time
+/// it opens the file for update, as QGIS does, but checks a table's extensions only when that
+/// table is opened. So the model layers open without a warning, and a GIS user who opens a
+/// provenance table to edit it is warned off. The scope is write-only: a reader that does not
+/// know the extensions still reads the file safely (owner decision at gate G1, 2026-12-19). The
+/// whole-file rows earlier builds wrote are removed. The schema version sits on prov_snapshots,
+/// which records it with each snapshot too.
+static void register_extensions(sqlite3* db) {
+    exec(db, "DELETE FROM gpkg_extensions WHERE table_name IS NULL AND extension_name IN "
+             "('openswmm_provenance', 'openswmm_schema_version')");
+    auto tables = prepare(db, "INSERT INTO gpkg_extensions "
+                              "(table_name, column_name, extension_name, definition, scope) "
+                              "SELECT name, NULL, 'openswmm_provenance', ?1, 'write-only' "
+                              "FROM sqlite_master WHERE type = 'table' "
+                              "AND name LIKE 'prov\\_%' ESCAPE '\\' AND name NOT IN "
+                              "(SELECT table_name FROM gpkg_extensions WHERE extension_name = "
+                              "'openswmm_provenance' AND table_name IS NOT NULL) ORDER BY name");
+    bind_text(tables.get(), 1, "https://hydrocouple.org/openswmm/gpkg/provenance/1");
+    checked_model_step(db, tables.get());
+    auto version = prepare(db, "INSERT INTO gpkg_extensions "
+                               "(table_name, column_name, extension_name, definition, scope) "
+                               "SELECT 'prov_snapshots', NULL, 'openswmm_schema_version', ?1, "
+                               "'write-only' WHERE NOT EXISTS (SELECT 1 FROM gpkg_extensions "
+                               "WHERE extension_name = 'openswmm_schema_version')");
+    bind_text(version.get(), 1, kSchemaVersion);
+    checked_model_step(db, version.get());
 }
 
 void create_provenance_schema(sqlite3* db) {
@@ -249,9 +261,7 @@ void create_provenance_schema(sqlite3* db) {
             exec(db, std::string("ALTER TABLE simulations ADD COLUMN ") + column + " TEXT");
     }
 
-    register_extension(db, "openswmm_provenance",
-                       "https://hydrocouple.org/openswmm/gpkg/provenance/1");
-    register_extension(db, "openswmm_schema_version", kSchemaVersion);
+    register_extensions(db);
     // A file an earlier version registered moves up to this one; an equal value is left alone
     // so that a second call writes nothing.
     auto bump = prepare(db, "UPDATE gpkg_extensions SET definition = ?1 "

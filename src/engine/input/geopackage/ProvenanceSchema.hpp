@@ -50,9 +50,10 @@ inline constexpr int kHashVersion = 1;
  *
  * @details Creates gpkg_extensions and every prov_ table when absent, adds revision_id,
  *          model_snapshot, model_hash, author, agent_session and app to an older simulations
- *          table, registers the `openswmm_provenance` extension and sets
- *          `openswmm_schema_version` to kSchemaVersion, both with scope write-only. A second
- *          call changes nothing. Called by create_schema(), after the simulations table exists.
+ *          table, registers the `openswmm_provenance` extension on each prov_ table and sets
+ *          `openswmm_schema_version` to kSchemaVersion on prov_snapshots, all with scope
+ *          write-only, in place of the whole-file rows earlier builds wrote. A second call
+ *          changes nothing. Called by create_schema(), after the simulations table exists.
  *
  * @param[in,out] db Open writable database.
  * @throws GpkgError on failure.

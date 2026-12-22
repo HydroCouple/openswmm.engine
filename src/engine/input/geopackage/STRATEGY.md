@@ -1000,12 +1000,15 @@ SpatiaLite adds a runtime dependency and is not available on all platforms. GeoP
 
 ## 8. Migration & Versioning
 
-The GeoPackage will include a `schema_version` entry in `gpkg_extensions`:
+The GeoPackage includes a `schema_version` entry in `gpkg_extensions`, on `prov_snapshots` rather
+than the whole file, so that GDAL does not warn against editing the model layers (#410):
 
 ```sql
 INSERT INTO gpkg_extensions (table_name, column_name, extension_name, definition, scope)
-VALUES (NULL, NULL, 'openswmm_schema_version', 'v1.0.0', 'read-write');
+VALUES ('prov_snapshots', NULL, 'openswmm_schema_version', '1.3.0', 'write-only');
 ```
+
+The file names GeoPackage 1.2 in `PRAGMA user_version` (10200) unless it names a version already.
 
 Future schema changes will increment this version and include migration SQL in `GeoPackageSchema`. The reader will check this version on open and apply migrations as needed.
 

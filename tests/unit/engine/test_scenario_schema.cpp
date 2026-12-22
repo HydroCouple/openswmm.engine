@@ -116,7 +116,23 @@ TEST(ScenarioSchema, CreatingItTwiceChangesNothing) {
     std::ofstream(file.parent_path() / "first.txt") << first;
     std::ofstream(file.parent_path() / "second.txt") << second;
     EXPECT_EQ(first, second);
-    EXPECT_EQ(db.scalar("SELECT count(*) FROM gpkg_extensions"), "2");
+    EXPECT_EQ(db.scalar("SELECT count(*) FROM gpkg_extensions"), "15")
+        << "the provenance extension on 14 tables, and the schema version";
+}
+
+// The file names its GeoPackage version, as GeoPackage 1.2 and later require; a file that
+// names one already keeps it (#410).
+TEST(ScenarioSchema, NamesItsGeoPackageVersion) {
+    const fs::path file = freshFolder("user_version") / "model.gpkg";
+    createFile(file);
+    Db db(file);
+    EXPECT_EQ(db.scalar("PRAGMA user_version"), "10200");
+    exec(db.get(), "PRAGMA user_version=0"); // as every file written before #410
+    gpkg::create_schema(db.get());
+    EXPECT_EQ(db.scalar("PRAGMA user_version"), "10200");
+    exec(db.get(), "PRAGMA user_version=10400");
+    gpkg::create_schema(db.get());
+    EXPECT_EQ(db.scalar("PRAGMA user_version"), "10400");
 }
 
 // Every provenance table has the plan's columns, types and keys, plus the hash_version the
@@ -196,18 +212,24 @@ TEST(ScenarioSchema, TablesMatchThePlan) {
         EXPECT_NE(std::find(simulations.begin(), simulations.end(), column), simulations.end())
             << column;
 
-    // The extension row, as the plan writes it but write-only (owner decision at gate G1,
-    // 2026-12-19), and the schema version.
+    // The extension rows, write-only (owner decision at gate G1, 2026-12-19), on the tables
+    // rather than the whole file (#410): the provenance extension on every provenance table,
+    // and the schema version on prov_snapshots.
     const std::string extensions = "SELECT table_name, column_name, extension_name, "
                                    "definition, scope FROM gpkg_extensions ORDER BY "
-                                   "extension_name";
-    const std::vector<std::string> registered{
-        "NULL | NULL | openswmm_provenance | "
-        "https://hydrocouple.org/openswmm/gpkg/provenance/1 | write-only",
-        "NULL | NULL | openswmm_schema_version | 1.3.0 | write-only"};
+                                   "extension_name, table_name";
+    std::vector<std::string> registered;
+    for (const auto& [table, columns] : expected)
+        registered.push_back(table + " | NULL | openswmm_provenance | "
+                                     "https://hydrocouple.org/openswmm/gpkg/provenance/1 | "
+                                     "write-only");
+    registered.push_back("prov_snapshots | NULL | openswmm_schema_version | 1.3.0 | write-only");
     EXPECT_EQ(rows(db.get(), extensions), registered);
-    // A file an earlier build registered read-write is moved to write-only.
-    exec(db.get(), "UPDATE gpkg_extensions SET scope = 'read-write'");
+    // The whole-file rows of earlier builds, read-write or write-only, move onto the tables.
+    exec(db.get(), "DELETE FROM gpkg_extensions");
+    exec(db.get(), "INSERT INTO gpkg_extensions VALUES (NULL, NULL, 'openswmm_provenance', "
+                   "'https://hydrocouple.org/openswmm/gpkg/provenance/1', 'read-write'), "
+                   "(NULL, NULL, 'openswmm_schema_version', '1.2.0', 'write-only')");
     gpkg::create_provenance_schema(db.get());
     EXPECT_EQ(rows(db.get(), extensions), registered);
     EXPECT_EQ(gpkg::schema_version(db.get()), "1.3.0");
@@ -334,8 +356,10 @@ TEST_P(ScenarioSchemaFixture, KeepsItsRowsAndItsModel) {
 
     std::map<std::string, std::vector<std::string>> kept;
     std::map<std::string, std::string> columns;
+    std::string version;
     {
         Db db(before);
+        version = db.scalar("PRAGMA user_version");
         for (const auto& table : tablesOf(db.get())) {
             std::string list;
             for (const auto& column : columnsOf(db.get(), table))
@@ -349,17 +373,25 @@ TEST_P(ScenarioSchemaFixture, KeepsItsRowsAndItsModel) {
         gpkg::create_schema(db.get());
         for (const auto& [table, was] : kept) {
             // Rebuilt tables and registry tables the migration itself fills are compared on
-            // the columns the file had. The one row a migration changes: the engine's own
-            // extensions, which an earlier build registered read-write, become write-only.
+            // the columns the file had. The rows a migration changes: the engine's own
+            // extensions, which earlier builds registered for the whole file, move onto the
+            // provenance tables (#410); TablesMatchThePlan checks the rows they become.
             std::vector<std::string> expected = was;
-            const std::string old_scope = "| read-write";
-            if (table == "gpkg_extensions")
-                for (auto& row : expected)
-                    if (row.find("| openswmm_") != std::string::npos && row.ends_with(old_scope))
-                        row.replace(row.size() - old_scope.size(), old_scope.size(),
-                                    "| write-only");
-            EXPECT_EQ(tableRows(db.get(), table, columns[table]), expected) << table;
+            std::vector<std::string> found = tableRows(db.get(), table, columns[table]);
+            if (table == "gpkg_extensions") {
+                const auto ours = [](const std::string& row) {
+                    return row.find("| openswmm_") != std::string::npos;
+                };
+                std::erase_if(expected, ours);
+                std::erase_if(found, ours);
+            }
+            EXPECT_EQ(found, expected) << table;
         }
+        EXPECT_EQ(db.scalar("SELECT count(*) FROM gpkg_extensions WHERE table_name IS NULL "
+                            "AND extension_name LIKE 'openswmm%'"),
+                  "0");
+        // The file names GeoPackage 1.2 unless it named a version already (#410).
+        EXPECT_EQ(db.scalar("PRAGMA user_version"), version == "0" ? "10200" : version);
         EXPECT_EQ(gpkg::schema_version(db.get()), gpkg::kSchemaVersion);
         EXPECT_EQ(db.scalar("SELECT count(*) FROM prov_revisions"), "0");
         exec(db.get(), "PRAGMA wal_checkpoint(TRUNCATE)");

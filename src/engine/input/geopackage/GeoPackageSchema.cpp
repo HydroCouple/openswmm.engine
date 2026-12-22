@@ -1520,6 +1520,16 @@ void create_schema(sqlite3* db) {
     exec(db, "PRAGMA journal_mode=WAL");
     exec(db, "PRAGMA foreign_keys=ON");
     exec(db, "PRAGMA application_id=0x47504B47"); // 'GPKG'
+    // GeoPackage 1.2 and later name their version in user_version; a file without one makes
+    // GDAL warn on every open (#410). A file that names a version already keeps it.
+    {
+        auto version = prepare(db, "PRAGMA user_version");
+        const bool unset =
+            sqlite3_step(version.get()) == SQLITE_ROW && sqlite3_column_int(version.get(), 0) == 0;
+        version.reset();
+        if (unset)
+            exec(db, "PRAGMA user_version=10200"); // GeoPackage 1.2
+    }
 
     exec(db, GPKG_METADATA_DDL);
     exec(db, PART_A1_DDL);
