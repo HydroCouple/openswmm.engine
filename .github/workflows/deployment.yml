@@ -613,9 +613,9 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install --quiet 'cmake>=4.3' ninja 'Cython>=3.0.12' numpy
-          python scripts/build_wheel_cuda_plugin.py --cuda-version "$CUDA_VERSION" \
-            --stage "$GITHUB_WORKSPACE/wheel-gpu-plugins"
-          echo "OPENSWMM_WHEEL_GPU_PLUGIN_DIR=$GITHUB_WORKSPACE/wheel-gpu-plugins" >> "$GITHUB_ENV"
+          stage="$(cygpath -m "$GITHUB_WORKSPACE")/wheel-gpu-plugins"
+          python scripts/build_wheel_cuda_plugin.py --cuda-version "$CUDA_VERSION" --stage "$stage"
+          echo "OPENSWMM_WHEEL_GPU_PLUGIN_DIR=$stage" >> "$GITHUB_ENV"
 
       - name: Build wheels
         uses: pypa/cibuildwheel@v3.1.4

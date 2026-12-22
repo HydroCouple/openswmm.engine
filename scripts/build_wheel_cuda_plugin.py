@@ -137,7 +137,8 @@ def msvc_environment(env: dict[str, str]) -> dict[str, str]:
     """*env* as a Visual Studio x64 developer prompt has it: Ninja and nvcc need cl on PATH."""
     if not WINDOWS or shutil.which("cl"):
         return env
-    vswhere = Path(env["ProgramFiles(x86)"]) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+    program_files = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+    vswhere = Path(program_files) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
     studio = subprocess.run(
         [str(vswhere), "-latest", "-products", "*", "-property", "installationPath",
          "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"],
@@ -149,7 +150,12 @@ def msvc_environment(env: dict[str, str]) -> dict[str, str]:
     listing = subprocess.run(
         f'call "{vcvars}" >nul && set', shell=True, check=True, capture_output=True, text=True, env=env,
     ).stdout
-    loaded = dict(line.split("=", 1) for line in listing.splitlines() if "=" in line)
+    # Names in upper case, as a copy of os.environ has them on Windows (PATH, not Path).
+    loaded = {
+        name.upper(): value
+        for name, value in (line.split("=", 1) for line in listing.splitlines() if "=" in line)
+        if name  # cmd lists per-drive directories as "=C:=..."
+    }
     # vcvars64 points VCPKG_ROOT at the vcpkg that ships with Visual Studio.
     if "VCPKG_ROOT" in env:
         loaded["VCPKG_ROOT"] = env["VCPKG_ROOT"]
@@ -165,7 +171,7 @@ def build(backend: str, stage: Path, build_dir: Path, cuda_root: Path | None) ->
     if cuda_root is not None:
         env["CUDA_PATH"] = str(cuda_root)
         env["PATH"] = str(cuda_root / "bin") + os.pathsep + env["PATH"]
-        run([str(cuda_root / "bin" / "nvcc"), "--version"], env)
+        run([str(cuda_root / "bin" / ("nvcc.exe" if WINDOWS else "nvcc")), "--version"], env)
     features = "2d;gpu" if backend == "omp" else f"2d;gpu-{backend}"
     target = f"openswmm_gpu_{backend}"
     run(
