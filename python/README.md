@@ -36,7 +36,8 @@ snapshot behavior under `python/docs/guide/`. The strict API coverage check is
 `python python/scripts/api_drift_audit.py --strict` from the repository root;
 `python python/scripts/engine_feature_gaps.py --check` and
 `python python/scripts/python_surface.py --check` complete the text-only gates CI
-runs with it.
+runs with it. `python python/scripts/check_all.py` runs all of them, the catalog
+check and the contract tests, exactly as CI does.
 
 Saved results have a named interface through `Results`. It reads 1D binary
 output and 2D HDF5 output independently of a running solver, including mixed

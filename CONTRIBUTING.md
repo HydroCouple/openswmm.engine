@@ -251,6 +251,22 @@ Before requesting review, confirm that your PR:
 - [ ] CI pipeline passes (see Section 12)
 - [ ] Documentation has been updated where applicable (Doxygen comments, README, etc.)
 - [ ] Anyone whose work is in the PR but who isn't a commit author is credited with a `Co-authored-by` line (Section 5); `AUTHORS.md` itself is regenerated at release, so don't edit it
+- [ ] If the PR adds, changes or removes a public C function, struct or enum, the API change checklist below is complete
+
+### API Change Checklist
+
+The public C API (`include/openswmm/engine/*.h`) is consumed by the Python bindings in this repository and, through them, by the WebAssembly package (`openswmm.engine.wasm`), the MCP server (`openswmm.mcp`) and gymnasium. A new C function lands with its Python binding in the same PR: a C function without one fails the `contracts` job and every wheel job. For each new or changed function:
+
+1. **Header.** Declare it with `SWMM_ENGINE_API` and a Doxygen comment (Section 18). The catalog reads the `@brief` as the description, the units from the parameter text (for example "project flow units") and the lifecycle states from the engine parameter, for example `@param[in] engine Engine handle (OPENED or RUNNING state).`
+2. **Cython declaration.** Declare it in the module's `.pxd` (or the `.pyx` extern block). A function deliberately left unbound goes in `KNOWN_UNBOUND` in `python/scripts/api_drift_audit.py`, with the reason.
+3. **Binding and stub.** Wrap it in the `.pyx` and give the Python member a typed signature in the matching `.pyi`. Every stub member must be implemented.
+4. **Enums.** A new `typedef enum SWMM_*` needs its `IntEnum` mirror in `python/openswmm/engine/_enums.py` and `_enums.pyi`.
+5. **Catalog.** Regenerate `python/openswmm/engine/catalog.json` with `python python/scripts/gen_catalog.py`. A new public class must be reachable (a root or a property in `python/scripts/catalog_overrides.json`) or listed under `exclude_classes`. Review the effect of each new method that no rule derives and record it under `effects` (`read`, `write`, `structural` or `file`). A renamed or removed path needs a `renamed` or `removed` entry and a higher `revision`; the generator refuses a silent rename.
+6. **Structs passed by pointer.** A new `SWMM_*` struct that crosses the API by pointer must be added to `STRUCTS_OF_INTEREST` in `openswmm.engine.wasm/tools/gen_bindings.py`, so its layout is checked there. Say so in the PR description.
+7. **Tests.** A C++ unit test under `tests/unit/` and a Python test under `python/tests/`.
+8. **Changelog.** An entry under `[Unreleased]` in `CHANGELOG.md`.
+9. **Run the contract checks.** `python python/scripts/check_all.py` runs every check of the `contracts` job (the API reachability audit, catalog freshness and effect review, engine feature gaps, the stub surface and the contract tests). CI runs the same script. No compiled engine is needed, only `pytest`.
+10. **Downstream.** The `downstream` job runs the MCP, gymnasium and platform contract tests against bindings built from the PR. It also checks the WebAssembly package's `dev` branch against the PR's headers; that check is advisory, and when it fails the PR should say that the WebAssembly raw layer needs a re-sync. The MCP server reaches new catalog members without code changes, but its deny lists and docs may need an update.
 
 ### Merge Policy
 
