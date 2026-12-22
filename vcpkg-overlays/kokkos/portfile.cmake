@@ -31,6 +31,10 @@ vcpkg_from_github(
         # accepts one Kokkos_ARCH_* and builds for that architecture alone, and
         # its relocatable device code does not run on another GPU generation.
         cuda-multi-architecture.patch
+        # MSVC 14.52 behind nvcc rejects a ViewCtorProp constructor with "C3520:
+        # 'P': parameter pack must be expanded in this context". Upstream fix
+        # c61b9c7b6, in Kokkos 5.3.0. Drop when the port moves to 5.3 or later.
+        msvc-cuda-view-ctor-prop.patch
 )
 
 # Kokkos' shared (DLL) build is broken on MSVC: kokkoscore.dll exports no

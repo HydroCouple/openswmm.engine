@@ -37,7 +37,8 @@ retroactive.
   workflow runs it, and it needs the user's NVIDIA driver. Linux CUDA builds now compile device
   code through CMake's CUDA language, as Windows does, so they carry all six GPU architectures
   (Turing to Blackwell) instead of one and no longer use `nvcc_wrapper` as the C++ compiler
-  (Kokkos overlay port-version 5). The Python wheels are unchanged and have no CUDA plugin.
+  (Kokkos overlay port-version 6, which also backports upstream's fix for an
+  MSVC error in `ViewCtorProp` under nvcc). The Python wheels are unchanged and have no CUDA plugin.
 - **Particle tracking post-processor and C API.** The 2D mass-tracer random-walk particle
   tracker that lived in the GUI moved into the engine as a headless post-processor over saved 2D
   HDF5 results (`src/engine/output/ParticleTracker.*`, `ParticleTraceJob.*`,
