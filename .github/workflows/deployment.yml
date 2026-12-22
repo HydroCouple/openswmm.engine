@@ -41,7 +41,7 @@ env:
   # with. Device code for Blackwell GPUs (10.0, 12.0) needs 12.8 or later. vcpkg
   # does not rebuild Kokkos when only the toolkit changes: bump the overlay
   # port's port-version with this.
-  CUDA_VERSION: "13.3.1"
+  CUDA_VERSION: "13.5.1"
 
 jobs:
   python-contracts:
@@ -329,7 +329,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           & "$root\bin\nvcc.exe" -c "$env:RUNNER_TEMP\cuda_smoke.cu" -o "$env:RUNNER_TEMP\cuda_smoke.obj"
           if ($LASTEXITCODE -ne 0) {
-            Write-Host "::error::nvcc could not compile a kernel: the CUDA component list is incomplete"
+            # Show each tool nvcc ran and the host compiler it ran them against.
+            & "$root\bin\nvcc.exe" -v -c "$env:RUNNER_TEMP\cuda_smoke.cu" -o "$env:RUNNER_TEMP\cuda_smoke.obj"
+            Write-Host "MSVC toolset: $env:VCToolsVersion"
+            Write-Host "::error::nvcc $($env:CUDA_VERSION) could not compile a kernel with this runner's MSVC"
             exit 1
           }
 
