@@ -67,6 +67,8 @@
 #include <openswmm/engine/openswmm_engine.h>
 
 #include "core/SWMMEngine.hpp"
+#include "hydraulics/Link.hpp"
+#include "hydraulics/XSectBatch.hpp"
 
 namespace {
 
@@ -511,6 +513,47 @@ TEST_F(ReactionLegacyBindingTest, HydraulicVariablesEqualTheConduitHydraulics) {
         swmm_engine_end(e);
         swmm_engine_destroy(e);
     }
+}
+
+// The same variables in a metric project are in metres and CMS, as treatment expressions are.
+TEST_F(ReactionLegacyBindingTest, HydraulicVariablesAreInProjectUnits) {
+    write_rxn("_r4_hyd_si.rxn", "[REACTION_SPECIES]\nBULK XD MG\nBULK XQ MG\nBULK XU MG\n"
+                                "BULK XRE MG\nBULK XUS MG\nBULK XFF MG\n"
+                                "[REACTION_PIPES]\nFORMULA XD D\nFORMULA XQ Q\nFORMULA XU U\n"
+                                "FORMULA XRE RE\nFORMULA XUS US\nFORMULA XFF FF\n"
+                                "[REACTION_TANKS]\nFORMULA XD D\n");
+    write_deck("_r4_hyd_si.inp", "org.hydrocouple.openswmm.reactions  config=\"_r4_hyd_si.rxn\"",
+               "FLOW_UNITS CMS\n");
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(e, "_r4_hyd_si.inp", "_r4_hyd_si.rpt", "_r4_hyd_si.out", nullptr),
+              SWMM_OK);
+    ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(e, 1), SWMM_OK);
+    double elapsed = 0.0;
+    int guard = 0;
+    do {
+        ASSERT_EQ(swmm_engine_step(e, &elapsed), SWMM_OK);
+    } while (elapsed > 0.0 && ++guard < 10000);
+    const auto& ctx = as_cpp_engine(e).context();
+    const double ft = 0.3048; // m; internal state is ft and cfs
+    const double y = ctx.links.depth[0], q = std::abs(ctx.links.flow[0]);
+    ASSERT_GT(y, 0.0);
+    ASSERT_GT(q, 0.0);
+    const auto& x = ctx.reactions.msx_link_conc;
+    ASSERT_GE(x.size(), 6u);
+    EXPECT_NEAR(x[0], y * ft, 1e-12);
+    EXPECT_NEAR(x[1], q * 0.02832, 1e-12); // the engine's cfs-to-CMS factor
+    ASSERT_GT(x[2], 0.0);
+    // The dimensionless pair is unit-free: FF = 8 (US / U)^2 and RE = 4 R U / nu in ft.
+    EXPECT_NEAR(x[5], 8.0 * x[4] * x[4] / (x[2] * x[2]), 1e-9 * x[5]);
+    const auto xs =
+        openswmm::link::buildXSectParams(ctx.links, 0, &ctx.transect_tables, &ctx.cheb_sections);
+    EXPECT_NEAR(x[2], q / openswmm::xsect::getAofY(xs, y) * ft, 1e-9 * x[2]);
+    EXPECT_NEAR(x[3], 4.0 * openswmm::xsect::getRofY(xs, y) * (x[2] / ft) / 1.1e-5, 1e-9 * x[3]);
+    ASSERT_FALSE(ctx.reactions.msx_node_conc.empty());
+    EXPECT_NEAR(ctx.reactions.msx_node_conc[0], ctx.nodes.depth[0] * ft, 1e-12);
+    swmm_engine_end(e);
+    swmm_engine_destroy(e);
 }
 
 // ---------------------------------------------------------------------------

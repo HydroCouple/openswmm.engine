@@ -4652,7 +4652,7 @@ void SurfaceRouter2D::applyAgingAndReactions(SimulationContext& ctx, double dt) 
     const bool kinetics = transport::ardReactionsActive(ctx) && nm + n_att > 0;
     const bool hydraulics = kinetics && transport::reactionUsesHydraulics(rx);
     if (hydraulics)
-        fillReactionHydraulics();
+        fillReactionHydraulics(ctx.options);
     const bool contact = kinetics && rx.wall_geometry;
     if (contact)
         react_av_.assign(nt, 0.0);
@@ -4700,7 +4700,7 @@ void SurfaceRouter2D::applyAgingAndReactions(SimulationContext& ctx, double dt) 
     ledgersChangedOnHost(ISurfaceSolver::kHostMass); // the host rewrote the reacting rows
 }
 
-void SurfaceRouter2D::fillReactionHydraulics() {
+void SurfaceRouter2D::fillReactionHydraulics(const SimulationOptions& project) {
     ensureHostSurface(ISurfaceSolver::kHostSurface);
     if (!(options_.momentum == Momentum2D::FULL_SWE && solver_->publishMomentumVelocity()))
         computeFaceVelocity(mesh_, state_, options_);
@@ -4718,6 +4718,7 @@ void SurfaceRouter2D::fillReactionHydraulics() {
         // computeFaceVelocity marks a wet cell without two independent wet edges as NaN.
         transport::reactionFrictionVars(std::isfinite(speed) ? speed : 0.0, depth,
                                         mesh_.mannings_n[c], hydvar);
+        transport::reactionHydraulicsToProjectUnits(project, hydvar);
     }
 }
 

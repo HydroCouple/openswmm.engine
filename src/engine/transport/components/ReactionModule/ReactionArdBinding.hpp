@@ -96,7 +96,7 @@ inline constexpr int kReactionHydraulicVars = 6;
  * - Argument min_store_vol: Below this volume a store has no meaningful concentration: MSX tank
  * integration is skipped there (mass-form kdecay still applies).
  * - Argument cell_hydraulics: Optional per-cell D, Q, U, RE, US, FF (kReactionHydraulicVars
- * per cell, cell-major; ft, cfs, ft/s). Null: each cell reads its conduit's values.
+ * per cell, cell-major; project units). Null: each cell reads its conduit's values.
  * - Argument cell_av: Optional per-cell contact area per litre of water (AV, AREA_UNITS/L), read
  * under WALL_GEOMETRY YES; a WALL species' row of cell_phi then holds a density on that area.
  * Null: AV from the cell's conduit.

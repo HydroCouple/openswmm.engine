@@ -152,8 +152,8 @@ ledger, and multi-species kinetics in **pipe** scope — an overland cell is a
 flowing element, not a tank — against the cell's own temperature row where
 heat is on. Dry cells are skipped; the age and temperature rows do not react.
 
-A pipe expression reads the cell's own hydraulics, in feet and feet per
-second as everywhere: `D` the mean depth (volume over cell area),
+A pipe expression reads the cell's own hydraulics, in the project's length
+units as everywhere: `D` the mean depth (volume over cell area),
 `U` the cell speed at that stage (0 where a wet cell's velocity cannot be
 resolved), and `US`, `FF` and `RE` from Manning's law with the cell's
 roughness and `D` as the hydraulic radius, so that on a uniform slope

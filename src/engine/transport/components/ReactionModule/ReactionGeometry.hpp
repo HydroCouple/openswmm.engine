@@ -156,7 +156,7 @@ inline void reactionFrictionVars(double u, double radius, double n, double* hydv
 }
 /**
  * @brief Fill D, Q, U, RE, US and FF for one network element from its current hydraulics.
- * @param[in] c Stable prepared geometry and current link/node state (ft, cfs).
+ * @param[in] c Stable prepared geometry and current link/node state (ft, cfs); results are in project units.
  * @param[in] link_element True link, false node.
  * @param[in] e Native element ID; invalid leaves all six zero.
  * @param[out] hydvar RxHydVar tuple; the six hydraulic slots are reset, others untouched.
@@ -164,6 +164,19 @@ inline void reactionFrictionVars(double u, double radius, double n, double* hydv
  * flow magnitude, per-barrel mean speed at that depth and the Manning-derived friction
  * variables; a dry conduit and a non-conduit link supply Q only. No allocation or mutation.
  */
+/**
+ * @brief Convert a D..FF tuple from internal units (ft, cfs, ft/s) to the project's units.
+ * @param[in] options Project FLOW_UNITS, which fix the length and flow units.
+ * @param[in,out] hydvar RxHydVar tuple; D, U and US scale by length, Q by flow.
+ */
+inline void reactionHydraulicsToProjectUnits(const SimulationOptions& options, double* hydvar) {
+    const double length = ucf::UCF(ucf::LENGTH, options);
+    hydvar[int(RxHydVar::D)] *= length;
+    hydvar[int(RxHydVar::Q)] *= ucf::UCF(ucf::FLOW, options);
+    hydvar[int(RxHydVar::U)] *= length;
+    hydvar[int(RxHydVar::US)] *= length;
+}
+
 inline void reactionHydraulics(const SimulationContext& c, bool link_element, int e,
                                double* hydvar) {
     for (int i = int(RxHydVar::D); i <= int(RxHydVar::FF); ++i)
@@ -172,7 +185,7 @@ inline void reactionHydraulics(const SimulationContext& c, bool link_element, in
         return;
     if (!link_element) {
         if (e < c.n_nodes())
-            hydvar[int(RxHydVar::D)] = c.nodes.depth[e];
+            hydvar[int(RxHydVar::D)] = c.nodes.depth[e] * ucf::UCF(ucf::LENGTH, c.options);
         return;
     }
     if (e >= c.n_links())
@@ -181,15 +194,15 @@ inline void reactionHydraulics(const SimulationContext& c, bool link_element, in
     hydvar[int(RxHydVar::Q)] = q;
     const int r = c.link_subtypes.conduit_row(e);
     const double y = c.links.depth[e];
-    if (r < 0 || !(y > 0))
-        return;
-    hydvar[int(RxHydVar::D)] = y;
-    const auto xs = link::buildXSectParams(c.links, e, &c.transect_tables, &c.cheb_sections);
-    const double area = xsect::getAofY(xs, y);
-    if (!(area > 0))
-        return;
-    const auto& conduits = c.link_subtypes.conduits;
-    reactionFrictionVars(q / (area * std::max(1, conduits.barrels[r])), xsect::getRofY(xs, y),
-                         conduits.roughness[r], hydvar);
+    if (r >= 0 && y > 0) {
+        hydvar[int(RxHydVar::D)] = y;
+        const auto xs = link::buildXSectParams(c.links, e, &c.transect_tables, &c.cheb_sections);
+        const double area = xsect::getAofY(xs, y);
+        const auto& conduits = c.link_subtypes.conduits;
+        if (area > 0)
+            reactionFrictionVars(q / (area * std::max(1, conduits.barrels[r])),
+                                 xsect::getRofY(xs, y), conduits.roughness[r], hydvar);
+    }
+    reactionHydraulicsToProjectUnits(c.options, hydvar);
 }
 } // namespace openswmm::transport

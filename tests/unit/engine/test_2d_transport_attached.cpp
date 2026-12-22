@@ -19,7 +19,7 @@
  * @brief     Hydraulic variables and attached (WALL) species in the mesh's reaction stage.
  *
  * @details Two parts. The hydraulic variables: pipe expressions on a cell read its depth, speed,
- *          shear velocity, Reynolds number and friction factor in ft and ft/s, current at every
+ *          shear velocity, Reynolds number and friction factor in project units, current at every
  *          reaction stage and not only on the statistics cadence, and `Q` is refused by name.
  *          The attached species: a WALL species is a density on the cell's plan area that only
  *          the reaction stage changes, so an exchange written with AV conserves mass between the
@@ -196,11 +196,11 @@ void expectProbesMatchCell(const Model& r, int c) {
     const auto uc = static_cast<std::size_t>(c);
     const double h = s.depth[uc], n = r.router().mesh().mannings_n[uc];
     const double u = std::hypot(s.face_vx[uc], s.face_vy[uc]);
-    EXPECT_NEAR(r.conc("P_D", c) * kFt, h, 1e-12 * h) << "cell " << c;
-    EXPECT_NEAR(r.conc("P_U", c) * kFt, u, 1e-12 * std::max(u, 1e-6)) << "cell " << c;
+    EXPECT_NEAR(r.conc("P_D", c), h, 1e-12 * h) << "cell " << c;
+    EXPECT_NEAR(r.conc("P_U", c), u, 1e-12 * std::max(u, 1e-6)) << "cell " << c;
     // PHI and g are the engine's rounded US customary constants: 5e-4 between the systems.
     const double us = n * u * std::sqrt(9.81) / std::pow(h, 1.0 / 6.0);
-    EXPECT_NEAR(r.conc("P_US", c) * kFt, us, 5e-4 * us) << "cell " << c;
+    EXPECT_NEAR(r.conc("P_US", c), us, 5e-4 * us) << "cell " << c;
     const double ff = 8.0 * 9.81 * n * n / std::cbrt(h);
     EXPECT_NEAR(r.conc("P_FF", c), ff, 5e-4 * ff) << "cell " << c;
     // The engine's viscosity is 1.1e-5 ft2/s.
@@ -222,7 +222,7 @@ TEST(MeshReactionHydraulics, StillPanReadsItsDepthAndNoShear) {
     ASSERT_TRUE(r.started) << r.error;
     r.finish();
     for (int c = 0; c < r.tr().n_cells; ++c) {
-        EXPECT_NEAR(r.conc("P_D", c), 0.5 / kFt, 1e-12) << c;
+        EXPECT_NEAR(r.conc("P_D", c), 0.5, 1e-12) << c;
         EXPECT_NEAR(r.conc("P_U", c), 0.0, 1e-12) << c;
         EXPECT_NEAR(r.conc("P_US", c), 0.0, 1e-12) << c;
         EXPECT_NEAR(r.conc("P_RE", c), 0.0, 1e-6) << c;
@@ -263,7 +263,7 @@ TEST(MeshReactionHydraulics, ShearVelocityIsSqrtGRSAtNormalDepth) {
         double sum = 0.0;
         for (int c = 40; c < 80; ++c) {
             expectProbesMatchCell(r, c);
-            sum += r.conc("P_US", c) * kFt;
+            sum += r.conc("P_US", c);
         }
         EXPECT_NEAR(sum / 40.0, us, 0.03 * us) << "mean shear velocity of the mid reach";
     }

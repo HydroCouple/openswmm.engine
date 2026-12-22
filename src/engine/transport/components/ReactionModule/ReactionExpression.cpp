@@ -175,11 +175,11 @@ const char* kHydVarNames[] = {"D",        "Q",           "U",     "RE",        "
                               "FF",       "AV",          "HRT",   "DT",        "TEMP",
                               "GW_THETA", "GW_POROSITY", "GW_SE", "GW_DEPTH_M"};
 const char* kHydVarDescs[] = {
-    "Depth (ft)",
-    "Flow magnitude (cfs; pipes only)",
-    "Mean velocity magnitude (ft/s; pipes only)",
+    "Depth (project length units)",
+    "Flow magnitude (project flow units; pipes only)",
+    "Mean velocity magnitude (project length units per second; pipes only)",
     "Reynolds number, 4 R U / viscosity (pipes only)",
-    "Shear velocity from Manning friction (ft/s; pipes only)",
+    "Shear velocity from Manning friction (project length units per second; pipes only)",
     "Darcy-Weisbach friction factor from Manning roughness (pipes only)",
     "Wetted contact area per litre (AREA_UNITS/L; WALL_GEOMETRY YES)",
     "Hydraulic residence time (s)",

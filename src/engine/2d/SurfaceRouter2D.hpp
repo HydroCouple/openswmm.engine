@@ -2156,7 +2156,7 @@ private:
     /// cell; empty unless the reaction system uses them.
     std::vector<double> react_hyd_, react_av_;
     /**
-     * @brief Fill react_hyd_ with D, Q, U, RE, US and FF of every wet cell, in ft, cfs and ft/s.
+     * @brief Fill react_hyd_ with D, Q, U, RE, US and FF of every wet cell, in project units.
      * @note D is state.depth, which the marcher keeps as V/area under both closures and uses in its
      * own friction and velocity. U is the cell speed, brought up to date
      * here because the engine otherwise refreshes it on the statistics cadence only; a wet cell
@@ -2164,7 +2164,7 @@ private:
      * the cell's own roughness and D as the hydraulic radius (sheet flow). Q stays 0: no mesh
      * expression can read it (initialize() refuses the model). Dry cells are left at zero.
      */
-    void fillReactionHydraulics();
+    void fillReactionHydraulics(const SimulationOptions& project);
     /**
      * @brief Set up the WALL species of the reaction system as the mesh's bed inventory.
      * @param[in,out] ctx Compiled reaction system; receives a warning when nothing can react

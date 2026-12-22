@@ -211,16 +211,16 @@ admits — but the current set is:
 | `GW_THETA`, `GW_POROSITY`, `GW_SE` | Water content, porosity and effective saturation | groundwater |
 | `GW_DEPTH_M` | Depth of the reacting layer's centre below the ground surface (m) | groundwater |
 
-The hydraulic variables are supplied in the engine's internal units whatever
-the project's `FLOW_UNITS`:
+The hydraulic variables are supplied in the project's units, as treatment
+expressions are: lengths in ft or m and flow in the project's `FLOW_UNITS`.
 
 | Name | Meaning | Available in |
 |---|---|---|
-| `D` | Water depth (ft) | pipes, tanks and mesh cells |
-| `Q` | Flow magnitude (cfs) | pipes |
-| `U` | Mean velocity magnitude (ft/s) | pipes and mesh cells |
+| `D` | Water depth (ft or m) | pipes, tanks and mesh cells |
+| `Q` | Flow magnitude (`FLOW_UNITS`) | pipes |
+| `U` | Mean velocity magnitude (ft/s or m/s) | pipes and mesh cells |
 | `RE` | Reynolds number, 4 R U / viscosity | pipes and mesh cells |
-| `US` | Shear velocity from Manning friction (ft/s) | pipes and mesh cells |
+| `US` | Shear velocity from Manning friction (ft/s or m/s) | pipes and mesh cells |
 | `FF` | Darcy-Weisbach friction factor from Manning roughness | pipes and mesh cells |
 
 Under `EULERIAN_ARD` and `LAGRANGIAN` every cell or parcel of a conduit reads

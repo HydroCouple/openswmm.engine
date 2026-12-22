@@ -4112,10 +4112,10 @@ because residence time belongs to storage nodes), `DT` reaction step (s),
 `[REACTION_OPTIONS] TEMPERATURE` when heat transport is off) and, only with
 `[REACTION_OPTIONS] WALL_GEOMETRY YES`, `AV` wetted wall area per litre of
 water (`AREA_UNITS` per litre; 0 while the element holds less than a litre).
-Pipe expressions may also read `D` depth (ft), `Q` flow magnitude (cfs), `U`
-mean velocity magnitude (ft/s), `RE` Reynolds number, `US` shear velocity
-(ft/s) and `FF` Darcy-Weisbach friction factor, the last two from Manning
-roughness; tank expressions may read `D` only, and one that reads another of
+Pipe expressions may also read, in project units, `D` depth (ft or m), `Q`
+flow magnitude (`FLOW_UNITS`), `U` mean velocity magnitude (ft/s or m/s), `RE`
+Reynolds number, `US` shear velocity (ft/s or m/s) and `FF` Darcy-Weisbach
+friction factor, the last two from Manning roughness; tank expressions may read `D` only, and one that reads another of
 these is refused rather than left to read zero. Variable names are case-insensitive. If the
 section is absent every species is given no pipe expression.
 
