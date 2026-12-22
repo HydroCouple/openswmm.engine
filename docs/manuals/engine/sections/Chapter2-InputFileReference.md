@@ -3520,10 +3520,10 @@ Parameters:
 name    a cell tag from [2D_TRIANGLES] or [2D_QUADS].
 n    1-based unified cell index.
 Species    name of a pollutant, of a species of the reactions component, or `__WATER_AGE__` or `__TEMPERATURE__` when that transport is on.
-Conc    initial value: concentration in the species' units, water age in hours, temperature in degrees C. Must be finite and >= 0.
+Conc    initial value: concentration in the species' units, water age in hours, temperature in degrees C; for a WALL species of the reactions component, its density per [REACTION_OPTIONS] AREA_UNITS of the cell's plan area. Must be finite and >= 0.
 
 Remarks:
-A `*` row has exactly three tokens and a TAG or CELL row exactly four. Rows are applied in the order `*`, then TAG, then CELL, later writes winning. The seeded mass is the concentration times the cell's initial volume, so a dry cell receives nothing. An unknown species, a tag that matches no cell, a cell beyond the mesh, or rows in a model that carries no transported species are fatal at initialise.
+A `*` row has exactly three tokens and a TAG or CELL row exactly four. Rows are applied in the order `*`, then TAG, then CELL, later writes winning. The seeded mass is the concentration times the cell's initial volume, so a dry cell receives nothing, except the density of a WALL species, which a dry cell holds as well. An unknown species, a tag that matches no cell, a cell beyond the mesh, or rows in a model that carries no transported species are fatal at initialise.
 
 The section may also be placed in the external mesh file. The surface transport scheme is in @ref hydraulics_ref_ch9_two_dimensional.
 
@@ -4112,10 +4112,11 @@ because residence time belongs to storage nodes), `DT` reaction step (s),
 `[REACTION_OPTIONS] TEMPERATURE` when heat transport is off) and, only with
 `[REACTION_OPTIONS] WALL_GEOMETRY YES`, `AV` wetted wall area per litre of
 water (`AREA_UNITS` per litre; 0 while the element holds less than a litre).
-The engine also reserves `D` depth, `Q` flow, `U` velocity, `RE` Reynolds
-number, `US` shear velocity and `FF` Darcy-Weisbach friction factor, but no
-quality solver supplies them yet, so an expression that uses one is refused
-rather than left to read zero. Variable names are case-insensitive. If the
+Pipe expressions may also read `D` depth (ft), `Q` flow magnitude (cfs), `U`
+mean velocity magnitude (ft/s), `RE` Reynolds number, `US` shear velocity
+(ft/s) and `FF` Darcy-Weisbach friction factor, the last two from Manning
+roughness; tank expressions may read `D` only, and one that reads another of
+these is refused rather than left to read zero. Variable names are case-insensitive. If the
 section is absent every species is given no pipe expression.
 
 <!-- source: src/engine/transport/components/ReactionModule/ReactionsComponent.cpp:241-295,398,431-439; src/engine/transport/components/ReactionModule/ReactionExpression.cpp:171-198,673-721; src/engine/transport/components/ReactionModule/ReactionGeometry.hpp:70-82 -->

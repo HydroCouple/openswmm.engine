@@ -75,6 +75,9 @@ bool ardReactionsActive(const SimulationContext& ctx);
 /// falls back to LEGACY, whose R4 binding runs them element-locally.
 bool ardHasWallSpecies(const SimulationContext& ctx);
 
+/// Values per cell in reactArdStage's cell_hydraulics: D, Q, U, RE, US, FF.
+inline constexpr int kReactionHydraulicVars = 6;
+
 /**
  * @brief The E4 reaction stage over one routing step.
  *
@@ -92,11 +95,17 @@ bool ardHasWallSpecies(const SimulationContext& ctx);
  * active, else n_pollut).
  * - Argument min_store_vol: Below this volume a store has no meaningful concentration: MSX tank
  * integration is skipped there (mass-form kdecay still applies).
+ * - Argument cell_hydraulics: Optional per-cell D, Q, U, RE, US, FF (kReactionHydraulicVars
+ * per cell, cell-major; ft, cfs, ft/s). Null: each cell reads its conduit's values.
+ * - Argument cell_av: Optional per-cell contact area per litre of water (AV, AREA_UNITS/L), read
+ * under WALL_GEOMETRY YES; a WALL species' row of cell_phi then holds a density on that area.
+ * Null: AV from the cell's conduit.
  */
 void reactArdStage(SimulationContext& ctx, double dt, double* cell_phi, const double* cell_a,
                    const double* cell_dx, int n_cells, double* node_mass, const double* node_vol,
                    int n_nodes, int n_pollut, int ns_total, double min_store_vol, int temp_row = -1,
-                   const int* cell_conduit = nullptr, const int* conduit_link = nullptr);
+                   const int* cell_conduit = nullptr, const int* conduit_link = nullptr,
+                   const double* cell_hydraulics = nullptr, const double* cell_av = nullptr);
 
 } // namespace openswmm::transport
 

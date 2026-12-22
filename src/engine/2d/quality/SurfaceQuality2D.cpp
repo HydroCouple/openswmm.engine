@@ -299,7 +299,7 @@ void SurfaceQuality2D::loadParams(const SimulationContext& ctx) {
                 }
             } else { // BW-MSX tables
                 const auto& ms = ctx.reactions.surface;
-                const int m = row - np;
+                const int m = ctx.reactions.find_species(names_[static_cast<std::size_t>(s)]);
                 if (ms.n_landuses == n_lu_ && m >= 0 && m < ms.n_species) {
                     const auto k = ms.pidx(lu, m);
                     P.bu_type = ms.bu_type[k];
@@ -377,7 +377,7 @@ std::vector<std::string> SurfaceQuality2D::resolve(const SimulationContext& ctx,
                     f = 1.0;
             }
         } else {
-            const auto um = static_cast<std::size_t>(s - np);
+            const auto um = static_cast<std::size_t>(tr.reactionSpecies(s - np));
             f = msxsurf::speciesUnitFactor(um < ctx.reactions.species_units.size()
                                                ? ctx.reactions.species_units[um]
                                                : std::string{},

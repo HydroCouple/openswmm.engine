@@ -105,7 +105,9 @@ struct Cell {
 /**
  * @brief Allocation-free class enables for one domain — what the engines size from. `n_msx` is
  * the reactions component's species count when MSX is on for the domain; `msx_has_wall` tells
- * ARD / 2D that the component declares WALL species (their own fallback / warning).
+ * ARD that the component declares WALL species (its own fallback / warning). The 2D surface
+ * carries BULK rows only (`msx_bulk_only`) and holds its `n_attached` WALL species as a per-area
+ * bed inventory outside the rows.
  */
 struct ClassEnables {
     int n_pollut = 0;
@@ -114,6 +116,7 @@ struct ClassEnables {
     bool temperature = false;
     bool msx_has_wall = false;
     bool msx_bulk_only = false;
+    int n_attached = 0; ///< WALL species held on the 2D bed; no transport row, not in total()
     /**
      * @brief Count all rows advertised by these enables.
      * @return n_pollut+n_msx plus one per active age/temperature flag. Allocation-free, no

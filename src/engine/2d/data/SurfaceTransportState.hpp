@@ -117,6 +117,61 @@ struct SurfaceTransportState {
     /// `__TEMPERATURE__`) — what the HDF5 species attribute and the
     /// [2D_INITIAL_QUALITY]/[2D_BOUNDARY_QUALITY] resolvers key on.
     std::vector<std::string> row_names;
+    // ---- Attached (WALL) species: a bed inventory, never a row ------------
+    // A WALL species of the reaction system sits on the cell's plan area. It is
+    // not in cell_mass, so no flux, source or exchange in the marcher or the
+    // coupling can move it; only the reaction stage changes it, and a dry cell
+    // keeps it. All empty unless the mesh carries WALL species.
+    /// [n_msx] reaction-species index of row n_pollut + m; empty means m itself.
+    std::vector<int> msx_species;
+    std::vector<int> attached_species;       ///< [a] reaction-species index
+    std::vector<std::string> attached_names; ///< [a]
+    /// [a * n_cells + c] species mass per [REACTION_OPTIONS] AREA_UNITS of the
+    /// cell's plan area (the density a WALL species holds in the network).
+    std::vector<double> attached_density;
+    /// [a] net kinetic gain, m³·conc, cumulative.
+    std::vector<double> attached_gained;
+    /// [s] net loss of each row to the reaction stage (kinetics and pollutant
+    /// decay), m³·conc, cumulative. Booked only beside an attached inventory,
+    /// whose gains are its counterpart.
+    std::vector<double> reacted;
+    /// m³·conc held per m² of cell at unit density: AREA_UNITS per m² over the
+    /// 1000 litres of a cubic metre.
+    double attached_factor = 0.0;
+    /**
+     * @brief Map a reaction-species row to its species.
+     * @param[in] m Offset in [0, n_msx) from the first reaction-species row.
+     * @return Index into the reaction system's species arrays. No bounds check beyond the map's
+     * own extent; no allocation.
+     */
+    int reactionSpecies(int m) const noexcept {
+        const auto um = static_cast<std::size_t>(m);
+        return um < msx_species.size() ? msx_species[um] : m;
+    }
+    /**
+     * @brief Resolve an exact attached species name.
+     * @param[in] name Borrowed name view, used only during this call.
+     * @return Index into attached_species, or -1 when absent. No allocation.
+     */
+    int attachedIndex(std::string_view name) const noexcept {
+        for (std::size_t i = 0; i < attached_names.size(); ++i)
+            if (attached_names[i] == name)
+                return static_cast<int>(i);
+        return -1;
+    }
+    /**
+     * @brief Total attached inventory of one species, in the rows' mass units.
+     * @param[in] a Valid attached species index, unchecked.
+     * @param[in] cell_area Cell plan areas, m², n_cells entries.
+     * @return Sum of density * area over the cells, m³·conc, comparable to a sum of cell_mass.
+     */
+    double attachedTotal(int a, const std::vector<double>& cell_area) const noexcept {
+        double m = 0.0;
+        for (int c = 0; c < n_cells; ++c)
+            m += attached_density[idx(a, c)] * cell_area[static_cast<std::size_t>(c)];
+        return m * attached_factor;
+    }
+
     /**
      * @brief The temperature row is SIGNED (°C below zero is a state, not an error): every "mass
      * ≥ 0" guard in the marcher and the queue must skip it. Age and every concentration row are
@@ -266,6 +321,13 @@ struct SurfaceTransportState {
         temp_row = -1; // S4: router refines
 
         row_names.clear();
+        msx_species.clear();
+        attached_species.clear();
+        attached_names.clear();
+        attached_density.clear();
+        attached_gained.clear();
+        reacted.clear();
+        attached_factor = 0.0;
         const auto ns = static_cast<std::size_t>(n_species);
         cell_mass.assign(ns * static_cast<std::size_t>(n_cells), 0.0);
         lost_infiltration.assign(ns, 0.0);
@@ -337,7 +399,8 @@ struct SurfaceTransportState {
      *
      * @param[in] s Valid zero-based species row with all mandatory ledger arrays sized,
      * unchecked.
-     * @return Sum of stored inventory plus infiltration/boundary/coupling/external losses minus
+     * @return Sum of stored inventory plus infiltration/boundary/coupling/external losses (and
+     * the net kinetic loss, where attached species make the router book it) minus
      * external/rain/boundary/coupling/washoff/exfiltration/age-production gains, in native
      * concentration*m3.
      * @note Optional missing gain arrays contribute zero. gained_bed is not included by this
@@ -354,7 +417,7 @@ struct SurfaceTransportState {
         // Sources are SUBTRACTED so the quantity is "what was there at t=0":
         // surface + everything that left − everything that arrived.
         return m + lost_infiltration[us] + lost_boundary[us] + lost_coupling[us] +
-               lost_external[us] - gained_external[us] -
+               lost_external[us] + (us < reacted.size() ? reacted[us] : 0.0) - gained_external[us] -
                (us < gained_rainfall.size() ? gained_rainfall[us] : 0.0) -
                (us < gained_boundary.size() ? gained_boundary[us] : 0.0) -
                (us < gained_coupling.size() ? gained_coupling[us] : 0.0) -

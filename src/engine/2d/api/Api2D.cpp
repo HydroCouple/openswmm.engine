@@ -1149,6 +1149,23 @@ int swmm_2d_get_cell_conc(SWMM_Engine engine, int species, double* out, int len,
     return SWMM_OK;
 }
 
+int swmm_2d_get_cell_attached(SWMM_Engine engine, const char* species, double* out, int len,
+                              int* written) {
+    GET_ENGINE(engine);
+    CHECK_2D_ACTIVE(eng);
+    if (!species || !out || len <= 0)
+        return SWMM_ERR_BADPARAM;
+    const auto& tr = router2d.state().transport;
+    const int a = tr.attachedIndex(species);
+    if (a < 0)
+        return SWMM_ERR_BADINDEX;
+    const int n = std::min(len, tr.n_cells);
+    std::copy_n(tr.attached_density.begin() + static_cast<std::ptrdiff_t>(tr.idx(a, 0)), n, out);
+    if (written)
+        *written = n;
+    return SWMM_OK;
+}
+
 int swmm_2d_edge_get_geometry_bulk(SWMM_Engine engine, double* length, double* nx, double* ny) {
     GET_ENGINE(engine);
     CHECK_2D_ACTIVE(eng);

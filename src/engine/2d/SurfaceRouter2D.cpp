@@ -47,6 +47,7 @@
 #include "../hydrology/Gage.hpp"
 #include "../transport/components/ReactionModule/ReactionArdBinding.hpp" // S4
 #include "../transport/components/ReactionModule/ReactionExplicitKernel.hpp"
+#include "../transport/components/ReactionModule/ReactionGeometry.hpp"
 #include "../transport/components/ReactionModule/ReactionLegacyBinding.hpp"
 #include "../transport/TransportPolicy.hpp" // E2
 #include "../input/InputParseUtils.hpp"
@@ -79,6 +80,9 @@ static inline int omp_get_max_threads() {
 namespace openswmm::twoD {
 
 namespace {
+
+/// Reaction-species amounts are per litre and per AREA_UNITS; the mesh keeps m³·conc.
+constexpr double kLitresPerM3 = 1000.0;
 
 /**
  * @brief Rebuild unrestricted/limited derived gradients when 2D reporting is enabled.
@@ -401,7 +405,8 @@ void SurfaceRouter2D::checkRowNames(SimulationContext& ctx) const {
 
     // The rows initialize() carries on the mesh; without one it refuses the rows by their
     // section, not by a name.
-    const transport::RowLayout L = transport::canonicalRows(ctx, transport::surface2DEnables(ctx));
+    const transport::ClassEnables en = transport::surface2DEnables(ctx);
+    const transport::RowLayout L = transport::canonicalRows(ctx, en);
     if (L.ns <= 0)
         return;
     const auto row_of = [&](const std::string& name) {
@@ -456,7 +461,10 @@ void SurfaceRouter2D::checkRowNames(SimulationContext& ctx) const {
     for (const auto& r : pending_iq_rows_) {
         if (r.line <= 0)
             continue;
-        if (row_of(r.species) < 0)
+        const int wall = en.n_attached > 0 ? ctx.reactions.find_species(r.species) : -1;
+        const bool attached =
+            wall >= 0 && ctx.reactions.species_is_wall[static_cast<std::size_t>(wall)] != 0;
+        if (row_of(r.species) < 0 && !attached)
             bad("2D_INITIAL_QUALITY", r.line, r.species, carried, r.in_mesh_file);
         else if (!r.all && r.tri < 0 && !tagged(r.tag, nt))
             bad("2D_INITIAL_QUALITY", r.line, r.tag, "TAG (matches no triangle)", r.in_mesh_file);
@@ -1173,9 +1181,9 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     // quality is ignored, so hydrodynamics-only models allocate nothing.
     {
         // S4: the 1D engines' row layout, verbatim (ArdEngine::initialize is
-        // the reference): pollutants, MSX species (when a reactions component
-        // is active and declares no WALL species — the same fallback the ARD
-        // engine takes, with the same warning), the reserved age row, the
+        // the reference): pollutants, the BULK MSX species (when a reactions
+        // component is active; its WALL species are a bed inventory outside
+        // the rows, attachReactionSpecies), the reserved age row, the
         // reserved temperature row LAST. IGNORE_QUALITY turns off the
         // pollutant and MSX rows only: age and temperature are their own
         // options, exactly as on the 1D side.
@@ -1185,12 +1193,6 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
         // temperature) that ArdEngine also uses. Same values as the pre-E2
         // inline derivation whenever no TRANSPORT_* key is set.
         const transport::ClassEnables en = transport::surface2DEnables(ctx);
-        if (!ctx.options.ignore_quality && options_.transport_msx &&
-            transport::ardReactionsActive(ctx) && en.msx_has_wall) {
-            ctx.warnings.push_back("2D transport: WALL species have no transport semantics on "
-                                   "the surface yet — MSX rows are not carried on the mesh "
-                                   "(the LEGACY element-local binding still runs them in 1D).");
-        }
         const transport::RowLayout L = transport::canonicalRows(ctx, en);
         const int np = L.n_pollut;
         const int nm = L.n_msx;
@@ -1205,6 +1207,7 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
         tr.age_row = L.age_row;
         tr.temp_row = L.temp_row;
         tr.row_names = L.names;
+        attachReactionSpecies(ctx, en.n_attached);
         (void)na;
         (void)nt;
         ctx.nodes.coupling_tuple_age = (tr.age_row >= 0);
@@ -1244,9 +1247,10 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
                 tr.rain_conc[static_cast<std::size_t>(p)] =
                     ctx.pollutants.c_rain[static_cast<std::size_t>(p)];
             for (int m = 0; m < tr.n_msx; ++m)
-                if (static_cast<std::size_t>(m) < ctx.reactions.rain_conc.size())
+                if (const auto sp = static_cast<std::size_t>(tr.reactionSpecies(m));
+                    sp < ctx.reactions.rain_conc.size())
                     tr.rain_conc[static_cast<std::size_t>(tr.n_pollut + m)] =
-                        ctx.reactions.rain_conc[static_cast<std::size_t>(m)];
+                        ctx.reactions.rain_conc[sp];
             if (tr.temp_row >= 0)
                 tr.rain_conc[static_cast<std::size_t>(tr.temp_row)] =
                     ctx.heat_config.source_temp(HeatSource::RAINFALL, -1);
@@ -1755,12 +1759,20 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
                                      "set), so they could seed nothing.");
         const int nt = mesh_.n_triangles();
         auto species_index = [&](const std::string& name) {
-            return tr.rowIndex(name); // S4: any carried row; -1 if absent
+            // S4: any carried row, then the attached species after the rows; -1 if absent
+            const int row = tr.rowIndex(name);
+            const int attached = row < 0 ? tr.attachedIndex(name) : -1;
+            return attached >= 0 ? tr.n_species + attached : row;
         };
         auto seed = [&](int sp, int c, double conc) {
             if (!std::isfinite(conc) || (conc < 0 && !tr.signedRow(sp)))
                 throw std::runtime_error(
                     "[2D_INITIAL_QUALITY] negative values require the active temperature row; all values must be finite.");
+            // A WALL species is authored as its density, whatever water stands on the cell.
+            if (sp >= tr.n_species) {
+                tr.attached_density[tr.idx(sp - tr.n_species, c)] = conc;
+                return;
+            }
             // S4b: `__WATER_AGE__` is authored in hours (the 1D convention,
             // InitialQualitySeeds::initialAgeSecondsFor) and stored in seconds.
             if (sp == tr.age_row)
@@ -1773,7 +1785,7 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
                 if (kind != pass)
                     continue;
                 const int sp = species_index(r.species);
-                if (sp < 0 || sp >= tr.n_species)
+                if (sp < 0)
                     throw std::runtime_error("[2D_INITIAL_QUALITY] unknown species '" + r.species +
                                              "' — declare it in [POLLUTANTS] / the reactions "
                                              "component, or name __WATER_AGE__ / __TEMPERATURE__ "
@@ -2976,7 +2988,12 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
         auto& tr = state_.transport;
         auto& stage = tr.stage;
         stage.done = false;
-        stage.requested = tr.active() && dt > 0.0 &&
+        // The stage a solver runs supplies no hydraulic variable, no bed contact area and no
+        // attached species, so a reaction system that needs one keeps the host stage.
+        const bool host_only = (tr.n_msx > 0 || !tr.attached_species.empty()) &&
+                               (!tr.attached_species.empty() || ctx.reactions.wall_geometry ||
+                                transport::reactionUsesHydraulics(ctx.reactions));
+        stage.requested = tr.active() && dt > 0.0 && !host_only &&
                           !(subsurface_.active() && options_.momentum == Momentum2D::FULL_SWE &&
                             options_.rk2Stages());
         if (stage.requested) {
@@ -4222,7 +4239,8 @@ double* SurfaceRouter2D::couplingQueueRow(SimulationContext& ctx, std::size_t no
     if (row < npol + static_cast<std::size_t>(tr.n_msx)) {
         auto& mq = ctx.reactions.msx_coupling_queue;
         const std::size_t k =
-            node * static_cast<std::size_t>(ctx.reactions.n_species()) + (row - npol);
+            node * static_cast<std::size_t>(ctx.reactions.n_species()) +
+            static_cast<std::size_t>(tr.reactionSpecies(static_cast<int>(row - npol)));
         return k < mq.size() ? &mq[k] : nullptr;
     }
     return nullptr;
@@ -4516,7 +4534,10 @@ void SurfaceRouter2D::nodeRowValues(const SimulationContext& ctx, int node, doub
     for (std::size_t p = 0; p < np; ++p)
         row[p] = ((un + 1) * np <= conc.size()) ? conc[un * np + p] : 0.0;
     for (std::size_t m = 0; m < nm; ++m)
-        row[np + m] = ((un + 1) * nm_all <= msx.size()) ? msx[un * nm_all + m] : 0.0;
+        row[np + m] = ((un + 1) * nm_all <= msx.size())
+                          ? msx[un * nm_all +
+                                static_cast<std::size_t>(tr.reactionSpecies(static_cast<int>(m)))]
+                          : 0.0;
     if (tr.age_row >= 0)
         row[static_cast<std::size_t>(tr.age_row)] =
             (un < ctx.water_age_state.node_age.size()) ? ctx.water_age_state.node_age[un] : 0.0;
@@ -4535,7 +4556,9 @@ void SurfaceRouter2D::nodeRowValues(const SimulationContext& ctx, int node, doub
  * split inside RK2. Other modes add dt*volume to surface age inventory and age finite local bed,
  * then run native exact pollutant decay/BULK PIPE kinetics on cells with volume>dry_depth*area.
  * Converts volume to ft3 for native balance while concentrations retain native values; age/temp
- * rows do not react. No water/engine clock change. Allocates scratch and may throw after
+ * rows do not react. WALL species join the same cell solve as densities on the cell's plan area,
+ * which AV relates to its water, so what the water loses the bed gains. A dry cell does not react
+ * and keeps its bed. No water/engine clock change. Allocates scratch and may throw after
  * age/earlier ledger changes; requires exclusive native workspace/context and exactly-once
  * accepted-step ownership.
  */
@@ -4608,11 +4631,35 @@ void SurfaceRouter2D::applyAgingAndReactions(SimulationContext& ctx, double dt) 
                 return true;
         return false;
     }();
-    if (!any_decay && tr.n_msx == 0)
+    const auto n_att = tr.attached_species.size();
+    if (!any_decay && tr.n_msx == 0 && n_att == 0)
         return;
     const auto ns = static_cast<std::size_t>(tr.n_species);
+    const auto np = static_cast<std::size_t>(tr.n_pollut), nm = static_cast<std::size_t>(tr.n_msx);
+    // The stage takes every reaction species in declaration order, so the attached ones are
+    // interleaved with the rows for it; without any this is the row index itself.
+    const auto react_row = [&](std::size_t s) {
+        if (s < np)
+            return s;
+        if (s < np + nm)
+            return np + static_cast<std::size_t>(tr.reactionSpecies(static_cast<int>(s - np)));
+        return s + n_att;
+    };
+    const auto attached_row = [&](std::size_t a) {
+        return np + static_cast<std::size_t>(tr.attached_species[a]);
+    };
+    const auto& rx = ctx.reactions;
+    const bool kinetics = transport::ardReactionsActive(ctx) && nm + n_att > 0;
+    const bool hydraulics = kinetics && transport::reactionUsesHydraulics(rx);
+    if (hydraulics)
+        fillReactionHydraulics();
+    const bool contact = kinetics && rx.wall_geometry;
+    if (contact)
+        react_av_.assign(nt, 0.0);
+    const double area_units = transport::reactionAreaFactor(rx.area_units) /
+                              transport::reactionAreaFactor(ReactionAreaUnits::M2);
     const double dry_h = options_.dry_depth;
-    react_phi_.assign(ns * nt, 0.0);
+    react_phi_.assign((ns + n_att) * nt, 0.0);
     react_a_.assign(nt, 0.0);
     react_dx_.assign(nt, 1.0);
     for (std::size_t c = 0; c < nt; ++c) {
@@ -4621,21 +4668,94 @@ void SurfaceRouter2D::applyAgingAndReactions(SimulationContext& ctx, double dt) 
             continue;
         react_a_[c] = v * options_.flow_2d_to_1d; // 1D volume units
         for (std::size_t s = 0; s < ns; ++s)
-            react_phi_[s * nt + c] = tr.cell_mass[s * nt + c] / v;
+            react_phi_[react_row(s) * nt + c] = tr.cell_mass[s * nt + c] / v;
+        for (std::size_t a = 0; a < n_att; ++a)
+            react_phi_[attached_row(a) * nt + c] = tr.attached_density[a * nt + c];
+        if (contact) // the marcher's water covers the whole plan area, the bed's own reference
+            react_av_[c] = mesh_.tri_area[c] * area_units / (v * kLitresPerM3);
     }
-    transport::reactArdStage(ctx, dt, react_phi_.data(), react_a_.data(), react_dx_.data(),
-                             static_cast<int>(nt),
-                             /*node_mass*/ nullptr, /*node_vol*/ nullptr,
-                             /*n_nodes*/ 0, tr.n_pollut, static_cast<int>(ns), 0.0, tr.temp_row);
+    transport::reactArdStage(
+        ctx, dt, react_phi_.data(), react_a_.data(), react_dx_.data(), static_cast<int>(nt),
+        /*node_mass*/ nullptr, /*node_vol*/ nullptr,
+        /*n_nodes*/ 0, tr.n_pollut, static_cast<int>(ns + n_att), 0.0,
+        tr.temp_row < 0 ? -1 : tr.temp_row + static_cast<int>(n_att), nullptr, nullptr,
+        hydraulics ? react_hyd_.data() : nullptr, contact ? react_av_.data() : nullptr);
     for (std::size_t c = 0; c < nt; ++c) {
         if (react_a_[c] == 0.0)
             continue; // dry: untouched
         const double v = state_.volume[c];
-        const auto n_react = static_cast<std::size_t>(tr.n_pollut + tr.n_msx);
-        for (std::size_t s = 0; s < n_react; ++s) // age/temp rows do not react
-            tr.cell_mass[s * nt + c] = react_phi_[s * nt + c] * v;
+        for (std::size_t s = 0; s < np + nm; ++s) { // age/temp rows do not react
+            const double mass = react_phi_[react_row(s) * nt + c] * v;
+            if (!tr.reacted.empty())
+                tr.reacted[s] += tr.cell_mass[s * nt + c] - mass;
+            tr.cell_mass[s * nt + c] = mass;
+        }
+        for (std::size_t a = 0; a < n_att; ++a) {
+            double& density = tr.attached_density[a * nt + c];
+            const double next = react_phi_[attached_row(a) * nt + c];
+            tr.attached_gained[a] += (next - density) * mesh_.tri_area[c] * tr.attached_factor;
+            density = next;
+        }
     }
     ledgersChangedOnHost(ISurfaceSolver::kHostMass); // the host rewrote the reacting rows
+}
+
+void SurfaceRouter2D::fillReactionHydraulics() {
+    ensureHostSurface(ISurfaceSolver::kHostSurface);
+    if (!(options_.momentum == Momentum2D::FULL_SWE && solver_->publishMomentumVelocity()))
+        computeFaceVelocity(mesh_, state_, options_);
+    ledgersChangedOnHost(ISurfaceSolver::kHostVelocity);
+    const std::size_t nt = state_.volume.size();
+    react_hyd_.assign(nt * transport::kReactionHydraulicVars, 0.0);
+    for (std::size_t c = 0; c < nt; ++c) {
+        if (!(state_.volume[c] > options_.dry_depth * mesh_.tri_area[c]))
+            continue;
+        double* hydvar = &react_hyd_[c * transport::kReactionHydraulicVars];
+        const double depth = state_.depth[c] / ucf::FT_TO_M;
+        const double speed =
+            ::openswmm::pmath::hypot(state_.face_vx[c], state_.face_vy[c]) / ucf::FT_TO_M;
+        hydvar[static_cast<int>(RxHydVar::D)] = depth;
+        // computeFaceVelocity marks a wet cell without two independent wet edges as NaN.
+        transport::reactionFrictionVars(std::isfinite(speed) ? speed : 0.0, depth,
+                                        mesh_.mannings_n[c], hydvar);
+    }
+}
+
+void SurfaceRouter2D::attachReactionSpecies(SimulationContext& ctx, int n_attached) {
+    auto& tr = state_.transport;
+    const auto& rx = ctx.reactions;
+    if (tr.n_msx == 0 && n_attached == 0)
+        return;
+    for (std::size_t s = 0; s < rx.pipe_form.size(); ++s)
+        if (rx.pipe_form[s] != ReactionExprForm::NONE &&
+            transport::reactionReadsHydVar(rx, rx.pipe_expr[s], RxHydVar::Q))
+            throw std::runtime_error(
+                "[2D transport] the pipe expression of reaction species '" + rx.species_name[s] +
+                "' reads 'Q', which a mesh cell does not have; use 'U' and 'D', or set "
+                "[2D_OPTIONS] TRANSPORT_MSX NO.");
+    if (n_attached == 0)
+        return;
+    if (!tr.active()) {
+        ctx.warnings.push_back("2D transport: the reaction system's WALL species are not held on "
+                               "the mesh, which transports no other row for them to react with.");
+        return;
+    }
+    if (amr_dynamic_)
+        throw std::runtime_error("[2D_OPTIONS] AMR DYNAMIC does not carry attached (WALL) "
+                                 "reaction species; set TRANSPORT_MSX NO or AMR off.");
+    for (int s = 0; s < rx.n_species(); ++s)
+        if (rx.species_is_wall[static_cast<std::size_t>(s)]) {
+            tr.attached_species.push_back(s);
+            tr.attached_names.push_back(rx.species_name[static_cast<std::size_t>(s)]);
+        } else {
+            tr.msx_species.push_back(s);
+        }
+    tr.attached_density.assign(tr.attached_species.size() * static_cast<std::size_t>(tr.n_cells),
+                               0.0);
+    tr.attached_gained.assign(tr.attached_species.size(), 0.0);
+    tr.reacted.assign(static_cast<std::size_t>(tr.n_species), 0.0);
+    tr.attached_factor = transport::reactionAreaFactor(rx.area_units) /
+                         transport::reactionAreaFactor(ReactionAreaUnits::M2) / kLitresPerM3;
 }
 
 /**
@@ -4795,13 +4915,17 @@ void SurfaceRouter2D::finalize(SimulationContext& ctx) {
 }
 
 /**
- * @brief Read a CPU RK2 surface native reaction loss without consuming its receipt.
+ * @brief Read a CPU RK2 surface native reaction loss, or the host stage's beside attached
+ * species, without consuming its receipt.
  * @param[in] row Zero-based canonical native row; invalid rows return zero through CPU owner.
  * @return Cumulative signed native inventory loss for supported CPU row, otherwise zero
  * (including plugin/no-2D build). No conversion, allocation, physical/clock mutation or report
  * delivery occurs.
  */
 double SurfaceRouter2D::surfaceReactionLoss(int row) const noexcept {
+    const auto& reacted = state_.transport.reacted; // RK2 refuses what sizes it
+    if (row >= 0 && static_cast<std::size_t>(row) < reacted.size())
+        return reacted[static_cast<std::size_t>(row)];
 #ifdef OPENSWMM_HAS_2D
     if (const auto* cpu = dynamic_cast<const ExplicitInertialSolver*>(solver_.get()))
         return cpu->surfaceReactionLoss(row);

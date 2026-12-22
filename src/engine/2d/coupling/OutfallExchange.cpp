@@ -316,9 +316,10 @@ bool OutfallExchange::apply(const MeshData& mesh, SurfaceStateData& state,
                         q1d.mass[un * static_cast<std::size_t>(np_1d) +
                                  static_cast<std::size_t>(sp)] += m1;
                     else if (sp >= tr.n_pollut && sp < tr.n_pollut + tr.n_msx &&
-                             sp - tr.n_pollut < ns_1d)
+                             tr.reactionSpecies(sp - tr.n_pollut) < ns_1d)
                         q1d.msx[un * static_cast<std::size_t>(ns_1d) +
-                                static_cast<std::size_t>(sp - tr.n_pollut)] += m1;
+                                static_cast<std::size_t>(tr.reactionSpecies(sp - tr.n_pollut))] +=
+                            m1;
                     else if (sp == tr.age_row)
                         q1d.age_vol[un] += m1;
                     else if (sp == tr.temp_row)

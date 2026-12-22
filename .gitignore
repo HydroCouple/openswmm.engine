@@ -171,6 +171,8 @@ docs/figures/cache/
 !/examples/reactions/attached_wall.rxn
 !/examples/reactions/wet_pool.inp
 !/examples/reactions/wet_pool.rxn
+!/examples/reactions/sediment_prototype.inp
+!/examples/reactions/sediment_prototype.rxn
 
 # Reusable mapped-outfall split composition.
 !/examples/hydrocouple/split-outfall/

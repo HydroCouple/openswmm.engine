@@ -453,9 +453,12 @@ class TestReactionTerms(_ReactionsCase):
 
     def test_unpopulated_hydraulic_variable_is_refused_without_mutation(self):
         s = self.opened_solver()
+        x = s.reactions.species["X"]
         before = s.reactions.serialize()
+        # Tanks supply the depth D but not the flow variables of a pipe.
         with self.assertRaises(BadParamError):
-            s.reactions.terms.add("Unavailable", "RE")
+            x.set_expression(ReactionScope.TANK, ReactionExprForm.RATE,
+                             "-RE * X")
         self.assertEqual(s.reactions.serialize(), before)
 
     def test_uncompilable_term_is_refused(self):

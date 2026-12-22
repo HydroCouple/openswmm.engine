@@ -45,6 +45,7 @@ LID units use the separate layer scope demonstrated below.
 - `dry_buildup`: land-use A→B conversion before accrual/washoff. At one hour, remaining A=1000 exp(-0.3) project mass units and A+B=1000. No rainfall or accrual masks the dry reactor.
 - `lid_layers`: a fully covered bioretention system, deliberately saturated and overloaded to exercise surface and drain exports. A+B=tracer in retained inventories and exported concentrations; this is a conservation example, without an analytic history.
 - `setpoint`: positive clean-water inflow with a 2 mg/L mixed-store target. All three network solvers report Tank A=2.
+- `sediment_prototype`: uncalibrated sediment and target-particle fate (heteroaggregation, settling, erosion, dissolution, sorption, biofilm) with constant-rate closures. Reaction terms conserve C_bg+BED, and P_free+P_het+C_dis+C_sorb+PH_BED+S_BED, with WALL densities taken over reference area; the routing ledger lists BULK species only and keeps the transport solver's own continuity error. Uses LEGACY with WALL_GEOMETRY.
 
 The engine tests separately qualify full native continuation across network solvers,
 wet/dry inventories, bioretention/permeable-pavement layers and bucket/Richards

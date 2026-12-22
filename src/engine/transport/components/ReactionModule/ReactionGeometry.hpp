@@ -14,7 +14,10 @@
 #include "../../../core/SimulationContext.hpp"
 #include "../../../hydraulics/Link.hpp"
 #include "../../../hydraulics/XSectBatch.hpp"
+#include "../../../core/Constants.hpp"
+#include "../../../data/ReactionTokens.hpp"
 #include <algorithm>
+#include <cmath>
 
 namespace openswmm::transport {
 /**
@@ -99,5 +102,94 @@ inline void reactionWallScales(const SimulationContext& c, bool link_element, in
     for (int s = 0; s < c.reactions.n_species(); ++s)
         if (c.reactions.species_is_wall[s])
             scales[s] = reference > 0 ? std::clamp(active / reference, 0., 1.) : 0.;
+}
+/**
+ * @brief Test whether any compiled expression reads D, Q, U, RE, US or FF.
+ * @param[in] rx Compiled reaction system; scans the whole shared token pool.
+ * @return True when a hydraulic variable must be supplied; a system that reads none skips the
+ * section lookups entirely. No allocation or mutation.
+ */
+inline bool reactionUsesHydraulics(const ReactionData& rx) {
+    for (const auto& token : rx.token_pool)
+        if (token.op == RxToken::PUSH_HYDVAR && token.idx <= int(RxHydVar::FF))
+            return true;
+    return false;
+}
+/**
+ * @brief Test whether one compiled expression reads a hydraulic variable, directly or by a term.
+ * @param[in] rx Compiled reaction system with acyclic terms.
+ * @param[in] span Compiled expression span.
+ * @param[in] var Variable looked for.
+ * @return True when any reachable token pushes it. No allocation or mutation.
+ */
+inline bool reactionReadsHydVar(const ReactionData& rx, const RxExprSpan& span, RxHydVar var) {
+    for (int i = span.begin; i < span.begin + span.len; ++i) {
+        const auto& token = rx.token_pool[static_cast<std::size_t>(i)];
+        if ((token.op == RxToken::PUSH_HYDVAR && token.idx == int(var)) ||
+            (token.op == RxToken::PUSH_TERM &&
+             reactionReadsHydVar(rx, rx.term_expr[static_cast<std::size_t>(token.idx)], var)))
+            return true;
+    }
+    return false;
+}
+/**
+ * @brief Derive shear velocity, friction factor and Reynolds number from Manning's law.
+ * @param[in] u Mean speed magnitude (ft/s).
+ * @param[in] radius Hydraulic radius (ft), positive.
+ * @param[in] n Manning roughness (US customary form with constants::PHI).
+ * @param[out] hydvar RxHydVar tuple; writes U, RE, US and FF only.
+ * @note FF = 8 g n^2 / (PHI^2 R^(1/3)) and US = U sqrt(FF / 8), which is sqrt(g R S_f) with
+ * the Manning friction slope; RE = 4 R U / VISCOS. Nonpositive radius or roughness leaves US
+ * and FF zero. Pure/allocation-free.
+ */
+inline void reactionFrictionVars(double u, double radius, double n, double* hydvar) {
+    hydvar[int(RxHydVar::U)] = u;
+    if (!(radius > 0))
+        return;
+    hydvar[int(RxHydVar::RE)] = 4. * radius * u / constants::VISCOS;
+    if (!(n > 0))
+        return;
+    const double ff =
+        8. * constants::GRAVITY * n * n / (constants::PHI * constants::PHI * std::cbrt(radius));
+    hydvar[int(RxHydVar::FF)] = ff;
+    hydvar[int(RxHydVar::US)] = u * std::sqrt(ff / 8.);
+}
+/**
+ * @brief Fill D, Q, U, RE, US and FF for one network element from its current hydraulics.
+ * @param[in] c Stable prepared geometry and current link/node state (ft, cfs).
+ * @param[in] link_element True link, false node.
+ * @param[in] e Native element ID; invalid leaves all six zero.
+ * @param[out] hydvar RxHydVar tuple; the six hydraulic slots are reset, others untouched.
+ * @note A node supplies D only (its water depth). A conduit supplies midpoint depth, total
+ * flow magnitude, per-barrel mean speed at that depth and the Manning-derived friction
+ * variables; a dry conduit and a non-conduit link supply Q only. No allocation or mutation.
+ */
+inline void reactionHydraulics(const SimulationContext& c, bool link_element, int e,
+                               double* hydvar) {
+    for (int i = int(RxHydVar::D); i <= int(RxHydVar::FF); ++i)
+        hydvar[i] = 0.;
+    if (e < 0)
+        return;
+    if (!link_element) {
+        if (e < c.n_nodes())
+            hydvar[int(RxHydVar::D)] = c.nodes.depth[e];
+        return;
+    }
+    if (e >= c.n_links())
+        return;
+    const double q = std::abs(c.links.flow[e]);
+    hydvar[int(RxHydVar::Q)] = q;
+    const int r = c.link_subtypes.conduit_row(e);
+    const double y = c.links.depth[e];
+    if (r < 0 || !(y > 0))
+        return;
+    hydvar[int(RxHydVar::D)] = y;
+    const auto xs = link::buildXSectParams(c.links, e, &c.transect_tables, &c.cheb_sections);
+    const double area = xsect::getAofY(xs, y);
+    if (!(area > 0))
+        return;
+    const auto& conduits = c.link_subtypes.conduits;
+    reactionFrictionVars(q / (area * std::max(1, conduits.barrels[r])), xsect::getRofY(xs, y),
+                         conduits.roughness[r], hydvar);
 }
 } // namespace openswmm::transport

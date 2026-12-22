@@ -119,8 +119,9 @@ int reactionHydVarCount();
 bool reactionHydVarInfo(int idx, const char** name, const char** description);
 
 /// Physics review A1 (2026-10-15): whether any engine fills hydraulic
-/// variable @p idx. D, Q, U, RE, US and FF remain unavailable. AV requires
-/// WALL_GEOMETRY; HRT, DT and TEMP have their documented reactor contexts.
+/// variable @p idx. D is supplied in pipes and tanks; Q, U, RE, US and FF in
+/// pipes only. AV requires WALL_GEOMETRY; HRT, DT and TEMP have their
+/// documented reactor contexts.
 bool reactionHydVarPopulated(int idx);
 
 /// Diagnostic for the first unpopulated hydraulic variable the compiled
@@ -128,7 +129,7 @@ bool reactionHydVarPopulated(int idx);
 /// @p src (or -1). The evaluator still accepts every variable; this is the
 /// contract check that the system-level compile and the validator apply.
 std::string unpopulatedHydVarDiagnostic(const std::string& src, const std::vector<RxToken>& pool,
-                                        const RxExprSpan& span, int& error_col);
+                                        const RxExprSpan& span, int& error_col, bool tank = false);
 
 /// Tier-1 evaluation: one pass, fixed-depth stack, allocation-free.
 double evalReactionExpression(const std::vector<RxToken>& pool, const RxExprSpan& span,

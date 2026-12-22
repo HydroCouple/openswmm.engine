@@ -144,8 +144,9 @@ ClassEnables network1DEnables(const SimulationContext& ctx) noexcept {
 /**
  * @brief Resolve allocation-free surface native class eligibility from project and 2D opt-outs.
  * @param[in] ctx Stable process/reaction/pollutant metadata and optional borrowed 2D options.
- * @return Pollutants/MSX gated by !ignore_quality and respective domain enable; MSX requires
- * compiled reaction and no WALL species. Age/temperature use project process flags and domain
+ * @return Pollutants/MSX gated by !ignore_quality and respective domain enable; MSX requires a
+ * compiled reaction system and counts its BULK species, with the WALL species in n_attached (held
+ * on the bed, no row). Age/temperature use project process flags and domain
  * opt-outs, independent of ignore_quality. Null options mean domain classes inherit on.
  * @note Does not require a present/active mesh or initialize solver rows; read-only/no
  * allocation. No warnings, kinetic execution or clock mutation; runtime owner performs profile
@@ -161,9 +162,14 @@ ClassEnables surface2DEnables(const SimulationContext& ctx) noexcept {
     const bool tt = !o || o->transport_temperature;
     e.n_pollut = (q && tp) ? ctx.n_pollutants() : 0;
     e.msx_has_wall = reactionsHaveWall(ctx);
-    // WALL species have no surface transport semantics: the 2D row block
-    // refuses them (with its warning) exactly as before E2.
-    e.n_msx = (q && tm && reactionsActive(ctx) && !e.msx_has_wall) ? ctx.reactions.n_species() : 0;
+    // WALL species stay on the cell's bed: they take no transport row.
+    e.msx_bulk_only = true;
+    if (q && tm && reactionsActive(ctx)) {
+        e.n_attached =
+            static_cast<int>(std::count(ctx.reactions.species_is_wall.begin(),
+                                        ctx.reactions.species_is_wall.end(), uint8_t(1)));
+        e.n_msx = ctx.reactions.n_species() - e.n_attached;
+    }
     e.age = ta && ctx.options.water_age;
     e.temperature = tt && ctx.options.heat_transport;
     return e;
@@ -255,7 +261,7 @@ RowLayout canonicalRows(const SimulationContext& ctx, const ClassEnables& e) {
  * reason. Preview does not qualify actual solver physics or promise successful initialization.
  * @note Integrated authored/active aquifer can carry groundwater native rows, legacy
  * per-subcatch seam does not. Runoff MSX requires active surface loading and reports no surface
- * reactions; surface WALL MSX unavailable, network WALL marks fallback advisory. Age/temperature
+ * reactions; surface WALL MSX take no row (advisory), network WALL marks fallback advisory. Age/temperature
  * ignore-quality gating differs between network/runoff and integrated surface/GW. Checks feature
  * availability before domain opt-outs in defined branch order; no emitted warnings or model
  * mutation. Allocations may throw; requires stable serial/const-consistent model views, no
@@ -440,7 +446,7 @@ Matrix resolve(const SimulationContext& ctx, const Draft* draft) {
         const auto* o = opts2D(ctx);
         const bool ig2d = draft ? draft->ignore_2d : ctx.options.ignore_2d;
         auto gate = [&](Cell& c, bool project_on, const char* off_why, bool key_on, const char* key,
-                        bool quality_gated, int count, const char* unavailable_why = nullptr) {
+                        bool quality_gated, int count) {
             if (!mesh) {
                 unavailable(c, "no 2D mesh");
                 return;
@@ -457,10 +463,6 @@ Matrix resolve(const SimulationContext& ctx, const Draft* draft) {
                 disabled(c, "IGNORE_QUALITY");
                 return;
             }
-            if (unavailable_why) {
-                unavailable(c, unavailable_why);
-                return;
-            }
             if (!key_on) {
                 disabled(c, key);
                 return;
@@ -470,9 +472,13 @@ Matrix resolve(const SimulationContext& ctx, const Draft* draft) {
         gate(m.at(Domain::SURFACE_2D, SpeciesClass::POLLUTANTS), np > 0, "no [POLLUTANTS]",
              draft ? draft->surface_class[0] : !o || o->transport_pollutants,
              "TRANSPORT_POLLUTANTS", true, np);
-        gate(m.at(Domain::SURFACE_2D, SpeciesClass::MSX), msxOn, "no reactions component",
-             draft ? draft->surface_class[1] : !o || o->transport_msx, "TRANSPORT_MSX", true, nm,
-             msxWall ? "WALL species have no surface transport semantics" : nullptr);
+        Cell& msx = m.at(Domain::SURFACE_2D, SpeciesClass::MSX);
+        gate(msx, msxOn, "no reactions component",
+             draft ? draft->surface_class[1] : !o || o->transport_msx, "TRANSPORT_MSX", true,
+             nm - static_cast<int>(std::count(ctx.reactions.species_is_wall.begin(),
+                                              ctx.reactions.species_is_wall.end(), uint8_t(1))));
+        if (msx.state == CellState::ENABLED && msxWall)
+            msx.reason = "WALL species held on the bed, not transported";
         gate(m.at(Domain::SURFACE_2D, SpeciesClass::AGE), ageOn, "WATER_AGE OFF",
              draft ? draft->surface_class[2] : !o || o->transport_age, "TRANSPORT_AGE", false, 1);
         gate(m.at(Domain::SURFACE_2D, SpeciesClass::TEMPERATURE), heatOn, "HEAT_TRANSPORT OFF",

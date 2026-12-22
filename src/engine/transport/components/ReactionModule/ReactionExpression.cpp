@@ -175,12 +175,12 @@ const char* kHydVarNames[] = {"D",        "Q",           "U",     "RE",        "
                               "FF",       "AV",          "HRT",   "DT",        "TEMP",
                               "GW_THETA", "GW_POROSITY", "GW_SE", "GW_DEPTH_M"};
 const char* kHydVarDescs[] = {
-    "Depth (ft); not yet populated, refused",
-    "Flow (cfs); not yet populated, refused",
-    "Velocity (ft/s); not yet populated, refused",
-    "Reynolds number; not yet populated, refused",
-    "Shear velocity (ft/s); not yet populated, refused",
-    "Darcy-Weisbach friction factor; not yet populated, refused",
+    "Depth (ft)",
+    "Flow magnitude (cfs; pipes only)",
+    "Mean velocity magnitude (ft/s; pipes only)",
+    "Reynolds number, 4 R U / viscosity (pipes only)",
+    "Shear velocity from Manning friction (ft/s; pipes only)",
+    "Darcy-Weisbach friction factor from Manning roughness (pipes only)",
     "Wetted contact area per litre (AREA_UNITS/L; WALL_GEOMETRY YES)",
     "Hydraulic residence time (s)",
     "Reaction step (s)",
@@ -662,8 +662,8 @@ bool reactionHydVarInfo(int idx, const char** name, const char** description) {
  * @param[in] pool Token storage covering supplied span; recursive term spans use rx.token_pool.
  * @param[in] span Compiled expression span with fitting integer extent and valid species
  * indices.
- * @param[in] context 0 pipe,1 tank (ground variables permitted),2 groundwater,>=3 wet/LID
- * contexts.
+ * @param[in] context 0 pipe,1 term definition (every variable permitted),2 groundwater,3/4
+ * wet/LID contexts,5 tank (D but not Q, U, RE, US or FF).
  * @return First descriptive refusal, or empty. Checks token extent and term index, AV
  * wall-geometry requirement, context hydraulic mask, WALL species in GW/wet and pollutant access
  * in wet/LID. Does not validate all opcode/species/hydvar indices or solve readiness; cyclic
@@ -681,7 +681,10 @@ std::string reactionContextDiagnostic(const ReactionData& rx, const std::vector<
                 return "hydraulic variable 'AV' requires [REACTION_OPTIONS] WALL_GEOMETRY YES";
             const bool ground = token.idx >= int(RxHydVar::GW_THETA);
             const bool valid =
-                context >= 3 ? (token.idx == int(RxHydVar::DT) || token.idx == int(RxHydVar::TEMP))
+                context == 5
+                    ? (token.idx == int(RxHydVar::D) || token.idx >= int(RxHydVar::AV)) && !ground
+                : context >= 3
+                    ? (token.idx == int(RxHydVar::DT) || token.idx == int(RxHydVar::TEMP))
                 : context == 2 ? token.idx >= int(RxHydVar::DT)
                                : (reactionHydVarPopulated(token.idx) || (context == 1 && ground));
             if (!valid) {
@@ -693,9 +696,10 @@ std::string reactionContextDiagnostic(const ReactionData& rx, const std::vector<
         }
         if (context == 2 && token.op == RxToken::PUSH_SPECIES && rx.species_is_wall[token.idx])
             return "groundwater reactions cannot depend on WALL species";
-        if (context >= 3 && token.op == RxToken::PUSH_SPECIES && rx.species_is_wall[token.idx])
+        if ((context == 3 || context == 4) && token.op == RxToken::PUSH_SPECIES &&
+            rx.species_is_wall[token.idx])
             return "wet-pool/LID reactions cannot depend on WALL species";
-        if (context >= 3 && token.op == RxToken::PUSH_POLLUT)
+        if ((context == 3 || context == 4) && token.op == RxToken::PUSH_POLLUT)
             return "wet-pool/LID reactions cannot read pollutant concentrations (no local pollutant context)";
         if (token.op == RxToken::PUSH_TERM) {
             if (token.idx < 0 || std::size_t(token.idx) >= rx.term_expr.size())
@@ -712,12 +716,12 @@ std::string reactionContextDiagnostic(const ReactionData& rx, const std::vector<
 /**
  * @brief Test the network-quality variable range currently populated by native routing.
  * @param[in] idx Integer RxHydVar identity.
- * @return True for AV through TEMP inclusive (AV,HRT,DT,TEMP), false otherwise including GW
+ * @return True for D through TEMP inclusive, false otherwise including GW
  * variables; other context validators may allow additional scoped variables.
  * Pure/allocation-free.
  */
 bool reactionHydVarPopulated(int idx) {
-    return idx >= static_cast<int>(RxHydVar::AV) && idx <= static_cast<int>(RxHydVar::TEMP);
+    return idx >= static_cast<int>(RxHydVar::D) && idx <= static_cast<int>(RxHydVar::TEMP);
 }
 
 /**
@@ -729,18 +733,21 @@ bool reactionHydVarPopulated(int idx) {
  * stops scan.
  * @param[out] error_col 1-based first source spelling match for refused variable, otherwise-1;
  * reset on entry.
+ * @param[in] tank True also reports Q, U, RE, US and FF, which tanks do not supply.
  * @return Descriptive refusal for first direct unpopulated PUSH_HYDVAR, or empty. Does not
  * recurse term references or distinguish groundwater/wet context; reactionContextDiagnostic
  * handles scoped policy. String allocation may throw; no model/pool/clock mutation.
  */
 std::string unpopulatedHydVarDiagnostic(const std::string& src, const std::vector<RxToken>& pool,
-                                        const RxExprSpan& span, int& error_col) {
+                                        const RxExprSpan& span, int& error_col, bool tank) {
     error_col = -1;
     for (int k = span.begin; k < span.begin + span.len; ++k) {
         if (k < 0 || static_cast<std::size_t>(k) >= pool.size())
             break;
         const RxToken& t = pool[static_cast<std::size_t>(k)];
-        if (t.op != RxToken::PUSH_HYDVAR || reactionHydVarPopulated(t.idx))
+        const bool pipe_only = t.idx >= int(RxHydVar::Q) && t.idx <= int(RxHydVar::FF);
+        if (t.op != RxToken::PUSH_HYDVAR ||
+            (reactionHydVarPopulated(t.idx) && !(tank && pipe_only)))
             continue;
         const std::string name = kHydVarNames[t.idx];
         // Column of the first whole-word, case-insensitive occurrence.

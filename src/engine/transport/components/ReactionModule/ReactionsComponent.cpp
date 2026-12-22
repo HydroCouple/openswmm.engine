@@ -1081,7 +1081,7 @@ bool compileReactions(SimulationContext& ctx, std::vector<std::string>& errors, 
                         rx.species_name[us], line_of(at.pipe, us));
         if (rx.tank_form[us] != ReactionExprForm::NONE)
             compile_one(rx.tank_expr_src[us], rx.tank_expr[us], "REACTION_TANKS",
-                        rx.species_name[us], line_of(at.tank, us));
+                        rx.species_name[us], line_of(at.tank, us), 5);
         if (rx.subcatch_form[us] != ReactionExprForm::NONE) {
             if (rx.species_is_wall[us])
                 fail("REACTION_SUBCATCHMENTS", line_of(at.subcatch, us),

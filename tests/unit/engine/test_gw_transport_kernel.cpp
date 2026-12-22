@@ -2089,6 +2089,46 @@ TEST(GwTransportKernel, CoupledGroundwaterRejectsUnsupportedRk2Route) {
     EXPECT_NE(swmm_engine_initialize(r.e), SWMM_OK);
     finish(r);
 }
+// The coupled second-order route evaluates the surface kinetics inside its own stages, without a
+// cell's hydraulics or its bed. A reaction system that needs either is refused by name.
+TEST(GwTransportKernel, CoupledGroundwaterRk2NamesTheReactionInputItLacks) {
+    struct Case {
+        const char* tag;
+        const char* sections;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"depth", "[REACTION_SPECIES]\nBULK A MG\n[REACTION_PIPES]\nRATE A -0.1*A*D\n\n",
+         "expression of 'A' reads hydraulic variable 'D'"},
+        {"shear_term",
+         "[REACTION_SPECIES]\nBULK A MG\n[REACTION_TERMS]\ntau US*US\n"
+         "[REACTION_PIPES]\nRATE A -0.1*A*tau\n\n",
+         "expression of 'A' reads hydraulic variable 'US'"},
+        {"wall", "[REACTION_SPECIES]\nBULK A MG\nWALL W MG\n[REACTION_PIPES]\nRATE A -0.1*A\n\n",
+         "attached (WALL) species 'W'"},
+        {"accepted", "[REACTION_SPECIES]\nBULK A MG\n[REACTION_PIPES]\nRATE A -0.1*A*DT\n\n", ""}};
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.tag);
+        auto body = deck(Mesh::Tri, c.sections);
+        const std::string li = "MOMENTUM_EQUATION LOCAL_INERTIAL\n";
+        const auto at = body.find(li);
+        ASSERT_NE(at, std::string::npos);
+        body.replace(
+            at, li.size(),
+            "MOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER 2\nORDER2_TIME_SCHEME RK2\n");
+        Deck r = open(std::string("rk2_reaction_") + c.tag, body);
+        ASSERT_TRUE(r.opened);
+        const int rc = swmm_engine_initialize(r.e);
+        const std::string& why = r.eng->context().error_message;
+        if (*c.expected) {
+            EXPECT_NE(rc, SWMM_OK);
+            EXPECT_NE(why.find(c.expected), std::string::npos) << why;
+        } else {
+            EXPECT_EQ(rc, SWMM_OK) << why;
+        }
+        finish(r);
+    }
+}
 // A subcatchment that drains to the network and owns no mesh surface leaves the second-order
 // surface and aquifer trajectory unchanged, bit for bit.
 TEST(GwTransportKernel, CoupledGroundwaterRk2IgnoresSubcatchmentOffTheMesh) {

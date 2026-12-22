@@ -79,6 +79,7 @@
 #include "../coupling/NodeCoupling.hpp" // computeNodeCouplingQ (live exchange)
 #include "../../data/NodeData.hpp"
 #include "../../core/SimulationContext.hpp"
+#include "../../transport/components/ReactionModule/ReactionExpression.hpp"
 #include "../../transport/components/ReactionModule/ReactionsWriter.hpp"
 #include "../../transport/components/HeatFluxModules/SurfaceExchange.hpp"
 #include "../gw/GwTransportData.hpp"
@@ -4446,8 +4447,9 @@ void ExplicitInertialSolver::runRk2Step(double interval, double start, unsigned 
  * @param[in] ctx Prepared native pollutant/MSX layout, finite nonnegative decay 1/s and compiled
  * reaction token/term/species tables. ReactionData is borrowed on kinetics success and must
  * outlive solver uses without identity mutation.
- * @return Empty on success, otherwise fresh-owner, decay-layout/value, uncompiled/unavailable
- * BULK species or unsupported hydrologic expression dependency diagnostic.
+ * @return Empty on success, otherwise fresh-owner, decay-layout/value, attached-species,
+ * uncompiled/unavailable BULK species or unsupported hydrologic expression dependency diagnostic,
+ * which names the species and the variable.
  * @note Allows only enabled BULK/pollutant dependencies and DT/TEMP variables. Stages validation
  * then installs copied decay/row mapping and borrowed reaction system, serialized identity,
  * workspace and zeroed signed native loss/report counters. No reaction/water/heat advance.
@@ -4467,6 +4469,11 @@ std::string ExplicitInertialSolver::configureRk2Reactions(const SimulationContex
         if (!std::isfinite(decay[row]) || decay[row] < 0)
             return "RK2 surface decay is inadmissible.";
     }
+    if (!tr.attached_names.empty())
+        return "RK2 surface reactions do not carry attached (WALL) species '" +
+               tr.attached_names.front() +
+               "'; set [2D_OPTIONS] ORDER2_TIME_SCHEME HANCOCK or "
+               "TRANSPORT_MSX NO.";
     const bool kinetics = tr.n_msx > 0 && std::any_of(rx.pipe_form.begin(), rx.pipe_form.end(),
                                                       [](ReactionExprForm form) {
                                                           return form != ReactionExprForm::NONE;
@@ -4482,25 +4489,34 @@ std::string ExplicitInertialSolver::configureRk2Reactions(const SimulationContex
             if (rx.pipe_form[species] != ReactionExprForm::NONE && rows[species] < 0)
                 return "RK2 surface reaction selects an unavailable BULK species.";
         }
-        const auto validate = [&](auto&& self, const RxExprSpan& span) -> bool {
+        // Empty when the expression can run here, else what it reads that this path lacks.
+        const auto validate = [&](auto&& self, const RxExprSpan& span) -> std::string {
             for (int i = span.begin; i < span.begin + span.len; ++i) {
                 const auto& token = rx.token_pool[i];
                 if (token.op == RxToken::PUSH_SPECIES && rows[token.idx] < 0)
-                    return false;
+                    return "species '" + rx.species_name[token.idx] + "'";
                 if (token.op == RxToken::PUSH_POLLUT && token.idx >= tr.n_pollut)
-                    return false;
-                if (token.op == RxToken::PUSH_TERM && !self(self, rx.term_expr[token.idx]))
-                    return false;
+                    return "a pollutant the mesh does not carry";
+                if (token.op == RxToken::PUSH_TERM)
+                    if (auto missing = self(self, rx.term_expr[token.idx]); !missing.empty())
+                        return missing;
                 if (token.op == RxToken::PUSH_HYDVAR && token.idx != int(RxHydVar::DT) &&
-                    token.idx != int(RxHydVar::TEMP))
-                    return false;
+                    token.idx != int(RxHydVar::TEMP)) {
+                    const char* name = "";
+                    transport::reactionHydVarInfo(token.idx, &name, nullptr);
+                    return "hydraulic variable '" + std::string(name) + "'";
+                }
             }
-            return true;
+            return {};
         };
         for (int species = 0; species < rx.n_species(); ++species)
-            if (rx.pipe_form[species] != ReactionExprForm::NONE &&
-                !validate(validate, rx.pipe_expr[species]))
-                return "RK2 surface reactions require enabled BULK/pollutant dependencies and DT/TEMP variables.";
+            if (rx.pipe_form[species] != ReactionExprForm::NONE)
+                if (const auto missing = validate(validate, rx.pipe_expr[species]);
+                    !missing.empty())
+                    return "RK2 surface reactions require enabled BULK/pollutant dependencies and "
+                           "DT/TEMP variables; the pipe expression of '" +
+                           rx.species_name[species] + "' reads " + missing +
+                           ". Set [2D_OPTIONS] ORDER2_TIME_SCHEME HANCOCK or TRANSPORT_MSX NO.";
     }
     const bool active =
         kinetics || std::any_of(decay.begin(), decay.end(), [](double k) { return k > 0; });

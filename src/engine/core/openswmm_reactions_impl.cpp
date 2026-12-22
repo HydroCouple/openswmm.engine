@@ -184,10 +184,12 @@ SWMM_ENGINE_API int swmm_reaction_validate_expression(SWMM_Engine engine, int sc
                                                            scope == SWMM_RXN_SCOPE_SUBCATCHMENT ? 3
                                                            : scope == SWMM_RXN_SCOPE_SUBSURFACE ? 2
                                                            : scope == SWMM_RXN_SCOPE_TERM       ? 1
+                                                           : scope == SWMM_RXN_SCOPE_TANK       ? 5
                                                                                           : 0);
     if (!err.empty()) {
         int precise = -1;
-        openswmm::transport::unpopulatedHydVarDiagnostic(expr, pool, span, precise);
+        openswmm::transport::unpopulatedHydVarDiagnostic(expr, pool, span, precise,
+                                                         scope == SWMM_RXN_SCOPE_TANK);
         if (precise > 0)
             col = precise;
     }

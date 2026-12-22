@@ -1,0 +1,47 @@
+benchmark: reaction-bateman-dissolution-sorption
+type: manufactured
+description: >
+  Validates a sequential first-order chain (particle dissolution, then sorption
+  of the dissolved form) against the Bateman solution (sediment verification
+  rung 2).
+swmm_target: src/engine/transport/components/ReactionModule/ReactionIntegrator.cpp
+
+problem:
+  name: bateman-dissolution-sorption
+  equation: "dP_free/dt = -k1*P_free; dC_dis/dt = k1*P_free - k2*C_dis; dC_sorb/dt = k2*C_dis"
+  parameters:
+    k1_per_s: 0.02
+    k2_per_s: 0.005
+    P0_mgl: 100
+    t_end_s: 600
+
+exact_solution:
+  formula: "Bateman chain solution; C_sorb = P0 - P_free - C_dis"
+  derivation: >
+    Bateman (1910) solution of a linear decay chain with distinct rates.
+
+dataset:
+  file: reference.csv
+  columns:
+    t_s: time in seconds, 0 to 600 every 60
+    P_free_mgl: particulate concentration
+    C_dis_mgl: dissolved concentration
+    C_sorb_mgl: sorbed concentration
+  n_points: 11
+  sampling: uniform
+
+tolerances:
+  EUL_max_absolute_error_mgl: 0.25
+  adaptive_max_absolute_error_mgl: 1.0e-5
+  basis: >
+    EUL is one explicit step per call at 0.5 s (first order). RK5, ROS2 and
+    BDF2 substep under ATOL 1e-10, RTOL 1e-8. See definition.md.
+
+provenance:
+  generated_by: scripts/generate_reference.py — closed form evaluated in double precision
+  tool: python3 scripts/generate_reference.py
+  date: "2026-12-22"
+  author: openswmm.engine development team
+  reproducible: true
+  notes: >
+    Values are the analytic solution, not a numerical integration.

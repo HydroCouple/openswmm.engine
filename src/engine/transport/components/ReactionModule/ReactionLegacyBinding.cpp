@@ -278,6 +278,7 @@ void reactElements(SimulationContext& ctx, double dt, bool tank, std::vector<dou
     auto& led = rx.msx_ledger;
     const bool book = led.armed && led.reacted.size() == static_cast<std::size_t>(ns);
     const auto& volume = tank ? ctx.nodes.volume : ctx.links.volume;
+    const bool hydraulics = reactionUsesHydraulics(rx);
 
     for (int e = 0; e < n_elems; ++e) {
         const auto ue = static_cast<std::size_t>(e);
@@ -309,6 +310,8 @@ void reactElements(SimulationContext& ctx, double dt, bool tank, std::vector<dou
             rx.wall_geometry ? reactionAreaVolume(ctx, !tank, e, volume[ue]) : 0.;
         if (rx.wall_geometry)
             reactionWallScales(ctx, !tank, e, volume[ue], sc.wall_scales);
+        if (hydraulics)
+            reactionHydraulics(ctx, !tank, e, hydvar);
 
         for (int s = 0; s < ns; ++s)
             sc.block[static_cast<std::size_t>(s)] = msx_conc[base + static_cast<std::size_t>(s)];
@@ -387,6 +390,8 @@ void reactSpeciesBlock(SimulationContext& ctx, bool tank, double dt, double* spe
     if (rx.wall_geometry && element >= 0)
         hydvar[static_cast<int>(RxHydVar::AV)] = reactionAreaVolume(
             ctx, !tank, element, tank ? ctx.nodes.volume[element] : ctx.links.volume[element]);
+    if (reactionUsesHydraulics(rx))
+        reactionHydraulics(ctx, !tank, element, hydvar);
     for (int s = 0; s < ns; ++s)
         sc.block[static_cast<std::size_t>(s)] = species_block[s];
     const auto rep = ReactionIntegrator::step(rx, tank, dt, sc.block.data(), hydvar, sc.ws, pollut,

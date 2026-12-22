@@ -67,6 +67,10 @@ const std::vector<Expected>& corpus() {
         {"/manufactured/odesolve-logistic-growth/reference.csv", 8},
         {"/manufactured/odesolve-sir-epidemic/reference.csv", 13},
         {"/manufactured/quality-cstr-first-order-decay/reference.csv", 11},
+        {"/manufactured/reaction-bateman-dissolution-sorption/reference.csv", 11},
+        {"/manufactured/reaction-heteroaggregation-host-settling/reference.csv", 11},
+        {"/manufactured/reaction-logistic-biofilm-detachment/reference.csv", 11},
+        {"/manufactured/reaction-reversible-heteroaggregation/reference.csv", 11},
         {"/manufactured/xsect-circular-ellipse-reference/reference.csv", 21},
     };
     return kCorpus;

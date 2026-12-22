@@ -120,7 +120,7 @@ global `ATOL` and `RTOL` of `[REACTION_OPTIONS]` for that species alone.
 they are excluded from dissolved advection, evaporation concentration and
 the BULK water-mass routing ledger. ARD falls back to LEGACY for systems
 containing WALL species. LAGRANGIAN refuses WALL systems. `WALL_GEOMETRY YES` enables geometry-aware AV (AREA_UNITS/litre), with conduit wetted contact and explicit storage areas. WALL densities use fixed reference area and wetted-fraction kinetics; dry inventory is retained. WALL EQUIL/FORMULA projections are refused in this mode.
-2D surface transport excludes reaction systems containing WALL species.
+On the 2D mesh a WALL species is held on the cell's plan area (§10.2.6).
 
 A coefficient is declared as `CONSTANT` or `PARAMETER` with a value. A `PARAMETER` may be overridden on a named node or link through
 `[REACTION_PARAMETERS]`; a `CONSTANT` may not. A coefficient may not share a name with a species or another
@@ -211,10 +211,22 @@ admits — but the current set is:
 | `GW_THETA`, `GW_POROSITY`, `GW_SE` | Water content, porosity and effective saturation | groundwater |
 | `GW_DEPTH_M` | Depth of the reacting layer's centre below the ground surface (m) | groundwater |
 
-The engine also reserves `D` (depth), `Q` (flow), `U` (velocity), `RE`
-(Reynolds number), `US` (shear velocity) and `FF` (Darcy-Weisbach friction
-factor), but no quality solver supplies them yet, so an expression that uses
-one is refused rather than left to read zero.
+The hydraulic variables are supplied in the engine's internal units whatever
+the project's `FLOW_UNITS`:
+
+| Name | Meaning | Available in |
+|---|---|---|
+| `D` | Water depth (ft) | pipes, tanks and mesh cells |
+| `Q` | Flow magnitude (cfs) | pipes |
+| `U` | Mean velocity magnitude (ft/s) | pipes and mesh cells |
+| `RE` | Reynolds number, 4 R U / viscosity | pipes and mesh cells |
+| `US` | Shear velocity from Manning friction (ft/s) | pipes and mesh cells |
+| `FF` | Darcy-Weisbach friction factor from Manning roughness | pipes and mesh cells |
+
+Under `EULERIAN_ARD` and `LAGRANGIAN` every cell or parcel of a conduit reads
+that conduit's values. A link that is not a conduit reads `Q` only. An
+expression that reads a variable its scope does not have is refused by name
+rather than left to read zero.
 
 `TEMP` is the connection between Chapters 8 and 9: with `HEAT_TRANSPORT` on,
 each element's reaction expressions see **that element's own** temperature,

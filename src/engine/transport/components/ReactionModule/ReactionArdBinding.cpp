@@ -144,6 +144,10 @@ bool ardHasWallSpecies(const SimulationContext& ctx) {
  * @param[in] cell_conduit Optional n_cells conduit indices, must be valid with conduit_link.
  * @param[in] conduit_link Optional conduit->native-link IDs; both mapping pointers required for
  * geometry/overrides.
+ * @param[in] cell_hydraulics Optional n_cells * kReactionHydraulicVars values, cell-major in
+ * RxHydVar order D..FF (ft, cfs, ft/s); null derives them from each cell's conduit.
+ * @param[in] cell_av Optional n_cells contact areas per litre of water, AREA_UNITS/L, read only
+ * under WALL_GEOMETRY YES; null takes AV from each cell's conduit.
  * @note Exact pollutant decay occurs even when native reactions inactive, books signed
  * concentration-volume loss and floors negatives. Native solve uses private scratch; failure
  * preserves that cell/node's native tuple and warns, accepted RATE negatives floor0. No native
@@ -155,7 +159,8 @@ bool ardHasWallSpecies(const SimulationContext& ctx) {
 void reactArdStage(SimulationContext& ctx, double dt, double* cell_phi, const double* cell_a,
                    const double* cell_dx, int n_cells, double* node_mass, const double* node_vol,
                    int n_nodes, int n_pollut, int ns_total, double min_store_vol, int temp_row,
-                   const int* cell_conduit, const int* conduit_link) {
+                   const int* cell_conduit, const int* conduit_link, const double* cell_hydraulics,
+                   const double* cell_av) {
     if (dt <= 0.0)
         return;
 
@@ -214,6 +219,7 @@ void reactArdStage(SimulationContext& ctx, double dt, double* cell_phi, const do
     auto& sc = scratch();
     sc.ensure(rx, n_pollut);
     double hydvar[static_cast<int>(RxHydVar::COUNT_)] = {};
+    const bool hydraulics = reactionUsesHydraulics(rx);
 
     // Cells (pipe scope). HRT is a node concept — zero here, matching R4's
     // link treatment; the fuller hydraulic-variable population is E5 work.
@@ -231,6 +237,15 @@ void reactArdStage(SimulationContext& ctx, double dt, double* cell_phi, const do
             rx.wall_geometry && link >= 0
                 ? reactionAreaVolume(ctx, true, link, ctx.links.volume[link])
                 : 0;
+        if (cell_av && rx.wall_geometry) // the caller's own contact area (2D mesh bed)
+            hydvar[static_cast<int>(RxHydVar::AV)] = cell_av[ucell];
+        // D, Q, U, RE, US, FF: the caller's own per-cell values (2D mesh), else
+        // the cell's conduit (every cell of a conduit reads the same values).
+        if (cell_hydraulics)
+            for (int h = 0; h <= static_cast<int>(RxHydVar::FF); ++h)
+                hydvar[h] = cell_hydraulics[ucell * kReactionHydraulicVars + h];
+        else if (hydraulics)
+            reactionHydraulics(ctx, true, link, hydvar);
         // TEMP: the cell's own heat-transport temperature row when the mesh
         // carries one, else the [REACTION_OPTIONS] TEMPERATURE constant.
         hydvar[static_cast<int>(RxHydVar::TEMP)] =
@@ -261,6 +276,8 @@ void reactArdStage(SimulationContext& ctx, double dt, double* cell_phi, const do
             continue; // no meaningful concentration
         hydvar[static_cast<int>(RxHydVar::AV)] =
             rx.wall_geometry ? reactionAreaVolume(ctx, false, nd, vol) : 0.;
+        if (hydraulics)
+            reactionHydraulics(ctx, false, nd, hydvar);
         for (int m = 0; m < nm; ++m)
             sc.msx[static_cast<std::size_t>(m)] =
                 node_mass[und * uns + static_cast<std::size_t>(n_pollut + m)] / vol;

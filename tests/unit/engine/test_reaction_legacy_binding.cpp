@@ -457,6 +457,63 @@ TEST_F(ReactionLegacyBindingTest, MsxPipeScopeFormulaTracksLinkPollutant) {
 }
 
 // ---------------------------------------------------------------------------
+// Hydraulic variables — a FORMULA that returns D, Q, U, RE, US or FF must
+// equal the conduit's own hydraulics under every network engine, and the
+// tank scope's D the node depth. The section values are recomputed here from
+// the circular-segment closed form, so the engine's lookup is checked too.
+// ---------------------------------------------------------------------------
+TEST_F(ReactionLegacyBindingTest, HydraulicVariablesEqualTheConduitHydraulics) {
+    write_rxn("_r4_hyd.rxn", "[REACTION_SPECIES]\nBULK XD MG\nBULK XQ MG\nBULK XU MG\n"
+                             "BULK XRE MG\nBULK XUS MG\nBULK XFF MG\n"
+                             "[REACTION_PIPES]\nFORMULA XD D\nFORMULA XQ Q\nFORMULA XU U\n"
+                             "FORMULA XRE RE\nFORMULA XUS US\nFORMULA XFF FF\n"
+                             "[REACTION_TANKS]\nFORMULA XD D\n");
+    for (const char* solver : {"LEGACY", "EULERIAN_ARD", "LAGRANGIAN"}) {
+        SCOPED_TRACE(solver);
+        const std::string inp = std::string("_r4_hyd_") + solver + ".inp";
+        write_deck(inp.c_str(), "org.hydrocouple.openswmm.reactions  config=\"_r4_hyd.rxn\"",
+                   std::string("QUALITY_SOLVER ") + solver + "\n");
+        SWMM_Engine e = swmm_engine_create();
+        ASSERT_EQ(swmm_engine_open(e, inp.c_str(), (inp + ".rpt").c_str(), (inp + ".out").c_str(),
+                                   nullptr),
+                  SWMM_OK);
+        ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK);
+        ASSERT_EQ(swmm_engine_start(e, 1), SWMM_OK);
+        double elapsed = 0.0;
+        int guard = 0;
+        do {
+            ASSERT_EQ(swmm_engine_step(e, &elapsed), SWMM_OK);
+        } while (elapsed > 0.0 && ++guard < 10000);
+        const auto& ctx = as_cpp_engine(e).context();
+        const double y = ctx.links.depth[0], q = std::abs(ctx.links.flow[0]);
+        ASSERT_GT(y, 0.0);
+        ASSERT_GT(q, 0.0);
+        const double dia = 1.5, n = 0.013, g = 32.2, phi = 1.486, nu = 1.1e-5;
+        const double theta = 2.0 * std::acos(1.0 - 2.0 * y / dia);
+        const double area = dia * dia / 8.0 * (theta - std::sin(theta));
+        const double radius = area / (dia * theta / 2.0);
+        const double u = q / area;
+        const double us = u * n * std::sqrt(g) / (phi * std::pow(radius, 1.0 / 6.0));
+        const auto& x = ctx.reactions.msx_link_conc;
+        ASSERT_GE(x.size(), 6u);
+        EXPECT_NEAR(x[0], y, 1e-12);
+        EXPECT_NEAR(x[1], q, 1e-12);
+        // The engine reads the tabulated circular section: 1 % covers the table.
+        EXPECT_NEAR(x[2], u, 0.01 * u);
+        EXPECT_NEAR(x[3], 4.0 * radius * u / nu, 0.01 * x[3]);
+        EXPECT_NEAR(x[4], us, 0.01 * us);
+        EXPECT_NEAR(x[5], 8.0 * us * us / (u * u), 0.01 * x[5]);
+        // Uniform-flow identity: US = sqrt(g R S_f) with the Manning friction slope.
+        const double sf = n * n * x[2] * x[2] / (phi * phi * std::pow(radius, 4.0 / 3.0));
+        EXPECT_NEAR(x[4], std::sqrt(g * radius * sf), 0.01 * us);
+        ASSERT_FALSE(ctx.reactions.msx_node_conc.empty());
+        EXPECT_NEAR(ctx.reactions.msx_node_conc[0], ctx.nodes.depth[0], 1e-12);
+        swmm_engine_end(e);
+        swmm_engine_destroy(e);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Gate 9 — an MSX-only model (no [POLLUTANTS]) still reacts. The step loop
 // gated the whole quality stage on `n_pollutants() > 0`, so before R4
 // validation such a deck ran to completion with nothing reacted and nothing

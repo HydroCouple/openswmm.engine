@@ -785,9 +785,10 @@ public:
      * @details Read a CPU RK2 surface native reaction loss without consuming its receipt.
      * - Argument row (in): Zero-based canonical native row; invalid rows return zero through CPU
      * owner.
-     * @return Cumulative signed native inventory loss for supported CPU row, otherwise zero
-     * (including plugin/no-2D build). No conversion, allocation, physical/clock mutation or
-     * report delivery occurs.
+     * @return Cumulative signed native inventory loss for supported CPU row, or of the host
+     * reaction stage when the mesh holds attached species, otherwise zero (including
+     * plugin/no-2D build). No conversion, allocation, physical/clock mutation or report delivery
+     * occurs.
      */
     double surfaceReactionLoss(int row) const noexcept;
 
@@ -2151,6 +2152,28 @@ private:
      */
     void applyAgingAndReactions(SimulationContext& ctx, double dt);
     std::vector<double> react_phi_, react_a_, react_dx_; ///< scratch
+    /// Scratch of the same stage: the hydraulic variables (fillReactionHydraulics) and AV of each
+    /// cell; empty unless the reaction system uses them.
+    std::vector<double> react_hyd_, react_av_;
+    /**
+     * @brief Fill react_hyd_ with D, Q, U, RE, US and FF of every wet cell, in ft, cfs and ft/s.
+     * @note D is state.depth, which the marcher keeps as V/area under both closures and uses in its
+     * own friction and velocity. U is the cell speed, brought up to date
+     * here because the engine otherwise refreshes it on the statistics cadence only; a wet cell
+     * whose velocity cannot be resolved reads U = 0. RE, US and FF follow from Manning's law with
+     * the cell's own roughness and D as the hydraulic radius (sheet flow). Q stays 0: no mesh
+     * expression can read it (initialize() refuses the model). Dry cells are left at zero.
+     */
+    void fillReactionHydraulics();
+    /**
+     * @brief Set up the WALL species of the reaction system as the mesh's bed inventory.
+     * @param[in,out] ctx Compiled reaction system; receives a warning when nothing can react
+     * with the inventory.
+     * @param[in] n_attached WALL species the transport policy enables on the mesh.
+     * @throws std::runtime_error When a pipe expression reads Q, or attached species meet AMR
+     * DYNAMIC, whose transfers do not move them.
+     */
+    void attachReactionSpecies(SimulationContext& ctx, int n_attached);
 
     /// Sim time since the last statistics/continuity sample (30 s cadence).
     double co_refresh_elapsed_ = 0.0;

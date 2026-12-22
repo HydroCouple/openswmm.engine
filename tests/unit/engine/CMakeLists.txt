@@ -284,7 +284,11 @@ add_gtest_unit(test_engine_reactions
     test_reactions_api.cpp
     test_reaction_expressions.cpp
     test_reaction_integrators.cpp
+    test_reaction_sediment_closed_forms.cpp
     test_reaction_legacy_binding.cpp
+)
+target_compile_definitions(test_engine_reactions PRIVATE
+    "BENCHMARK_DATA_DIR=\"${PROJECT_SOURCE_DIR}/tests/benchmarks\""
 )
 # BW-MSX (2026-09-19): reactions-component species build up / wash off by the
 # pollutant relations (OVERLAND plan §8.9).
@@ -1535,6 +1539,11 @@ if(OPENSWMM_BUILD_2D)
     # at the node temperature, kdecay applies and is ledgered, rows are
     # passengers on the hydraulics.
     add_gtest_unit(test_engine_2d_transport_s4 test_2d_transport_s4.cpp)
+    # The mesh reaction stage's hydraulic variables (D, U, US, RE, FF from the cell) and the
+    # attached (WALL) species held on the cell's bed.
+    add_gtest_unit(test_engine_2d_transport_attached test_2d_transport_attached.cpp)
+    target_compile_definitions(test_engine_2d_transport_attached PRIVATE
+        OPENSWMM_MESH_ATTACHED_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
     # S7 (2026-09-19): cell coverages / buildup / washoff / sweeping on the 2D
     # surface (OVERLAND plan §8).
     add_gtest_unit(test_engine_2d_surface_quality test_2d_surface_quality.cpp)

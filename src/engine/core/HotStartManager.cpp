@@ -1301,6 +1301,8 @@ bool captureAquiferBlock(const SimulationContext& ctx, HotStartFile& hs) {
     if (router) {
         hs.gw_interface.push_back(router->state().evap_rate);
         hs.gw_interface.push_back({router->state().evap_loss_total});
+        if (!router->state().transport.attached_density.empty())
+            hs.gw_interface.push_back(router->state().transport.attached_density);
     }
     return true;
 #else
@@ -1317,8 +1319,8 @@ bool captureAquiferBlock(const SimulationContext& ctx, HotStartFile& hs) {
  * was never saved and a continuation started it dry. This block uses the aquifer layout with the
  * aquifer and ET rows empty: 14 + 7 empty rows, then volume, head, depth, infil_rate,
  * infil_applied, cumulative infiltration, {elapsed}, cell_mass, 9 empty ET rows, evap_rate,
- * {evap_loss_total}, and the face fluxes (edge_flux) as row 40. A device backend's arrays are
- * pulled first.
+ * {evap_loss_total}, and the face fluxes (edge_flux) as row 40. A mesh with attached (WALL)
+ * species appends their densities as row 41. A device backend's arrays are pulled first.
  *
  * @param[in] ctx Borrowed live 2D router attachment.
  * @param[in,out] hs Borrowed file whose aquifer counts and interface rows are replaced.
@@ -1347,6 +1349,8 @@ bool captureSurfaceBlock(const SimulationContext& ctx, HotStartFile& hs) {
     hs.gw_interface.push_back(surf.evap_rate);
     hs.gw_interface.push_back({surf.evap_loss_total});
     hs.gw_interface.push_back(surf.edge_flux);
+    if (!surf.transport.attached_density.empty())
+        hs.gw_interface.push_back(surf.transport.attached_density);
     return true;
 #else
     (void)ctx;
@@ -1533,7 +1537,8 @@ bool validAquiferInterface(const HotStartFile& hs, const SimulationContext& ctx)
     }
     const auto& rows = hs.gw_interface;
     const std::size_t base = router ? 29u : 21u;
-    if (rows.size() != base + (hs.header.version >= 13u ? (router ? 11u : 9u) : 0u))
+    const std::size_t count = base + (hs.header.version >= 13u ? (router ? 11u : 9u) : 0u);
+    if (rows.size() != count && !(router && rows.size() == count + 1)) // + attached densities
         return false;
     if (hs.header.version >= 13u) {
         for (std::size_t k = 0; k < 9; ++k)
@@ -1555,6 +1560,29 @@ bool validAquiferInterface(const HotStartFile& hs, const SimulationContext& ctx)
     return true;
 #endif
 }
+
+#ifdef OPENSWMM_HAS_2D
+/**
+ * @brief Restore the bed densities of a mesh's attached (WALL) species from their optional row.
+ * @param[in] rows Validated interface rows of the file.
+ * @param[in] at Position the row takes when the file has one.
+ * @param[in,out] tr Initialized surface transport; keeps its [2D_INITIAL_QUALITY] densities when
+ * the file has none that fit.
+ * @param[in] warn Synchronous diagnostic callable, used when the file and the model disagree.
+ */
+void restoreAttachedDensity(const std::vector<std::vector<double>>& rows, std::size_t at,
+                            twoD::SurfaceTransportState& tr,
+                            const std::function<void(const std::string&)>& warn) {
+    const bool present = rows.size() > at;
+    if (!present && tr.attached_density.empty())
+        return;
+    if (present && rows[at].size() == tr.attached_density.size())
+        tr.attached_density = rows[at];
+    else
+        warn("Hot start: the attached (WALL) species of the 2D mesh do not match the file; their "
+             "densities start from [2D_INITIAL_QUALITY].");
+}
+#endif
 
 /**
  * @brief Restore aquifer levels, ledgers and compatible held surface-interface state.
@@ -1612,6 +1640,7 @@ void restoreAquiferBlock(const HotStartFile& hs, SimulationContext& ctx,
         surf.evap_loss_total = rows[39][0];
         if (!rows[40].empty())
             surf.edge_flux = rows[40];
+        restoreAttachedDensity(rows, 41, surf.transport, warn);
         surface_router->surfaceRestoredFromHotstart(ctx);
         return;
     }
@@ -1731,6 +1760,8 @@ void restoreAquiferBlock(const HotStartFile& hs, SimulationContext& ctx,
             if (router) {
                 router->restoreInfiltration(rows[26], rows[27][0]);
                 router->state().transport.cell_mass = rows[28];
+                if (hs.header.version >= 13u)
+                    restoreAttachedDensity(rows, 40, router->state().transport, warn);
                 router->ledgersChangedOnHost(twoD::ISurfaceSolver::kLedgerApplied |
                                              twoD::ISurfaceSolver::kHostMass);
                 router->subsurface().restorePendingSurface();

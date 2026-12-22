@@ -19,12 +19,10 @@ gates fire in this order: no mesh — unavailable; the class off at project
 level ("no [POLLUTANTS]", "no reactions component", "WATER_AGE OFF",
 "HEAT_TRANSPORT OFF") — unavailable; `[OPTIONS] IGNORE_2D YES` — disabled;
 `IGNORE_QUALITY YES` — disabled, for **pollutants and MSX species only**,
-since age and temperature are their own options on the mesh as in 1D; a
-`WALL` species in the reaction system — MSX unavailable, since a
-wall-attached species has no meaning on a sheet of water and the class is
-left off with a warning rather than carried half; the matching
-`[2D_OPTIONS]` key below set to `NO` — disabled, naming the key; otherwise
-enabled.
+since age and temperature are their own options on the mesh as in 1D; the
+matching `[2D_OPTIONS]` key below set to `NO` — disabled, naming the key;
+otherwise enabled. Only the `BULK` species of the reaction system are rows;
+its `WALL` species are held on the cell's bed and do not move (§10.2.6).
 
 | Key | Values | Default | Effect on the mesh |
 |---|---|---|---|
@@ -46,7 +44,7 @@ integrated by the CPU marcher; the Kokkos backends carry none, so a project
 with any class enabled on the mesh runs on the CPU whatever the backend
 setting.
 
-<!-- figure spec: the Domain × Species-class matrix as a 4×4 grid; the 2D-surface row annotated with its gate ladder (mesh → project option → IGNORE_2D → IGNORE_QUALITY → WALL → TRANSPORT_* key), and the reserved rows in canonical order: pollutants, MSX, __WATER_AGE__, __TEMPERATURE__ -->
+<!-- figure spec: the Domain × Species-class matrix as a 4×4 grid; the 2D-surface row annotated with its gate ladder (mesh → project option → IGNORE_2D → IGNORE_QUALITY → TRANSPORT_* key), and the reserved rows in canonical order: pollutants, MSX, __WATER_AGE__, __TEMPERATURE__ -->
 ![Figure 10-1](figures/png/quality_ch10_transport_policy.png)
 
 *Figure 10-1 The transport policy matrix: which species class moves in which domain, and the gate ladder the 2D surface passes*
@@ -153,6 +151,37 @@ uses: pollutant first-order decay by exact exponential, booked to the reacted
 ledger, and multi-species kinetics in **pipe** scope — an overland cell is a
 flowing element, not a tank — against the cell's own temperature row where
 heat is on. Dry cells are skipped; the age and temperature rows do not react.
+
+A pipe expression reads the cell's own hydraulics, in feet and feet per
+second as everywhere: `D` the mean depth (volume over cell area),
+`U` the cell speed at that stage (0 where a wet cell's velocity cannot be
+resolved), and `US`, `FF` and `RE` from Manning's law with the cell's
+roughness and `D` as the hydraulic radius, so that on a uniform slope
+\f$u_* = \sqrt{g\,D\,S}\f$. `Q` has no meaning in a cell, and an expression that
+reads it is refused at initialisation by species name.
+
+A `WALL` species is an **attached inventory**: a density per `AREA_UNITS` of
+the cell's plan area, outside the transported rows. Advection, dispersion,
+rain, evaporation, infiltration and the 1D coupling do not touch it; only the
+reaction stage changes it, and a dry cell keeps it unchanged until it is wet
+again. With `WALL_GEOMETRY YES`, `AV` is the cell's plan area over the litres
+on it, \f$1/D\f$ in the chosen units. A settling and resuspension pair written
+as for a conduit,
+
+```
+RATE  C   -(vs*C - kr*B)*AV
+RATE  B     vs*C - kr*B
+```
+
+therefore conserves the species between water and bed at any depth. `[2D_INITIAL_QUALITY]` seeds the density, a hot start carries
+it, and `swmm_2d_get_cell_attached` reads it. Infiltrating water still removes
+a `BULK` species with it, whether or not it stands for particles.
+
+Three combinations are refused by name rather than run without a part of the
+chemistry. The second-order `RK2` stepping coupled to an aquifer supplies
+only `DT` and `TEMP` and carries no attached species; `ORDER2_TIME_SCHEME
+HANCOCK` does both. `AMR DYNAMIC` does not transfer attached species. The third is
+`Q`, above.
 
 <!-- source: src/engine/2d/data/SurfaceTransportState.hpp:17-50, 69-100, 137-143, 178-222; src/engine/2d/solver/ExplicitInertialSolver.cpp:158-168, 301-316, 318-400, 1163-1275, 1611-1637; src/engine/2d/SurfaceRouter2D.cpp:764-794, 1789-1840, 1892-1903; src/engine/2d/input/SectionHandlers2D.cpp:120-125; plans/transport/OVERLAND_TRANSPORT_HEAT_MSX_PLAN_2026-09-01.md:51-125, 139-169 -->
 
@@ -419,7 +448,7 @@ pollutant `COUNTS` rule. Three pollutant-only mechanisms are deliberately
 not mirrored: co-pollutant fractions, rain concentration (reaction species
 rain in clean), and kinetics inside the dry store — a built-up reaction
 species is inert until washed into water, where it reacts under the normal
-pipe-scope expressions per cell. The `WALL` limit of §10.1 applies.
+pipe-scope expressions per cell. A `WALL` species has no built-up store.
 
 <!-- source: src/engine/quality/MsxSurfaceQuality.hpp:17-50; src/engine/quality/MsxSurfaceQuality.cpp:17-25, 64-71; src/engine/2d/quality/SurfaceQuality2D.cpp:262-285; src/engine/2d/SurfaceRouter2D.cpp:739-746, 1519-1523; plans/transport/OVERLAND_TRANSPORT_HEAT_MSX_PLAN_2026-09-01.md:429-496 -->
 
@@ -469,7 +498,8 @@ water only), and Python and MCP mirrors of the coverage API.
 | Anisotropic dispersion tensor | \status{Planned} | Deferred until a field case shows the difference |
 | Per-cell surface heat fluxes and shading (S5), then a cell-resolved bed layer | \status{Planned} | The `CELL2D` token exists; no flux evaluation on cells |
 | GPU transport kernels (S6) | \status{Planned} | Rows run on the CPU marcher |
-| `WALL` species on the mesh; kinetics in the built-up store | \status{Planned} | Recorded seams of §10.1 and §10.9 |
+| `WALL` species as a bed inventory per cell; `D`, `U`, `US`, `RE`, `FF` in cell expressions | \status{Implemented} | §10.2.6 |
+| Bed inventory in the `.h5` and `.rpt` results; kinetics in dry cells and in the built-up store | \status{Planned} | §10.2.6 and §10.9 |
 | `Mesh2_face_washoff`, hotstart carry, 2D species continuity rows | \status{Planned} | §10.10 |
 
 <!-- source: plans/transport/OVERLAND_TRANSPORT_HEAT_MSX_PLAN_2026-09-01.md:220-259, 276-302, 403-413; plans/transport/TWOD_TRANSPORT_PLAN.md:258-311; src/engine/data/HeatOverrideData.hpp:81-103; src/engine/2d/SurfaceRouter2D.cpp:850-855, 1519-1523 -->

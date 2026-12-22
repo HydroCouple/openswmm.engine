@@ -1457,6 +1457,22 @@ SWMM_ENGINE_API int swmm_2d_species_name(SWMM_Engine engine, int species, char* 
 SWMM_ENGINE_API int swmm_2d_get_cell_conc(SWMM_Engine engine, int species, double* out, int len,
                                           int* written);
 
+/**
+ * @brief Per-cell bed density of one attached (WALL) reaction species. These species are not
+ * transported, so they are no row of swmm_2d_species_count(); a dry cell keeps its density.
+ *
+ * @param[in] engine Active prepared 2D engine; active runtime calls externally serialized.
+ * @param[in] species Required zero-terminated reaction species name, read during the call.
+ * @param[out] out Required len-double destination, copied during call: species mass per
+ * [REACTION_OPTIONS] AREA_UNITS of cell plan area.
+ * @param[in] len Capacity in doubles, must be positive; copies the available prefix.
+ * @param[out] written Optional number of cells copied.
+ * @return SWMM_OK, handle/active-2D error, SWMM_ERR_BADPARAM for null output/name or nonpositive
+ *     capacity, or SWMM_ERR_BADINDEX when the mesh holds no attached species of that name.
+ */
+SWMM_ENGINE_API int swmm_2d_get_cell_attached(SWMM_Engine engine, const char* species, double* out,
+                                              int len, int* written);
+
 /* =========================================================================
  * 2D Edge Conveyance (§11A of docs/2dModelStrategy.md)
  *
