@@ -448,7 +448,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          listing=$(unzip -Z1 build-${{ matrix.vcpkg_triplet }}/*.zip)
+          # CMake lists the zip: the Windows runner's bash has no unzip.
+          listing=$(cmake -E tar tf build-${{ matrix.vcpkg_triplet }}/*.zip | tr -d '\r')
           for backend in omp cuda; do
             if ! grep -E "(^|/)(lib)?openswmm_gpu_$backend\.(so|dll)$" <<<"$listing"; then
               echo "::error::the package has no openswmm_gpu_$backend plugin"
