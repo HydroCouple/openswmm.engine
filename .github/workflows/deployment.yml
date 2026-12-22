@@ -280,32 +280,48 @@ jobs:
         if: matrix.cuda_preset && runner.os == 'Windows'
         shell: pwsh
         run: |
+          # NVIDIA's Windows network installer fails when given a list of sub-packages (exit
+          # 0xE0E00019), so the toolkit is put together from NVIDIA's per-component archives: the compiler with its CRT
+          # headers and code generators, the runtime link libraries and the CCCL headers.
+          # No driver, no math libraries.
           $series = ($env:CUDA_VERSION -split '\.')[0..1] -join '.'
-          $installer = Join-Path $env:RUNNER_TEMP 'cuda_network.exe'
-          $url = "https://developer.download.nvidia.com/compute/cuda/$($env:CUDA_VERSION)/network_installers/cuda_$($env:CUDA_VERSION)_windows_network.exe"
-          foreach ($attempt in 1..3) {
-            try { Invoke-WebRequest -Uri $url -OutFile $installer; break }
-            catch {
-              if ($attempt -eq 3) { throw }
-              Write-Host "attempt $attempt of 3 failed: $url"
-              Start-Sleep -Seconds 20
+          $base = 'https://developer.download.nvidia.com/compute/cuda/redist'
+          function Get-WithRetry($url, $file) {
+            foreach ($attempt in 1..3) {
+              try { Invoke-WebRequest -Uri $url -OutFile $file; return }
+              catch {
+                if ($attempt -eq 3) { throw }
+                Write-Host "attempt $attempt of 3 failed: $url"
+                Start-Sleep -Seconds 20
+              }
             }
           }
-          # Run the installer only if NVIDIA signed it.
-          $signature = Get-AuthenticodeSignature $installer
-          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'NVIDIA Corporation') {
-            Write-Host "::error::the CUDA installer is not signed by NVIDIA (signature: $($signature.Status))"
-            exit 1
-          }
-          # The compiler with its CRT headers and code generators, the runtime
-          # link libraries and the CCCL headers. No driver, no math libraries.
-          $packages = 'nvcc', 'crt', 'nvvm', 'nvptxcompiler', 'cudart', 'cccl' | ForEach-Object { "${_}_$series" }
-          $install = Start-Process -FilePath $installer -ArgumentList (@('-s', '-n') + $packages) -Wait -PassThru
-          if ($install.ExitCode -ne 0) {
-            Write-Host "::error::the CUDA installer exited with $($install.ExitCode)"
-            exit 1
-          }
+          # The release manifest names each component's archive and its SHA-256.
+          $manifestFile = Join-Path $env:RUNNER_TEMP 'cuda_redist.json'
+          Get-WithRetry "$base/redistrib_$($env:CUDA_VERSION).json" $manifestFile
+          $manifest = Get-Content $manifestFile -Raw | ConvertFrom-Json
           $root = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v$series"
+          New-Item -ItemType Directory -Force -Path $root | Out-Null
+          foreach ($component in 'cuda_nvcc', 'cuda_crt', 'libnvvm', 'libnvptxcompiler', 'cuda_cudart', 'cccl') {
+            $archive = $manifest.$component.'windows-x86_64'
+            if (-not $archive) {
+              Write-Host "::error::CUDA $($env:CUDA_VERSION) has no Windows archive for $component"
+              exit 1
+            }
+            $zip = Join-Path $env:RUNNER_TEMP "$component.zip"
+            Get-WithRetry "$base/$($archive.relative_path)" $zip
+            if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $archive.sha256) {
+              Write-Host "::error::$component does not match the SHA-256 in NVIDIA's manifest"
+              exit 1
+            }
+            # Each archive holds one folder laid out as the toolkit root.
+            & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $root --strip-components=1
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "::error::could not unpack $component"
+              exit 1
+            }
+            Remove-Item $zip
+          }
           "CUDA_PATH=$root" >> $env:GITHUB_ENV
           "$root\bin" >> $env:GITHUB_PATH
           Set-Content -Path "$env:RUNNER_TEMP\cuda_smoke.cu" -Value "__global__ void kernel() {}`nint main() { return 0; }"
@@ -313,7 +329,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           & "$root\bin\nvcc.exe" -c "$env:RUNNER_TEMP\cuda_smoke.cu" -o "$env:RUNNER_TEMP\cuda_smoke.obj"
           if ($LASTEXITCODE -ne 0) {
-            Write-Host "::error::nvcc could not compile a kernel: the installed CUDA sub-packages are incomplete"
+            Write-Host "::error::nvcc could not compile a kernel: the CUDA component list is incomplete"
             exit 1
           }
 
