@@ -698,9 +698,9 @@ struct SolverOptions2D {
     /// [2D_OPTIONS] AMR OFF|DYNAMIC — adaptive mesh refinement. OFF (default): the authored mesh
     /// is the computational mesh. DYNAMIC: the authored mesh is the finest level of the
     /// refinement tree in [2D_REFINEMENT]; the run coarsens families of cells where the water
-    /// is absent or calm and refines back toward the authored mesh where a front arrives (first
-    /// release: the CPU marcher at RECONSTRUCTION_ORDER 1 and LTS_TIERS 1; the router refuses
-    /// the other combinations at initialize). AMR_TERRAIN_TOL (m) is the terrain mismatch a
+    /// is absent or calm and refines back toward the authored mesh where a front arrives (the
+    /// CPU marcher at any LTS_TIERS, order 2 with HANCOCK only; the router refuses quads, RK2 and
+    /// the optional momentum physics at initialize). AMR_TERRAIN_TOL (m) is the terrain mismatch a
     /// coarsened family may hide outright; AMR_TERRAIN_RATIO is the share of the family's mean
     /// depth it may hide when wet; AMR_SURFACE_TOL (m) is the spread of the children's water
     /// surfaces a family may hide, and the surface step that refines a coarse leaf back;
