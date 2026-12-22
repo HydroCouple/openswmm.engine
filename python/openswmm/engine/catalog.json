@@ -505,7 +505,6 @@
     ]
    },
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrace_close",
     "swmm_ptrace_open",
     "swmm_ptrack_error"
@@ -523,7 +522,6 @@
     ]
    },
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrack_close",
     "swmm_ptrack_error",
     "swmm_ptrack_open"
@@ -844,8 +842,7 @@
    "c": [
     "swmm_output2d_close",
     "swmm_output2d_error",
-    "swmm_output2d_open",
-    "swmm_ptrack_error"
+    "swmm_output2d_open"
    ]
   },
   "table": {
@@ -890,8 +887,6 @@
     ]
    },
    "c": [
-    "swmm_output2d_error",
-    "swmm_ptrack_error",
     "swmm_trace_close",
     "swmm_trace_create",
     "swmm_trace_default_options"
@@ -2332,9 +2327,7 @@
    "python": "Checkpoints.export_bundle",
    "doc": "Copy a file-backed checkpoint to a new exclusive folder.",
    "c": [
-    "swmm_checkpoint_export_bundle",
-    "swmm_output2d_error",
-    "swmm_ptrack_error"
+    "swmm_checkpoint_export_bundle"
    ],
    "returns": "None",
    "params": [
@@ -2362,9 +2355,7 @@
    "c": [
     "swmm_checkpoint_inspect",
     "swmm_checkpoint_inspection_destroy",
-    "swmm_checkpoint_inspection_json",
-    "swmm_output2d_error",
-    "swmm_ptrack_error"
+    "swmm_checkpoint_inspection_json"
    ],
    "returns": "dict[str, Any]",
    "params": [
@@ -2385,9 +2376,7 @@
    "doc": "Restore a matching checkpoint into a prepared fresh session.",
    "c": [
     "swmm_checkpoint_restore",
-    "swmm_engine_get_elapsed_seconds",
-    "swmm_output2d_error",
-    "swmm_ptrack_error"
+    "swmm_engine_get_elapsed_seconds"
    ],
    "returns": "None",
    "params": [
@@ -2407,9 +2396,7 @@
    "python": "Checkpoints.save",
    "doc": "Save at an accepted boundary to a new exclusive destination.",
    "c": [
-    "swmm_checkpoint_save",
-    "swmm_output2d_error",
-    "swmm_ptrack_error"
+    "swmm_checkpoint_save"
    ],
    "returns": "None",
    "params": [
@@ -2442,9 +2429,7 @@
    "python": "Checkpoints.start_session",
    "doc": "Initialize/start from OPENED, before ordinary initialize.",
    "c": [
-    "swmm_checkpoint_start_session",
-    "swmm_output2d_error",
-    "swmm_ptrack_error"
+    "swmm_checkpoint_start_session"
    ],
    "returns": "None",
    "params": [
@@ -18361,7 +18346,6 @@
    "python": "ParticleTrace.arrivals",
    "doc": "(first_arrival_s, mass) per particle for one target (float32, NaN = never).",
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrace_get_info",
     "swmm_ptrace_read_arrivals",
     "swmm_ptrack_error"
@@ -18384,7 +18368,6 @@
    "python": "ParticleTrace.balance",
    "doc": "Mass balance table, (frame_count, 7) float64; columns follow ParticleBalanceTerm.",
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrace_get_info",
     "swmm_ptrace_read_balance",
     "swmm_ptrack_error"
@@ -18401,7 +18384,6 @@
    "python": "ParticleTrace.boundary_exits",
    "doc": "Mass that left through each outflow boundary edge.",
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrace_read_boundary_exits",
     "swmm_ptrack_error"
    ],
@@ -18431,7 +18413,6 @@
    "python": "ParticleTrace.concentration",
    "doc": "Concentration per cell for one output frame (float32, mass per m3 of water).",
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrace_get_info",
     "swmm_ptrace_read_concentration",
     "swmm_ptrack_error"
@@ -18454,7 +18435,6 @@
    "python": "ParticleTrace.coupling_exits",
    "doc": "Mass removed into the 1D network per cell.",
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrace_read_coupling_exits",
     "swmm_ptrack_error"
    ],
@@ -18470,7 +18450,6 @@
    "python": "ParticleTrace.frame_size",
    "doc": "Particle records stored for an output frame.",
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrace_frame_size",
     "swmm_ptrack_error"
    ],
@@ -18492,7 +18471,6 @@
    "python": "ParticleTrace.info",
    "doc": "The trace header.",
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrace_crs",
     "swmm_ptrace_get_info",
     "swmm_ptrace_results_path",
@@ -18520,7 +18498,6 @@
    "python": "ParticleTrace.read_frame",
    "doc": "The particles of one output frame as a ParticleFrame.",
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrace_frame_size",
     "swmm_ptrace_read_frame",
     "swmm_ptrack_error"
@@ -18543,7 +18520,6 @@
    "python": "ParticleTrace.released",
    "doc": "Particles and mass each source id placed.",
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrace_get_info",
     "swmm_ptrace_get_released",
     "swmm_ptrack_error"
@@ -18559,7 +18535,6 @@
    "python": "ParticleTrace.result_frames",
    "doc": "The results frame index each output frame was taken at (int32).",
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrace_get_info",
     "swmm_ptrace_result_frames",
     "swmm_ptrack_error"
@@ -18575,7 +18550,6 @@
    "python": "ParticleTrace.schedule",
    "doc": "The release schedule the trace was run with.",
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrace_get_schedule",
     "swmm_ptrack_error"
    ],
@@ -18590,7 +18564,6 @@
    "python": "ParticleTrace.settings",
    "doc": "The settings the trace was run with.",
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrace_get_settings",
     "swmm_ptrack_error"
    ],
@@ -18605,7 +18578,6 @@
    "python": "ParticleTrace.sources",
    "doc": "The release sources as the user gave them.",
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrace_get_info",
     "swmm_ptrace_get_source",
     "swmm_ptrack_error"
@@ -18621,7 +18593,6 @@
    "python": "ParticleTrace.targets",
    "doc": "The arrival targets.",
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrace_get_info",
     "swmm_ptrace_get_target",
     "swmm_ptrack_error"
@@ -18637,7 +18608,6 @@
    "python": "ParticleTrace.times_days",
    "doc": "Output frame times, days since 1899-12-30 (float64).",
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrace_get_info",
     "swmm_ptrace_times",
     "swmm_ptrack_error"
@@ -18653,7 +18623,6 @@
    "python": "ParticleTracker.add_source",
    "doc": "Append a ParticleSource.",
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrack_add_source",
     "swmm_ptrack_error"
    ],
@@ -18675,7 +18644,6 @@
    "python": "ParticleTracker.add_target",
    "doc": "Append an arrival target: a name and the file cells it covers.",
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrack_add_target",
     "swmm_ptrack_error"
    ],
@@ -18717,7 +18685,6 @@
    "python": "ParticleTracker.clear_sources",
    "doc": "Remove every release source.",
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrack_clear_sources",
     "swmm_ptrack_error"
    ],
@@ -18733,7 +18700,6 @@
    "python": "ParticleTracker.clear_targets",
    "doc": "Remove every arrival target.",
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrack_clear_targets",
     "swmm_ptrack_error"
    ],
@@ -18763,7 +18729,6 @@
    "python": "ParticleTracker.default_path",
    "doc": "First unused <results stem>.ptrace-<n>.h5 beside results_path.",
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrack_default_path",
     "swmm_ptrack_error"
    ],
@@ -18816,7 +18781,6 @@
    "python": "ParticleTracker.info",
    "doc": "What the results file offers: counts, available datasets, time span, extent.",
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrack_error",
     "swmm_ptrack_get_info"
    ],
@@ -18831,7 +18795,6 @@
    "python": "ParticleTracker.locate",
    "doc": "(display triangle, cell) holding a point, or (-1, -1) outside the mesh.",
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrack_error",
     "swmm_ptrack_locate"
    ],
@@ -18869,7 +18832,6 @@
    "python": "ParticleTracker.run",
    "doc": "Track the particles and write the trace file.",
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrack_error",
     "swmm_ptrack_get_boundary_exits",
     "swmm_ptrack_get_coupling_exits",
@@ -18913,7 +18875,6 @@
    "python": "ParticleTracker.schedule",
    "doc": "Release schedule; assign a ParticleSchedule to replace it.",
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrack_error",
     "swmm_ptrack_get_schedule",
     "swmm_ptrack_set_schedule"
@@ -18929,7 +18890,6 @@
    "python": "ParticleTracker.settings",
    "doc": "Tracker numerics; assign a ParticleSettings to replace them.",
    "c": [
-    "swmm_output2d_error",
     "swmm_ptrack_error",
     "swmm_ptrack_get_settings",
     "swmm_ptrack_set_settings"
@@ -21781,8 +21741,6 @@
    "python": "Snow.apply_configuration",
    "doc": "Replace snow/radiation TEMPERATURE keys and UEB_OPTIONS atomically.",
    "c": [
-    "swmm_output2d_error",
-    "swmm_ptrack_error",
     "swmm_snow_apply_configuration",
     "swmm_snow_apply_configuration_with_cloud"
    ],
@@ -21815,8 +21773,6 @@
    "python": "Snow.apply_packs",
    "doc": "Atomic named-pack upsert. Each row supplies surface (3x7), removal (6), removal_subcatch and ueb fields. Legacy arrays use INP units and ordering; ueb fields use SI. Omitted named packs and assignments are preserved. Successful edits invalidate existing views; reacquire them from Solver.",
    "c": [
-    "swmm_output2d_error",
-    "swmm_ptrack_error",
     "swmm_snowpack_apply"
    ],
    "returns": "None",
@@ -21892,8 +21848,6 @@
    "python": "Snow.option",
    "doc": "Read a recognized UEB option in its input-section text format.",
    "c": [
-    "swmm_output2d_error",
-    "swmm_ptrack_error",
     "swmm_ueb_option_get"
    ],
    "returns": "str",
@@ -21904,7 +21858,7 @@
      "required": true
     }
    ],
-   "effect": "write"
+   "effect": "read"
   },
   {
    "path": "snow.pack",
@@ -21914,8 +21868,6 @@
    "python": "Snow.pack",
    "doc": "Read the named pack model and SI site parameters without changing it.",
    "c": [
-    "swmm_output2d_error",
-    "swmm_ptrack_error",
     "swmm_snowpack_get_ueb",
     "swmm_snowpack_index"
    ],
@@ -21927,7 +21879,7 @@
      "required": true
     }
    ],
-   "effect": "write"
+   "effect": "read"
   },
   {
    "path": "snow.preview_meteorology",
@@ -21937,9 +21889,7 @@
    "python": "Snow.preview_meteorology",
    "doc": "Validate hourly forcing; raw OLE dates and extrema in C, %, m/s, W/m2.",
    "c": [
-    "swmm_climate_preview_meteorology",
-    "swmm_output2d_error",
-    "swmm_ptrack_error"
+    "swmm_climate_preview_meteorology"
    ],
    "returns": "dict[str, Any]",
    "params": [
@@ -21991,10 +21941,8 @@
    "name": "set_option",
    "form": "method",
    "python": "Snow.set_option",
-   "doc": "Access the calling thread's last saved-result reader diagnostic.",
+   "doc": "Parse and assign one UEB option from a textual value.",
    "c": [
-    "swmm_output2d_error",
-    "swmm_ptrack_error",
     "swmm_ueb_option_set"
    ],
    "returns": "None",
@@ -22020,8 +21968,6 @@
    "python": "Snow.set_pack",
    "doc": "Atomically edit a named pack from an SI field dictionary or keywords.",
    "c": [
-    "swmm_output2d_error",
-    "swmm_ptrack_error",
     "swmm_snowpack_index",
     "swmm_snowpack_set_ueb"
    ],
@@ -22048,9 +21994,7 @@
    "python": "Snow.set_radiation_source",
    "doc": "Bind a source name; select its mode separately in radiation.",
    "c": [
-    "swmm_climate_set_radiation_source",
-    "swmm_output2d_error",
-    "swmm_ptrack_error"
+    "swmm_climate_set_radiation_source"
    ],
    "returns": "None",
    "params": [
@@ -22075,8 +22019,6 @@
    "python": "Snow.state",
    "doc": "Read accepted SI snow state; surface 0 plowable, 1 impervious, 2 pervious.",
    "c": [
-    "swmm_output2d_error",
-    "swmm_ptrack_error",
     "swmm_subcatch_get_snow_process_state",
     "swmm_subcatch_index"
    ],
@@ -22093,7 +22035,7 @@
      "required": false
     }
    ],
-   "effect": "write"
+   "effect": "read"
   },
   {
    "path": "snow.step_seconds",
@@ -29100,8 +29042,6 @@
    "python": "MeshSnow.apply_configuration",
    "doc": "Atomically replace all three section bodies, preserving named packs.",
    "c": [
-    "swmm_output2d_error",
-    "swmm_ptrack_error",
     "swmm_snow2d_apply_configuration"
    ],
    "returns": "None",
@@ -29414,8 +29354,7 @@
     "swmm_output2d_attributes",
     "swmm_output2d_datasets",
     "swmm_output2d_error",
-    "swmm_output2d_strings",
-    "swmm_ptrack_error"
+    "swmm_output2d_strings"
    ],
    "returns": "dict[str, str]",
    "params": [
@@ -29468,8 +29407,7 @@
     "swmm_output2d_attributes",
     "swmm_output2d_datasets",
     "swmm_output2d_error",
-    "swmm_output2d_strings",
-    "swmm_ptrack_error"
+    "swmm_output2d_strings"
    ],
    "type": "tuple[str, ...]",
    "access": "r"
@@ -29495,8 +29433,7 @@
    "c": [
     "swmm_output2d_error",
     "swmm_output2d_read_double",
-    "swmm_output2d_read_int64",
-    "swmm_ptrack_error"
+    "swmm_output2d_read_int64"
    ],
    "returns": "NDArray[Any]",
    "params": [
@@ -29522,8 +29459,7 @@
    "doc": "Return (shape, output dtype); numeric reads use float64 or int64.",
    "c": [
     "swmm_output2d_error",
-    "swmm_output2d_shape",
-    "swmm_ptrack_error"
+    "swmm_output2d_shape"
    ],
    "returns": "tuple[tuple[int, ...], np.dtype[Any]]",
    "params": [
@@ -29547,8 +29483,7 @@
     "swmm_output2d_attributes",
     "swmm_output2d_datasets",
     "swmm_output2d_error",
-    "swmm_output2d_strings",
-    "swmm_ptrack_error"
+    "swmm_output2d_strings"
    ],
    "returns": "tuple[str, ...]",
    "params": [
@@ -29569,8 +29504,7 @@
    "doc": "Indices of appendable dataset axes (as declared in the file).",
    "c": [
     "swmm_output2d_error",
-    "swmm_output2d_shape",
-    "swmm_ptrack_error"
+    "swmm_output2d_shape"
    ],
    "returns": "tuple[int, ...]",
    "params": [
@@ -30314,8 +30248,6 @@
    "python": "FlowTracer.prepare",
    "doc": "Read a completed output, matching topology by ID rather than row order.",
    "c": [
-    "swmm_output2d_error",
-    "swmm_ptrack_error",
     "swmm_trace_prepare"
    ],
    "returns": "None",
@@ -30354,8 +30286,6 @@
    "python": "FlowTracer.prepare_live",
    "doc": "Scan complete reporting periods in a growing or cancelled output.",
    "c": [
-    "swmm_output2d_error",
-    "swmm_ptrack_error",
     "swmm_trace_prepare_live"
    ],
    "returns": "None",

@@ -159,7 +159,7 @@ cdef extern from "openswmm/engine/openswmm_particle_tracking.h" nogil:
     int swmm_ptrace_read_arrivals(SWMM_ParticleTrace, int, float*, float*, int)
 
 
-cdef void check(int status) except *:
+cdef void _ptrack_check(int status) except *:
     if status:
         raise_for_code(status, (<bytes>swmm_ptrack_error()).decode('utf-8', 'replace'))
 
@@ -432,12 +432,12 @@ cdef object _balance(const double* b):
     return ParticleBalance(b[0], b[1], b[2], b[3], b[4], b[5], b[6])
 
 
-cdef str _text(int (*fn)(void*, char*, size_t, size_t*) noexcept nogil, void* handle):
+cdef str _ptrack_text(int (*fn)(void*, char*, size_t, size_t*) noexcept nogil, void* handle):
     cdef size_t required = 0
     cdef vector[char] buffer
-    check(fn(handle, NULL, 0, &required))
+    _ptrack_check(fn(handle, NULL, 0, &required))
     buffer.resize(required)
-    check(fn(handle, buffer.data(), required, &required))
+    _ptrack_check(fn(handle, buffer.data(), required, &required))
     return (<bytes>buffer.data()).decode('utf-8', 'replace')
 
 
@@ -463,7 +463,7 @@ cdef class ParticleTracker:
         self._sources = []
         self._targets = []
         self._run_info = None
-        check(swmm_ptrack_open(encoded, &self._handle))
+        _ptrack_check(swmm_ptrack_open(encoded, &self._handle))
 
     @staticmethod
     def available():
@@ -490,9 +490,9 @@ cdef class ParticleTracker:
         cdef bytes encoded = _path_bytes(results_path)
         cdef size_t required = 0
         cdef vector[char] buffer
-        check(swmm_ptrack_default_path(encoded, NULL, 0, &required))
+        _ptrack_check(swmm_ptrack_default_path(encoded, NULL, 0, &required))
         buffer.resize(required)
-        check(swmm_ptrack_default_path(encoded, buffer.data(), required, &required))
+        _ptrack_check(swmm_ptrack_default_path(encoded, buffer.data(), required, &required))
         return os.fsdecode(<bytes>buffer.data())
 
     cdef SWMM_ParticleTracker _h(self) except NULL:
@@ -531,7 +531,7 @@ cdef class ParticleTracker:
     def info(self):
         """What the results file offers: counts, available datasets, time span, extent."""
         cdef SWMM_ParticleResultsInfo c
-        check(swmm_ptrack_get_info(self._h(), &c))
+        _ptrack_check(swmm_ptrack_get_info(self._h(), &c))
         return ParticleResultsInfo(
             c.cell_count, c.triangle_count, c.vertex_count, c.frame_count,
             bool(c.has_edge_flux), bool(c.has_mannings_n), bool(c.has_eddy_viscosity),
@@ -542,25 +542,25 @@ cdef class ParticleTracker:
     def settings(self):
         """Tracker numerics; assign a :class:`ParticleSettings` to replace them."""
         cdef SWMM_ParticleSettings c
-        check(swmm_ptrack_get_settings(self._h(), &c))
+        _ptrack_check(swmm_ptrack_get_settings(self._h(), &c))
         return _settings(c)
 
     @settings.setter
     def settings(self, value):
         cdef SWMM_ParticleSettings c = _settings_c(value)
-        check(swmm_ptrack_set_settings(self._h(), &c))
+        _ptrack_check(swmm_ptrack_set_settings(self._h(), &c))
 
     @property
     def schedule(self):
         """Release schedule; assign a :class:`ParticleSchedule` to replace it."""
         cdef SWMM_ParticleSchedule c
-        check(swmm_ptrack_get_schedule(self._h(), &c))
+        _ptrack_check(swmm_ptrack_get_schedule(self._h(), &c))
         return _schedule(c)
 
     @schedule.setter
     def schedule(self, value):
         cdef SWMM_ParticleSchedule c = _schedule_c(value)
-        check(swmm_ptrack_set_schedule(self._h(), &c))
+        _ptrack_check(swmm_ptrack_set_schedule(self._h(), &c))
 
     def add_source(self, source):
         """Append a :class:`ParticleSource`."""
@@ -586,7 +586,7 @@ cdef class ParticleTracker:
             for k, (x, y) in enumerate(points):
                 c.x[k] = x
                 c.y[k] = y
-        check(swmm_ptrack_add_source(self._h(), &c, ring.data() if ring.size() else NULL,
+        _ptrack_check(swmm_ptrack_add_source(self._h(), &c, ring.data() if ring.size() else NULL,
                                      <int>(ring.size() // 2)))
         self._sources.append(ParticleSource(kind, points, source.source_id, source.cell,
                                             source.weight))
@@ -598,7 +598,7 @@ cdef class ParticleTracker:
         return tuple(self._sources)
 
     def clear_sources(self):
-        check(swmm_ptrack_clear_sources(self._h()))
+        _ptrack_check(swmm_ptrack_clear_sources(self._h()))
         self._sources = []
 
     def add_target(self, name, cells):
@@ -611,7 +611,7 @@ cdef class ParticleTracker:
             c.push_back(cell)
         if c.empty():
             raise ValueError('A target needs at least one cell')
-        check(swmm_ptrack_add_target(self._h(), encoded, c.data(), <int>c.size()))
+        _ptrack_check(swmm_ptrack_add_target(self._h(), encoded, c.data(), <int>c.size()))
         self._targets.append(ArrivalTarget(str(name), tuple(int(v) for v in cells)))
 
     @property
@@ -621,13 +621,13 @@ cdef class ParticleTracker:
         return tuple(self._targets)
 
     def clear_targets(self):
-        check(swmm_ptrack_clear_targets(self._h()))
+        _ptrack_check(swmm_ptrack_clear_targets(self._h()))
         self._targets = []
 
     def locate(self, x, y):
         """``(display triangle, cell)`` holding a point, or ``(-1, -1)`` outside the mesh."""
         cdef int tri = -1, cell = -1
-        check(swmm_ptrack_locate(self._h(), x, y, &tri, &cell))
+        _ptrack_check(swmm_ptrack_locate(self._h(), x, y, &tri, &cell))
         return tri, cell
 
     def run(self, output_path=None, *, progress=None):
@@ -662,7 +662,7 @@ cdef class ParticleTracker:
             self._busy = False
         if context[1] is not None:
             raise context[1]
-        check(status)
+        _ptrack_check(status)
         self._run_info = self._collect_run_info()
         return self._run_info
 
@@ -672,27 +672,27 @@ cdef class ParticleTracker:
         cdef vector[double] masses
         cdef SWMM_ParticleTracker h = self._h()
         cdef int i
-        check(swmm_ptrack_get_run_info(h, &c))
+        _ptrack_check(swmm_ptrack_get_run_info(h, &c))
         ids.resize(c.released_count)
         counts.resize(c.released_count)
         masses.resize(c.released_count)
-        check(swmm_ptrack_get_released(h, ids.data(), counts.data(), masses.data(),
+        _ptrack_check(swmm_ptrack_get_released(h, ids.data(), counts.data(), masses.data(),
                                        c.released_count))
         released = tuple(ReleaseTotal(ids[i], counts[i], masses[i])
                          for i in range(c.released_count))
         tris.resize(c.boundary_exit_count)
         edges.resize(c.boundary_exit_count)
         masses.resize(c.boundary_exit_count)
-        check(swmm_ptrack_get_boundary_exits(h, tris.data(), edges.data(), masses.data(),
+        _ptrack_check(swmm_ptrack_get_boundary_exits(h, tris.data(), edges.data(), masses.data(),
                                              c.boundary_exit_count))
         boundary = tuple(BoundaryExit(tris[i], edges[i], masses[i])
                          for i in range(c.boundary_exit_count))
         cells.resize(c.coupling_exit_count)
         masses.resize(c.coupling_exit_count)
-        check(swmm_ptrack_get_coupling_exits(h, cells.data(), masses.data(),
+        _ptrack_check(swmm_ptrack_get_coupling_exits(h, cells.data(), masses.data(),
                                              c.coupling_exit_count))
         coupling = tuple(CouplingExit(cells[i], masses[i]) for i in range(c.coupling_exit_count))
-        return ParticleRunInfo(_text(swmm_ptrack_output_path, h), c.output_frames,
+        return ParticleRunInfo(_ptrack_text(swmm_ptrack_output_path, h), c.output_frames,
                                c.particle_count, c.unplaced, c.held_warnings, c.target_count,
                                _balance(c.balance), released, boundary, coupling)
 
@@ -719,7 +719,7 @@ cdef class ParticleTrace:
         if self._handle != NULL:
             raise RuntimeError('ParticleTrace is already initialized')
         self._path = os.fspath(path)
-        check(swmm_ptrace_open(encoded, &self._handle))
+        _ptrack_check(swmm_ptrace_open(encoded, &self._handle))
 
     cdef SWMM_ParticleTrace _h(self) except NULL:
         if self._handle == NULL:
@@ -753,9 +753,9 @@ cdef class ParticleTrace:
         """The trace header."""
         cdef SWMM_ParticleTraceInfo c
         cdef SWMM_ParticleTrace h = self._h()
-        check(swmm_ptrace_get_info(h, &c))
+        _ptrack_check(swmm_ptrace_get_info(h, &c))
         return ParticleTraceInfo(
-            c.format_version, _text(swmm_ptrace_results_path, h), _text(swmm_ptrace_crs, h),
+            c.format_version, _ptrack_text(swmm_ptrace_results_path, h), _ptrack_text(swmm_ptrace_crs, h),
             c.results_frames, c.cell_count, c.frame_count, c.source_count, c.target_count,
             c.particle_count, c.unplaced, c.held_warnings, bool(c.has_arrival_mass),
             c.metres_per_model_unit, c.time_origin_days, int(c.results_size),
@@ -769,14 +769,14 @@ cdef class ParticleTrace:
     def settings(self):
         """The settings the trace was run with."""
         cdef SWMM_ParticleSettings c
-        check(swmm_ptrace_get_settings(self._h(), &c))
+        _ptrack_check(swmm_ptrace_get_settings(self._h(), &c))
         return _settings(c)
 
     @property
     def schedule(self):
         """The release schedule the trace was run with."""
         cdef SWMM_ParticleSchedule c
-        check(swmm_ptrace_get_schedule(self._h(), &c))
+        _ptrack_check(swmm_ptrace_get_schedule(self._h(), &c))
         return _schedule(c)
 
     @property
@@ -787,14 +787,14 @@ cdef class ParticleTrace:
         cdef vector[double] ring
         cdef int i, k, count
         cdef SWMM_ParticleTrace h = self._h()
-        check(swmm_ptrace_get_info(h, &info))
+        _ptrack_check(swmm_ptrace_get_info(h, &info))
         out = []
         for i in range(info.source_count):
             count = 0
-            check(swmm_ptrace_get_source(h, i, &c, NULL, 0, &count))
+            _ptrack_check(swmm_ptrace_get_source(h, i, &c, NULL, 0, &count))
             ring.resize(2 * count)
             if count:
-                check(swmm_ptrace_get_source(h, i, &c, ring.data(), count, &count))
+                _ptrack_check(swmm_ptrace_get_source(h, i, &c, ring.data(), count, &count))
             out.append(_source(c, [(ring[2 * k], ring[2 * k + 1]) for k in range(count)]))
         return tuple(out)
 
@@ -807,13 +807,13 @@ cdef class ParticleTrace:
         cdef size_t required = 0
         cdef int i, count = 0
         cdef SWMM_ParticleTrace h = self._h()
-        check(swmm_ptrace_get_info(h, &info))
+        _ptrack_check(swmm_ptrace_get_info(h, &info))
         out = []
         for i in range(info.target_count):
-            check(swmm_ptrace_get_target(h, i, NULL, 0, &required, NULL, 0, &count))
+            _ptrack_check(swmm_ptrace_get_target(h, i, NULL, 0, &required, NULL, 0, &count))
             name.resize(required)
             cells.resize(count)
-            check(swmm_ptrace_get_target(h, i, name.data(), required, &required,
+            _ptrack_check(swmm_ptrace_get_target(h, i, name.data(), required, &required,
                                          cells.data() if count else NULL, count, &count))
             out.append(ArrivalTarget((<bytes>name.data()).decode('utf-8', 'replace'),
                                      tuple(cells[k] for k in range(count))))
@@ -827,11 +827,11 @@ cdef class ParticleTrace:
         cdef vector[double] masses
         cdef int i
         cdef SWMM_ParticleTrace h = self._h()
-        check(swmm_ptrace_get_info(h, &info))
+        _ptrack_check(swmm_ptrace_get_info(h, &info))
         ids.resize(info.released_count)
         counts.resize(info.released_count)
         masses.resize(info.released_count)
-        check(swmm_ptrace_get_released(h, ids.data(), counts.data(), masses.data(),
+        _ptrack_check(swmm_ptrace_get_released(h, ids.data(), counts.data(), masses.data(),
                                        info.released_count))
         return tuple(ReleaseTotal(ids[i], counts[i], masses[i]) for i in range(info.released_count))
 
@@ -840,10 +840,10 @@ cdef class ParticleTrace:
         """Output frame times, days since 1899-12-30 (float64)."""
         cdef SWMM_ParticleTraceInfo info
         cdef SWMM_ParticleTrace h = self._h()
-        check(swmm_ptrace_get_info(h, &info))
+        _ptrack_check(swmm_ptrace_get_info(h, &info))
         values = np.empty(info.frame_count, dtype=np.float64)
         if info.frame_count:
-            check(swmm_ptrace_times(h, <double*>np.PyArray_DATA(values), info.frame_count))
+            _ptrack_check(swmm_ptrace_times(h, <double*>np.PyArray_DATA(values), info.frame_count))
         return values
 
     @property
@@ -851,16 +851,16 @@ cdef class ParticleTrace:
         """The results frame index each output frame was taken at (int32)."""
         cdef SWMM_ParticleTraceInfo info
         cdef SWMM_ParticleTrace h = self._h()
-        check(swmm_ptrace_get_info(h, &info))
+        _ptrack_check(swmm_ptrace_get_info(h, &info))
         values = np.empty(info.frame_count, dtype=np.int32)
         if info.frame_count:
-            check(swmm_ptrace_result_frames(h, <int*>np.PyArray_DATA(values), info.frame_count))
+            _ptrack_check(swmm_ptrace_result_frames(h, <int*>np.PyArray_DATA(values), info.frame_count))
         return values
 
     def frame_size(self, frame):
         """Particle records stored for an output frame."""
         cdef int count = 0
-        check(swmm_ptrace_frame_size(self._h(), frame, &count))
+        _ptrack_check(swmm_ptrace_frame_size(self._h(), frame, &count))
         return count
 
     def read_frame(self, frame):
@@ -868,9 +868,9 @@ cdef class ParticleTrace:
         cdef vector[SWMM_ParticleRecord] records
         cdef int count = 0, i
         cdef SWMM_ParticleTrace h = self._h()
-        check(swmm_ptrace_frame_size(h, frame, &count))
+        _ptrack_check(swmm_ptrace_frame_size(h, frame, &count))
         records.resize(count)
-        check(swmm_ptrace_read_frame(h, frame, records.data() if count else NULL, count, &count))
+        _ptrack_check(swmm_ptrace_read_frame(h, frame, records.data() if count else NULL, count, &count))
         ids = np.empty(count, dtype=np.int64)
         source = np.empty(count, dtype=np.int32)
         state = np.empty(count, dtype=np.int32)
@@ -904,10 +904,10 @@ cdef class ParticleTrace:
         """Concentration per cell for one output frame (float32, mass per m3 of water)."""
         cdef SWMM_ParticleTraceInfo info
         cdef SWMM_ParticleTrace h = self._h()
-        check(swmm_ptrace_get_info(h, &info))
+        _ptrack_check(swmm_ptrace_get_info(h, &info))
         values = np.empty(info.cell_count, dtype=np.float32)
         if info.cell_count:
-            check(swmm_ptrace_read_concentration(h, frame, <float*>np.PyArray_DATA(values),
+            _ptrack_check(swmm_ptrace_read_concentration(h, frame, <float*>np.PyArray_DATA(values),
                                                  info.cell_count))
         return values
 
@@ -915,10 +915,10 @@ cdef class ParticleTrace:
         """Mass balance table, ``(frame_count, 7)`` float64; columns follow ParticleBalanceTerm."""
         cdef SWMM_ParticleTraceInfo info
         cdef SWMM_ParticleTrace h = self._h()
-        check(swmm_ptrace_get_info(h, &info))
+        _ptrack_check(swmm_ptrace_get_info(h, &info))
         values = np.empty((info.frame_count, 7), dtype=np.float64)
         if info.frame_count:
-            check(swmm_ptrace_read_balance(h, <double*>np.PyArray_DATA(values), values.size))
+            _ptrack_check(swmm_ptrace_read_balance(h, <double*>np.PyArray_DATA(values), values.size))
         return values
 
     def boundary_exits(self):
@@ -927,12 +927,12 @@ cdef class ParticleTrace:
         cdef vector[double] masses
         cdef int count = 0, i
         cdef SWMM_ParticleTrace h = self._h()
-        check(swmm_ptrace_read_boundary_exits(h, NULL, NULL, NULL, 0, &count))
+        _ptrack_check(swmm_ptrace_read_boundary_exits(h, NULL, NULL, NULL, 0, &count))
         tris.resize(count)
         edges.resize(count)
         masses.resize(count)
         if count:
-            check(swmm_ptrace_read_boundary_exits(h, tris.data(), edges.data(), masses.data(),
+            _ptrack_check(swmm_ptrace_read_boundary_exits(h, tris.data(), edges.data(), masses.data(),
                                                   count, &count))
         return tuple(BoundaryExit(tris[i], edges[i], masses[i]) for i in range(count))
 
@@ -942,11 +942,11 @@ cdef class ParticleTrace:
         cdef vector[double] masses
         cdef int count = 0, i
         cdef SWMM_ParticleTrace h = self._h()
-        check(swmm_ptrace_read_coupling_exits(h, NULL, NULL, 0, &count))
+        _ptrack_check(swmm_ptrace_read_coupling_exits(h, NULL, NULL, 0, &count))
         cells.resize(count)
         masses.resize(count)
         if count:
-            check(swmm_ptrace_read_coupling_exits(h, cells.data(), masses.data(), count, &count))
+            _ptrack_check(swmm_ptrace_read_coupling_exits(h, cells.data(), masses.data(), count, &count))
         return tuple(CouplingExit(cells[i], masses[i]) for i in range(count))
 
     def arrivals(self, target):
@@ -957,14 +957,14 @@ cdef class ParticleTrace:
         cdef SWMM_ParticleTraceInfo info
         cdef SWMM_ParticleTrace h = self._h()
         cdef float* mass_ptr = NULL
-        check(swmm_ptrace_get_info(h, &info))
+        _ptrack_check(swmm_ptrace_get_info(h, &info))
         first = np.empty(info.particle_count, dtype=np.float32)
         mass = np.empty(info.particle_count, dtype=np.float32) if info.has_arrival_mass else None
         if mass is not None:
             mass_ptr = <float*>np.PyArray_DATA(mass)
         if info.particle_count:
-            check(swmm_ptrace_read_arrivals(h, target, <float*>np.PyArray_DATA(first), mass_ptr,
+            _ptrack_check(swmm_ptrace_read_arrivals(h, target, <float*>np.PyArray_DATA(first), mass_ptr,
                                             info.particle_count))
         else:
-            check(swmm_ptrace_read_arrivals(h, target, NULL, NULL, 0))
+            _ptrack_check(swmm_ptrace_read_arrivals(h, target, NULL, NULL, 0))
         return first, mass
