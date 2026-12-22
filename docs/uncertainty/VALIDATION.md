@@ -3998,7 +3998,7 @@ Wall 2,250 s vs 1,955 s under load average 17–20 (not a cost measurement). Cou
 (q95 invert + 380 → + 226 ft; 12,026 member-steps, deepest −597.9 ft): not the 1D smoke's mechanism, unexplained.
 
 **Decided 2026-11-23 (owner)**: (1) the storage-class drop (G80F13P) accepted; (4) the pump limiter rule kept.
-**Open**: (2) stage 2, one-sided S at crown entry, now the leading sink (G71F05R/04R, G72F646); (3) the coupled G71O020 08:00 spike.
+**Open**: (2) stage 2, one-sided S at crown entry, now the leading sink (G71F05R/04R, G72F646); (3) the coupled G71O020 08:00 spike. (Later, 2026-12-21: item 3 is gone at the current head; see "G71O020 and G70F11P at the current head".)
 
 ### Final Bellinge table on the merged line (mc_v4, 2026-11-24)
 Engine = `feature/uncertainty-sidecar` 0644c64b (swmm6_rel 723bc021 merged, O-16b adopted, LOCAL_INERTIAL pinned,
@@ -4386,3 +4386,22 @@ G71R050 is too narrow late in the storm: coverage 0.45, and band divided by spre
 Loop circulation at the station is not a cause. All loops run through the pump, which carries no flow until 09:21. The storage class as a whole stays calibrated (0.825 / 0.861).
 
 Not checked: after the pump switches on at 09:21, the roughness part of the band at the station is 2.8 to 3.2 times too wide.
+
+#### G71O020 and G70F11P at the current head
+
+Measured on Bellinge, coupled run at the current head against 10 Monte Carlo members, 05:00–10:00, 10-minute reports. This corrects the November statements about these two nodes. Their older numbers stay in the tables above.
+
+G71O020 (wet well behind an orifice, near pump G71F12P). The 08:00 spike recorded in November (q95 about 226 ft above the deterministic head) is gone. At 08:01 the band top is 0.32 m above the deterministic level, and it never goes above the rim.
+
+Leftover: the node is dry or at its orifice crest except for two short pulses, about 06:30 and 08:00. At those pulses the band is too narrow. At 08:01 it is 0.38 m against a member spread of 1.62 m. Coverage is 0.92 overall and 0.77 over reports where members spread more than 1 cm. The median band divided by spread is 0.71.
+
+Neighbour G71F12P is too narrow: coverage 0.59, median ratio 0.53. Its pump G71F12Pp1 and its orifice switch on and off at different times in different members. The sidecar follows only the deterministic switching, so bands there are ranking only.
+
+G70F11P (pumped wet well, tied to the G70U01F pond). The too-narrow band recorded in November (0.138 m against 0.733 m) is gone: coverage 0.83, median band divided by spread 1.04.
+
+Leftovers, not diagnosed:
+- Before the storm (05:00–06:00) the band is 0.9 to 1.6 m where the members agree within 4 cm. Too wide.
+- Climbing to the pipe crown (06:11–06:21) the band is about a third of the member spread. Too narrow.
+- From 06:41 to 09:21 the deterministic level sits on the pond level just above the rim. The band top is up to 0.5 m above the rim, and some members stay up to 1.4 m below their own pond level. The spread is one-sided. This looks like the refilling seen at the pump station G71F68Y; not checked.
+
+The storage class is calibrated at the current head (0.825 / 0.861).
