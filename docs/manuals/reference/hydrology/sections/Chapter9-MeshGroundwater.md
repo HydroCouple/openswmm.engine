@@ -768,7 +768,19 @@ within three limits:
 - `GW_MAX_STEP` (default 3600 s);
 - an accuracy limit: the time the cell's head takes to move by
   `GW_HEAD_TOLERANCE` (default 0.05) of \f$\max(h_g, 0.01\ \mathrm{m})\f$ at its
-  current inflow or outflow, times `GW_BUDGET_FRACTION` (default 0.5).
+  current inflow or outflow, times `GW_BUDGET_FRACTION` (default 0.5), less
+  `GW_CHECK_MARGIN`.
+
+`GW_CHECK_MARGIN` is how long a cell may wait for a check after a deadline
+that accuracy set. `AUTO`, the default, is the surface's `MAX_TIMESTEP`. With
+`MAX_TIMESTEP` 60 s, every cell whose accuracy limit is under 61 s is then held
+at its accuracy floor, although checks usually come far more often than once
+a minute. A smaller margin lets those cells take the period their limit
+allows. It applies to the cells without a node bed; when a surface step is
+longer than the margin, the clock advances waiting cells at their deadlines
+inside that step, with the water delivered up to the previous check. A cell
+that holds a node bed keeps `MAX_TIMESTEP`, and so does every stability
+limit.
 
 Stability can select negative rungs, periods below the base, so a stiff cell
 subcycles. Accuracy alone never selects a period below the cell's accuracy
@@ -798,15 +810,19 @@ can fill or the unreserved water they can draw. A σ column also budgets its
 top layer's intake and the water it holds for ET. The test runs when a check
 crosses a multiple of the cell's accuracy floor. After any firing, the receipt
 rates seen over the interval set a new accuracy limit, so a cell that is
-receiving water steps to a finer rung. It returns to a coarser rung only at a
-deadline the two rungs share. The clock statistics count the budget-triggered
+receiving water steps to a finer rung. It returns to a coarser rung at one of
+its own deadlines, not at an early update; its first step on the coarser rung
+is cut short to end on that rung's grid. A cell that holds a node bed is the
+exception: it returns to a coarser rung only at a deadline that already lies
+on that rung's grid, which keeps the bed's exchange on the finer step for
+longer. The clock statistics count the budget-triggered
 updates and the largest budget exceedances.
 
 Figure 9-6 schedules three cells by these rules and sets them against the
 shared ladder. Cell C waits on a 32 s period until a burst of receipts fills
 its budget, fires early at the next whole second, steps down to 8 s while the
-receipts keep arriving, and returns to 32 s at the next deadline the two
-periods share. Under `SHARED` the stiff cell A would also set the surface's
+receipts keep arriving, and returns to 32 s at its first 8 s deadline after
+they stop, with a 16 s step that ends on the 32 s grid. Under `SHARED` the stiff cell A would also set the surface's
 base step, and C would fire on the top rung of the four-tier ladder every
 3.2 s.
 

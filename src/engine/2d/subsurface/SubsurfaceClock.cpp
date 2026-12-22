@@ -21,13 +21,21 @@ void SubsurfaceSolver::prepareClock(double epoch) {
     state.receipt_limit.assign(state_.n_cells, 1e30);
     state.budget_active.assign(state_.n_cells, 0);
     state.scan_idle.assign(state_.n_cells, 0);
-    std::vector<double> bounds, accuracy, accuracy_floor;
+    std::vector<double> bounds, accuracy, accuracy_floor, allowance;
+    std::vector<char> grid_bound;
     // GW_BASE_STEP AUTO refines the base step for the node beds only. Every
     // other cell keeps the base step AUTO would choose without beds as its
     // accuracy floor; on full-event Bellinge the mesh-wide 0.125 s held 36%
     // of all cells there and made the clock half as fast as SHARED.
     const bool bed_floor =
         !options_.base_step_set && options_.base_step < GwOptions::kDefaultBaseStep;
+    // GW_CHECK_MARGIN shortens the wait the accuracy limit allows for, for the
+    // cells without a node bed. A bed cell keeps the surface step: on Bellinge
+    // bed heads moved by up to 0.24 m when those cells left the base interval.
+    // For the same reason a bed cell loosens only on the wanted rung's grid.
+    const double margin = options_.check_margin > 0
+                              ? std::min(options_.check_margin, opts_->max_timestep)
+                              : opts_->max_timestep;
     for (int i = 0; i < state_.n_cells; ++i) {
         if (!covers(i))
             continue;
@@ -37,6 +45,8 @@ void SubsurfaceSolver::prepareClock(double epoch) {
         accuracy.push_back(clockAccuracyLimit(i));
         accuracy_floor.push_back(bed_floor && cell_beds_[i].empty() ? GwOptions::kDefaultBaseStep
                                                                     : options_.base_step);
+        allowance.push_back(cell_beds_[i].empty() ? margin : opts_->max_timestep);
+        grid_bound.push_back(!cell_beds_[i].empty());
     }
     std::vector<GwClock::Face> topology;
     for (int e = 0; e < static_cast<int>(state_.eacc_L.size()); ++e) {
@@ -48,7 +58,7 @@ void SubsurfaceSolver::prepareClock(double epoch) {
     }
     state.schedule.emplace(
         GwClock::Options{epoch, options_.base_step, options_.max_step, opts_->max_timestep}, bounds,
-        std::move(topology), accuracy, accuracy_floor);
+        std::move(topology), accuracy, accuracy_floor, allowance, grid_bound);
     // Keep the legacy kernel's topology lists valid for component archives.
     assignTiers(options_.base_step, 1);
     clock_state_.emplace(std::move(state));

@@ -1584,7 +1584,7 @@ const std::vector<FieldRow>& fieldTable() {
         {"2D_AQUIFER_OPTIONS", "WILTING_SUCTION", Q::Length, S::Raw, R::Linear,
          "convert2D when authored (AUTO is 150 m)", nullptr},
         {"2D_AQUIFER_OPTIONS",
-         "GW_CLOCK GW_BASE_STEP GW_MAX_STEP GW_BINDS_SURFACE_DT GW_BUDGET_FRACTION GW_HEAD_TOLERANCE SOIL_CHAR CLOSURE M_LAYERS GW_FACE_CAP CAPILLARY_DIFF FORCE_CLOSED_FORM DUNNE C_GW C_COL MODE NODE_ENROLMENT LINK_SEEPAGE GW_ET",
+         "GW_CLOCK GW_BASE_STEP GW_MAX_STEP GW_CHECK_MARGIN GW_BINDS_SURFACE_DT GW_BUDGET_FRACTION GW_HEAD_TOLERANCE SOIL_CHAR CLOSURE M_LAYERS GW_FACE_CAP CAPILLARY_DIFF FORCE_CLOSED_FORM DUNNE C_GW C_COL MODE NODE_ENROLMENT LINK_SEEPAGE GW_ET",
          Q::None, S::Raw, R::None, "seconds, fractions, switches and safety factors", nullptr},
         {"2D_AQUIFER_NODE", "KC", Q::Rainfall, S::Raw, R::Linear,
          "convert2D: GwUnitFactors rate (SubsurfaceSolver.cpp:472)", nullptr},

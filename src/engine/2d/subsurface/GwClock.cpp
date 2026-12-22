@@ -34,10 +34,10 @@ double GwClock::period(int k) const {
 }
 
 double GwClock::producerStep() const {
-    return std::min(options_.base_step, period(select(infinity, infinity)));
+    return std::min(options_.base_step, period(select(infinity, infinity, 0, margin())));
 }
 
-int GwClock::select(double bound, double accuracy, int floor, Limit* why) const {
+int GwClock::select(double bound, double accuracy, int floor, double allowance, Limit* why) const {
     if (!(bound > 0))
         throw std::invalid_argument("GW clock: nonpositive or NaN stability bound");
     const auto quantize = [&](double limit) {
@@ -72,13 +72,13 @@ int GwClock::select(double bound, double accuracy, int floor, Limit* why) const 
     // gave a coarser one); physical stability remains exact.
     if (!(accuracy > 0))
         throw std::invalid_argument("GW clock: invalid accuracy limit");
-    const double limit_accuracy = std::max(period(floor), accuracy - margin());
+    const double limit_accuracy = std::max(period(floor), accuracy - allowance);
     if (accuracy < cap && period(k) > limit_accuracy) {
         const int accurate = std::max(floor, quantize(limit_accuracy));
         if (accurate < k)
-            limit = accuracy - margin() > period(floor) ? Limit::accuracy
-                    : accuracy > period(floor)          ? Limit::floor_margin
-                                                        : Limit::floor;
+            limit = accuracy - allowance > period(floor) ? Limit::accuracy
+                    : accuracy > period(floor)           ? Limit::floor_margin
+                                                         : Limit::floor;
         k = std::min(k, accurate);
     }
     if (why)
@@ -109,10 +109,14 @@ double GwClock::next(double after, int k) const {
 }
 
 GwClock::GwClock(Options options, std::span<const double> bounds, std::vector<Face> faces,
-                 std::span<const double> accuracy, std::span<const double> accuracy_floor)
+                 std::span<const double> accuracy, std::span<const double> accuracy_floor,
+                 std::span<const double> accuracy_allowance, std::span<const char> grid_bound)
     : options_(options), time_(options.epoch), faces_(std::move(faces)), incident_(bounds.size()),
       face_last_(faces_.size(), time_), due_(bounds.size(), infinity),
-      latest_(bounds.size(), infinity) {
+      latest_(bounds.size(), infinity),
+      allowance_(accuracy_allowance.begin(), accuracy_allowance.end()),
+      check_allowance_(options.surface_max_step),
+      grid_bound_(grid_bound.begin(), grid_bound.end()) {
     if (!std::isfinite(time_) || !positive(options.base_step) || !positive(options.max_step) ||
         !positive(options.surface_max_step) || !positive(margin()))
         throw std::invalid_argument("GW clock: invalid epoch or time-step options");
@@ -120,6 +124,15 @@ GwClock::GwClock(Options options, std::span<const double> bounds, std::vector<Fa
         throw std::invalid_argument("GW clock: accuracy shape differs");
     if (!accuracy_floor.empty() && accuracy_floor.size() != bounds.size())
         throw std::invalid_argument("GW clock: accuracy floor shape differs");
+    if (!allowance_.empty() && allowance_.size() != bounds.size())
+        throw std::invalid_argument("GW clock: accuracy allowance shape differs");
+    if (!grid_bound_.empty() && grid_bound_.size() != bounds.size())
+        throw std::invalid_argument("GW clock: grid-bound shape differs");
+    for (double seconds : allowance_) {
+        if (!positive(seconds) || seconds > margin())
+            throw std::invalid_argument("GW clock: invalid accuracy allowance");
+        check_allowance_ = std::min(check_allowance_, seconds);
+    }
     for (double seconds : accuracy_floor) {
         // A dyadic multiple of the base step, so the floor is a rung.
         int k = std::ilogb(seconds) - std::ilogb(options.base_step);
@@ -137,7 +150,8 @@ GwClock::GwClock(Options options, std::span<const double> bounds, std::vector<Fa
     }
     for (int i = 0; i < static_cast<int>(bounds.size()); ++i) {
         cells_.push_back({time_, bounds[i],
-                          select(bounds[i], accuracy.empty() ? 1e30 : accuracy[i], floorRung(i))});
+                          select(bounds[i], accuracy.empty() ? 1e30 : accuracy[i], floorRung(i),
+                                 accuracyAllowance(i))});
         schedule(i, cells_.back().rung, time_);
         const auto k = static_cast<std::size_t>(floorRung(i));
         if (floor_cells_.size() <= k)
@@ -206,15 +220,20 @@ void GwClock::event(double t, std::vector<int> ids, std::optional<double> extern
         auto& c = cells_[i];
         const double bound = owner.stability(i);
         Limit why;
-        int k = select(bound, owner.accuracy(i), floorRung(i), &why);
+        int k = select(bound, owner.accuracy(i), floorRung(i), accuracyAllowance(i), &why);
         if (c.last == t) {
             c.committed_bound = bound;
             const int wanted = k;
-            // Loosen only when the nominal deadline is shared with the slower
-            // rung. A delayed coupled observation need not itself be on-grid.
+            // A cell fired before its deadline keeps its rung. At a deadline it
+            // takes the looser rung it wants even when the deadline is not on
+            // that rung's grid: its first step there is a short one that ends
+            // on the grid. Waiting for a shared deadline instead cost up to
+            // 2^(rungs apart) firings, a fifth of all firings on Bellinge.
+            // A grid-bound cell (one with a node bed) still waits for it.
             if (k > c.rung &&
-                (due_[i] > t || std::fma(std::round((due_[i] - options_.epoch) / period(k)),
-                                         period(k), options_.epoch) != due_[i]))
+                (due_[i] > t || (!grid_bound_.empty() && grid_bound_[i] &&
+                                 std::fma(std::round((due_[i] - options_.epoch) / period(k)),
+                                          period(k), options_.epoch) != due_[i])))
                 k = c.rung;
             schedule(i, k, t);
             owner.selected(i, k < wanted ? Limit::held : why, k, wanted);
@@ -254,7 +273,7 @@ void GwClock::check(double end, Owner& owner, bool gw_only, bool finish,
         // allowance. Guard every coarse owner, including owners whose nominal
         // due time is later than the queue's first entry. Visit nominal events
         // chronologically; only already completed producer packets are visible.
-        const bool numerical_check = gw_only || exceeds(end, coarse + margin()) ||
+        const bool numerical_check = gw_only || exceeds(end, coarse + check_allowance_) ||
                                      (!limits_.empty() && exceeds(end, limits_.begin()->first));
         const double t = std::min(fine_.empty() ? infinity : fine_.begin()->first,
                                   numerical_check ? coarse : infinity);
@@ -301,7 +320,7 @@ void GwClock::refresh(Owner& owner) {
         if (cells_[i].last == time_)
             cells_[i].committed_bound = bound;
         Limit why;
-        const int k = select(bound, owner.accuracy(i), floorRung(i), &why);
+        const int k = select(bound, owner.accuracy(i), floorRung(i), accuracyAllowance(i), &why);
         // Rebuild the hard limit even when an edited bound leaves the rung
         // unchanged. Only tighten a held owner's selected period.
         const int held = cells_[i].rung;
@@ -313,10 +332,10 @@ void GwClock::refresh(Owner& owner) {
 void GwClock::checkpoint(detail::CompletedSourceArchive& ar) {
     // The clock record accompanies its owner's pending state.
     // Validate identity and all clock fields on a private copy before adoption.
-    std::string tag = "Independent groundwater clock v2 separate ceiling";
+    std::string tag = "Independent groundwater clock v3 loosens at any deadline";
     auto options = options_;
     ar(tag, options.epoch, options.base_step, options.max_step, options.surface_max_step);
-    if (tag != "Independent groundwater clock v2 separate ceiling" ||
+    if (tag != "Independent groundwater clock v3 loosens at any deadline" ||
         options.epoch != options_.epoch || options.base_step != options_.base_step ||
         options.max_step != options_.max_step ||
         options.surface_max_step != options_.surface_max_step)

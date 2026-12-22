@@ -215,9 +215,9 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model,
             }
         }
         if (independentClock()) {
-            std::string profile = "Independent groundwater model v6 actual thin-column storage";
+            std::string profile = "Independent groundwater model v7 check margin";
             a(profile, o.base_step, o.max_step, o.binds_surface_dt, o.budget_fraction,
-              o.head_tolerance);
+              o.head_tolerance, o.check_margin);
         }
         if (recharge_backend_.evaluate) {
             std::string operator_profile = "host OpenMP CLOSED_FORM recharge v1";

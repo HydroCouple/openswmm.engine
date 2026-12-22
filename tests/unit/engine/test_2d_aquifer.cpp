@@ -1938,6 +1938,11 @@ TEST(Aquifer2D, ClockOptionsRoundTripAndSharedAlwaysBindsTheSurface) {
     EXPECT_STREQ(value, "NO");
     ASSERT_EQ(swmm_gw2d_option_set(r.e, "GW_BASE_STEP", "0.12500001234567891"), SWMM_OK);
     ASSERT_EQ(swmm_gw2d_option_set(r.e, "GW_MAX_STEP", "13.5"), SWMM_OK);
+    ASSERT_EQ(swmm_gw2d_option_get(r.e, "GW_CHECK_MARGIN", value, sizeof(value)), SWMM_OK);
+    EXPECT_STREQ(value, "AUTO");
+    ASSERT_EQ(swmm_gw2d_option_set(r.e, "GW_CHECK_MARGIN", "2.5000000000000004"), SWMM_OK);
+    EXPECT_NE(swmm_gw2d_option_set(r.e, "GW_CHECK_MARGIN", "0"), SWMM_OK);
+    EXPECT_NE(swmm_gw2d_option_set(r.e, "GW_CHECK_MARGIN", "nan"), SWMM_OK);
     ASSERT_EQ(swmm_gw2d_option_set(r.e, "GW_BUDGET_FRACTION", "0.12345678912345678"), SWMM_OK);
     ASSERT_EQ(swmm_gw2d_option_set(r.e, "GW_HEAD_TOLERANCE", "0.012345678912345678"), SWMM_OK);
     EXPECT_NE(swmm_gw2d_option_set(r.e, "GW_BUDGET_FRACTION", "1.01"), SWMM_OK);
@@ -1953,8 +1958,8 @@ TEST(Aquifer2D, ClockOptionsRoundTripAndSharedAlwaysBindsTheSurface) {
         ASSERT_EQ(swmm_model_write(r.e, path.string().c_str()), SWMM_OK);
         auto again = openDeck(std::string("clock-options-reopened-") + binding, readAll(path));
         ASSERT_TRUE(again.opened);
-        for (const char* key : {"GW_CLOCK", "GW_BASE_STEP", "GW_MAX_STEP", "GW_BINDS_SURFACE_DT",
-                                "GW_BUDGET_FRACTION", "GW_HEAD_TOLERANCE"}) {
+        for (const char* key : {"GW_CLOCK", "GW_BASE_STEP", "GW_MAX_STEP", "GW_CHECK_MARGIN",
+                                "GW_BINDS_SURFACE_DT", "GW_BUDGET_FRACTION", "GW_HEAD_TOLERANCE"}) {
             char original[64]{};
             ASSERT_EQ(swmm_gw2d_option_get(r.e, key, original, sizeof(original)), SWMM_OK);
             ASSERT_EQ(swmm_gw2d_option_get(again.e, key, value, sizeof(value)), SWMM_OK);
@@ -2049,6 +2054,144 @@ TEST(Aquifer2D, ClockAccuracyFloorIsPerCell) {
                  std::invalid_argument);
     EXPECT_THROW(GwClock(options, bounds, {}, accuracy, std::vector<double>{.0625, 1.}),
                  std::invalid_argument);
+}
+
+namespace {
+struct ClockRecorder final : openswmm::twoD::GwClock::Owner {
+    using Interval = openswmm::twoD::GwClock::Interval;
+    std::vector<double> limits; // accuracy limit per cell
+    std::vector<Interval> fired;
+    bool wake = false; // fire cell 0 at the next check, due or not
+    void faces(std::span<const Interval>) override {}
+    void cells(std::span<const Interval> cells, std::optional<double>) override {
+        fired.insert(fired.end(), cells.begin(), cells.end());
+    }
+    double stability(int) const override { return 1e30; }
+    double accuracy(int cell) const override { return limits[cell]; }
+    void early(double, std::vector<int>& landing) override {
+        if (wake)
+            landing.push_back(0);
+    }
+};
+} // namespace
+
+TEST(Aquifer2D, ClockAccuracyAllowanceIsPerCell) {
+    using openswmm::twoD::GwClock;
+    // Accuracy asks for 20 s. A check may come a 60 s surface step late, so
+    // what is left is under the 1 s base and both cells start there.
+    const std::vector<double> bounds{1e30, 1e30}, accuracy{20., 20.};
+    const GwClock::Options options{0., 1., 3600., 60.};
+    const GwClock surface(options, bounds, {}, accuracy);
+    EXPECT_EQ(surface.rung(0), 0);
+    EXPECT_EQ(surface.accuracyAllowance(1), 60.);
+    // A 4 s allowance leaves cell 0 the 16 s rung. Cell 1 keeps the surface step.
+    const std::vector<double> allowance{4., 60.};
+    const GwClock mixed(options, bounds, {}, accuracy, {}, allowance);
+    EXPECT_EQ(mixed.rung(0), 4);
+    EXPECT_EQ(mixed.rung(1), 0);
+    EXPECT_EQ(mixed.accuracyAllowance(0), 4.);
+    EXPECT_EQ(mixed.margin(), 60.); // stability keeps the surface step
+    // Physical stability does not use it: 30 s less the 60 s wait is a stiff cell.
+    EXPECT_LT(GwClock(options, std::vector<double>{30., 30.}, {}, {}, {}, allowance).rung(0), 0);
+    EXPECT_THROW(GwClock(options, bounds, {}, accuracy, {}, std::vector<double>{4.}),
+                 std::invalid_argument);
+    EXPECT_THROW(GwClock(options, bounds, {}, accuracy, {}, std::vector<double>{0., 60.}),
+                 std::invalid_argument);
+    EXPECT_THROW(GwClock(options, bounds, {}, accuracy, {}, std::vector<double>{61., 60.}),
+                 std::invalid_argument);
+
+    // The clock keeps what the rung assumed. Inside one 60 s surface step the
+    // cell with the 4 s allowance is advanced at its own deadlines; with the
+    // surface step as its allowance it is advanced once, at the check.
+    const std::vector<double> one{1e30};
+    ClockRecorder owner;
+    owner.limits = {20.};
+    GwClock prompt(options, one, {}, owner.limits, {}, std::vector<double>{4.});
+    prompt.check(60., owner);
+    ASSERT_EQ(owner.fired.size(), 3u);
+    for (int k = 0; k < 3; ++k) {
+        EXPECT_EQ(owner.fired[k].start, 16. * k);
+        EXPECT_EQ(owner.fired[k].end, 16. * (k + 1));
+    }
+    owner.fired.clear();
+    GwClock late(options, one, {}, owner.limits);
+    late.check(60., owner);
+    ASSERT_EQ(owner.fired.size(), 1u);
+    EXPECT_EQ(owner.fired[0].end, 60.);
+}
+
+TEST(Aquifer2D, ClockLoosensToTheWantedRungAtAnyDeadline) {
+    using openswmm::twoD::GwClock;
+    ClockRecorder owner;
+    owner.limits = {1.6}; // less the 0.5 s wait: the 1 s base
+    GwClock clock(GwClock::Options{0., 1., 3600., .5}, std::vector<double>{1e30}, {}, owner.limits);
+    ASSERT_EQ(clock.rung(0), 0);
+    owner.limits = {40.}; // from now on the 32 s rung
+    // Fired before its deadline, a cell keeps its rung.
+    owner.wake = true;
+    clock.check(.5, owner);
+    ASSERT_EQ(owner.fired.size(), 1u);
+    EXPECT_EQ(clock.rung(0), 0);
+    // At its 1 s deadline it takes the 32 s rung, though 1 s is not a
+    // multiple of 32 s. Its first step there ends on that rung's grid.
+    owner.wake = false;
+    clock.check(1., owner);
+    ASSERT_EQ(owner.fired.size(), 2u);
+    EXPECT_EQ(clock.rung(0), 5);
+    clock.check(40., owner, true);
+    ASSERT_EQ(owner.fired.size(), 3u);
+    EXPECT_EQ(owner.fired[2].start, 1.);
+    EXPECT_EQ(owner.fired[2].end, 32.);
+
+    // A grid-bound cell waits for a deadline on the 32 s grid.
+    ClockRecorder bound;
+    bound.limits = {1.6};
+    const std::vector<char> grid_bound{1};
+    GwClock held(GwClock::Options{0., 1., 3600., .5}, std::vector<double>{1e30}, {}, bound.limits,
+                 {}, {}, grid_bound);
+    bound.limits = {40.};
+    held.check(1., bound, true);
+    EXPECT_EQ(held.rung(0), 0);
+    held.check(32., bound, true);
+    EXPECT_EQ(bound.fired.size(), 32u);
+    EXPECT_EQ(held.rung(0), 5);
+    EXPECT_THROW(GwClock(GwClock::Options{0., 1., 3600., .5}, std::vector<double>{1e30}, {},
+                         bound.limits, {}, {}, std::vector<char>{1, 0}),
+                 std::invalid_argument);
+}
+
+TEST(Aquifer2D, CheckMarginLeavesNodeBedCellsTheSurfaceStep) {
+    const std::string independent = "GW_CLOCK INDEPENDENT\nNODE_ENROLMENT ROWS\n";
+    for (const char* margin : {"", "GW_CHECK_MARGIN 0.25\n", "GW_CHECK_MARGIN 1e6\n"}) {
+        auto r = openDeck("check-margin", deck(aquiferSection("", independent + margin, "J1 1\n")));
+        ASSERT_TRUE(r.opened) << margin;
+        ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK) << margin;
+        ASSERT_EQ(swmm_engine_start(r.e, 0), SWMM_OK) << margin;
+        r.started = true;
+        double elapsed = 0;
+        ASSERT_EQ(swmm_engine_step(r.e, &elapsed), SWMM_OK) << margin;
+        const auto& gw = r.eng->surfaceRouter2D().subsurface();
+        const auto* clock = gw.clockState();
+        ASSERT_TRUE(clock && clock->schedule) << margin;
+        const double surface = clock->schedule->margin();
+        ASSERT_GT(surface, .25);
+        std::vector<char> bed(gw.state().n_cells, 0);
+        for (const auto& b : gw.nodeBeds())
+            if (b.cell >= 0)
+                bed[b.cell] = 1;
+        int beds = 0, others = 0;
+        for (int cell : clock->cells) {
+            // A margin above the surface step is the surface step.
+            const double want =
+                bed[cell] || std::string(margin).find("0.25") == std::string::npos ? surface : .25;
+            EXPECT_EQ(clock->schedule->accuracyAllowance(clock->dense[cell]), want)
+                << margin << " cell " << cell;
+            ++(bed[cell] ? beds : others);
+        }
+        EXPECT_EQ(beds, 1) << margin;
+        EXPECT_GT(others, 0) << margin;
+        finish(r);
+    }
 }
 
 TEST(Aquifer2D, AutoBaseStepFloorsOnlyNodeBedCells) {
