@@ -16,6 +16,7 @@
 
 #pragma once
 #include <cstdint>
+#include <iterator>
 #include <string>
 #include "GpuPluginAbi.h"
 #include "../data/SolverOptions2D.hpp"
@@ -124,7 +125,8 @@ inline std::string surfaceCapabilityNames(std::uint64_t mask) {
             continue;
         if (!out.empty())
             out += ", ";
-        out += bit < 17 ? names[bit] : "capability bit " + std::to_string(bit);
+        out += bit < static_cast<int>(std::size(names)) ? names[bit]
+                                                        : "capability bit " + std::to_string(bit);
     }
     return out.empty() ? "none" : out;
 }

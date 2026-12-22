@@ -34,6 +34,7 @@
 #include "2d/SurfaceRouter2D.hpp"
 #include "2d/data/Serialize2D.hpp"
 #include "2d/input/SectionHandlers2D.hpp"
+#include "2d/solver/SurfaceCapabilities.hpp"
 #include "amr_fixtures.hpp"
 #include "core/SWMMEngine.hpp"
 #include "core/SimulationContext.hpp"
@@ -949,6 +950,12 @@ TEST(AmrDynamic, Rk2IsRefusedUnderDynamic) {
     const RunResult r = run("rk2_refused", rk2);
     EXPECT_NE(r.rc, SWMM_OK);
     EXPECT_NE((r.why + r.rpt).find("HANCOCK"), std::string::npos) << r.why << r.rpt;
+}
+
+// A plugin without the AMR bit leaves a DYNAMIC run on the CPU marcher; the note that says so
+// names the capability.
+TEST(AmrDynamic, TheCapabilityHasItsName) {
+    EXPECT_EQ(surfaceCapabilityNames(OPENSWMM_GPU_CAP_AMR_DYNAMIC), "AMR DYNAMIC");
 }
 
 // The run-time edits that would address a cell or a slot of the authored mesh are refused
