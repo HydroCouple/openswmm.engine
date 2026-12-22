@@ -17,8 +17,9 @@
 ;   A BULK rate F*AV [mg/L/s] pairs with a WALL rate -F [mg/m2/s]; the engine
 ;   scales WALL rates by wetted/reference area, which closes the balance.
 ;   Settling is written per litre (S), so the WALL gain is S/AV.
-;   D and US are not available in expressions yet, so settling uses WS/H_REF,
-;   and erosion and detachment are constant first order.
+;   Settling uses the local depth D (m). Pipe erosion is excess-shear on the
+;   shear velocity US (m/s); the pond has no US, so its bed does not erode.
+;   Biofilm detachment is constant first order.
 [REACTION_OPTIONS]
 SOLVER RK5
 COUPLING FULL
@@ -40,9 +41,10 @@ WALL S_BED MG
 WALL X_bf MG
 
 [REACTION_COEFFICIENTS]
-PARAMETER H_REF 0.3        ; settling depth, m (overridden per element below)
+CONSTANT D_MIN 0.01        ; floor on the settling depth, m
 CONSTANT WS 5.0e-5         ; settling velocity of background solids and aggregates, m/s
-CONSTANT KERO 2.0e-5       ; erosion of each bed store, 1/s
+CONSTANT KERO 2.0e-5       ; erosion of each bed store at twice the critical shear, 1/s
+CONSTANT US_C 0.02         ; critical shear velocity for erosion, m/s
 CONSTANT ALPHA 0.1         ; attachment efficiency, -
 CONSTANT BETA 1.0e-12      ; collision kernel, m3/s
 CONSTANT RHO_BG 2650       ; background particle density, kg/m3
@@ -60,38 +62,34 @@ CONSTANT KDET 2.0e-6       ; biofilm detachment, 1/s
 ; the divisor is the mass of one sphere, kg.
 N_bg 1.0e-3 * C_bg / (RHO_BG * 3.14159265358979 / 6 * D_BG^3)
 Kf ALPHA * BETA * N_bg                 ; 1/s
-ks STEP(AV) * WS / H_REF               ; 1/s, zero without wetted area
+ks STEP(AV) * WS / MAX(D, D_MIN)       ; 1/s, zero without wetted area
+ke KERO * MAX((US / US_C)^2 - 1, 0)    ; 1/s, pipes only
 area 1 / MAX(AV, 1.0e-12)              ; litres of water per m2 of wall
 het Kf * P_free - KBR * P_het          ; mg/L/s
 dis KDIS * P_free                      ; mg/L/s
 srp KSORB * (KD * C_bg * C_dis - C_sorb)
 
 [REACTION_PIPES]
-RATE C_bg   -ks * C_bg + KERO * BED * AV
-RATE BED    ks * C_bg * area - KERO * BED
+RATE C_bg   -ks * C_bg + ke * BED * AV
+RATE BED    ks * C_bg * area - ke * BED
 RATE P_free -het - dis
-RATE P_het  het - ks * P_het + KERO * PH_BED * AV
-RATE PH_BED ks * P_het * area - KERO * PH_BED
+RATE P_het  het - ks * P_het + ke * PH_BED * AV
+RATE PH_BED ks * P_het * area - ke * PH_BED
 RATE C_dis  dis - srp
-RATE C_sorb srp - ks * C_sorb + KERO * S_BED * AV
-RATE S_BED  ks * C_sorb * area - KERO * S_BED
+RATE C_sorb srp - ks * C_sorb + ke * S_BED * AV
+RATE S_BED  ks * C_sorb * area - ke * S_BED
 RATE X_bf   MU * X_bf * (1 - X_bf / XMAX) - KDET * X_bf
 
 [REACTION_TANKS]
-RATE C_bg   -ks * C_bg + KERO * BED * AV
-RATE BED    ks * C_bg * area - KERO * BED
+RATE C_bg   -ks * C_bg
+RATE BED    ks * C_bg * area
 RATE P_free -het - dis
-RATE P_het  het - ks * P_het + KERO * PH_BED * AV
-RATE PH_BED ks * P_het * area - KERO * PH_BED
+RATE P_het  het - ks * P_het
+RATE PH_BED ks * P_het * area
 RATE C_dis  dis - srp
-RATE C_sorb srp - ks * C_sorb + KERO * S_BED * AV
-RATE S_BED  ks * C_sorb * area - KERO * S_BED
+RATE C_sorb srp - ks * C_sorb
+RATE S_BED  ks * C_sorb * area
 RATE X_bf   MU * X_bf * (1 - X_bf / XMAX) - KDET * X_bf
-
-[REACTION_PARAMETERS]
-LINK C1 H_REF 0.2
-LINK C2 H_REF 0.25
-NODE Pond H_REF 1.0
 
 [REACTION_WALLS]
 NODE Pond 200              ; pond bed area, m2
