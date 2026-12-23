@@ -463,14 +463,48 @@ LeafMesh RefinementForest::leafMesh() const {
         out.level.push_back(static_cast<std::int8_t>(level(n)));
         out.green.push_back(green ? 1 : 0);
     };
+    // The split edge of every leaf at once, from the midpoints in use: a leaf's edge is split
+    // when a finer leaf across it uses a half of the edge, and that leaf's half has the
+    // midpoint as a vertex. The same answer as splitEdges(n) for each leaf, at a few lookups
+    // per midpoint in use instead of nine per leaf.
+    std::vector<std::uint8_t> touched(vx_.size(), 0);
+    for (const int n : order)
+        for (const int v : nodeVertices(n))
+            touched[static_cast<std::size_t>(v)] = 1;
+    // Local edge of the split edge; -1 for none, -2 for two or more. Every vertex is a candidate:
+    // an attached forest's midpoints are authored vertices, below n_base_v_.
+    std::vector<std::int8_t> split_edge(static_cast<std::size_t>(nodeCount()), -1);
+    for (int m = 0; m < vertexCount(); ++m) {
+        const int a = mid_a_[static_cast<std::size_t>(m)];
+        if (a < 0 || !touched[static_cast<std::size_t>(m)])
+            continue;
+        const int b = mid_b_[static_cast<std::size_t>(m)];
+        if (!used(a, m) && !used(m, b))
+            continue;
+        const auto it = edge_.find(key(a, b));
+        if (it == edge_.end())
+            continue;
+        for (const int n : it->second) {
+            if (n < 0)
+                continue;
+            const auto t = nodeVertices(n);
+            for (int k = 0; k < 3; ++k) {
+                const int p = t[static_cast<std::size_t>(k)];
+                const int q = t[static_cast<std::size_t>((k + 1) % 3)];
+                if ((p == a && q == b) || (p == b && q == a)) {
+                    auto& s = split_edge[static_cast<std::size_t>(n)];
+                    s = s == -1 ? static_cast<std::int8_t>(k) : static_cast<std::int8_t>(-2);
+                }
+            }
+        }
+    }
     for (const int n : order) {
         const auto t = nodeVertices(n);
-        int k = -1;
-        const int s = splitEdges(n, &k);
-        if (s >= 2)
+        const int k = split_edge[static_cast<std::size_t>(n)];
+        if (k == -2)
             throw std::logic_error("RefinementForest: leaf " + std::to_string(n) +
                                    " has two split edges");
-        if (s == 0) {
+        if (k < 0) {
             emit(t[0], t[1], t[2], n, false);
             continue;
         }

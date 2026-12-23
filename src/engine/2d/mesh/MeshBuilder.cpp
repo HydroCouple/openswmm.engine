@@ -37,7 +37,6 @@
 #include "MeshBuilder.hpp"
 #include "QuadVfr.hpp"
 
-#include <unordered_map>
 #include <cmath>
 #include <algorithm>
 #include <sstream>
@@ -47,48 +46,6 @@
 namespace openswmm::twoD {
 
 namespace {
-
-// Hash for (min, max) vertex pair — identifies a unique edge
-struct EdgeKey {
-    int v_lo, v_hi;
-    /**
-     * @brief Compare an edge's complete orientation-independent key.
-     * @param[in] o Borrowed other key.
-     * @return True only when both ordered vertex indices match. No allocation or mutation.
-     */
-    bool operator==(const EdgeKey& o) const noexcept { return v_lo == o.v_lo && v_hi == o.v_hi; }
-};
-
-struct EdgeKeyHash {
-    /**
-     * @brief Hash the ordered vertex pair using unsigned Cantor pairing.
-     * @param[in] k Borrowed edge key; valid mesh indices are nonnegative.
-     * @return size_t hash with ordinary unsigned wraparound for arithmetic overflow; collisions
-     * are resolved by EdgeKey equality. No allocation or mutation.
-     */
-    std::size_t operator()(const EdgeKey& k) const noexcept {
-        // Cantor pairing
-        auto a = static_cast<std::size_t>(k.v_lo);
-        auto b = static_cast<std::size_t>(k.v_hi);
-        return ((a + b) * (a + b + 1)) / 2 + b;
-    }
-};
-
-// Edge record: first cell and local edge that claimed this edge
-struct EdgeRecord {
-    int cell_idx;
-    int local_edge; // 0 .. nv-1
-};
-
-/**
- * @brief Construct an orientation-independent mesh edge identity.
- * @param[in] va First valid zero-based vertex index.
- * @param[in] vb Second valid zero-based vertex index.
- * @return Value-owned key ordered as min/max; no validation, allocation or mesh mutation.
- */
-inline EdgeKey makeEdgeKey(int va, int vb) {
-    return {std::min(va, vb), std::max(va, vb)};
-}
 
 /**
  * @brief Populate one quad cell's sorted two-plane storage geometry.
@@ -108,9 +65,7 @@ inline void computeQuadVfr(MeshData& mesh, int t);
  */
 template <class Report> bool fillCellNeighbours(MeshData& mesh, const Report& report) {
     const int nt = mesh.n_triangles();
-    // Map: sorted vertex pair → first cell that claimed this edge
-    std::unordered_map<EdgeKey, EdgeRecord, EdgeKeyHash> edge_map;
-    edge_map.reserve(static_cast<std::size_t>(nt) * kMaxCellVerts);
+    const int nv_total = mesh.n_vertices();
 
     // Initialize neighbours to -1 (boundary) on real slots, -2 on padding.
     for (int t = 0; t < nt; ++t) {
@@ -121,27 +76,54 @@ template <class Report> bool fillCellNeighbours(MeshData& mesh, const Report& re
             return false;
     }
 
+    // Every (cell, local edge), bucketed by the edge's lower vertex in cell order: the first
+    // record of an edge claims it, and every later record of the same edge pairs with the
+    // first, as a hash map keyed by the vertex pair would, without the hashing.
+    std::vector<int> start(static_cast<std::size_t>(nv_total) + 2, 0);
     for (int t = 0; t < nt; ++t) {
         const int nv = mesh.cell_vertex_count(t);
         for (int e = 0; e < nv; ++e) {
             int va, vb;
             mesh.cell_edge_vertices(t, e, va, vb);
-            auto key = makeEdgeKey(va, vb);
-
-            auto it = edge_map.find(key);
-            if (it == edge_map.end()) {
-                // First cell to claim this edge
-                edge_map[key] = {t, e};
-            } else {
-                // Second cell — complete the pair
-                auto& first = it->second;
-                mesh.cell_nbr[static_cast<std::size_t>(MeshData::slot(t, e))] = first.cell_idx;
-                mesh.cell_nbr[static_cast<std::size_t>(
-                    MeshData::slot(first.cell_idx, first.local_edge))] = t;
-            }
+            ++start[static_cast<std::size_t>(std::min(va, vb)) + 1];
+        }
+    }
+    for (std::size_t i = 1; i < start.size(); ++i)
+        start[i] += start[i - 1];
+    const auto n_rec = static_cast<std::size_t>(start.back());
+    std::vector<int> hi(n_rec), cell(n_rec), local(n_rec);
+    std::vector<int> fill(start.begin(), start.end() - 1);
+    for (int t = 0; t < nt; ++t) {
+        const int nv = mesh.cell_vertex_count(t);
+        for (int e = 0; e < nv; ++e) {
+            int va, vb;
+            mesh.cell_edge_vertices(t, e, va, vb);
+            const auto i =
+                static_cast<std::size_t>(fill[static_cast<std::size_t>(std::min(va, vb))]++);
+            hi[i] = std::max(va, vb);
+            cell[i] = t;
+            local[i] = e;
         }
         if (report(10, 25, t, nt))
             return false;
+    }
+    for (int v = 0; v < nv_total; ++v) {
+        const int end = start[static_cast<std::size_t>(v) + 1];
+        for (int i = start[static_cast<std::size_t>(v)]; i < end; ++i) {
+            const auto ii = static_cast<std::size_t>(i);
+            if (hi[ii] < 0)
+                continue; // paired with an earlier record of its edge
+            for (int j = i + 1; j < end; ++j) {
+                const auto jj = static_cast<std::size_t>(j);
+                if (hi[jj] != hi[ii])
+                    continue;
+                mesh.cell_nbr[static_cast<std::size_t>(MeshData::slot(cell[jj], local[jj]))] =
+                    cell[ii];
+                mesh.cell_nbr[static_cast<std::size_t>(MeshData::slot(cell[ii], local[ii]))] =
+                    cell[jj];
+                hi[jj] = -1;
+            }
+        }
     }
     return true;
 }

@@ -37,10 +37,6 @@ int groupKey(const RefinementForest& f, const RunMesh& here, const RunMesh& ther
     return node;
 }
 
-struct Group {
-    std::vector<int> old_cells, new_cells;
-};
-
 double lowestBed(const MeshData& m, int c) {
     double z = std::numeric_limits<double>::infinity();
     for (int k = 0; k < m.cell_vertex_count(c); ++k)
@@ -185,24 +181,44 @@ TransferReport transferRunState(const RefinementForest& f, const RunMesh& from,
             tt.coupling_src.assign(ns * un, 0.0);
     }
 
-    // Groups by key.
-    std::unordered_map<int, Group> groups;
-    for (int c = 0; c < no; ++c)
-        groups[groupKey(f, from, to, from.leaf.node[static_cast<std::size_t>(c)])]
-            .old_cells.push_back(c);
-    for (int c = 0; c < nn; ++c)
-        groups[groupKey(f, to, from, to.leaf.node[static_cast<std::size_t>(c)])]
-            .new_cells.push_back(c);
-
-    // Old slot by ordered vertex pair, for the face discharge.
-    std::unordered_map<std::uint64_t, int> old_slot;
-    if (has_q) {
-        old_slot.reserve(uo * 3);
-        for (int c = 0; c < no; ++c)
-            for (int k = 0; k < 3; ++k)
-                old_slot.emplace(pairKey(mo.cell_vertex(c, k), mo.cell_vertex(c, (k + 1) % 3)),
-                                 c * kMaxCellVerts + k);
+    // Groups by key. A key is a forest node, so the groups are three passes over the cells into
+    // arrays indexed by node (a count, a prefix sum, a fill) instead of a map with a vector pair
+    // per group: at 160k cells, of which a few hundred change per adapt, the map and its
+    // vectors were most of the transfer.
+    const auto nodes = static_cast<std::size_t>(f.nodeCount());
+    std::vector<int> key_old(uo), key_new(un);
+    std::vector<int> off_old(nodes + 1, 0), off_new(nodes + 1, 0);
+    for (int c = 0; c < no; ++c) {
+        const int k = groupKey(f, from, to, from.leaf.node[static_cast<std::size_t>(c)]);
+        key_old[static_cast<std::size_t>(c)] = k;
+        ++off_old[static_cast<std::size_t>(k) + 1];
     }
+    for (int c = 0; c < nn; ++c) {
+        const int k = groupKey(f, to, from, to.leaf.node[static_cast<std::size_t>(c)]);
+        key_new[static_cast<std::size_t>(c)] = k;
+        ++off_new[static_cast<std::size_t>(k) + 1];
+    }
+    for (std::size_t k = 0; k < nodes; ++k) {
+        off_old[k + 1] += off_old[k];
+        off_new[k + 1] += off_new[k];
+    }
+    std::vector<int> cells_old(uo), cells_new(un);
+    std::vector<int> cursor(off_old.begin(), off_old.end() - 1);
+    for (int c = 0; c < no; ++c)
+        cells_old[static_cast<std::size_t>(
+            cursor[static_cast<std::size_t>(key_old[static_cast<std::size_t>(c)])]++)] = c;
+    cursor.assign(off_new.begin(), off_new.end() - 1);
+    for (int c = 0; c < nn; ++c)
+        cells_new[static_cast<std::size_t>(
+            cursor[static_cast<std::size_t>(key_new[static_cast<std::size_t>(c)])]++)] = c;
+
+    // Old slot by ordered vertex pair, for the face discharge of the slots not copied. Those
+    // belong to the new cells of the changed groups, and every old face they look up (the same
+    // face, the face a sub-face divides or the two a union joins) is held by an old cell of the
+    // same group or by its neighbor across, so the map is filled from those cells only, after
+    // the groups are known; `in_map` marks the changed groups' old cells.
+    std::unordered_map<std::uint64_t, int> old_slot;
+    std::vector<std::uint8_t> in_map(has_q ? uo : 0, 0);
     std::vector<std::uint8_t> new_slot_done(has_q ? un * kMaxCellVerts : 0, 0);
     std::vector<double> group_ux(un, 0.0), group_uy(un, 0.0); // per new cell: its group's ū
 
@@ -267,31 +283,132 @@ TransferReport transferRunState(const RefinementForest& f, const RunMesh& from,
                     tt.coupling_src[tt.idx(sp, n)] = tf.coupling_src[tf.idx(sp, o)];
         }
     };
+    // L unchanged cells o .. o+L-1 that stay o' .. o'+L-1: each field in one copy. The lazy
+    // arrays stay element-wise (a set of the default on an unallocated array costs a compare).
+    const auto copyRun = [&](int o, int n, int L) {
+        const auto oi = static_cast<std::size_t>(o), ni = static_cast<std::size_t>(n),
+                   uL = static_cast<std::size_t>(L), k3 = static_cast<std::size_t>(kMaxCellVerts);
+        const auto run = [&](const std::vector<double>& from, std::vector<double>& to) {
+            std::copy_n(from.begin() + static_cast<std::ptrdiff_t>(oi), L,
+                        to.begin() + static_cast<std::ptrdiff_t>(ni));
+        };
+        run(sf.depth, st.depth);
+        run(sf.head, st.head);
+        run(sf.volume, st.volume);
+        run(sf.grad_hx, st.grad_hx);
+        run(sf.grad_hy, st.grad_hy);
+        run(sf.grad_hx_lim, st.grad_hx_lim);
+        run(sf.grad_hy_lim, st.grad_hy_lim);
+        run(sf.face_vx, st.face_vx);
+        run(sf.face_vy, st.face_vy);
+        run(sf.cell_continuity_err, st.cell_continuity_err);
+        std::copy_n(sf.edge_flux.begin() + static_cast<std::ptrdiff_t>(oi * k3), uL * k3,
+                    st.edge_flux.begin() + static_cast<std::ptrdiff_t>(ni * k3));
+        run(sf.rainfall, st.rainfall);
+        run(sf.evap_rate, st.evap_rate);
+        run(sf.infil_rate, st.infil_rate);
+        run(sf.infil_applied, st.infil_applied);
+        run(sf.coupling_flux, st.coupling_flux);
+        run(sf.coupling_applied, st.coupling_applied);
+        run(sf.net_source, st.net_source);
+        for (std::size_t i = 0; i < uL; ++i) {
+            st.rainfall_forced.set(ni + i, sf.rainfall_forced[oi + i]);
+            st.rainfall_persist.set(ni + i, sf.rainfall_persist[oi + i]);
+            st.rainfall_force_val.set(ni + i, sf.rainfall_force_val[oi + i]);
+            st.evap_forced.set(ni + i, sf.evap_forced[oi + i]);
+            st.evap_persist.set(ni + i, sf.evap_persist[oi + i]);
+            st.evap_force_val.set(ni + i, sf.evap_force_val[oi + i]);
+            st.coupling_forced.set(ni + i, sf.coupling_forced[oi + i]);
+            st.coupling_persist.set(ni + i, sf.coupling_persist[oi + i]);
+            st.coupling_force_val.set(ni + i, sf.coupling_force_val[oi + i]);
+        }
+        run(sf.old_depth, st.old_depth);
+        run(sf.old_volume, st.old_volume);
+        if (has_qc) {
+            run(mf.qcx, mt.qcx);
+            run(mf.qcy, mt.qcy);
+        }
+        if (has_q) {
+            std::copy_n(mf.q_out.begin() + static_cast<std::ptrdiff_t>(oi * k3), uL * k3,
+                        mt.q_out.begin() + static_cast<std::ptrdiff_t>(ni * k3));
+            std::fill_n(new_slot_done.begin() + static_cast<std::ptrdiff_t>(ni * k3), uL * k3,
+                        std::uint8_t{1});
+        }
+        run(sf.face_vx, group_ux);
+        run(sf.face_vy, group_uy);
+        if (has_tr) {
+            for (int sp = 0; sp < tf.n_species; ++sp)
+                std::copy_n(tf.cell_mass.begin() + static_cast<std::ptrdiff_t>(tf.idx(sp, o)), L,
+                            tt.cell_mass.begin() + static_cast<std::ptrdiff_t>(tt.idx(sp, n)));
+            if (has_runoff)
+                run(tf.cell_runoff_vol, tt.cell_runoff_vol);
+            if (has_src)
+                for (int sp = 0; sp < tf.n_species; ++sp)
+                    std::copy_n(
+                        tf.coupling_src.begin() + static_cast<std::ptrdiff_t>(tf.idx(sp, o)), L,
+                        tt.coupling_src.begin() + static_cast<std::ptrdiff_t>(tt.idx(sp, n)));
+        }
+    };
     std::vector<double> by_water, by_area, part; // the transport's shares, per changed group
+    std::vector<int> old_cells, new_cells;       // the changed group's cells, reused
 
-    for (auto& [key, g] : groups) {
-        (void)key;
-        if (g.new_cells.empty())
+    // Unchanged one-cell groups first, in runs of consecutive old cells that stay consecutive:
+    // almost every cell of a large mesh, in a few hundred runs.
+    std::vector<std::uint8_t> group_done(nodes, 0);
+    const auto unchangedSingle = [&](int o) {
+        const auto k = static_cast<std::size_t>(key_old[static_cast<std::size_t>(o)]);
+        if (off_old[k + 1] - off_old[k] != 1 || off_new[k + 1] - off_new[k] != 1)
+            return -1;
+        const int n = cells_new[static_cast<std::size_t>(off_new[k])];
+        return sameCell(o, n) ? n : -1;
+    };
+    for (int o = 0; o < no;) {
+        const int n = unchangedSingle(o);
+        if (n < 0) {
+            ++o;
             continue;
-        if (g.old_cells.empty())
+        }
+        int L = 1;
+        while (o + L < no && unchangedSingle(o + L) == n + L)
+            ++L;
+        copyRun(o, n, L);
+        for (int i = 0; i < L; ++i)
+            group_done[static_cast<std::size_t>(key_old[static_cast<std::size_t>(o + i)])] = 1;
+        rep.cells_copied += L;
+        o += L;
+    }
+
+    for (std::size_t k = 0; k < nodes; ++k) {
+        const int n0 = off_new[k], n1 = off_new[k + 1];
+        if (n0 == n1 || group_done[k])
+            continue;
+        const int o0 = off_old[k], o1 = off_old[k + 1];
+        if (o0 == o1)
             throw std::logic_error("transferRunState: a new cell has no old cell beneath it");
         // Unchanged cells, including a green pair that stayed a green pair.
-        if (g.old_cells.size() == g.new_cells.size()) {
+        if (o1 - o0 == n1 - n0) {
             bool same = true;
-            for (std::size_t i = 0; i < g.old_cells.size() && same; ++i)
-                same = sameCell(g.old_cells[i], g.new_cells[i]);
+            for (int i = 0; i < n1 - n0 && same; ++i)
+                same = sameCell(cells_old[static_cast<std::size_t>(o0 + i)],
+                                cells_new[static_cast<std::size_t>(n0 + i)]);
             if (same) {
-                for (std::size_t i = 0; i < g.old_cells.size(); ++i)
-                    copyCell(g.old_cells[i], g.new_cells[i]);
-                rep.cells_copied += static_cast<int>(g.new_cells.size());
+                for (int i = 0; i < n1 - n0; ++i)
+                    copyCell(cells_old[static_cast<std::size_t>(o0 + i)],
+                             cells_new[static_cast<std::size_t>(n0 + i)]);
+                rep.cells_copied += n1 - n0;
                 continue;
             }
         }
+        old_cells.assign(cells_old.begin() + o0, cells_old.begin() + o1);
+        new_cells.assign(cells_new.begin() + n0, cells_new.begin() + n1);
+        if (has_q)
+            for (const int o : old_cells)
+                in_map[static_cast<std::size_t>(o)] = 1;
         // Totals over the old cells.
         double V = 0.0, A_old = 0.0, mom_x = 0.0, mom_y = 0.0, qc_x = 0.0, qc_y = 0.0;
         double rain = 0.0, evap = 0.0, infil_rate = 0.0, infil_applied = 0.0, net = 0.0;
         double eta_hint = -std::numeric_limits<double>::infinity();
-        for (const int o : g.old_cells) {
+        for (const int o : old_cells) {
             const auto oi = static_cast<std::size_t>(o);
             const double a = mo.tri_area[oi], v = sf.volume[oi];
             V += v;
@@ -313,23 +430,23 @@ TransferReport transferRunState(const RefinementForest& f, const RunMesh& from,
         const bool wet = V > 0.0;
         const double ux = wet ? mom_x / V : 0.0, uy = wet ? mom_y / V : 0.0;
         const double qux = wet ? qc_x / V : 0.0, quy = wet ? qc_y / V : 0.0; // ū from h·u
-        if (g.new_cells.size() == 1)
+        if (new_cells.size() == 1)
             ++rep.groups_joined;
-        else if (g.old_cells.size() == 1)
+        else if (old_cells.size() == 1)
             ++rep.groups_split;
         else
             ++rep.groups_mixed;
 
         // Volumes of the new cells.
-        std::vector<double> vols(g.new_cells.size(), 0.0);
-        if (g.new_cells.size() == 1) {
+        std::vector<double> vols(new_cells.size(), 0.0);
+        if (new_cells.size() == 1) {
             vols[0] = V;
         } else if (wet) {
-            const double eta = sharedFreeSurface(mn, opts, g.new_cells, V, eta_hint);
+            const double eta = sharedFreeSurface(mn, opts, new_cells, V, eta_hint);
             double sum = 0.0;
             std::size_t wettest = 0;
-            for (std::size_t i = 0; i < g.new_cells.size(); ++i) {
-                vols[i] = std::max(0.0, inertial::cellVolumeFromEta(mn, opts, g.new_cells[i], eta));
+            for (std::size_t i = 0; i < new_cells.size(); ++i) {
+                vols[i] = std::max(0.0, inertial::cellVolumeFromEta(mn, opts, new_cells[i], eta));
                 sum += vols[i];
                 if (vols[i] > vols[wettest])
                     wettest = i;
@@ -338,8 +455,8 @@ TransferReport transferRunState(const RefinementForest& f, const RunMesh& from,
             if (vols[wettest] < 0.0)
                 vols[wettest] = 0.0;
         }
-        for (std::size_t i = 0; i < g.new_cells.size(); ++i) {
-            const int n = g.new_cells[i];
+        for (std::size_t i = 0; i < new_cells.size(); ++i) {
+            const int n = new_cells[i];
             const auto ni = static_cast<std::size_t>(n);
             double eta = 0.0, depth = 0.0;
             inertial::cellEtaDepth(mn, opts, n, vols[i], eta, depth);
@@ -362,7 +479,7 @@ TransferReport transferRunState(const RefinementForest& f, const RunMesh& from,
                 mt.qcy[ni] = depth * quy;
             }
             if (vols[i] > 0.0)
-                for (const int o : g.old_cells)
+                for (const int o : old_cells)
                     if (sf.volume[static_cast<std::size_t>(o)] > 0.0)
                         rep.max_eta_shift =
                             std::max(rep.max_eta_shift,
@@ -373,37 +490,51 @@ TransferReport transferRunState(const RefinementForest& f, const RunMesh& from,
         // group is dry, as a dry cell keeps what it held), the runoff volume by area. The
         // coupling species rate stays zero here: only pinned cells carry it, and they are copied.
         if (has_tr) {
-            const std::size_t m = g.new_cells.size();
+            const std::size_t m = new_cells.size();
             double A_new = 0.0;
-            for (const int n : g.new_cells)
+            for (const int n : new_cells)
                 A_new += mn.tri_area[static_cast<std::size_t>(n)];
             by_area.resize(m);
             by_water.resize(m);
             for (std::size_t i = 0; i < m; ++i) {
-                by_area[i] = mn.tri_area[static_cast<std::size_t>(g.new_cells[i])] / A_new;
+                by_area[i] = mn.tri_area[static_cast<std::size_t>(new_cells[i])] / A_new;
                 by_water[i] = wet ? vols[i] / V : by_area[i];
             }
             for (int sp = 0; sp < tf.n_species; ++sp) {
                 double M = 0.0;
-                for (const int o : g.old_cells)
+                for (const int o : old_cells)
                     M += tf.cell_mass[tf.idx(sp, o)];
                 spread(M, by_water, part);
                 for (std::size_t i = 0; i < m; ++i)
-                    tt.cell_mass[tt.idx(sp, g.new_cells[i])] = part[i];
+                    tt.cell_mass[tt.idx(sp, new_cells[i])] = part[i];
             }
             if (has_runoff) {
                 double R = 0.0;
-                for (const int o : g.old_cells)
+                for (const int o : old_cells)
                     R += tf.cell_runoff_vol[static_cast<std::size_t>(o)];
                 spread(R, by_area, part);
                 for (std::size_t i = 0; i < m; ++i)
-                    tt.cell_runoff_vol[static_cast<std::size_t>(g.new_cells[i])] = part[i];
+                    tt.cell_runoff_vol[static_cast<std::size_t>(new_cells[i])] = part[i];
             }
         }
     }
 
     // Face discharge of the slots not copied: along old faces, on union faces, or projected.
     if (has_q) {
+        // The changed groups' old cells and their neighbors across, in cell order: a pair two
+        // cells share in the same direction (either orientation is accepted) names the lower
+        // cell, as it did when the map held every old cell.
+        for (int o = 0; o < no; ++o)
+            if (in_map[static_cast<std::size_t>(o)] == 1)
+                for (int e = 0; e < 3; ++e)
+                    if (const int nb = mo.cell_neighbour(o, e);
+                        nb >= 0 && !in_map[static_cast<std::size_t>(nb)])
+                        in_map[static_cast<std::size_t>(nb)] = 2;
+        for (int o = 0; o < no; ++o)
+            if (in_map[static_cast<std::size_t>(o)])
+                for (int e = 0; e < 3; ++e)
+                    old_slot.emplace(pairKey(mo.cell_vertex(o, e), mo.cell_vertex(o, (e + 1) % 3)),
+                                     o * kMaxCellVerts + e);
         const auto oldQ = [&](int a, int b, bool& found) -> double {
             if (const auto it = old_slot.find(pairKey(a, b)); it != old_slot.end()) {
                 found = true;

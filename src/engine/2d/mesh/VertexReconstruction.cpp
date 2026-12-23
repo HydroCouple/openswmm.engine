@@ -37,24 +37,39 @@ void buildVertexStencils(MeshData& mesh) {
     int nv = mesh.n_vertices();
     int nt = mesh.n_triangles();
 
-    // Step 1: For each vertex, collect all triangles that share it
-    std::vector<std::vector<int>> vert_triangles(nv);
+    // Step 1: For each vertex, collect all triangles that share it, in increasing triangle
+    // order, as one CSR table (a count, a prefix sum, a fill) rather than a vector per vertex:
+    // an AMR adapt rebuilds the stencils of the whole run mesh, and the per-vertex vectors were
+    // most of that rebuild's time.
+    std::vector<int> vt_ptr(static_cast<std::size_t>(nv) + 1, 0);
     for (int t = 0; t < nt; ++t) {
         const int nvc = mesh.cell_vertex_count(t);
         for (int k = 0; k < nvc; ++k)
-            vert_triangles[mesh.cell_vertex(t, k)].push_back(t);
+            ++vt_ptr[static_cast<std::size_t>(mesh.cell_vertex(t, k)) + 1];
+    }
+    for (int b = 0; b < nv; ++b)
+        vt_ptr[static_cast<std::size_t>(b) + 1] += vt_ptr[static_cast<std::size_t>(b)];
+    std::vector<int> vt_idx(static_cast<std::size_t>(vt_ptr[static_cast<std::size_t>(nv)]));
+    std::vector<int> cursor(vt_ptr.begin(), vt_ptr.end() - 1);
+    for (int t = 0; t < nt; ++t) {
+        const int nvc = mesh.cell_vertex_count(t);
+        for (int k = 0; k < nvc; ++k)
+            vt_idx[static_cast<std::size_t>(
+                cursor[static_cast<std::size_t>(mesh.cell_vertex(t, k))]++)] = t;
     }
 
     // Step 2: Build CSR stencil
     mesh.vert_stencil_ptr.resize(nv + 1);
     mesh.vert_stencil_idx.clear();
     mesh.vert_stencil_wt.clear();
+    mesh.vert_stencil_idx.reserve(vt_idx.size());
+    mesh.vert_stencil_wt.reserve(vt_idx.size());
 
     int ptr = 0;
     for (int b = 0; b < nv; ++b) {
         mesh.vert_stencil_ptr[b] = ptr;
-        const auto& tris = vert_triangles[b];
-        int M = static_cast<int>(tris.size());
+        const int* tris = vt_idx.data() + vt_ptr[static_cast<std::size_t>(b)];
+        int M = vt_ptr[static_cast<std::size_t>(b) + 1] - vt_ptr[static_cast<std::size_t>(b)];
 
         if (M == 0) {
             // Isolated vertex — no stencil

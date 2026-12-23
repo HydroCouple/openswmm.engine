@@ -9,7 +9,6 @@
 #include <cmath>
 #include <functional>
 #include <limits>
-#include <numeric>
 #include <queue>
 #include <stdexcept>
 #include <string>
@@ -101,11 +100,24 @@ void orderByFirstAuthored(LeafMesh& lm, CellOverlaps& ov) {
              e < ov.offset[static_cast<std::size_t>(c) + 1]; ++e)
             key[static_cast<std::size_t>(c)] = std::min(key[static_cast<std::size_t>(c)],
                                                         ov.authored[static_cast<std::size_t>(e)]);
+    // Counting sort on the key, stable: the order a stable sort by key gives, in linear time.
+    // A cell without overlaps (key INT_MAX) goes after every other, as the sort placed it.
+    int n_key = 0;
+    for (const int k : key)
+        if (k != std::numeric_limits<int>::max())
+            n_key = std::max(n_key, k + 1);
+    const auto bucket = [&](int c) {
+        const int k = key[static_cast<std::size_t>(c)];
+        return static_cast<std::size_t>(k == std::numeric_limits<int>::max() ? n_key : k);
+    };
+    std::vector<int> start(static_cast<std::size_t>(n_key) + 2, 0);
+    for (int c = 0; c < nc; ++c)
+        ++start[bucket(c) + 1];
+    for (std::size_t i = 1; i < start.size(); ++i)
+        start[i] += start[i - 1];
     std::vector<int> order(static_cast<std::size_t>(nc));
-    std::iota(order.begin(), order.end(), 0);
-    std::stable_sort(order.begin(), order.end(), [&](int x, int y) {
-        return key[static_cast<std::size_t>(x)] < key[static_cast<std::size_t>(y)];
-    });
+    for (int c = 0; c < nc; ++c)
+        order[static_cast<std::size_t>(start[bucket(c)]++)] = c;
     LeafMesh pl;
     pl.vx = std::move(lm.vx);
     pl.vy = std::move(lm.vy);
