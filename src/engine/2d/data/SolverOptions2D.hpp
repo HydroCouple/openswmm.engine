@@ -704,14 +704,16 @@ struct SolverOptions2D {
     /// coarsened family may hide outright; AMR_TERRAIN_RATIO is the share of the family's mean
     /// depth it may hide when wet; AMR_SURFACE_TOL (m) is the spread of the children's water
     /// surfaces a family may hide, and the surface step that refines a coarse leaf back;
-    /// AMR_INTERVAL is the number of 2D steps between adapt checks; AMR_MIN_LEVEL is the
-    /// coarsest level a leaf may reach (0 = the base of the tree). Appended after
+    /// AMR_INTERVAL is the number of coupling batches (one per routing step) between adapt
+    /// checks: the check runs at the end of a batch, and the halo ahead of the front is sized
+    /// to the waves of one interval, so a longer interval widens the halo; AMR_MIN_LEVEL is
+    /// the coarsest level a leaf may reach (0 = the base of the tree). Appended after
     /// lts_window_align for the same plugin-layout reason; no marcher reads them.
     int amr = 0;                     ///< 0 OFF, 1 DYNAMIC
     double amr_terrain_tol = 0.05;   ///< AMR_TERRAIN_TOL (m)
     double amr_terrain_ratio = 0.25; ///< AMR_TERRAIN_RATIO (share of the family's mean depth)
     double amr_surface_tol = 0.002;  ///< AMR_SURFACE_TOL (m)
-    int amr_interval = 1;            ///< AMR_INTERVAL (2D steps between adapt checks, >= 1)
+    int amr_interval = 1;            ///< AMR_INTERVAL (coupling batches between adapt checks, >= 1)
     int amr_min_level = 0;           ///< AMR_MIN_LEVEL (coarsest leaf level, >= 0)
 
     /// The two-stage RK2 step is in effect (RECONSTRUCTION_ORDER 2 with ORDER2_TIME_SCHEME RK2):
