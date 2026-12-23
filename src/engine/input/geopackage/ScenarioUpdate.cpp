@@ -155,30 +155,54 @@ std::string parentOf(sqlite3* db, const std::string& scenario, const std::string
     return holders.front();
 }
 
-/// n of a batch `update:<n>`; 0 for any other batch.
+/// n of a batch `update:<n>` or `follow:<n>`; 0 for any other batch.
 int updateNumber(const std::string& batch) {
-    const std::string prefix = "update:";
-    if (batch.rfind(prefix, 0) != 0 || batch.size() == prefix.size() || batch.size() > 16)
+    const std::size_t prefix = 7; // "update:" and "follow:"
+    if ((batch.rfind("update:", 0) != 0 && batch.rfind("follow:", 0) != 0) ||
+        batch.size() == prefix || batch.size() > 16)
         return 0;
-    for (std::size_t i = prefix.size(); i < batch.size(); ++i)
+    for (std::size_t i = prefix; i < batch.size(); ++i)
         if (!std::isdigit(static_cast<unsigned char>(batch[i])))
             return 0;
-    return std::stoi(batch.substr(prefix.size()));
+    return std::stoi(batch.substr(prefix));
 }
 
-std::vector<int> updateNumbers(sqlite3* db) {
-    std::vector<int> out;
-    for (const auto& batch :
-         column(db, "SELECT DISTINCT batch_id FROM prov_ref_moves WHERE batch_id LIKE 'update:%'"))
+/// Every update and follow, by its number: they share one count.
+std::vector<std::pair<int, std::string>> updateBatches(sqlite3* db) {
+    std::vector<std::pair<int, std::string>> out;
+    for (const auto& batch : column(db, "SELECT DISTINCT batch_id FROM prov_ref_moves WHERE "
+                                        "batch_id LIKE 'update:%' OR batch_id LIKE 'follow:%'"))
         if (const int n = updateNumber(batch); n > 0)
-            out.push_back(n);
+            out.emplace_back(n, batch);
     return out;
 }
 
-bool undone(sqlite3* db, int n) {
-    return !scalar(db, "SELECT 1 FROM prov_ref_moves WHERE batch_id = ?1 LIMIT 1",
-                   "undo:" + std::to_string(n))
+/// A new batch: @p prefix and one more than the highest update or follow.
+std::string nextBatch(sqlite3* db, const std::string& prefix) {
+    int n = 0;
+    for (const auto& [k, batch] : updateBatches(db))
+        n = std::max(n, k);
+    return prefix + std::to_string(n + 1);
+}
+
+/// The batch that undoes @p batch: `undo:<n>` for an update, as before follows existed, and
+/// `undo:follow:<n>` for a follow, which an older engine's numbering cannot reach.
+std::string undoOf(const std::string& batch) {
+    return batch.rfind("follow:", 0) == 0 ? "undo:" + batch : "undo:" + batch.substr(7);
+}
+
+bool undone(sqlite3* db, const std::string& batch) {
+    return !scalar(db, "SELECT 1 FROM prov_ref_moves WHERE batch_id = ?1 LIMIT 1", undoOf(batch))
                 .empty();
+}
+
+/// True when prov_refs has the follows column, which phase 4 added.
+bool hasFollows(sqlite3* db) {
+    auto columns = prepare(db, "PRAGMA table_info(prov_refs)");
+    while (sqlite3_step(columns.get()) == SQLITE_ROW)
+        if (textOf(columns.get(), 1) == "follows")
+            return true;
+    return false;
 }
 
 void dropWork(sqlite3* db) {
@@ -613,11 +637,7 @@ UpdateReport updateFrom(sqlite3* db, const std::string& source_ref,
         check();
     UpdateReport report;
 
-    const std::vector<int> numbers = updateNumbers(db);
-    const std::string batch =
-        "update:" +
-        std::to_string(1 +
-                       (numbers.empty() ? 0 : *std::max_element(numbers.begin(), numbers.end())));
+    const std::string batch = options.batch.empty() ? nextBatch(db, "update:") : options.batch;
     struct Drop {
         sqlite3* db;
         ~Drop() {
@@ -669,19 +689,22 @@ std::string undoUpdate(sqlite3* db, const std::string& batch_id) {
     enable(db);
     gpkg::Transaction tx(db);
     exec(db, "PRAGMA defer_foreign_keys = ON");
-    int n = 0;
+    std::string batch;
     if (batch_id.empty()) {
-        for (const int k : updateNumbers(db))
-            if (k > n && !undone(db, k))
+        int n = 0;
+        for (const auto& [k, b] : updateBatches(db))
+            if (k > n && !undone(db, b)) {
                 n = k;
-        if (n == 0)
+                batch = b;
+            }
+        if (batch.empty())
             throw HistoryError(Error::NotFound, "there is no update to undo");
     } else {
-        n = updateNumber(batch_id);
+        const int n = updateNumber(batch_id);
         if (n == 0)
             throw HistoryError(Error::Invalid, "'" + batch_id + "' is not an update");
+        batch = batch_id.substr(0, 7) + std::to_string(n);
     }
-    const std::string batch = "update:" + std::to_string(n);
     struct Move {
         std::string name, from, to;
     };
@@ -695,7 +718,7 @@ std::string undoUpdate(sqlite3* db, const std::string& batch_id) {
     }
     if (moves.empty())
         throw HistoryError(Error::NotFound, "there is no update " + batch);
-    if (undone(db, n))
+    if (undone(db, batch))
         throw HistoryError(Error::Invalid, batch + " was undone already");
     const Status open = status(db);
     for (const auto& m : moves) {
@@ -707,9 +730,106 @@ std::string undoUpdate(sqlite3* db, const std::string& batch_id) {
                                                  "'s working copy before undoing " + batch);
     }
     for (const auto& m : moves)
-        moveScenario(db, m.name, m.from, "undo:" + std::to_string(n), kEngineAuthor);
+        moveScenario(db, m.name, m.from, undoOf(batch), kEngineAuthor);
     tx.commit();
     return batch;
+}
+
+void setFollow(sqlite3* db, const std::string& scenario, const std::string& source) {
+    enable(db);
+    const auto kindOf = [&](const std::string& name) {
+        return scalar(db, "SELECT kind FROM prov_refs WHERE name = ?1", name);
+    };
+    const std::string kind = kindOf(scenario);
+    if (kind.empty())
+        throw HistoryError(Error::NotFound, "no scenario '" + scenario + "'");
+    if (kind != "scenario")
+        throw HistoryError(Error::Invalid,
+                           "'" + scenario + "' is a milestone: only a scenario can follow");
+    if (!source.empty()) {
+        const std::string source_kind = kindOf(source);
+        if (source_kind.empty())
+            throw HistoryError(Error::NotFound, "no scenario '" + source + "'");
+        if (source_kind != "scenario")
+            throw HistoryError(Error::Invalid, "'" + source +
+                                                   "' is a milestone, which never moves: a "
+                                                   "scenario follows a scenario");
+        if (source == scenario)
+            throw HistoryError(Error::Invalid, "a scenario cannot follow itself");
+        std::vector<std::string> seen;
+        for (std::string up = source;
+             !up.empty() && std::find(seen.begin(), seen.end(), up) == seen.end();
+             up = scalar(db, "SELECT follows FROM prov_refs WHERE name = ?1", up)) {
+            if (up == scenario)
+                throw HistoryError(Error::Invalid, "'" + source + "' follows '" + scenario +
+                                                       "' already, so '" + scenario +
+                                                       "' cannot follow it");
+            seen.push_back(up);
+        }
+    }
+    auto s = prepare(db, "UPDATE prov_refs SET follows = NULLIF(?1, '') WHERE name = ?2");
+    bind_text(s.get(), 1, source);
+    bind_text(s.get(), 2, scenario);
+    checked_model_step(db, s.get());
+}
+
+std::map<std::string, std::string> followedHeads(sqlite3* db) {
+    std::map<std::string, std::string> out;
+    if (!hasFollows(db))
+        return out;
+    auto s = prepare(db, "SELECT name, revision_id FROM prov_refs WHERE kind = 'scenario' AND "
+                         "name IN (SELECT follows FROM prov_refs WHERE follows IS NOT NULL)");
+    while (sqlite3_step(s.get()) == SQLITE_ROW)
+        out[textOf(s.get(), 0)] = textOf(s.get(), 1);
+    return out;
+}
+
+UpdateReport follow(sqlite3* db, const std::map<std::string, std::string>& before,
+                    const Actor& who) {
+    UpdateReport report;
+    std::vector<std::string> sources;
+    for (const auto& [name, head] : before)
+        if (const std::string now = headOf(db, name); !now.empty() && now != head)
+            sources.push_back(name);
+    if (sources.empty())
+        return report;
+    UpdateOptions o;
+    o.who = who;
+    o.batch = nextBatch(db, "follow:");
+    std::vector<std::string> followed; // Each scenario follows once: one move a batch.
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        std::vector<std::string> followers;
+        for (const auto& name : column(db,
+                                       "SELECT name FROM prov_refs WHERE kind = 'scenario' AND "
+                                       "follows = ?1 ORDER BY name",
+                                       sources[i]))
+            if (std::find(followed.begin(), followed.end(), name) == followed.end()) {
+                followers.push_back(name);
+                followed.push_back(name);
+            }
+        if (followers.empty())
+            continue;
+        UpdateReport r;
+        try {
+            r = updateFrom(db, sources[i], followers, o);
+        } catch (const std::exception& e) {
+            for (const auto& name : followers) {
+                UpdateScenario u;
+                u.name = name;
+                u.outcome = UpdateOutcome::Conflict;
+                u.reason = std::string("the follow failed: ") + e.what();
+                r.scenarios.push_back(std::move(u));
+            }
+        }
+        for (auto& u : r.scenarios) {
+            if (!u.revision_id.empty()) {
+                report.batch_id = o.batch;
+                sources.push_back(u.name);
+            }
+            report.scenarios.push_back(std::move(u));
+        }
+    }
+    return report;
 }
 
 } // namespace openswmm::scn

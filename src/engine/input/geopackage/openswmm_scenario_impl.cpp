@@ -39,6 +39,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <fstream>
 #include <iterator>
@@ -126,6 +127,44 @@ template <class F> int guarded(SWMM_Gpkg g, F&& call) {
         return SWMM_SCN_ERR;
     }
 }
+
+/// The follow of a call that can give scenarios new heads (Follow Baseline). Made before the
+/// call, it reads the heads of followed scenarios; after() rebases the followers of each one
+/// the call moved, as one batch by @p who. The call's return code and error stand;
+/// swmm_scn_follow_report() reads the follow.
+class Follow {
+public:
+    Follow(SWMM_Gpkg g, scn::Actor who) : h_(g ? as_handle(g) : nullptr), who_(std::move(who)) {
+        if (!h_ || h_->in_transaction)
+            return;
+        h_->follow.reset();
+        try {
+            before_ = scn::followedHeads(h_->db.get());
+        } catch (const std::exception&) {
+            // Unreadable heads: the call reports its own error, and no follow runs.
+        }
+    }
+
+    /// Run the follow, then give back the call's return code.
+    int after(int code) {
+        if (before_.empty())
+            return code;
+        const std::string error = h_->error_msg;
+        try {
+            h_->follow =
+                std::make_shared<scn::UpdateReport>(scn::follow(h_->db.get(), before_, who_));
+        } catch (const std::exception&) {
+            // The heads could not be read again: no follow ran.
+        }
+        h_->error_msg = error;
+        return code;
+    }
+
+private:
+    GpkgHandle* h_;
+    scn::Actor who_;
+    std::map<std::string, std::string> before_;
+};
 
 std::string text(const char* s) {
     return s ? s : "";
@@ -405,11 +444,12 @@ SWMM_ENGINE_API int swmm_scn_status(SWMM_Gpkg g, SWMM_ScnStatus* out) {
 
 SWMM_ENGINE_API int swmm_scn_commit(SWMM_Gpkg g, const char* message, const SWMM_ScnActor* who,
                                     char* revision_id, int bufsz) {
-    return guarded(g, [&](sqlite3* db) {
+    Follow follow(g, actorOf(who));
+    return follow.after(guarded(g, [&](sqlite3* db) {
         const scn::CommitResult result = scn::commit(db, text(message), actorOf(who));
         copyOut(result.revision_id, revision_id, bufsz);
         return result.created ? SWMM_SCN_OK : SWMM_SCN_NOTHING_TO_COMMIT;
-    });
+    }));
 }
 
 SWMM_ENGINE_API int swmm_scn_switch(SWMM_Gpkg g, const char* ref, int on_dirty) {
@@ -437,7 +477,8 @@ SWMM_ENGINE_API int swmm_scn_switch_as(SWMM_Gpkg g, const char* ref, int on_dirt
 
 SWMM_ENGINE_API int swmm_scn_revert(SWMM_Gpkg g, const char* ref, const char* message,
                                     const SWMM_ScnActor* who, char* revision_id, int bufsz) {
-    return guarded(g, [&](sqlite3* db) {
+    Follow follow(g, actorOf(who));
+    return follow.after(guarded(g, [&](sqlite3* db) {
         const scn::ApplyReport r = scn::revert(db, text(ref), text(message), actorOf(who));
         const int code = applyCode(r);
         if (code == SWMM_SCN_ERR_CONFLICT) {
@@ -458,7 +499,7 @@ SWMM_ENGINE_API int swmm_scn_revert(SWMM_Gpkg g, const char* ref, const char* me
         }
         copyOut(r.revision_id, revision_id, bufsz);
         return SWMM_SCN_OK;
-    });
+    }));
 }
 
 SWMM_ENGINE_API int swmm_scn_create(SWMM_Gpkg g, const char* name, const char* from_ref,
@@ -502,6 +543,12 @@ SWMM_ENGINE_API int swmm_scn_refs_get(SWMM_ScnRefs refs, int index, SWMM_ScnRef*
     out->created_at = r.created_at.c_str();
     out->updated_at = r.updated_at.c_str();
     return SWMM_SCN_OK;
+}
+
+SWMM_ENGINE_API const char* swmm_scn_refs_follows(SWMM_ScnRefs refs, int index) {
+    if (!refs || index < 0 || index >= swmm_scn_refs_count(refs))
+        return nullptr;
+    return optional(static_cast<RefList*>(refs)->rows[static_cast<std::size_t>(index)].follows);
 }
 
 SWMM_ENGINE_API void swmm_scn_refs_free(SWMM_ScnRefs refs) {
@@ -779,7 +826,8 @@ SWMM_ENGINE_API int swmm_scn_patch_apply(SWMM_Gpkg g, const char* path,
         *out = nullptr;
     if (!path || !*path)
         return SWMM_SCN_ERR_INVALID;
-    return guarded(g, [&](sqlite3* db) {
+    Follow follow(g, actorOf(options ? options->who : nullptr));
+    return follow.after(guarded(g, [&](sqlite3* db) {
         auto list = std::make_unique<ApplyList>();
         list->report = scn::applyPatch(db, patchText(path), applyOptionsOf(options));
         const int code = applyCode(list->report);
@@ -788,7 +836,7 @@ SWMM_ENGINE_API int swmm_scn_patch_apply(SWMM_Gpkg g, const char* path,
         if (out)
             *out = list.release();
         return code;
-    });
+    }));
 }
 
 SWMM_ENGINE_API int swmm_scn_patch_create_series(SWMM_Gpkg g, const char* from_ref,
@@ -818,7 +866,8 @@ SWMM_ENGINE_API int swmm_scn_patch_check_series(SWMM_Gpkg g, const char* const* 
 SWMM_ENGINE_API int swmm_scn_patch_apply_series(SWMM_Gpkg g, const char* const* paths, int n,
                                                 const SWMM_ScnApplyOptions* options,
                                                 SWMM_ScnSeriesReport* out) {
-    return seriesCall(g, paths, n, options, out, true);
+    Follow follow(g, actorOf(options ? options->who : nullptr));
+    return follow.after(seriesCall(g, paths, n, options, out, true));
 }
 
 SWMM_ENGINE_API int swmm_scn_series_summary(SWMM_ScnSeriesReport report,
@@ -1123,7 +1172,8 @@ SWMM_ENGINE_API int swmm_scn_update_from(SWMM_Gpkg g, const char* source_ref,
         *out = nullptr;
     if (!source_ref || !*source_ref || n_targets < 0)
         return SWMM_SCN_ERR_INVALID;
-    return guarded(g, [&](sqlite3* db) {
+    Follow follow(g, actorOf(opt ? opt->actor : nullptr));
+    return follow.after(guarded(g, [&](sqlite3* db) {
         std::vector<std::string> names;
         for (int i = 0; targets && i < n_targets; ++i)
             if (targets[i] && *targets[i])
@@ -1141,7 +1191,7 @@ SWMM_ENGINE_API int swmm_scn_update_from(SWMM_Gpkg g, const char* source_ref,
         if (out)
             *out = list.release();
         return left > 0 ? SWMM_SCN_ERR_CONFLICT : SWMM_SCN_OK;
-    });
+    }));
 }
 
 SWMM_ENGINE_API int swmm_scn_update_undo(SWMM_Gpkg g, const char* batch_id) {
@@ -1217,6 +1267,23 @@ SWMM_ENGINE_API int swmm_scn_update_change_get(SWMM_ScnUpdateReport report, int 
 
 SWMM_ENGINE_API const char* swmm_scn_update_batch(SWMM_ScnUpdateReport report) {
     return report ? optional(static_cast<const UpdateList*>(report)->report.batch_id) : nullptr;
+}
+
+SWMM_ENGINE_API int swmm_scn_set_follow(SWMM_Gpkg g, const char* scenario, const char* source) {
+    if (!scenario || !*scenario)
+        return SWMM_SCN_ERR_INVALID;
+    return guarded(g, [&](sqlite3* db) {
+        scn::setFollow(db, scenario, text(source));
+        return SWMM_SCN_OK;
+    });
+}
+
+SWMM_ENGINE_API int swmm_scn_follow_report(SWMM_Gpkg g, SWMM_ScnUpdateReport* out) {
+    if (!g || !out)
+        return SWMM_SCN_ERR_INVALID;
+    const GpkgHandle* h = as_handle(g);
+    *out = new UpdateList{h->follow ? *h->follow : scn::UpdateReport{}};
+    return SWMM_SCN_OK;
 }
 
 SWMM_ENGINE_API void swmm_scn_update_free(SWMM_ScnUpdateReport report) {

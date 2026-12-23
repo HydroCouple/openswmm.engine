@@ -407,6 +407,15 @@ SWMM_ENGINE_API int swmm_scn_refs_count(SWMM_ScnRefs refs);
  */
 SWMM_ENGINE_API int swmm_scn_refs_get(SWMM_ScnRefs refs, int index, SWMM_ScnRef* out);
 
+/**
+ * @brief The scenario an entry follows (swmm_scn_set_follow()).
+ * @param[in] refs List from swmm_scn_refs().
+ * @param[in] index 0 to count - 1.
+ * @return Its name, owned by the list; NULL when it follows none, for a milestone, or for a bad
+ *     index.
+ */
+SWMM_ENGINE_API const char* swmm_scn_refs_follows(SWMM_ScnRefs refs, int index);
+
 /** @brief Free a list from swmm_scn_refs(); NULL is ignored. */
 SWMM_ENGINE_API void swmm_scn_refs_free(SWMM_ScnRefs refs);
 
@@ -1263,19 +1272,19 @@ SWMM_ENGINE_API int swmm_scn_update_from(SWMM_Gpkg g, const char* source_ref,
                                          SWMM_ScnUpdateReport* out);
 
 /**
- * @brief Move every scenario of an update back to the head it had before.
+ * @brief Move every scenario of an update, or of a follow, back to the head it had before.
  *
  * @details The update's revisions stay in history, unreferenced; the moves back are recorded
- *          as the batch `undo:<n>`. When the open scenario moves back, its working copy
- *          follows.
+ *          as the batch `undo:<n>`, or `undo:follow:<n>` for a follow. Updates and follows
+ *          share one count. When the open scenario moves back, its working copy follows.
  *
  * @param[in] g Open GeoPackage of a file on disk.
- * @param[in] batch_id The update, `update:<n>` from swmm_scn_update_batch(); NULL or "" for
- *     the newest update not undone.
+ * @param[in] batch_id The update, `update:<n>` from swmm_scn_update_batch(), or the follow,
+ *     `follow:<n>`; NULL or "" for the newest update or follow not undone.
  * @return SWMM_SCN_OK; SWMM_SCN_ERR_NOT_FOUND when there is no such update;
- *     SWMM_SCN_ERR_INVALID for a batch that is not an update, was undone already, or whose
- *     scenarios moved since; SWMM_SCN_ERR_DIRTY when the open scenario would move and its
- *     working copy has uncommitted changes; or another negative error code.
+ *     SWMM_SCN_ERR_INVALID for a batch that is not an update or a follow, was undone already,
+ *     or whose scenarios moved since; SWMM_SCN_ERR_DIRTY when the open scenario would move and
+ *     its working copy has uncommitted changes; or another negative error code.
  */
 SWMM_ENGINE_API int swmm_scn_update_undo(SWMM_Gpkg g, const char* batch_id);
 
@@ -1315,6 +1324,44 @@ SWMM_ENGINE_API const char* swmm_scn_update_batch(SWMM_ScnUpdateReport report);
 
 /** @brief Free an update's report; NULL is ignored. */
 SWMM_ENGINE_API void swmm_scn_update_free(SWMM_ScnUpdateReport report);
+
+/* =========================================================================
+ * Follow Baseline
+ * ========================================================================= */
+
+/**
+ * @brief Make a scenario follow another (Follow Baseline), or follow none.
+ *
+ * @details While a scenario follows another, each new head of that one, by swmm_scn_commit(),
+ *          swmm_scn_revert(), swmm_scn_patch_apply() or swmm_scn_patch_apply_series() with a
+ *          commit, or swmm_scn_update_from(), makes the same call rebase it onto the new head,
+ *          as swmm_scn_update_from() does. A clean follower moves; one with a conflict, or the
+ *          open one with uncommitted changes, stays where it is. A follower that moved takes
+ *          its own followers along. Every move of one call is recorded under one batch,
+ *          `follow:<n>`, which swmm_scn_update_undo() moves back. The call's return code is its
+ *          own; swmm_scn_follow_report() says what the follow did.
+ *
+ *          Setting it moves nothing: swmm_scn_update_from() brings the scenario up to date now.
+ *
+ * @param[in] g Open GeoPackage.
+ * @param[in] scenario The scenario that follows.
+ * @param[in] source The scenario it follows, usually "Baseline"; NULL or "" for none.
+ * @return SWMM_SCN_OK; SWMM_SCN_ERR_NOT_FOUND for a name that is no scenario or milestone;
+ *     SWMM_SCN_ERR_INVALID for a milestone, the scenario itself, or a source that follows the
+ *     scenario already, directly or through others; or another negative error code.
+ */
+SWMM_ENGINE_API int swmm_scn_set_follow(SWMM_Gpkg g, const char* scenario, const char* source);
+
+/**
+ * @brief What the follow of the handle's last commit, revert, patch apply or update did.
+ *
+ * @param[in] g Open GeoPackage.
+ * @param[out] out A copy of the follow's report, read with swmm_scn_update_count() and the
+ *     other update accessors, and freed with swmm_scn_update_free(). Its batch is `follow:<n>`
+ *     when a follower moved. It lists no scenario when that call started no follow.
+ * @return SWMM_SCN_OK, or SWMM_SCN_ERR_INVALID for a NULL argument.
+ */
+SWMM_ENGINE_API int swmm_scn_follow_report(SWMM_Gpkg g, SWMM_ScnUpdateReport* out);
 
 /* =========================================================================
  * Attachments

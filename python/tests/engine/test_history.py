@@ -783,6 +783,52 @@ class TestUpdate(HistoryCase):
         self.assertEqual(step[0].new_value, "0.55")
 
 
+class TestFollow(HistoryCase):
+
+    STEP = TestMerge.STEP
+
+    def test_a_baseline_commit_rebases_its_followers(self):
+        path = self.project()
+        gpkg, history = self.open(path)
+        history.commit("Imported", author="Ada Modeler")
+        history.create("Alt")
+        history.create("Alt B")
+        history.switch("Alt")
+        self.edit(gpkg, path, self.STEP.format("0.5"))
+        gpkg, history = self.open(path)
+        alt = history.commit("Alt edit", author="Ada Modeler")
+        history.set_follow("Alt", "Baseline")
+        history.set_follow("Alt B", "Baseline")
+        self.assertEqual({ref.name: ref.follows for ref in history.refs()},
+                         {"Alt": "Baseline", "Alt B": "Baseline", "Baseline": None})
+        nothing = history.follow_report()
+        self.assertEqual((nothing.batch, nothing.scenarios), (None, []))
+
+        history.switch("Baseline")
+        self.edit(gpkg, path, self.ALLOW_PONDING)
+        gpkg, history = self.open(path)
+        fix = history.commit("Baseline fix", author="Ben Reviewer")
+        result = history.follow_report()
+        self.assertEqual(result.batch, "follow:1")
+        self.assertEqual([(u.name, u.outcome) for u in result.scenarios],
+                         [("Alt", "clean"), ("Alt B", "clean")])
+        self.assertEqual(TestUpdate.head(history, "Alt B"), fix)
+        revision = history.log("Alt")[0]
+        self.assertEqual((revision.kind, revision.parents, revision.author),
+                         ("rebase", [fix], "Ben Reviewer"))
+
+        history.update_undo("follow:1")
+        self.assertEqual(TestUpdate.head(history, "Alt"), alt)
+        history.set_follow("Alt")
+        self.assertIsNone({ref.name: ref.follows for ref in history.refs()}["Alt"])
+        for scenario, source, reason in (("Alt", "Alt", "invalid"),
+                                         ("Baseline", "Alt B", "invalid"),
+                                         ("Nowhere", "Baseline", "not_found")):
+            with self.assertRaises(HistoryError) as caught:
+                history.set_follow(scenario, source)
+            self.assertEqual(caught.exception.reason, reason, scenario)
+
+
 class TestProvenance(HistoryCase):
 
     def test_head_document(self):

@@ -161,7 +161,9 @@ TEST(ScenarioSchema, TablesMatchThePlan) {
          {"revision_id:TEXT:1:1", "ordinal:INTEGER:1:2", "parent_id:TEXT:1:0"}},
         {"prov_refs",
          {"name:TEXT:0:1", "kind:TEXT:1:0", "revision_id:TEXT:1:0", "description:TEXT:0:0",
-          "created_at:TEXT:1:0", "updated_at:TEXT:1:0"}},
+          "created_at:TEXT:1:0", "updated_at:TEXT:1:0",
+          // Phase 4 (E21): the scenario one follows; NULL for none.
+          "follows:TEXT:0:0"}},
         {"prov_head",
          {"id:INTEGER:0:1", "scenario:TEXT:0:0", "base_revision_id:TEXT:0:0",
           "base_model_hash:TEXT:0:0"}},
@@ -266,8 +268,9 @@ TEST(ScenarioSchema, ChecksAndKeysHold) {
 
     for (const char* kind : {"scenario", "milestone"})
         exec(db.get(), std::string("INSERT INTO prov_refs VALUES ('") + kind + "','" + kind +
-                           "','r0',NULL,'t','t')");
-    EXPECT_TRUE(refused(db.get(), "INSERT INTO prov_refs VALUES ('x','branch','r0',NULL,'t','t')"));
+                           "','r0',NULL,'t','t',NULL)");
+    EXPECT_TRUE(
+        refused(db.get(), "INSERT INTO prov_refs VALUES ('x','branch','r0',NULL,'t','t',NULL)"));
 
     exec(db.get(), "INSERT INTO prov_head VALUES (1,'scenario','r0','aa')");
     EXPECT_TRUE(refused(db.get(), "INSERT INTO prov_head VALUES (2,NULL,NULL,NULL)"))

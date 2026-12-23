@@ -45,6 +45,9 @@
  *          Every pointer move is recorded in prov_ref_moves under one batch, `update:<n>`, which
  *          undoUpdate() moves back. When the open scenario moves, its working copy follows.
  *
+ *          Follow Baseline: a scenario can follow another (setFollow()). Each new head of the
+ *          followed one then rebases it the same way, as a batch `follow:<n>` (follow()).
+ *
  * @note    An update loads every new model through the engine's C API. A program that links
  *          this library statically carries a second SQLite; it should update through
  *          swmm_scn_update_from() so that one SQLite opens the file.
@@ -61,6 +64,7 @@
 
 #include <sqlite3.h>
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -103,6 +107,9 @@ struct UpdateOptions {
     Actor who;                     ///< Author of the new revisions; empty for kEngineAuthor.
     std::string message;           ///< Message of every new revision; empty for one of each.
     std::vector<UpdateResolution> resolutions;
+    /// The batch to record the moves under; empty for a new `update:<n>`. follow() passes its
+    /// `follow:<n>`.
+    std::string batch;
 };
 
 /// One change of a scenario's update, with the three values it is decided between.
@@ -158,19 +165,64 @@ UpdateReport updateFrom(sqlite3* db, const std::string& source_ref,
                         const std::vector<std::string>& targets, const UpdateOptions& options);
 
 /**
- * @brief Move every scenario of an update back to the head it had before.
+ * @brief Move every scenario of an update or a follow back to the head it had before.
  *
  * @details The new revisions stay in history, unreferenced. The moves back are recorded as the
- *          batch `undo:<n>`. When the open scenario moves back, its working copy follows.
+ *          batch `undo:<n>` for an update and `undo:follow:<n>` for a follow. Updates and
+ *          follows share one count, so the newest is the one with the highest n. When the open
+ *          scenario moves back, its working copy follows.
  *
  * @param[in,out] db Open writable database, not in a transaction.
- * @param[in] batch_id The update, `update:<n>`; empty for the newest one not undone.
+ * @param[in] batch_id The update, `update:<n>`, or the follow, `follow:<n>`; empty for the
+ *     newest one not undone.
  * @return The batch undone.
  * @throws HistoryError NotFound when there is no such update; Invalid for a batch that is not an
- *     update, was undone already, or whose scenarios moved since; Dirty when the open scenario
- *     would move and its working copy has uncommitted changes.
+ *     update or a follow, was undone already, or whose scenarios moved since; Dirty when the open
+ *     scenario would move and its working copy has uncommitted changes.
  */
 std::string undoUpdate(sqlite3* db, const std::string& batch_id);
+
+/**
+ * @brief Make @p scenario follow @p source (Follow Baseline), or follow none.
+ *
+ * @details Only the setting, prov_refs.follows, is written: the follow runs when @p source gets
+ *          a new head (follow()).
+ *
+ * @param[in,out] db Open writable database, not in a transaction.
+ * @param[in] scenario The scenario that follows.
+ * @param[in] source The scenario it follows; empty for none.
+ * @throws HistoryError NotFound for a name that is no scenario or milestone; Invalid for a
+ *     milestone, @p scenario itself, or a source that follows @p scenario already, directly or
+ *     through others.
+ */
+void setFollow(sqlite3* db, const std::string& scenario, const std::string& source);
+
+/**
+ * @brief The heads of the scenarios that another scenario follows, by name.
+ *
+ * @details Read before a call that can give a scenario a new head and passed to follow() after
+ *          it. Empty for a file without the follows column.
+ */
+std::map<std::string, std::string> followedHeads(sqlite3* db);
+
+/**
+ * @brief Update the followers of every scenario whose head moved since @p before.
+ *
+ * @details Each follower is rebased onto its source's new head, as updateFrom() does, with the
+ *          same outcomes: a clean one moves, one with a conflict or (open) with uncommitted
+ *          changes stays and is listed. A follower that moved updates its own followers next,
+ *          breadth first; each scenario follows once. Every move is recorded under one batch,
+ *          `follow:<n>`, which undoUpdate() moves back. A source whose update fails with an
+ *          error lists its followers as conflicts, with the error as the reason.
+ *
+ * @param[in,out] db Open writable database, not in a transaction.
+ * @param[in] before followedHeads() before the call.
+ * @param[in] who Author of the new revisions; empty for kEngineAuthor.
+ * @return The followers, in update order, and the batch when one moved; empty when no head of
+ *     @p before moved.
+ */
+UpdateReport follow(sqlite3* db, const std::map<std::string, std::string>& before,
+                    const Actor& who);
 
 } // namespace openswmm::scn
 

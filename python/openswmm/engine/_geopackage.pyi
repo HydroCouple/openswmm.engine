@@ -528,6 +528,7 @@ class HistoryRef(NamedTuple):
     description: Optional[str]
     created_at: str
     updated_at: str
+    follows: Optional[str] = None
 
 
 class HistoryChange(NamedTuple):
@@ -929,7 +930,15 @@ class History:
         ...
 
     def update_undo(self, batch: Optional[str] = None) -> None:
-        """Put every scenario of an update (``None``: the newest not undone) back."""
+        """Put every scenario of an update or a follow (``None``: the newest not undone) back."""
+        ...
+
+    def set_follow(self, scenario: str, source: Optional[str] = None) -> None:
+        """Make a scenario follow another (Follow Baseline); ``None`` for none."""
+        ...
+
+    def follow_report(self) -> UpdateResult:
+        """What the follow of the last commit, revert, patch apply or update did."""
         ...
 
     def attach(self, kind: str, content: str, author: str, ref: Optional[str] = None,

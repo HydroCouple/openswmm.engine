@@ -1082,6 +1082,7 @@ cdef extern from "openswmm_scenario.h":
     int swmm_scn_refs(SWMM_Gpkg g, SWMM_ScnRefs* out) nogil
     int swmm_scn_refs_count(SWMM_ScnRefs refs)
     int swmm_scn_refs_get(SWMM_ScnRefs refs, int index, SWMM_ScnRef* out)
+    const char* swmm_scn_refs_follows(SWMM_ScnRefs refs, int index)
     void swmm_scn_refs_free(SWMM_ScnRefs refs)
     int swmm_scn_compare(SWMM_Gpkg g, const char* from_ref, const char* to_ref,
                          SWMM_ScnChanges* out) nogil
@@ -1160,6 +1161,8 @@ cdef extern from "openswmm_scenario.h":
                                    SWMM_ScnUpdateChange* out)
     const char* swmm_scn_update_batch(SWMM_ScnUpdateReport report)
     void swmm_scn_update_free(SWMM_ScnUpdateReport report)
+    int swmm_scn_set_follow(SWMM_Gpkg g, const char* scenario, const char* source) nogil
+    int swmm_scn_follow_report(SWMM_Gpkg g, SWMM_ScnUpdateReport* out)
     ctypedef void* SWMM_ScnAttachments
     ctypedef struct SWMM_ScnAttachment:
         const char* revision_id
@@ -1250,6 +1253,7 @@ class HistoryRef(NamedTuple):
     description: Optional[str]
     created_at: str
     updated_at: str
+    follows: Optional[str] = None
 
 
 class HistoryChange(NamedTuple):
@@ -1675,7 +1679,8 @@ cdef class History:
 
         @return: One L{HistoryRef} per ref: C{name}, C{kind} (C{scenario} or
             C{milestone}), C{revision_id}, C{description}, C{created_at},
-            C{updated_at}.
+            C{updated_at}, and C{follows}: the scenario it follows
+            (L{set_follow}), or C{None}.
         @rtype: list
         """
         cdef SWMM_ScnRefs refs = NULL
@@ -1689,7 +1694,8 @@ cdef class History:
                                       revision_id=_dec(r.revision_id),
                                       description=_dec(r.description),
                                       created_at=_dec(r.created_at),
-                                      updated_at=_dec(r.updated_at)))
+                                      updated_at=_dec(r.updated_at),
+                                      follows=_dec(swmm_scn_refs_follows(refs, i))))
         finally:
             swmm_scn_refs_free(refs)
         return out
@@ -2425,11 +2431,11 @@ cdef class History:
         """Put every scenario of an update back where the update found it.
 
         The update's revisions stay in the history; the pointers move back
-        (a batch C{undo:<n>}), and the open scenario's working copy with
-        them.
+        (a batch C{undo:<n>}, or C{undo:follow:<n>} for a follow), and the
+        open scenario's working copy with them.
 
-        @param batch: The update's batch (C{"update:<n>"}); C{None} for the
-            newest one not undone.
+        @param batch: The update's batch (C{"update:<n>"}) or a follow's
+            (C{"follow:<n>"}); C{None} for the newest of either not undone.
         @raise HistoryError: Reason C{not_found} when there is no such
             update, or none left to undo; C{invalid} for a batch that is no
             update, one undone already, or one with a scenario that moved
@@ -2443,6 +2449,51 @@ cdef class History:
         with nogil:
             rc = swmm_scn_update_undo(g, c_batch)
         self._check(rc, f"Undoing {batch or 'the last update'} failed")
+
+    def set_follow(self, str scenario, source=None):
+        """Make a scenario follow another (Follow Baseline), or follow none.
+
+        While it follows, each new head of the source (a commit, revert,
+        patch apply or update) rebases it onto that head in the same call,
+        as L{update_from} does: a clean follower moves, one with a conflict
+        or (open) uncommitted changes stays, and a follower that moved takes
+        its own followers along. The moves of one call are one batch,
+        C{"follow:<n>"}, which L{update_undo} takes back; L{follow_report}
+        says what the follow did. Setting it moves nothing.
+
+        @param scenario: The scenario that follows.
+        @param source: The scenario it follows, usually C{"Baseline"}; C{None}
+            for none.
+        @raise HistoryError: Reason C{not_found} for a name that is no
+            scenario; C{invalid} for a milestone, the scenario itself, or a
+            source that follows the scenario already.
+        """
+        cdef bytes b_scenario = _enc(scenario), b_source = _enc(source)
+        cdef SWMM_Gpkg g = self._gpkg._h()
+        cdef const char* c_scenario = _ptr(b_scenario)
+        cdef const char* c_source = _ptr(b_source)
+        cdef int rc
+        with nogil:
+            rc = swmm_scn_set_follow(g, c_scenario, c_source)
+        self._check(rc, f"Making {scenario} follow {source} failed" if source
+                    else f"Stopping {scenario} from following failed")
+
+    def follow_report(self) -> UpdateResult:
+        """What the follow of this project's last commit, revert, patch
+        apply or update did.
+
+        @return: As L{update_from}: C{batch} (C{"follow:<n>"}, or C{None}
+            when no follower moved) and C{scenarios}, the followers in the
+            order they were updated; empty when that call started no follow.
+        @rtype: UpdateResult
+        """
+        cdef SWMM_ScnUpdateReport report = NULL
+        self._check(swmm_scn_follow_report(self._gpkg._h(), &report),
+                    "Reading the follow failed")
+        try:
+            return _update_result(report)
+        finally:
+            swmm_scn_update_free(report)
 
     def attach(self, str kind, str content, str author, ref=None, agent_session=None,
                app=None):

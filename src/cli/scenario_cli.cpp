@@ -65,6 +65,7 @@ void print_scenario_usage() {
     std::printf("                           [--only REV]... [--method rebase|merge]\n");
     std::printf("                           [--children] [--check] [-m MESSAGE] [--author NAME]\n");
     std::printf("  openswmm scenario update <project.gpkg> --undo last|BATCH\n");
+    std::printf("  openswmm scenario follow <project.gpkg> SCENARIO (--source NAME | --off)\n");
     std::printf("  openswmm scenario merge  <project.gpkg> --from REF [--check]\n");
     std::printf("                           [--answers FILE.csv] [--prefer ours|theirs]\n");
     std::printf("                           [-m MESSAGE] [--author NAME]\n");
@@ -114,7 +115,12 @@ void print_scenario_usage() {
     std::printf("  in, and --only sends just those revisions. --children also updates the\n");
     std::printf("  scenarios built on an updated one. A scenario with a conflict is left as it\n");
     std::printf("  is; --check writes nothing and exits 1 when one has a conflict. --undo\n");
-    std::printf("  moves every scenario of an update back.\n");
+    std::printf("  moves every scenario of an update, or of a follow, back.\n");
+    std::printf("  `scenario follow` makes SCENARIO follow NAME (usually Baseline): each new\n");
+    std::printf("  head of NAME, by commit, revert, patch apply or update, then rebases\n");
+    std::printf("  SCENARIO onto it in the same command, as one batch follow:<n>. A follower\n");
+    std::printf("  with a conflict is left as it is and listed. --off stops it; `scenario\n");
+    std::printf("  list` shows it.\n");
     std::printf("  `scenario merge` combines REF into the working copy (a three-way merge from\n");
     std::printf("  their nearest common ancestor) and commits a merge revision. While a\n");
     std::printf("  conflict has no answer it writes nothing, lists the conflicts and exits 1.\n");
@@ -344,9 +350,11 @@ int printRefs(SWMM_Gpkg g) {
         swmm_scn_refs_get(refs, i, &r);
         const bool current =
             std::strcmp(r.kind, "scenario") == 0 && s.scenario == std::string(r.name);
-        std::printf("%c %-9s %s  %s%s%s\n", current ? '*' : ' ', r.kind,
+        const char* follows = swmm_scn_refs_follows(refs, i);
+        std::printf("%c %-9s %s  %s%s%s%s%s\n", current ? '*' : ' ', r.kind,
                     shortId(r.revision_id).c_str(), r.name, r.description ? "  " : "",
-                    r.description ? r.description : "");
+                    r.description ? r.description : "", follows ? "  follows " : "",
+                    follows ? follows : "");
     }
     swmm_scn_refs_free(refs);
     return 0;
@@ -552,6 +560,34 @@ void printReport(SWMM_ScnApplyReport report, int first = 0) {
                 s.already, s.conflicts, s.skipped);
 }
 
+/// An update's outcomes, by SWMM_SCN_UPDATE_*.
+const char* const kOutcomes[] = {"up to date", "clean", "conflict", "commit first"};
+
+/// What the follow of the handle's last commit, revert, patch apply or update did, one line a
+/// follower and how to undo it; empty when it started none.
+std::string followLines(SWMM_Gpkg g, const std::string& project) {
+    SWMM_ScnUpdateReport report = nullptr;
+    if (swmm_scn_follow_report(g, &report) != SWMM_SCN_OK)
+        return {};
+    std::string out;
+    for (int i = 0; i < swmm_scn_update_count(report); ++i) {
+        SWMM_ScnUpdateScenario u;
+        if (swmm_scn_update_get(report, i, &u) != SWMM_SCN_OK)
+            continue;
+        out += std::string("follow ") + u.name + ": " + kOutcomes[u.outcome];
+        if (u.revision_id)
+            out += " -> " + shortId(u.revision_id);
+        if (u.reason)
+            out += std::string(": ") + u.reason;
+        out += "\n";
+    }
+    if (const char* batch = swmm_scn_update_batch(report))
+        out += std::string("Followed as ") + batch + "; `openswmm scenario update " + project +
+               " --undo " + batch + "` moves them back.\n";
+    swmm_scn_update_free(report);
+    return out;
+}
+
 /// True when `scenario update` has what it needs: --undo alone, or --from with --all or names.
 bool updateArgsOk(const Args& a) {
     if (a.get("--undo"))
@@ -603,7 +639,6 @@ int update(SWMM_Gpkg g, const Args& a) {
         swmm_scn_update_free(report);
         return fail(g, "update");
     }
-    static const char* const kOutcomes[] = {"up to date", "clean", "conflict", "commit first"};
     int moved = 0;
     for (int i = 0; i < swmm_scn_update_count(report); ++i) {
         SWMM_ScnUpdateScenario u;
@@ -751,6 +786,19 @@ void giveUp(SWMM_Gpkg g) {
     SWMM_ScnStatus st;
     if (swmm_scn_status(g, &st) == SWMM_SCN_OK)
         swmm_scn_switch(g, st.scenario[0] ? st.scenario : st.base_revision_id, SWMM_SCN_DISCARD);
+}
+
+/// `openswmm scenario follow`: make a scenario follow another (--source), or none (--off).
+int follow(SWMM_Gpkg g, const Args& a) {
+    const std::string& name = a.positional[0];
+    const auto* source = a.get("--source");
+    if (swmm_scn_set_follow(g, name.c_str(), source ? source->c_str() : nullptr) != SWMM_SCN_OK)
+        return fail(g, "follow");
+    if (source)
+        std::printf("%s follows %s.\n", name.c_str(), source->c_str());
+    else
+        std::printf("%s follows no scenario.\n", name.c_str());
+    return 0;
 }
 
 /// `openswmm scenario merge`: combine REF into the working copy and commit a merge revision.
@@ -931,6 +979,7 @@ int applySeries(const Args& a, SWMM_ScnApplyOptions options, bool inp, const std
                          : swmm_scn_patch_apply_series(g, paths.data(), n, &options, &r);
     const std::string error =
         rc != SWMM_SCN_OK && swmm_gpkg_last_error(g) ? swmm_gpkg_last_error(g) : std::string();
+    const std::string followed = followLines(g, target);
     swmm_gpkg_close(g);
     if (r)
         printSeries(r);
@@ -954,6 +1003,7 @@ int applySeries(const Args& a, SWMM_ScnApplyOptions options, bool inp, const std
     else
         std::printf("Applied: %d revision%s written for %d patch%s.\n", s.written,
                     s.written == 1 ? "" : "s", s.patches, s.patches == 1 ? "" : "es");
+    std::fputs(followed.c_str(), stdout);
     return 0;
 }
 
@@ -1024,7 +1074,7 @@ int applyPatch(const Args& a) {
 
     SWMM_ScnApplyReport report = nullptr;
     int rc = SWMM_SCN_OK;
-    std::string error;
+    std::string error, followed;
     if (inp) {
         if (a.get("--check")) {
             std::fprintf(stderr, "Error: patch apply: --check needs a project .gpkg\n");
@@ -1046,6 +1096,7 @@ int applyPatch(const Args& a) {
                               : swmm_scn_patch_apply(g, patch.c_str(), &options, &report);
         if (rc != SWMM_SCN_OK)
             error = swmm_gpkg_last_error(g) ? swmm_gpkg_last_error(g) : "";
+        followed = followLines(g, target);
         swmm_gpkg_close(g);
     }
     if (report)
@@ -1067,6 +1118,7 @@ int applyPatch(const Args& a) {
             std::printf("; revision %s", shortId(s.revision_id).c_str());
         std::printf(".\n");
     }
+    std::fputs(followed.c_str(), stdout);
     swmm_scn_apply_free(report);
     return exit_code;
 }
@@ -1148,6 +1200,7 @@ int run_scenario_cli(int argc, char* argv[]) {
          1000,
          {"--from", "--only", "--method", "-m", "--author", "--undo"},
          {"--all", "--check", "--children"}},
+        {"scenario", "follow", 1, 1, {"--source"}, {"--off"}},
         {"scenario",
          "merge",
          0,
@@ -1176,6 +1229,7 @@ int run_scenario_cli(int argc, char* argv[]) {
     if (!a.bad.empty() || a.positional.size() < v->min_args || a.positional.size() > v->max_args ||
         (a.get("--park") && a.get("--discard")) || (verb == "update" && !updateArgsOk(a)) ||
         (verb == "merge" && !mergeArgsOk(a)) ||
+        (verb == "follow" && (a.get("--source") != nullptr) == (a.get("--off") != nullptr)) ||
         ((verb == "export" || (verb == "create" && word == "patch")) && !a.get("-o"))) {
         std::fprintf(stderr, "Error: bad arguments for '%s'. Usage:\n",
                      (word == "scenario" ? verb : word + (verb.empty() ? "" : " " + verb)).c_str());
@@ -1222,6 +1276,8 @@ int run_scenario_cli(int argc, char* argv[]) {
         rc = update(g, a);
     else if (verb == "merge")
         rc = merge(g, a);
+    else if (verb == "follow")
+        rc = follow(g, a);
     else {
         const int n = swmm_scn_adopt_history(g);
         if (n < 0)
@@ -1229,6 +1285,8 @@ int run_scenario_cli(int argc, char* argv[]) {
         else
             std::printf("Adopted %d revision%s.\n", n, n == 1 ? "" : "s");
     }
+    if (word == "scenario" && (verb == "commit" || verb == "revert" || verb == "update"))
+        std::fputs(followLines(g, project).c_str(), stdout);
     swmm_gpkg_close(g);
     return rc;
 }

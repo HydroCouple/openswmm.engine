@@ -110,7 +110,7 @@ TEST(ScenarioCli, HelpListsTheVerbs) {
     const Result r = cli("--help");
     EXPECT_EQ(r.code, 0);
     for (const char* verb : {"status", "commit", "revert", "create", "switch", "tag", "list", "log",
-                             "adopt", "export", "update", "merge"})
+                             "adopt", "export", "update", "merge", "follow"})
         EXPECT_NE(r.output.find(std::string("openswmm scenario ") + verb), std::string::npos)
             << verb;
     for (const char* line :
@@ -583,6 +583,86 @@ TEST(ScenarioCli, Update) {
     r = cli("scenario update " + p + " --from Nowhere --all");
     EXPECT_EQ(r.code, 1) << r.output;
     EXPECT_NE(r.output.find("Error: update"), std::string::npos) << r.output;
+}
+
+// `scenario follow` (E21): a Baseline commit rebases the clean follower and lists the other's
+// conflict after the commit's own line, with the command that undoes it. A revert and a patch
+// apply of Baseline are followed too; --off stops it.
+TEST(ScenarioCli, Follow) {
+    const fs::path dir = freshDir("follow");
+    const fs::path gpkg = dir / "project.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(fs::path("provenance") / "base.inp", gpkg, false), "");
+    const std::string p = q(gpkg);
+    auto edit = [&](const std::string& sql) {
+        Db db(gpkg);
+        exec(db.get(), sql);
+    };
+    ASSERT_EQ(cli("scenario commit " + p + " -m Base").code, 0);
+    ASSERT_EQ(cli("scenario create " + p + " 'Alt C'").code, 0);
+    ASSERT_EQ(cli("scenario create " + p + " 'Alt G'").code, 0);
+    ASSERT_EQ(cli("scenario switch " + p + " 'Alt C'").code, 0);
+    edit("UPDATE subcatchments SET width = 450 WHERE simulation_id = 'default' AND "
+         "subcatch_id = 'S1'");
+    ASSERT_EQ(cli("scenario commit " + p + " -m 'Widen S1'").code, 0);
+    ASSERT_EQ(cli("scenario switch " + p + " 'Alt G'").code, 0);
+    edit("UPDATE conduits SET roughness = 0.011 WHERE simulation_id = 'default' AND link_id = "
+         "'C1'");
+    ASSERT_EQ(cli("scenario commit " + p + " -m 'Smooth C1'").code, 0);
+
+    Result r = cli("scenario follow " + p + " 'Alt C' --source Baseline");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_EQ(r.output, "Alt C follows Baseline.\n");
+    ASSERT_EQ(cli("scenario follow " + p + " 'Alt G' --source Baseline").code, 0);
+    r = cli("scenario list " + p);
+    EXPECT_NE(r.output.find("  Alt C  follows Baseline\n"), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find("  Alt G  follows Baseline\n"), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find("  Baseline\n"), std::string::npos) << r.output;
+
+    ASSERT_EQ(cli("scenario switch " + p + " Baseline").code, 0);
+    edit("UPDATE conduits SET roughness = 0.015 WHERE simulation_id = 'default' AND link_id = "
+         "'C1'");
+    r = cli("scenario commit " + p + " -m 'Fix C1 roughness'");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find(" to Baseline.\nfollow Alt C: clean -> "), std::string::npos)
+        << r.output;
+    EXPECT_NE(r.output.find("\nfollow Alt G: conflict: 1 conflicts have no answer\nFollowed as "
+                            "follow:1; `openswmm scenario update " +
+                            gpkg.string() + " --undo follow:1` moves them back.\n"),
+              std::string::npos)
+        << r.output;
+
+    // A revert of the fix, then the fix again as a patch: each moves Alt C. Alt G, which the
+    // revert leaves as it is, is up to date.
+    const std::string log = cli("scenario log " + p + " Baseline").output;
+    const std::string fix = log.substr(log.find("revision ") + 9, 12);
+    const std::string base = log.substr(log.rfind("revision ") + 9, 12);
+    const fs::path patch = dir / "fix.swmmpatch";
+    ASSERT_EQ(
+        cli("patch create " + p + " -o " + q(patch) + " --from " + base + " --to " + fix).code, 0);
+    r = cli("scenario revert " + p + " " + fix);
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("\nfollow Alt C: clean -> "), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find("\nfollow Alt G: up to date\nFollowed as follow:2;"), std::string::npos)
+        << r.output;
+    r = cli("patch apply " + p + " " + q(patch));
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find(".\nfollow Alt C: clean -> "), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find("Followed as follow:3;"), std::string::npos) << r.output;
+    r = cli("scenario update " + p + " --undo follow:3");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_EQ(r.output, "Undid follow:3.\n");
+
+    r = cli("scenario follow " + p + " 'Alt C' --off");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_EQ(r.output, "Alt C follows no scenario.\n");
+    EXPECT_EQ(cli("scenario list " + p).output.find("Alt C  follows"), std::string::npos);
+
+    for (const std::string args : {" 'Alt C'", " 'Alt C' --source Baseline --off",
+                                   " --source Baseline", " 'Alt C' 'Alt G' --off"})
+        EXPECT_EQ(cli("scenario follow " + p + args).code, 2) << args;
+    r = cli("scenario follow " + p + " 'Alt C' --source Nowhere");
+    EXPECT_EQ(r.code, 1) << r.output;
+    EXPECT_NE(r.output.find("Error: follow: no scenario 'Nowhere'"), std::string::npos) << r.output;
 }
 
 // `scenario merge` (E23): Baseline's roughness fix merges into Alt C cleanly and conflicts with

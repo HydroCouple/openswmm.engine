@@ -1078,11 +1078,12 @@ std::vector<RevisionInfo> log(sqlite3* db, const std::string& ref) {
 
 std::vector<RefInfo> refs(sqlite3* db) {
     std::vector<RefInfo> out;
-    auto s = prepare(db, "SELECT name, kind, revision_id, description, created_at, updated_at "
-                         "FROM prov_refs ORDER BY name");
+    auto s = prepare(db, "SELECT name, kind, revision_id, description, created_at, updated_at, "
+                         "follows FROM prov_refs ORDER BY name");
     while (sqlite3_step(s.get()) == SQLITE_ROW)
         out.push_back({textOf(s.get(), 0), textOf(s.get(), 1), textOf(s.get(), 2),
-                       textOf(s.get(), 3), textOf(s.get(), 4), textOf(s.get(), 5)});
+                       textOf(s.get(), 3), textOf(s.get(), 4), textOf(s.get(), 5),
+                       textOf(s.get(), 6)});
     return out;
 }
 

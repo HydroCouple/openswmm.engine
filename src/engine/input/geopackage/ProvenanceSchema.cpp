@@ -272,6 +272,17 @@ void create_provenance_schema(sqlite3* db) {
         if (!has)
             exec(db, "ALTER TABLE prov_applied_patches ADD COLUMN patch_author TEXT");
     }
+    // Scenarios: the scenario one follows (Follow Baseline, phase 4, E21); NULL for none. An
+    // older engine ignores it.
+    {
+        bool has = false;
+        auto columns = prepare(db, "PRAGMA table_info(prov_refs)");
+        while (sqlite3_step(columns.get()) == SQLITE_ROW)
+            has |= column_text(columns.get(), 1) == "follows";
+        columns.reset();
+        if (!has)
+            exec(db, "ALTER TABLE prov_refs ADD COLUMN follows TEXT");
+    }
 
     register_extensions(db);
     // A file an earlier version registered moves up to this one; an equal value is left alone

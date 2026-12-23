@@ -121,6 +121,7 @@ struct RevisionInfo {
 /// A scenario or milestone.
 struct RefInfo {
     std::string name, kind, revision_id, description, created_at, updated_at;
+    std::string follows; ///< The scenario it follows (Follow Baseline); empty for none.
 };
 
 /// The result of a commit.
