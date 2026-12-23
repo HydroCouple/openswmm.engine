@@ -213,7 +213,7 @@ TEST(SurfaceROMInputParser, TwoDRomSectionRejectsUnknownParameter) {
     std::string err;
     auto eng = parseOnly(dir, "rom_bad_key", extra, &err);
     EXPECT_EQ(eng, nullptr);
-    EXPECT_NE(err.find("[2D]"), std::string::npos) << "error was: " << err;
+    EXPECT_NE(err.find("NOT_A_REAL_PARAM"), std::string::npos) << "error was: " << err;
 }
 
 // ============================================================================
@@ -358,7 +358,7 @@ TEST(SurfaceROMInputParser, UncertaintySectionRejectsUnknownLayer) {
     std::string err;
     auto eng = parseOnly(dir, "unc_bad_layer", extra, &err);
     EXPECT_EQ(eng, nullptr);
-    EXPECT_NE(err.find("[2D]"), std::string::npos) << "error was: " << err;
+    EXPECT_NE(err.find("'3D'"), std::string::npos) << "error was: " << err;
 }
 
 TEST(SurfaceROMInputParser, UncertaintySectionRejectsUnknownNameWithoutEntry) {
@@ -369,5 +369,5 @@ TEST(SurfaceROMInputParser, UncertaintySectionRejectsUnknownNameWithoutEntry) {
     std::string err;
     auto eng = parseOnly(dir, "unc_bad_name", extra, &err);
     EXPECT_EQ(eng, nullptr);
-    EXPECT_NE(err.find("[2D]"), std::string::npos) << "error was: " << err;
+    EXPECT_NE(err.find("SOME_UNKNOWN_PARAM"), std::string::npos) << "error was: " << err;
 }
