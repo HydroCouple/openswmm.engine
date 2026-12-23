@@ -58,8 +58,10 @@ set(TEST_DATA_ROOT     ${CMAKE_CURRENT_SOURCE_DIR})
 function(openswmm_stage_test_runtime_deps TARGET_NAME)
     if(WIN32)
         # Tests that share an output directory copy the same DLLs into it and are
-        # linked in parallel, so the copy waits for a DLL another test is writing
-        # (StageRuntimeDlls.cmake) where `cmake -E copy_if_different` failed the build.
+        # linked in parallel, and vcpkg's z-applocal reads that directory after every
+        # link. `cmake -E copy_if_different` wrote the DLLs in place, which stopped a
+        # z-applocal that met one half written; StageRuntimeDlls.cmake renames a whole
+        # file into place instead.
         add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
             COMMAND ${CMAKE_COMMAND}
                 -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/StageRuntimeDlls.cmake" --
