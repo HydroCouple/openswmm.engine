@@ -4750,7 +4750,23 @@ void ExplicitKokkosSurfaceSolver::publishSpecies() {
     // (ensureHost(kHostMass) whole, ensureHostCells at the registered cells); markHostStale marks
     // the host copies stale at this publication.
 
-    // Plan R1.2: everything this publication brings back crosses in one packet, in the form of
+    // The particle rules want each cell's infiltrated mass, not the row's total: such a row comes
+    // back whole, before the fold below zeroes it, and is left out of the infiltration ledger.
+    const auto isParticle = [&tr](std::size_t r) {
+        return !tr.particle_bed.empty() && tr.particle_bed[r] >= 0;
+    };
+    for (std::size_t r = 0; r < ns; ++r) {
+        if (!isParticle(r))
+            continue;
+        const std::size_t first = (kLedgerInfiltration * ns + r) * nt;
+        species_host_.resize(nt);
+        hostRefresh(species_host_,
+                    Kokkos::subview(d_species_ledger_, std::make_pair(first, first + nt)));
+        for (std::size_t i = 0; i < nt; ++i)
+            tr.infiltration_left[r * nt + i] += species_host_[i];
+    }
+
+    // Plan R1.2: everything else this publication brings back crosses in one packet, in the form of
     // the window result packet (plan S7). One kernel sums each ledger row over fixed runs of
     // cells (one kernel thread per run, in cell order, so a total does not depend on the thread
     // count), copies the boundary and point arrays and the limiter binds summed over runs of
@@ -4850,6 +4866,8 @@ void ExplicitKokkosSurfaceSolver::publishSpecies() {
             &tr.gained_rainfall, &tr.gained_coupling, &tr.lost_infiltration, &tr.lost_coupling};
         for (std::size_t k = 0; k < static_cast<std::size_t>(kSpeciesLedgers); ++k)
             for (std::size_t r = 0; r < ns; ++r) {
+                if (k == kLedgerInfiltration && isParticle(r))
+                    continue;
                 double sum = 0.0;
                 const double* run_sums = host + (k * ns + r) * runs;
                 for (std::size_t i = 0; i < runs; ++i)

@@ -25,7 +25,8 @@
  *          the reaction stage changes, so an exchange written with AV conserves mass between the
  *          water and the bed, flow cannot move it, and a dry cell keeps it. The particle rules of
  *          [REACTION_PARTICLES] are the exception: infiltrating water and a cell that goes dry
- *          leave a particle species on the bed instead of taking it away or holding it.
+ *          leave a particle species on the bed instead of taking it away or holding it. They run on
+ *          the CPU marcher and, where the build has it, the Kokkos OpenMP plugin.
  *
  *          Decks and engine files are written to tests/output/mesh_attached for review.
  *
@@ -38,6 +39,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -54,6 +56,7 @@
 
 #include "2d/SurfaceRouter2D.hpp"
 #include "core/SWMMEngine.hpp"
+#include "platform_test_support.hpp"
 #include "transport/TransportPolicy.hpp"
 
 namespace fs = std::filesystem;
@@ -164,7 +167,11 @@ struct Model {
         }
     }
     const openswmm::twoD::SurfaceRouter2D& router() const { return eng->surfaceRouter2D(); }
-    const openswmm::twoD::SurfaceStateData& surface() const { return router().state(); }
+    const openswmm::twoD::SurfaceStateData& surface() const {
+        using Solver = openswmm::twoD::ISurfaceSolver;
+        router().ensureHostSurface(Solver::kHostSurface | Solver::kHostTransport);
+        return router().state();
+    }
     const openswmm::twoD::SurfaceTransportState& tr() const { return surface().transport; }
     const std::vector<double>& area() const { return router().mesh().tri_area; }
     double conc(const std::string& species, int c) const {
@@ -611,30 +618,107 @@ std::vector<double> rowMass(const Model& m, const std::string& species) {
     return {first, first + m.tr().n_cells};
 }
 
+const std::vector<std::pair<std::string, std::string>> kSchemes = {
+    {"li", "MOMENTUM_EQUATION LOCAL_INERTIAL\n"},
+    {"li_lts", "MOMENTUM_EQUATION LOCAL_INERTIAL\nLTS_TIERS 4\n"},
+    {"dw", "MOMENTUM_EQUATION DIFFUSIVE_WAVE\n"},
+    {"swe", "MOMENTUM_EQUATION FULL_SWE\n"},
+    {"hancock", "MOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER 2\nORDER2_TIME_SCHEME HANCOCK\n"},
+    {"rk2", "MOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER 2\nORDER2_TIME_SCHEME RK2\n"}};
+
+/// A pan whose water sloshes while it infiltrates.
+Grid sloshingPan(const std::string& options, bool paired) {
+    Grid g;
+    g.depth = [](double x, double) { return x < 10.0 ? 0.6 : 0.2; };
+    g.options_2d = options;
+    g.sections = particles(paired) + kInfiltration;
+    return g;
+}
+
+/// Kinetics beside the rules in a bowl whose rim wets and dries while the water infiltrates.
+Grid reactingBowl() {
+    Grid g;
+    g.nx = g.ny = 6;
+    g.bed = [](double x, double y) {
+        return 0.004 * ((x - 15.0) * (x - 15.0) + (y - 15.0) * (y - 15.0));
+    };
+    g.depth = [bed = g.bed](double x, double y) {
+        return x < 20.0 ? std::max(0.0, 0.8 - bed(x, y)) : 0.0;
+    };
+    g.options_2d = "MOMENTUM_EQUATION FULL_SWE\n";
+    g.sections = exchange("FT2", settlingPerArea("FT2"), 2e-3) + "[REACTION_PARTICLES]\nA W\n\n" +
+                 "[2D_INITIAL_QUALITY]\n* A 4\n* W 5\n\n" + kInfiltration;
+    return g;
+}
+
+/// The surface backend of the models started in its scope. "omp" is the Kokkos OpenMP plugin,
+/// whose host arrays read NaN after each publication until a reader asks for them.
+struct BackendScope {
+    explicit BackendScope(const std::string& name) {
+#ifdef OPENSWMM_TEST_OMP_DIRECTORY
+        if (name == "omp") {
+            set("OPENSWMM_GPU_PLUGIN_PATH", OPENSWMM_TEST_OMP_DIRECTORY);
+            set("OPENSWMM_2D_THREADS", "2");
+            set("OPENSWMM_2D_POISON_STALE", "1");
+        }
+#endif
+        set("OPENSWMM_2D_BACKEND", name.c_str());
+    }
+    ~BackendScope() {
+        for (const auto& [key, value, existed] : saved)
+            if (existed)
+                plattest::setEnvVar(key.c_str(), value.c_str());
+            else
+                plattest::unsetEnvVar(key.c_str());
+    }
+    BackendScope(const BackendScope&) = delete;
+    BackendScope& operator=(const BackendScope&) = delete;
+
+private:
+    struct Saved {
+        std::string key, value;
+        bool existed;
+    };
+    std::vector<Saved> saved;
+    void set(const char* key, const char* value) {
+        const char* old = std::getenv(key);
+        saved.push_back({key, old ? old : "", old != nullptr});
+        plattest::setEnvVar(key, value);
+    }
+};
+
+/// The rules on each backend that carries them.
+class MeshParticleBackends : public ::testing::TestWithParam<const char*> {
+protected:
+    BackendScope scope{GetParam()};
+    std::string tag(const std::string& name) const { return name + "_" + GetParam(); }
+    /// The model started, and on the backend under test: a fallback would prove nothing.
+    static ::testing::AssertionResult serves(const Model& m) {
+        if (!m.started)
+            return ::testing::AssertionFailure() << m.error;
+        const std::string& name = m.router().backendName();
+        return name.rfind(GetParam(), 0) == 0 ? ::testing::AssertionSuccess()
+                                              : ::testing::AssertionFailure() << "ran on " << name;
+    }
+};
+
+INSTANTIATE_TEST_SUITE_P(Cpu, MeshParticleBackends, ::testing::Values("cpu"));
+#ifdef OPENSWMM_TEST_OMP_DIRECTORY
+INSTANTIATE_TEST_SUITE_P(OpenMpPlugin, MeshParticleBackends, ::testing::Values("omp"));
+#endif
+
 } // namespace
 
-// Water infiltrates from a sloshing pan under every scheme the CPU marcher has. It takes the
+// Water infiltrates from a sloshing pan under every scheme the marcher has. It takes the
 // dissolved species with it, exactly as without the section, and leaves the particles: at one
 // concentration ratio throughout, the bed holds 4/3 of what the dissolved species lost.
-TEST(MeshParticleRules, InfiltrationLeavesParticlesOnTheBed) {
-    const std::vector<std::pair<std::string, std::string>> schemes = {
-        {"li", "MOMENTUM_EQUATION LOCAL_INERTIAL\n"},
-        {"li_lts", "MOMENTUM_EQUATION LOCAL_INERTIAL\nLTS_TIERS 4\n"},
-        {"dw", "MOMENTUM_EQUATION DIFFUSIVE_WAVE\n"},
-        {"swe", "MOMENTUM_EQUATION FULL_SWE\n"},
-        {"hancock",
-         "MOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER 2\nORDER2_TIME_SCHEME HANCOCK\n"},
-        {"rk2", "MOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER 2\nORDER2_TIME_SCHEME RK2\n"}};
-    for (const auto& [name, options] : schemes) {
+TEST_P(MeshParticleBackends, InfiltrationLeavesParticlesOnTheBed) {
+    for (const auto& [name, options] : kSchemes) {
         SCOPED_TRACE(name);
-        Grid g;
-        g.depth = [](double x, double) { return x < 10.0 ? 0.6 : 0.2; };
-        g.options_2d = options;
-        g.sections = particles(true) + kInfiltration;
-        Model r("infiltration_" + name, gridDeck(g));
-        g.sections = particles(false) + kInfiltration;
-        Model plain("infiltration_" + name + "_plain", gridDeck(g));
-        ASSERT_TRUE(r.started && plain.started) << r.error << plain.error;
+        Model r(tag("infiltration_" + name), gridDeck(sloshingPan(options, true)));
+        Model plain(tag("infiltration_" + name + "_plain"), gridDeck(sloshingPan(options, false)));
+        ASSERT_TRUE(serves(r));
+        ASSERT_TRUE(serves(plain));
         const double total = r.rowTotal("S");
         const auto s = static_cast<std::size_t>(r.tr().rowIndex("S"));
         const auto d = static_cast<std::size_t>(r.tr().rowIndex("D"));
@@ -664,7 +748,7 @@ TEST(MeshParticleRules, InfiltrationLeavesParticlesOnTheBed) {
 
 // A pan dries, by evaporation or by infiltration, and rain fills it again. Its particles are all on
 // the bed from the step it goes dry and stay there; the dissolved species does what it did.
-TEST(MeshParticleRules, ACellThatGoesDryDepositsItsParticles) {
+TEST_P(MeshParticleBackends, ACellThatGoesDryDepositsItsParticles) {
     for (const bool evaporation : {true, false}) {
         SCOPED_TRACE(evaporation ? "evaporation" : "infiltration");
         Grid g;
@@ -675,12 +759,13 @@ TEST(MeshParticleRules, ACellThatGoesDryDepositsItsParticles) {
             (evaporation ? "[EVAPORATION]\nCONSTANT 10000\n\n" : kInfiltration) +
             "[RAINGAGES]\nRG1 INTENSITY 0:05 1.0 TIMESERIES RAIN\n\n"
             "[TIMESERIES]\nRAIN 0:00 0\nRAIN 0:10 3000\nRAIN 0:15 3000\nRAIN 0:20 0\n\n";
-        const std::string tag = evaporation ? "dry_evaporation" : "dry_infiltration";
+        const std::string name = evaporation ? "dry_evaporation" : "dry_infiltration";
         g.sections = particles(true) + climate;
-        Model r(tag, gridDeck(g));
+        Model r(tag(name), gridDeck(g));
         g.sections = particles(false) + climate;
-        Model plain(tag + "_plain", gridDeck(g));
-        ASSERT_TRUE(r.started && plain.started) << r.error << plain.error;
+        Model plain(tag(name + "_plain"), gridDeck(g));
+        ASSERT_TRUE(serves(r));
+        ASSERT_TRUE(serves(plain));
         const double total = r.rowTotal("S");
         int dry_steps = 0, wet_again = 0;
         while (r.step()) {
@@ -706,18 +791,9 @@ TEST(MeshParticleRules, ACellThatGoesDryDepositsItsParticles) {
 
 // With kinetics beside the rules, a bowl whose rim wets and dries, and infiltration, the water's
 // and the bed's mass together stay what they were and every ledger closes.
-TEST(MeshParticleRules, TheRulesAndTheReactionsShareTheBed) {
-    Grid g;
-    g.nx = g.ny = 6;
-    g.bed = [](double x, double y) {
-        return 0.004 * ((x - 15.0) * (x - 15.0) + (y - 15.0) * (y - 15.0));
-    };
-    g.depth = [&](double x, double y) { return x < 20.0 ? std::max(0.0, 0.8 - g.bed(x, y)) : 0.0; };
-    g.options_2d = "MOMENTUM_EQUATION FULL_SWE\n";
-    g.sections = exchange("FT2", settlingPerArea("FT2"), 2e-3) + "[REACTION_PARTICLES]\nA W\n\n" +
-                 "[2D_INITIAL_QUALITY]\n* A 4\n* W 5\n\n" + kInfiltration;
-    Model r("bowl_rules", gridDeck(g));
-    ASSERT_TRUE(r.started) << r.error;
+TEST_P(MeshParticleBackends, TheRulesAndTheReactionsShareTheBed) {
+    Model r(tag("bowl_rules"), gridDeck(reactingBowl()));
+    ASSERT_TRUE(serves(r));
     const double water0 = r.rowTotal("A"), bed0 = r.attachedTotal("W");
     while (r.step())
         ASSERT_NEAR(r.rowTotal("A") + r.attachedTotal("W"), water0 + bed0, 1e-9 * (water0 + bed0));
@@ -750,16 +826,17 @@ TEST(MeshParticleRules, AnAquiferReceivesNoParticles) {
 
 // Where nothing infiltrates and nothing dries the section changes no bit, and without it none of
 // the rules' state exists.
-TEST(MeshParticleRules, TheSectionAloneChangesNothing) {
+TEST_P(MeshParticleBackends, TheSectionAloneChangesNothing) {
     Grid g;
     g.depth = [](double x, double) { return x < 10.0 ? 0.6 : 0.2; };
     const std::string base =
         exchange("FT2", settlingPerArea("FT2"), 2e-3) + "[2D_INITIAL_QUALITY]\n* A 4\n\n";
     g.sections = base;
-    Model plain("identity_no_section", gridDeck(g));
+    Model plain(tag("identity_no_section"), gridDeck(g));
     g.sections = base + "[REACTION_PARTICLES]\nA W\n\n";
-    Model paired("identity_section", gridDeck(g));
-    ASSERT_TRUE(plain.started && paired.started) << plain.error << paired.error;
+    Model paired(tag("identity_section"), gridDeck(g));
+    ASSERT_TRUE(serves(plain));
+    ASSERT_TRUE(serves(paired));
     EXPECT_TRUE(plain.tr().particle_bed.empty() && plain.tr().infiltration_left.empty() &&
                 plain.tr().particle_wet.empty() && plain.tr().settled.empty());
     plain.finish();
@@ -772,17 +849,17 @@ TEST(MeshParticleRules, TheSectionAloneChangesNothing) {
 }
 
 // A run saved while its particles settle and continued from the file ends where the whole run does.
-TEST(MeshParticleRules, HotStartContinuesWithAPair) {
+TEST_P(MeshParticleBackends, HotStartContinuesWithAPair) {
     Grid g;
     g.depth = [](double, double) { return 0.01; };
     g.sections = particles(true) + kInfiltration;
     const std::string deck = gridDeck(g);
-    const std::string file = (kOutDir / "particles.hs").string();
+    const std::string file = (kOutDir / (tag("particles") + ".hs")).string();
     std::vector<double> density, mass;
     double total = 0.0;
     {
-        Model r("particles_save", deck);
-        ASSERT_TRUE(r.started) << r.error;
+        Model r(tag("particles_save"), deck);
+        ASSERT_TRUE(serves(r));
         total = r.rowTotal("S");
         for (int k = 0; k < 60; ++k)
             ASSERT_TRUE(r.step()) << r.error;
@@ -792,8 +869,8 @@ TEST(MeshParticleRules, HotStartContinuesWithAPair) {
     }
     ASSERT_GT(density[0], 0.0);
     ASSERT_GT(mass[0], 0.0);
-    Model r("particles_use", deck, file);
-    ASSERT_TRUE(r.started) << r.error;
+    Model r(tag("particles_use"), deck, file);
+    ASSERT_TRUE(serves(r));
     EXPECT_EQ(r.tr().attached_density, density);
     EXPECT_EQ(r.tr().cell_mass, mass);
     r.finish();
@@ -802,6 +879,41 @@ TEST(MeshParticleRules, HotStartContinuesWithAPair) {
     EXPECT_EQ(r.rowTotal("S"), 0.0);
     EXPECT_NEAR(r.attachedTotal("B"), total, 1e-9 * total);
 }
+
+#ifdef OPENSWMM_TEST_OMP_DIRECTORY
+// The plugin mirrors the CPU marcher: the water, every row, the bed and each cell's share of the
+// ledgers are the same bits, with the section and without it. The row totals are summed in another
+// order.
+TEST(MeshParticleRules, OpenMpPluginMatchesTheMarcher) {
+    const auto compare = [](const std::string& name, const Grid& g) {
+        SCOPED_TRACE(name);
+        const std::string deck = gridDeck(g);
+        Model cpu("parity_" + name + "_cpu", deck);
+        const BackendScope scope("omp");
+        Model omp("parity_" + name + "_omp", deck);
+        ASSERT_TRUE(cpu.started && omp.started) << cpu.error << omp.error;
+        ASSERT_EQ(cpu.router().backendName().rfind("cpu", 0), 0u) << cpu.router().backendName();
+        ASSERT_EQ(omp.router().backendName().rfind("omp", 0), 0u) << omp.router().backendName();
+        cpu.finish();
+        omp.finish();
+        EXPECT_TRUE(omp.error.empty()) << omp.error;
+        EXPECT_EQ(cpu.surface().volume, omp.surface().volume);
+        EXPECT_EQ(cpu.tr().cell_mass, omp.tr().cell_mass);
+        EXPECT_EQ(cpu.tr().attached_density, omp.tr().attached_density);
+        EXPECT_EQ(cpu.tr().settled, omp.tr().settled);
+        EXPECT_EQ(cpu.tr().attached_gained, omp.tr().attached_gained);
+        const auto& a = cpu.tr().lost_infiltration;
+        const auto& b = omp.tr().lost_infiltration;
+        ASSERT_EQ(a.size(), b.size());
+        for (std::size_t s = 0; s < a.size(); ++s)
+            EXPECT_NEAR(a[s], b[s], 1e-12 * std::abs(a[s])) << s;
+    };
+    for (const auto& [name, options] : kSchemes)
+        for (const bool paired : {true, false})
+            compare(name + (paired ? "" : "_plain"), sloshingPan(options, paired));
+    compare("bowl", reactingBowl());
+}
+#endif
 
 // What cannot carry the rules refuses the model by the section's name and says what to change.
 TEST(MeshParticleRules, PathsWithoutTheRulesRefuseTheModel) {

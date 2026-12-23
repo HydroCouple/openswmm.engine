@@ -30,6 +30,7 @@
 #include "solver/InertialKernels.hpp"
 #include "subsurface/CommonSourceStage.hpp"
 #ifdef OPENSWMM_HAS_2D
+#include "solver/PluginSurfaceSolver.hpp"
 #include "solver/SurfaceSolverFactory.hpp"
 #include "solver/SurfaceCapabilities.hpp"
 #endif
@@ -1340,12 +1341,11 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     const bool gw_wanted =
         options_.groundwater < 0 ? !aquifer_cfg_.empty() : options_.groundwater > 0;
     attachSolver(ctx);
-    // The CPU marcher is where infiltrating water leaves its particles behind.
+    // The CPU marcher and the Kokkos plugins leave the particles of infiltrating water behind.
     if (!state_.transport.particle_bed.empty() &&
-        dynamic_cast<ExplicitInertialSolver*>(solver_.get()) == nullptr)
-        throw std::runtime_error("[REACTION_PARTICLES] runs on the CPU marcher only; this run "
-                                 "selected the '" +
-                                 backend_name_ +
+        dynamic_cast<ExplicitInertialSolver*>(solver_.get()) == nullptr &&
+        dynamic_cast<PluginSurfaceSolver*>(solver_.get()) == nullptr)
+        throw std::runtime_error("[REACTION_PARTICLES] does not run on the '" + backend_name_ +
                                  "' backend. Set [2D_OPTIONS] BACKEND CPU (or the environment "
                                  "variable OPENSWMM_2D_BACKEND=cpu).");
 
@@ -4799,6 +4799,8 @@ void SurfaceRouter2D::settleParticles() {
     auto& tr = state_.transport;
     if (tr.particle_bed.empty())
         return;
+    ensureHostSurface(ISurfaceSolver::kHostVolume | ISurfaceSolver::kHostMass);
+    bool dried = false;
     for (int s = 0; s < tr.n_species; ++s) {
         const int a = tr.particle_bed[static_cast<std::size_t>(s)];
         if (a < 0)
@@ -4811,6 +4813,7 @@ void SurfaceRouter2D::settleParticles() {
                 !(state_.volume[uc] > options_.dry_depth * mesh_.tri_area[uc])) { // went dry
                 mass += tr.cell_mass[k];
                 tr.cell_mass[k] = 0.0;
+                dried = true;
             }
             if (mass == 0.0)
                 continue;
@@ -4819,6 +4822,8 @@ void SurfaceRouter2D::settleParticles() {
             tr.settled[static_cast<std::size_t>(s)] += mass;
         }
     }
+    if (dried)
+        ledgersChangedOnHost(ISurfaceSolver::kHostMass); // the host emptied the dried cells
     markParticleWetCells();
 }
 

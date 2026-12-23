@@ -773,8 +773,9 @@ public:
      * rainfall, coupling and infiltration rows over fixed runs of cells (kSpeciesLedgerRun),
      * copies the boundary and point totals and zeroes what it read (plan R1.2); the host folds the
      * run sums in run order and the boundary and point totals in entry order into the cumulative
-     * ledgers. Boundary receipts stay additive until the router drains them. No-op for a
-     * water-only model.
+     * ledgers. Boundary receipts stay additive until the router drains them. The infiltration of a
+     * particle row ([REACTION_PARTICLES]) is not folded: it is copied back per cell and added to
+     * transport.infiltration_left. No-op for a water-only model.
      */
     void publishSpecies();
     /**

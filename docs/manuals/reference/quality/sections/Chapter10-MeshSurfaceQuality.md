@@ -224,15 +224,21 @@ concentration: a boundary outflow, a drain to a node and a runtime water
 withdrawal. The diffusive exchange with a mesh bed's porewater treats a particle
 species as it does any other.
 
-The rules run on the CPU marcher, at either `RECONSTRUCTION_ORDER` and over a
-first-order aquifer. A model that declares a particle species is refused at
-initialisation, by the section's name, under `RK2` stepping coupled to an
-aquifer, under `AMR DYNAMIC`, and on a GPU, Kokkos, Metal or WebGPU backend
-(set `BACKEND CPU`); a common source stage refuses it when attached. With
-`TRANSPORT_MSX NO` the mesh carries no reaction species and the section does
-nothing. The 1D network does not act on it.
+The rules run on the CPU marcher and on the Kokkos backends (`OMP`, `CUDA`,
+`HIP`, `SYCL`), which share one solver, at either `RECONSTRUCTION_ORDER`. On a
+Kokkos backend the solver sums the infiltrated particle mass per cell on the
+device, and the deposition and the reaction stage run on the host, so each
+advance copies the cell volumes and species masses between the two. `BACKEND
+METAL` serves any model with species on the CPU marcher, and every backend does
+so for a model with an aquifer.
 
-<!-- source: src/engine/2d/SurfaceRouter2D.cpp (attachReactionSpecies, settleParticles); src/engine/2d/solver/ExplicitInertialSolver.cpp (applyCellSourceRow) -->
+A model that declares a particle species is refused at initialisation, by the
+section's name, under `RK2` stepping coupled to an aquifer, under `AMR DYNAMIC`,
+and on the WebGPU backend (set `BACKEND CPU`); a common source stage refuses it
+when attached. With `TRANSPORT_MSX NO` the mesh carries no reaction species and
+the section does nothing. The 1D network does not act on it.
+
+<!-- source: src/engine/2d/SurfaceRouter2D.cpp (attachReactionSpecies, settleParticles); src/engine/2d/solver/ExplicitInertialSolver.cpp (applyCellSourceRow); src/engine/2d/gpu/ExplicitKokkosSurfaceSolver.cpp (publishSpecies) -->
 
 <!-- source: src/engine/2d/data/SurfaceTransportState.hpp:17-50, 69-100, 137-143, 178-222; src/engine/2d/solver/ExplicitInertialSolver.cpp:158-168, 301-316, 318-400, 1163-1275, 1611-1637; src/engine/2d/SurfaceRouter2D.cpp:764-794, 1789-1840, 1892-1903; src/engine/2d/input/SectionHandlers2D.cpp:120-125; plans/transport/OVERLAND_TRANSPORT_HEAT_MSX_PLAN_2026-09-01.md:51-125, 139-169 -->
 

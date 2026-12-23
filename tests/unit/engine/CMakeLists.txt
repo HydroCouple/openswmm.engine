@@ -1546,6 +1546,12 @@ if(OPENSWMM_BUILD_2D)
     add_gtest_unit(test_engine_2d_transport_attached test_2d_transport_attached.cpp)
     target_compile_definitions(test_engine_2d_transport_attached PRIVATE
         OPENSWMM_MESH_ATTACHED_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+    if(TARGET openswmm_gpu_omp)
+        # The particle rules on the OpenMP plugin, alone and against the CPU marcher, in process.
+        add_dependencies(test_engine_2d_transport_attached openswmm_gpu_omp)
+        target_compile_definitions(test_engine_2d_transport_attached PRIVATE
+            OPENSWMM_TEST_OMP_DIRECTORY="$<TARGET_FILE_DIR:openswmm_gpu_omp>")
+    endif()
     # S7 (2026-09-19): cell coverages / buildup / washoff / sweeping on the 2D
     # surface (OVERLAND plan §8).
     add_gtest_unit(test_engine_2d_surface_quality test_2d_surface_quality.cpp)
