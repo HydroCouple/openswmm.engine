@@ -186,3 +186,48 @@ TEST_F(UnitsChangeConvert, CmsToCfsWritesTheRestatedModel) {
 }
 
 } // namespace
+
+// A US to SI change lists the soft rain gages whose spread is in rain units (SD, HALFRANGE) and
+// leaves the dimensionless CV gages alone.
+TEST(UnitsChangeSoftRain, SdGageIsListedForReviewCvGageIsNot) {
+    const fs::path inp = outDir() / "soft_rain_review.inp";
+    {
+        std::ofstream f(inp);
+        f << "[TITLE]\nsoft rain units review\n\n[OPTIONS]\nFLOW_UNITS CFS\n"
+             "FLOW_ROUTING DYNWAVE\nSTART_DATE 01/01/2025\nSTART_TIME 00:00:00\n"
+             "END_DATE 01/01/2025\nEND_TIME 01:00:00\nREPORT_STEP 00:05:00\n"
+             "ROUTING_STEP 00:00:30\n\n[EVAPORATION]\nCONSTANT 0.0\n\n"
+             "[RAINGAGES]\nRG_SD INTENSITY 0:05 1.0 TIMESERIES TS0\n"
+             "RG_CV INTENSITY 0:05 1.0 TIMESERIES TS0\n\n"
+             "[TIMESERIES]\nTS0 01/01/2025 00:00 6.0\nTS0 01/01/2025 01:00 6.0\n\n"
+             "[JUNCTIONS]\nJ1 100 5 0 0 0\nJ2 99 5 0 0 0\n\n[OUTFALLS]\nO1 90 FREE NO\n\n"
+             "[CONDUITS]\nC1 J1 J2 200 0.02 0 0 0 0\nC2 J2 O1 200 0.02 0 0 0 0\n\n"
+             "[XSECTIONS]\nC1 CIRCULAR 0.5 0 0 0 1\nC2 CIRCULAR 0.5 0 0 0 1\n\n"
+             "[COORDINATES]\nJ1 0 0\nJ2 200 0\nO1 400 0\n\n"
+             "[SOFT_RAINGAGES]\nRG_SD NORMAL SD 0.5\nRG_CV NORMAL CV 0.3\n\n";
+    }
+    SWMM_Engine eng = swmm_engine_create();
+    ASSERT_NE(eng, nullptr);
+    const fs::path rpt = outDir() / "soft_rain_review.rpt";
+    ASSERT_EQ(swmm_engine_open(eng, inp.string().c_str(), rpt.string().c_str(), nullptr, nullptr),
+              SWMM_OK);
+    SWMM_UnitsChangeSummary s{};
+    ASSERT_EQ(swmm_model_change_flow_units(eng, 3, SWMM_UNITS_CONVERT_VALUES, 0, &s), SWMM_OK);
+    int sd = 0, cv = 0;
+    for (int i = 0; i < swmm_model_units_change_detail_count(eng); ++i) {
+        int kind = 0, count = 0;
+        std::vector<char> sub(4096), b(4096), a(4096);
+        ASSERT_EQ(swmm_model_units_change_detail(eng, i, &kind, &count, sub.data(), 4096, b.data(),
+                                                 4096, a.data(), 4096),
+                  SWMM_OK);
+        const std::string subject = sub.data();
+        if (kind == 2 && subject == "SOFT_RAINGAGES RG_SD")
+            ++sd;
+        if (subject.find("RG_CV") != std::string::npos && subject.find("SOFT") != std::string::npos)
+            ++cv;
+    }
+    EXPECT_EQ(sd, 1);
+    EXPECT_EQ(cv, 0);
+    swmm_engine_close(eng);
+    swmm_engine_destroy(eng);
+}

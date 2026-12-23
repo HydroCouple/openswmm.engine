@@ -1676,6 +1676,16 @@ const std::vector<SectionNote>& unitlessSections() {
         {"2D_SNOW_DEFAULTS", "fixed SI: AEP m, QG W/m2, slope and aspect in degrees"},
         {"2D_SNOW", "fixed SI: AEP m, QG W/m2, slope and aspect in degrees"},
         {"2D_FROZEN_GROUND", "fixed SI, deg C (FrozenGround.hpp)"},
+        {"UNCERTAINTY", "layer, parameter and distribution names; perturbations are fractions"},
+        {"2D_ROM",
+         "counts, fractions and switches; correlation lengths and the exceedance depth are in "
+         "mesh units, never rescaled (D8)"},
+        {"SOFT_RAINGAGES",
+         "CV spreads are dimensionless; SD and HALFRANGE spreads (in rain units) and CORR_LEN "
+         "(map units) are never rescaled: a US-SI change lists SD and HALFRANGE gages for review"},
+        {"SOFT_RAINFALL_GRID",
+         "an HDF5 file with its own units, never rescaled: a US-SI change lists a configured "
+         "source for review"},
         {"REACTION_BUILDUP", kReactionFile},
         {"REACTION_COEFFICIENTS", kReactionFile},
         {"REACTION_LIDS", kReactionFile},
@@ -1718,6 +1728,22 @@ void reviewText(Context& c) {
         if (ctx.gages.source[static_cast<std::size_t>(g)] == RainSource::FILE_RAIN)
             c.review("RAINGAGES " + ctx.gage_names.name_of(g),
                      "external rain file: not opened (its own units keyword stays in effect)");
+    if (c.sys_old != c.sys_new) {
+        const auto& sr = ctx.soft_rain;
+        for (int g = 0; g < sr.count() && g < ctx.n_gages(); ++g) {
+            const auto u = static_cast<std::size_t>(g);
+            if (!sr.configured[u] || sr.spread_kind[u] == uncertainty::SoftSpreadKind::CV)
+                continue;
+            c.review("SOFT_RAINGAGES " + ctx.gage_names.name_of(g),
+                     std::string(sr.spread_kind[u] == uncertainty::SoftSpreadKind::SD
+                                     ? "SD"
+                                     : "HALFRANGE") +
+                         " spread is in the gage's rain units: not rescaled");
+        }
+        for (const auto& gs : c.engine.uncertaintyConfig().grid_sources)
+            c.review("SOFT_RAINFALL_GRID " + gs.file_path,
+                     "grid file holds values in the units it was written with: not opened");
+    }
     const auto& o = ctx.options;
     if (o.temp_source == 2 || o.wind_type == 1 || o.evap_type == 4)
         c.review("TEMPERATURE FILE", "external climate file: not opened");
