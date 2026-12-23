@@ -211,6 +211,23 @@ public:
     LeafMesh leafMesh() const;
 
     /**
+     * @brief Append leaf `n`'s cell, or the two halves of its green split, to `out` as leafMesh()
+     * emits them, with forest vertex ids (an attached forest's are the leaf mesh's).
+     * @throws std::logic_error if the leaf has two split edges.
+     */
+    void appendLeafCells(int n, LeafMesh& out) const;
+
+    /**
+     * @brief The nodes whose leaf cells may differ from the last call's, and clear the record.
+     * @details Every node whose edges were added or removed since the last call (a split node and
+     * its children, a joined family, one unjoined again), and every leaf registered on the parent
+     * edge of one of those nodes' half edges: a leaf's green split is used() of the halves of its
+     * edges, and used() changes nowhere else. A node not returned has the cells it had, or none.
+     * A returned node may be unchanged after all; runMeshDelta() matches it like the others.
+     */
+    std::vector<int> takeChangedNodes();
+
+    /**
      * @brief The tree as [2D_REFINEMENT] rows that re-create it through the attaching
      * constructor, with vertex ids in the leaf mesh's numbering.
      * @details Node ids are renumbered so that each SPLIT row's children are the next four ids:
@@ -249,6 +266,8 @@ private:
     bool anyUsedBelow(int a, int b) const noexcept;
     void addEdges(int n);
     void removeEdges(int n);
+    void markChanged(int n);
+    void emitLeaf(int n, int split_edge, LeafMesh& out) const;
     int coarserNeighbor(int p, int q) const noexcept;
     int splitEdges(int n, int* which = nullptr) const noexcept;
     bool finerByTwo(int n) const noexcept;
@@ -268,6 +287,8 @@ private:
     std::vector<int> parent_, child_, base_;          ///< Per node
     std::vector<std::int8_t> level_;                  ///< Per node
     std::vector<std::uint8_t> leaf_;                  ///< Per node
+    std::vector<int> changed_;               ///< Nodes whose edges changed since the last take
+    std::vector<std::uint8_t> changed_flag_; ///< Per node: in changed_
     std::unordered_map<std::uint64_t, std::array<int, 2>> edge_; ///< Edge -> leaves using it
     MidpointZ z_;
     std::vector<int> authored_tri_;               ///< Attached: the authored cells' vertices

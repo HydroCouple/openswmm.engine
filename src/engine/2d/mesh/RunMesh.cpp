@@ -478,6 +478,138 @@ RunMeshDelta runMeshDelta(const RefinementForest& f, const RunMesh& prev) {
     return d;
 }
 
+RunMeshDelta runMeshDelta(const RefinementForest& f, const RunMesh& prev,
+                          std::span<const int> changed) {
+    if (!f.attached())
+        throw std::invalid_argument("runMeshDelta: the forest is not attached to an authored mesh");
+    if (f.vertexCount() != f.baseVertexCount())
+        throw std::logic_error("runMeshDelta: the forest has vertices the authored mesh lacks");
+    const int no = prev.mesh.n_cells();
+    const auto nodes = static_cast<std::size_t>(f.nodeCount());
+    if (prev.cells_of_node.size() != nodes || prev.level.size() != static_cast<std::size_t>(no) ||
+        prev.overlaps.offset.size() != static_cast<std::size_t>(no) + 1 ||
+        prev.leaf.node.size() != static_cast<std::size_t>(no))
+        throw std::invalid_argument("runMeshDelta: the previous run mesh is not this forest's");
+
+    // The changed nodes, once each; their previous cells leave the kept set.
+    std::vector<std::uint8_t> dirty(nodes, 0);
+    std::vector<int> dirty_nodes;
+    for (const int n : changed) {
+        if (n < 0 || static_cast<std::size_t>(n) >= nodes)
+            throw std::invalid_argument("runMeshDelta: a changed node is not this forest's");
+        if (!dirty[static_cast<std::size_t>(n)]) {
+            dirty[static_cast<std::size_t>(n)] = 1;
+            dirty_nodes.push_back(n);
+        }
+    }
+
+    // The cells of the changed nodes that are leaves now, matched against the node's previous
+    // cells by vertex triple and green flag as the full form matches; the rest are added.
+    LeafMesh cand;
+    for (const int n : dirty_nodes)
+        if (f.isLeaf(n))
+            f.appendLeafCells(n, cand);
+    const int ncand = static_cast<int>(cand.node.size());
+    std::vector<int> cand_old(static_cast<std::size_t>(ncand), -1);
+    std::vector<int> cand_added(static_cast<std::size_t>(ncand), -1);
+    LeafMesh added;
+    for (int i = 0; i < ncand; ++i) {
+        const auto ui = static_cast<std::size_t>(i);
+        const int n = cand.node[ui];
+        const bool green = cand.green[ui] != 0;
+        for (const int c : prev.cells_of_node[static_cast<std::size_t>(n)]) {
+            if (c < 0 || (prev.level[static_cast<std::size_t>(c)] < 0) != green)
+                continue;
+            if (prev.mesh.cell_vertex(c, 0) == cand.tri[ui * 3] &&
+                prev.mesh.cell_vertex(c, 1) == cand.tri[ui * 3 + 1] &&
+                prev.mesh.cell_vertex(c, 2) == cand.tri[ui * 3 + 2]) {
+                cand_old[ui] = c;
+                break;
+            }
+        }
+        if (cand_old[ui] >= 0)
+            continue;
+        cand_added[ui] = static_cast<int>(added.node.size());
+        for (int k = 0; k < 3; ++k)
+            added.tri.push_back(cand.tri[ui * 3 + static_cast<std::size_t>(k)]);
+        added.base_cell.push_back(cand.base_cell[ui]);
+        added.node.push_back(n);
+        added.level.push_back(cand.level[ui]);
+        added.green.push_back(cand.green[ui]);
+    }
+    const CellOverlaps add_ov = f.overlaps(added);
+
+    // The cells before the sort: the kept previous cells in their order (a green pair stays
+    // adjacent and in order), then the candidates in emission order. Keys are unique across
+    // leaves and a pair never straddles the two blocks, so the stable sort gives the canonical
+    // order the full form gives.
+    std::vector<int> item_old, item_added;
+    item_old.reserve(static_cast<std::size_t>(no) + static_cast<std::size_t>(ncand));
+    item_added.reserve(item_old.capacity());
+    for (int c = 0; c < no; ++c)
+        if (!dirty[static_cast<std::size_t>(prev.leaf.node[static_cast<std::size_t>(c)])]) {
+            item_old.push_back(c);
+            item_added.push_back(-1);
+        }
+    for (int i = 0; i < ncand; ++i) {
+        item_old.push_back(cand_old[static_cast<std::size_t>(i)]);
+        item_added.push_back(cand_added[static_cast<std::size_t>(i)]);
+    }
+    const int nc = static_cast<int>(item_old.size());
+    std::vector<int> key(static_cast<std::size_t>(nc));
+    for (int i = 0; i < nc; ++i) {
+        const auto ui = static_cast<std::size_t>(i);
+        key[ui] = item_old[ui] >= 0 ? firstAuthored(prev.overlaps, item_old[ui])
+                                    : firstAuthored(add_ov, item_added[ui]);
+    }
+    const std::vector<int> order = stableOrderByKey(key);
+
+    RunMeshDelta d;
+    d.leaf.vx = prev.leaf.vx;
+    d.leaf.vy = prev.leaf.vy;
+    d.leaf.vz = prev.leaf.vz;
+    d.leaf.leaf_vertex = prev.leaf.leaf_vertex;
+    d.leaf.tri.reserve(static_cast<std::size_t>(nc) * 3);
+    d.leaf.base_cell.reserve(static_cast<std::size_t>(nc));
+    d.leaf.node.reserve(static_cast<std::size_t>(nc));
+    d.leaf.level.reserve(static_cast<std::size_t>(nc));
+    d.leaf.green.reserve(static_cast<std::size_t>(nc));
+    d.overlaps.offset.reserve(static_cast<std::size_t>(nc) + 1);
+    d.overlaps.authored.reserve(prev.overlaps.authored.size() + add_ov.authored.size());
+    d.overlaps.fraction.reserve(d.overlaps.authored.capacity());
+    d.overlaps.offset.push_back(0);
+    d.old_of_new.resize(static_cast<std::size_t>(nc));
+    d.new_of_old.assign(static_cast<std::size_t>(no), -1);
+    for (int p = 0; p < nc; ++p) {
+        const auto ui = static_cast<std::size_t>(order[static_cast<std::size_t>(p)]);
+        const int c = item_old[ui];
+        const bool kept = c >= 0;
+        const LeafMesh& lsrc = kept ? prev.leaf : added;
+        const auto row = static_cast<std::size_t>(kept ? c : item_added[ui]);
+        for (int k = 0; k < 3; ++k)
+            d.leaf.tri.push_back(lsrc.tri[row * 3 + static_cast<std::size_t>(k)]);
+        d.leaf.base_cell.push_back(lsrc.base_cell[row]);
+        d.leaf.node.push_back(lsrc.node[row]);
+        d.leaf.level.push_back(lsrc.level[row]);
+        d.leaf.green.push_back(lsrc.green[row]);
+        const CellOverlaps& osrc = kept ? prev.overlaps : add_ov;
+        for (int e = osrc.offset[row]; e < osrc.offset[row + 1]; ++e) {
+            d.overlaps.authored.push_back(osrc.authored[static_cast<std::size_t>(e)]);
+            d.overlaps.fraction.push_back(osrc.fraction[static_cast<std::size_t>(e)]);
+        }
+        d.overlaps.offset.push_back(static_cast<int>(d.overlaps.authored.size()));
+        d.old_of_new[static_cast<std::size_t>(p)] = c;
+        if (kept)
+            d.new_of_old[static_cast<std::size_t>(c)] = p;
+        else
+            ++d.n_added;
+    }
+    for (const int p : d.new_of_old)
+        if (p < 0)
+            ++d.n_removed;
+    return d;
+}
+
 RunMesh updateRunMesh(const RunMesh& prev, const RefinementForest& f, const MeshData& a,
                       std::span<const std::uint8_t> pinned_a, RunMeshDelta d) {
     const int na = a.n_cells();

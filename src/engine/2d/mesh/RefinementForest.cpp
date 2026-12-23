@@ -173,6 +173,7 @@ bool RefinementForest::anyUsedBelow(int a, int b) const noexcept {
 }
 
 void RefinementForest::addEdges(int n) {
+    markChanged(n);
     const auto t = nodeVertices(n);
     for (int k = 0; k < 3; ++k) {
         auto [it, fresh] = edge_.try_emplace(key(t[k], t[(k + 1) % 3]), std::array<int, 2>{n, -1});
@@ -187,6 +188,7 @@ void RefinementForest::addEdges(int n) {
 }
 
 void RefinementForest::removeEdges(int n) {
+    markChanged(n);
     const auto t = nodeVertices(n);
     for (int k = 0; k < 3; ++k) {
         const auto it = edge_.find(key(t[k], t[(k + 1) % 3]));
@@ -452,17 +454,88 @@ std::string RefinementForest::invariantBreach() const {
     return {};
 }
 
-LeafMesh RefinementForest::leafMesh() const {
-    LeafMesh out;
-    const auto order = leaves();
-    out.tri.reserve(order.size() * 3 + 3);
-    const auto emit = [&](int a, int b, int c, int n, bool green) {
+void RefinementForest::emitLeaf(int n, int split_edge, LeafMesh& out) const {
+    const auto emit = [&](int a, int b, int c, bool green) {
         out.tri.insert(out.tri.end(), {a, b, c});
         out.base_cell.push_back(baseCell(n));
         out.node.push_back(n);
         out.level.push_back(static_cast<std::int8_t>(level(n)));
         out.green.push_back(green ? 1 : 0);
     };
+    const auto t = nodeVertices(n);
+    if (split_edge < 0) {
+        emit(t[0], t[1], t[2], false);
+        return;
+    }
+    // Halve from the split edge's midpoint to the opposite vertex.
+    const int p = t[static_cast<std::size_t>(split_edge)];
+    const int q = t[static_cast<std::size_t>((split_edge + 1) % 3)];
+    const int o = t[static_cast<std::size_t>((split_edge + 2) % 3)];
+    const int m = findMidpoint(p, q);
+    emit(p, m, o, true);
+    emit(m, q, o, true);
+}
+
+void RefinementForest::appendLeafCells(int n, LeafMesh& out) const {
+    int k = -1;
+    const int count = splitEdges(n, &k);
+    if (count >= 2)
+        throw std::logic_error("RefinementForest: leaf " + std::to_string(n) +
+                               " has two split edges");
+    emitLeaf(n, count == 0 ? -1 : k, out);
+}
+
+void RefinementForest::markChanged(int n) {
+    const auto un = static_cast<std::size_t>(n);
+    if (un >= changed_flag_.size())
+        changed_flag_.resize(static_cast<std::size_t>(nodeCount()), 0);
+    if (changed_flag_[un])
+        return;
+    changed_flag_[un] = 1;
+    changed_.push_back(n);
+}
+
+std::vector<int> RefinementForest::takeChangedNodes() {
+    if (changed_flag_.size() < static_cast<std::size_t>(nodeCount()))
+        changed_flag_.resize(static_cast<std::size_t>(nodeCount()), 0);
+    std::vector<int> out = std::move(changed_);
+    changed_.clear();
+    // The leaves across: a leaf whose edge is the parent of one of a changed node's edges reads
+    // used() of that edge's halves, which the change may have flipped.
+    const std::size_t recorded = out.size();
+    for (std::size_t i = 0; i < recorded; ++i) {
+        const auto t = nodeVertices(out[i]);
+        for (int k = 0; k < 3; ++k) {
+            const int p = t[static_cast<std::size_t>(k)];
+            const int q = t[static_cast<std::size_t>((k + 1) % 3)];
+            for (const int m : {p, q}) {
+                const int a = mid_a_[static_cast<std::size_t>(m)];
+                if (a < 0)
+                    continue;
+                const int b = mid_b_[static_cast<std::size_t>(m)];
+                const int other = m == p ? q : p;
+                if (other != a && other != b)
+                    continue;
+                const auto it = edge_.find(key(a, b));
+                if (it == edge_.end())
+                    continue;
+                for (const int leaf : it->second)
+                    if (leaf >= 0 && !changed_flag_[static_cast<std::size_t>(leaf)]) {
+                        changed_flag_[static_cast<std::size_t>(leaf)] = 1;
+                        out.push_back(leaf);
+                    }
+            }
+        }
+    }
+    for (const int n : out)
+        changed_flag_[static_cast<std::size_t>(n)] = 0;
+    return out;
+}
+
+LeafMesh RefinementForest::leafMesh() const {
+    LeafMesh out;
+    const auto order = leaves();
+    out.tri.reserve(order.size() * 3 + 3);
     // The split edge of every leaf at once, from the midpoints in use: a leaf's edge is split
     // when a finer leaf across it uses a half of the edge, and that leaf's half has the
     // midpoint as a vertex. The same answer as splitEdges(n) for each leaf, at a few lookups
@@ -499,22 +572,11 @@ LeafMesh RefinementForest::leafMesh() const {
         }
     }
     for (const int n : order) {
-        const auto t = nodeVertices(n);
         const int k = split_edge[static_cast<std::size_t>(n)];
         if (k == -2)
             throw std::logic_error("RefinementForest: leaf " + std::to_string(n) +
                                    " has two split edges");
-        if (k < 0) {
-            emit(t[0], t[1], t[2], n, false);
-            continue;
-        }
-        // Halve from the split edge's midpoint to the opposite vertex.
-        const int p = t[static_cast<std::size_t>(k)];
-        const int q = t[static_cast<std::size_t>((k + 1) % 3)];
-        const int o = t[static_cast<std::size_t>((k + 2) % 3)];
-        const int m = findMidpoint(p, q);
-        emit(p, m, o, n, true);
-        emit(m, q, o, n, true);
+        emitLeaf(n, k, out);
     }
 
     out.leaf_vertex.assign(vx_.size(), -1);

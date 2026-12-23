@@ -105,6 +105,17 @@ struct RunMeshDelta {
 RunMeshDelta runMeshDelta(const RefinementForest& forest, const RunMesh& prev);
 
 /**
+ * @brief runMeshDelta() from the forest's record of changed nodes
+ * (RefinementForest::takeChangedNodes()) instead of a full leaf enumeration: the previous cells of
+ * the listed nodes are dropped, the cells of those that are leaves now re-emitted and matched, and
+ * every other previous cell is kept with its row. The same result as the full form when the
+ * record holds every node whose cells changed, which the forest's record does.
+ * @throws std::invalid_argument as the full form, or for a node that is not the forest's.
+ */
+RunMeshDelta runMeshDelta(const RefinementForest& forest, const RunMesh& prev,
+                          std::span<const int> changed);
+
+/**
  * @brief The run mesh of the forest's current leaves from the previous run mesh and the delta
  * (plan step I2): what buildRunMesh(forest, authored, pinned_authored, false) returns, built
  * by copying the unchanged cells' rows through the delta's maps and computing the added cells'

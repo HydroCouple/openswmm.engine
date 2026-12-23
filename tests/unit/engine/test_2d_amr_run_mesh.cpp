@@ -17,6 +17,7 @@
 #include <limits>
 #include <random>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -575,9 +576,11 @@ TEST(AmrRunMesh, DeltaAgainstThePreviousRunMeshIsTheFullBuild) {
     decorate(a, bd);
     const auto pinned = pinnedAuthoredCells(a, &bd, {});
     RunMesh run = buildRunMesh(f, a, pinned);
+    (void)f.takeChangedNodes(); // the record starts with this run mesh
 
     std::mt19937 rng(7);
     int steps_with_change = 0, added_total = 0, removed_total = 0, identity_steps = 0;
+    int changed_nodes_total = 0;
     for (int step = 0; step < 40; ++step) {
         SCOPED_TRACE("step " + std::to_string(step));
         int changed = 0;
@@ -597,9 +600,36 @@ TEST(AmrRunMesh, DeltaAgainstThePreviousRunMeshIsTheFullBuild) {
             leaves.resize(std::min<std::size_t>(leaves.size(), 1 + rng() % 3));
             changed = f.refine(leaves);
         }
+        const std::vector<int> changed_nodes = f.takeChangedNodes();
+        changed_nodes_total += static_cast<int>(changed_nodes.size());
         const RunMeshDelta d = runMeshDelta(f, run);
         const RunMesh full = buildRunMesh(f, a, pinned);
         const int nc = full.mesh.n_cells();
+
+        // I6: the delta from the forest's record of changed nodes is the full enumeration's.
+        {
+            SCOPED_TRACE("delta from the changed nodes");
+            const RunMeshDelta di = runMeshDelta(f, run, changed_nodes);
+            EXPECT_EQ(di.leaf.tri, d.leaf.tri);
+            EXPECT_EQ(di.leaf.node, d.leaf.node);
+            EXPECT_EQ(di.leaf.level, d.leaf.level);
+            EXPECT_EQ(di.leaf.green, d.leaf.green);
+            EXPECT_EQ(di.leaf.base_cell, d.leaf.base_cell);
+            EXPECT_EQ(di.leaf.leaf_vertex, d.leaf.leaf_vertex);
+            EXPECT_EQ(di.leaf.vx, d.leaf.vx);
+            EXPECT_EQ(di.leaf.vy, d.leaf.vy);
+            EXPECT_EQ(di.leaf.vz, d.leaf.vz);
+            EXPECT_EQ(di.overlaps.offset, d.overlaps.offset);
+            EXPECT_EQ(di.overlaps.authored, d.overlaps.authored);
+            EXPECT_EQ(di.overlaps.fraction, d.overlaps.fraction);
+            EXPECT_EQ(di.old_of_new, d.old_of_new);
+            EXPECT_EQ(di.new_of_old, d.new_of_old);
+            EXPECT_EQ(di.n_added, d.n_added);
+            EXPECT_EQ(di.n_removed, d.n_removed);
+            if (changed > 0)
+                EXPECT_FALSE(changed_nodes.empty());
+            EXPECT_TRUE(f.takeChangedNodes().empty()) << "the record was not cleared";
+        }
 
         // I2: the run mesh built from the delta is the full build, array for array.
         {
@@ -681,12 +711,21 @@ TEST(AmrRunMesh, DeltaAgainstThePreviousRunMeshIsTheFullBuild) {
     EXPECT_EQ(same.overlaps.authored, run.overlaps.authored);
     for (int p = 0; p < run.mesh.n_cells(); ++p)
         EXPECT_EQ(same.old_of_new[static_cast<std::size_t>(p)], p);
+    EXPECT_TRUE(f.takeChangedNodes().empty());
+    const RunMeshDelta same_i = runMeshDelta(f, run, std::span<const int>{});
+    EXPECT_EQ(same_i.old_of_new, same.old_of_new);
+    EXPECT_EQ(same_i.overlaps.authored, same.overlaps.authored);
+    EXPECT_EQ(same_i.leaf.tri, same.leaf.tri);
 
-    // A delta against a run mesh of another forest is refused.
+    // A delta against a run mesh of another forest is refused, and so is a node of another.
     const Base other = grid(4, 4, 0.5);
     const RefinementForest g = attachedMesherForest(other);
     EXPECT_THROW((void)runMeshDelta(g, run), std::invalid_argument);
+    EXPECT_THROW((void)runMeshDelta(g, run, std::span<const int>{}), std::invalid_argument);
+    const int not_a_node[] = {f.nodeCount()};
+    EXPECT_THROW((void)runMeshDelta(f, run, not_a_node), std::invalid_argument);
     std::printf("[AMR-I1] delta: %d steps changed the mesh, %d left it (%d added, %d removed in "
-                "all), %d cells now\n",
-                steps_with_change, identity_steps, added_total, removed_total, run.mesh.n_cells());
+                "all), %d cells now; %d changed nodes recorded in all\n",
+                steps_with_change, identity_steps, added_total, removed_total, run.mesh.n_cells(),
+                changed_nodes_total);
 }

@@ -6106,6 +6106,7 @@ void SurfaceRouter2D::amrAttach(SimulationContext& ctx, double mesh_to_si) {
         throw std::logic_error("AMR DYNAMIC: the attached forest's run mesh is not the authored "
                                "mesh");
     run_ = authored_run_;
+    (void)forest_->takeChangedNodes(); // the record of changed nodes starts with this run mesh
     amr_dynamic_ = true;
     amrRefreshLevels();
     amr_streak_.assign(static_cast<std::size_t>(forest_->nodeCount()), 0);
@@ -6513,7 +6514,7 @@ void SurfaceRouter2D::amrApply(SimulationContext& ctx, const std::vector<int>& t
     for (const int p : to_join)
         amr_streak_[static_cast<std::size_t>(p)] = 0;
 
-    RunMeshDelta delta = runMeshDelta(*forest_, run_);
+    RunMeshDelta delta = runMeshDelta(*forest_, run_, forest_->takeChangedNodes());
     const std::vector<int> old_of_new = delta.old_of_new, new_of_old = delta.new_of_old;
     RunMesh next =
         updateRunMesh(run_, *forest_, authored_mesh_, pinned_authored_, std::move(delta));
