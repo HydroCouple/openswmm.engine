@@ -668,6 +668,7 @@ TEST_F(ReactionLegacyBindingTest, TankFillAndDrainConservesReactingSpecies) {
         const auto& led = rx.msx_ledger;
         ASSERT_TRUE(led.armed);
         ASSERT_EQ(rx.n_species(), 1);
+        EXPECT_FALSE(warned(ctx, "is below MIN_SURFAREA"));
         // Node 0 is the tank; the outlet holds no water.
         const double stored = led.final_dry[0] + rx.msx_node_conc[0] * ctx.nodes.volume[0];
         const double inflow = led.inflow[0] + led.init[0] + led.clamped[0];
@@ -697,6 +698,8 @@ TEST_F(ReactionLegacyBindingTest, TankBelowMinSurfAreaHoldsMoreWaterThanItsCurve
     ASSERT_EQ(swmm_engine_initialize(engine_), SWMM_OK);
     ASSERT_EQ(swmm_engine_start(engine_, 1), SWMM_OK);
     const auto& ctx = as_cpp_engine(engine_).context();
+    EXPECT_TRUE(warned(ctx, "Storage unit Tank: surface area at full depth (0.4 m2) is below "
+                            "MIN_SURFAREA (1.167 m2)"));
     double elapsed = 0.0, ratio = 0.0;
     do {
         ASSERT_EQ(swmm_engine_step(engine_, &elapsed), SWMM_OK);
