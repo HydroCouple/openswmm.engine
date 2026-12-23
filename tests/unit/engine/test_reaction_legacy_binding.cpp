@@ -617,4 +617,103 @@ TEST_F(ReactionLegacyBindingTest, BypassedBindingIsAnnounced) {
     std::remove("_r4_byp.rxn");
 }
 
+// ---------------------------------------------------------------------------
+// Tank fill-and-drain continuity: a storage unit filling from empty and
+// draining again through a head-dependent outlet, with a first-order RATE
+// law in tank scope. The species ledger must close: inflow = outflow +
+// reacted + stored. Decks, .rxn files and reports stay in the test data
+// directory (_r4_tank_*) for review.
+//
+// The tank is 0.4 m2, below DYNWAVE's default 1.167 m2 (12.566 ft2)
+// MIN_SURFAREA. With the default, the depth update uses the floor while
+// nodes.volume comes from the 0.4 m2 storage curve, so the tank holds
+// ~2.9x the water its curve reports and nothing that weights by that
+// volume closes (14.6% at k = 2/h; legacy EPA SWMM reports the same 14.655%
+// for a Kdecay pollutant in this tank). The closure gate therefore sets
+// MIN_SURFAREA to the tank area; the second gate pins the cause.
+// ---------------------------------------------------------------------------
+void write_tank_deck(const std::string& stem, double k_per_hour, const std::string& options) {
+    std::ofstream f(stem + ".inp");
+    f << "[TITLE]\nReaction tank fill-and-drain continuity\n\n[OPTIONS]\n"
+      << "FLOW_UNITS LPS\nFLOW_ROUTING DYNWAVE\nQUALITY_SOLVER LEGACY\n"
+      << "START_DATE 01/01/2026\nSTART_TIME 00:00:00\n"
+      << "END_DATE 01/01/2026\nEND_TIME 06:00:00\n"
+      << "ROUTING_STEP 10\nREPORT_STEP 00:05:00\n"
+      << options << "\n"
+      << "[STORAGE]\nTank 10 2 0 FUNCTIONAL 0 0 0.4 0 0\n\n"
+      << "[OUTFALLS]\nOut 9 FREE NO\n\n"
+      << "[OUTLETS]\nO1 Tank Out 0 FUNCTIONAL/DEPTH 0.143 0.5 NO\n\n"
+      << "[INFLOWS]\nTank FLOW qin FLOW 1.0 1.0\n\n"
+      << "[TIMESERIES]\nqin 0:00 0.0927\nqin 2:30 0.0927\nqin 2:31 0\nqin 6:00 0\n\n"
+      << "[PROCESS_COMPONENTS]\norg.hydrocouple.openswmm.reactions config=\"" << stem
+      << ".rxn\"\n\n[REPORT]\nINPUT NO\nNODES ALL\nLINKS ALL\n";
+    std::ofstream c(stem + ".rxn");
+    c << "[REACTION_OPTIONS]\nRATE_UNITS HR\n"
+      << "[REACTION_SPECIES]\nBULK TSS MG\n"
+      << "[REACTION_COEFFICIENTS]\nCONSTANT k " << k_per_hour << "\n"
+      << "[REACTION_TANKS]\nRATE TSS -k*TSS\n"
+      << "[REACTION_SOURCES]\nCONC Tank TSS 186\n";
+}
+
+TEST_F(ReactionLegacyBindingTest, TankFillAndDrainConservesReactingSpecies) {
+    for (const int k : {0, 2, 20, 200}) {
+        TearDown();
+        SetUp();
+        const std::string stem = "_r4_tank_k" + std::to_string(k);
+        write_tank_deck(stem, k, "MIN_SURFAREA 0.4\n");
+        ASSERT_NO_FATAL_FAILURE(
+            run_deck((stem + ".inp").c_str(), (stem + ".rpt").c_str(), (stem + ".out").c_str()));
+        const auto& ctx = as_cpp_engine(engine_).context();
+        const auto& rx = ctx.reactions;
+        const auto& led = rx.msx_ledger;
+        ASSERT_TRUE(led.armed);
+        ASSERT_EQ(rx.n_species(), 1);
+        // Node 0 is the tank; the outlet holds no water.
+        const double stored = led.final_dry[0] + rx.msx_node_conc[0] * ctx.nodes.volume[0];
+        const double inflow = led.inflow[0] + led.init[0] + led.clamped[0];
+        ASSERT_GT(inflow, 0.0);
+        const double out = led.outflow[0] + led.flooding[0] + led.seepage[0];
+        // First order in the routing step (the outlet carries the tank's
+        // previous-step concentration): 0.13% at 10 s, 0.01% at 1 s.
+        EXPECT_NEAR(out + led.reacted[0] + stored, inflow, 0.0025 * inflow)
+            << "k = " << k << "/h: outflow " << out << " reacted " << led.reacted[0]
+            << " stored " << stored;
+        if (k == 0)
+            EXPECT_EQ(led.reacted[0], 0.0);
+        else
+            EXPECT_GT(led.reacted[0], 0.25 * inflow) << "k = " << k << "/h";
+    }
+}
+
+TEST_F(ReactionLegacyBindingTest, TankBelowMinSurfAreaHoldsMoreWaterThanItsCurve) {
+    // Default MIN_SURFAREA: the limitation Chapter 8 §8.5.1 states. At the
+    // end of the inflow the water the tank holds (inflow - outflow) exceeds
+    // the storage-curve volume the quality step uses by MIN_SURFAREA / area.
+    const std::string stem = "_r4_tank_minsurf";
+    write_tank_deck(stem, 2, "");
+    ASSERT_EQ(swmm_engine_open(engine_, (stem + ".inp").c_str(), (stem + ".rpt").c_str(),
+                               (stem + ".out").c_str(), nullptr),
+              SWMM_OK);
+    ASSERT_EQ(swmm_engine_initialize(engine_), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(engine_, 1), SWMM_OK);
+    const auto& ctx = as_cpp_engine(engine_).context();
+    double elapsed = 0.0, ratio = 0.0;
+    do {
+        ASSERT_EQ(swmm_engine_step(engine_, &elapsed), SWMM_OK);
+        if (ratio == 0.0 && elapsed >= 2.5 / 24.0)
+            ratio = (ctx.mass_balance.routing_external - ctx.mass_balance.routing_outflow) /
+                    ctx.nodes.volume[0];
+    } while (elapsed > 0.0);
+    ASSERT_EQ(swmm_engine_end(engine_), SWMM_OK);
+    const double floor_m2 = 12.566 * 0.3048 * 0.3048; // constants::MIN_SURFAREA
+    EXPECT_NEAR(ratio, floor_m2 / 0.4, 0.02 * floor_m2 / 0.4);
+
+    const auto& led = ctx.reactions.msx_ledger;
+    const double stored =
+        led.final_dry[0] + ctx.reactions.msx_node_conc[0] * ctx.nodes.volume[0];
+    const double residual = 1.0 - (led.outflow[0] + led.reacted[0] + stored) / led.inflow[0];
+    EXPECT_GT(residual, 0.10) << "the species ledger closed below MIN_SURFAREA: "
+                                 "update §8.5.1 and the closure gate above";
+}
+
 } // namespace
