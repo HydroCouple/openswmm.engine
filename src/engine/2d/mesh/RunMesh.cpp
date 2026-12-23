@@ -612,6 +612,13 @@ RunMeshDelta runMeshDelta(const RefinementForest& f, const RunMesh& prev,
 
 RunMesh updateRunMesh(const RunMesh& prev, const RefinementForest& f, const MeshData& a,
                       std::span<const std::uint8_t> pinned_a, RunMeshDelta d) {
+    RunMeshScratch scratch;
+    return updateRunMesh(prev, f, a, pinned_a, std::move(d), scratch);
+}
+
+RunMesh updateRunMesh(const RunMesh& prev, const RefinementForest& f, const MeshData& a,
+                      std::span<const std::uint8_t> pinned_a, RunMeshDelta d,
+                      RunMeshScratch& scratch) {
     const int na = a.n_cells();
     const int nc = static_cast<int>(d.leaf.tri.size() / 3);
     const int no = prev.mesh.n_cells();
@@ -643,7 +650,8 @@ RunMesh updateRunMesh(const RunMesh& prev, const RefinementForest& f, const Mesh
     r.pinned.assign(static_cast<std::size_t>(nc), 0);
     r.cells_of_node.assign(static_cast<std::size_t>(f.nodeCount()), {-1, -1});
     bool identity = nc == na;
-    for (int p = 0; p < nc; ++p) {
+    const auto k4 = static_cast<std::size_t>(kMaxCellVerts);
+    const auto cellHeader = [&](int p) {
         const auto up = static_cast<std::size_t>(p);
         const int v0 = lm.tri[up * 3], v1 = lm.tri[up * 3 + 1], v2 = lm.tri[up * 3 + 2];
         m.set_triangle(p, v0, v1, v2);
@@ -653,43 +661,64 @@ RunMesh updateRunMesh(const RunMesh& prev, const RefinementForest& f, const Mesh
         if (identity &&
             (a.cell_vertex(p, 0) != v0 || a.cell_vertex(p, 1) != v1 || a.cell_vertex(p, 2) != v2))
             identity = false;
+    };
+    for (int p = 0; p < nc;) {
+        const auto up = static_cast<std::size_t>(p);
         const int c = n2o[up];
         if (c < 0) {
+            cellHeader(p);
             r.pinned[up] = cellColumns(m, p, a, ov, pinned_a);
             computeCellGeometry(m, p);
             computeEdgeGeometry(m, p);
+            ++p;
             continue;
         }
-        const auto uc = static_cast<std::size_t>(c);
-        r.pinned[up] = prev.pinned[uc];
-        m.mannings_n[up] = pm.mannings_n[uc];
-        m.tri_init_depth[up] = pm.tri_init_depth[uc];
-        if (std::isfinite(pm.tri_init_hgl[uc]))
-            m.tri_init_hgl.set(up, pm.tri_init_hgl[uc]);
-        m.tri_init_u.set(up, pm.tri_init_u[uc]);
-        m.tri_init_v.set(up, pm.tri_init_v[uc]);
-        m.tri_tag.set(up, pm.tri_tag[uc]);
-        m.tri_coupled_node[up] = pm.tri_coupled_node[uc];
-        m.tri_coupled_node_name.set(up, pm.tri_coupled_node_name[uc]);
-        m.tri_coupling_cd[up] = pm.tri_coupling_cd[uc];
-        m.tri_coupling_area[up] = pm.tri_coupling_area[uc];
-        m.tri_area[up] = pm.tri_area[uc];
-        m.tri_cx[up] = pm.tri_cx[uc];
-        m.tri_cy[up] = pm.tri_cy[uc];
-        m.tri_cz[up] = pm.tri_cz[uc];
-        for (int k = 0; k < kMaxCellVerts; ++k) {
-            const auto sp = static_cast<std::size_t>(MeshData::slot(p, k));
-            const auto sc = static_cast<std::size_t>(MeshData::slot(c, k));
-            m.edge_conveyance[sp] = pm.edge_conveyance[sc];
-            m.edge_length[sp] = pm.edge_length[sc];
-            m.edge_nx[sp] = pm.edge_nx[sc];
-            m.edge_ny[sp] = pm.edge_ny[sc];
+        // L unchanged cells c .. c+L-1 that stay p .. p+L-1: each dense column in one copy; the
+        // lazy columns and the neighbors (remapped) cell by cell.
+        int L = 1;
+        while (p + L < nc && n2o[static_cast<std::size_t>(p + L)] == c + L)
+            ++L;
+        const auto uc = static_cast<std::size_t>(c), uL = static_cast<std::size_t>(L);
+        const auto run = [&](const auto& from, auto& to) {
+            std::copy_n(from.begin() + static_cast<std::ptrdiff_t>(uc), L,
+                        to.begin() + static_cast<std::ptrdiff_t>(up));
+        };
+        run(pm.mannings_n, m.mannings_n);
+        run(pm.tri_init_depth, m.tri_init_depth);
+        run(pm.tri_coupled_node, m.tri_coupled_node);
+        run(pm.tri_coupling_cd, m.tri_coupling_cd);
+        run(pm.tri_coupling_area, m.tri_coupling_area);
+        run(pm.tri_area, m.tri_area);
+        run(pm.tri_cx, m.tri_cx);
+        run(pm.tri_cy, m.tri_cy);
+        run(pm.tri_cz, m.tri_cz);
+        run(prev.pinned, r.pinned);
+        const auto slots = [&](const auto& from, auto& to) {
+            std::copy_n(from.begin() + static_cast<std::ptrdiff_t>(uc * k4),
+                        static_cast<std::ptrdiff_t>(uL * k4),
+                        to.begin() + static_cast<std::ptrdiff_t>(up * k4));
+        };
+        slots(pm.edge_conveyance, m.edge_conveyance);
+        slots(pm.edge_length, m.edge_length);
+        slots(pm.edge_nx, m.edge_nx);
+        slots(pm.edge_ny, m.edge_ny);
+        for (int i = 0; i < L; ++i) {
+            const int pi = p + i, ci = c + i;
+            const auto upi = static_cast<std::size_t>(pi), uci = static_cast<std::size_t>(ci);
+            cellHeader(pi);
+            if (std::isfinite(pm.tri_init_hgl[uci]))
+                m.tri_init_hgl.set(upi, pm.tri_init_hgl[uci]);
+            m.tri_init_u.set(upi, pm.tri_init_u[uci]);
+            m.tri_init_v.set(upi, pm.tri_init_v[uci]);
+            m.tri_tag.set(upi, pm.tri_tag[uci]);
+            m.tri_coupled_node_name.set(upi, pm.tri_coupled_node_name[uci]);
+            for (int k = 0; k < 3; ++k) {
+                const int nb = pm.cell_neighbour(ci, k);
+                m.cell_nbr[static_cast<std::size_t>(MeshData::slot(pi, k))] =
+                    nb >= 0 ? o2n[static_cast<std::size_t>(nb)] : -1;
+            }
         }
-        for (int k = 0; k < 3; ++k) {
-            const int nb = pm.cell_neighbour(c, k);
-            m.cell_nbr[static_cast<std::size_t>(MeshData::slot(p, k))] =
-                nb >= 0 ? o2n[static_cast<std::size_t>(nb)] : -1;
-        }
+        p += L;
     }
     r.identity = identity;
 
@@ -734,7 +763,8 @@ RunMesh updateRunMesh(const RunMesh& prev, const RefinementForest& f, const Mesh
         if (co >= 0)
             r.run_of_authored[static_cast<std::size_t>(ac)] = o2n[static_cast<std::size_t>(co)];
     }
-    std::vector<double> best(static_cast<std::size_t>(na), -1.0);
+    std::vector<double>& best = scratch.best;
+    best.assign(static_cast<std::size_t>(na), -1.0);
     for (int p = 0; p < nc; ++p)
         if (n2o[static_cast<std::size_t>(p)] < 0)
             scoreRunCell(r, a, p, best);
@@ -748,7 +778,8 @@ RunMesh updateRunMesh(const RunMesh& prev, const RefinementForest& f, const Mesh
     // changed; the untouched copy their rows (indices remapped, weights unchanged), the touched
     // are recomputed from the new triangle list in increasing cell order, as the full build.
     const int nv = m.n_vertices();
-    std::vector<std::uint8_t> touched(static_cast<std::size_t>(nv), 0);
+    std::vector<std::uint8_t>& touched = scratch.touched;
+    touched.assign(static_cast<std::size_t>(nv), 0);
     for (int c = 0; c < no; ++c)
         if (o2n[static_cast<std::size_t>(c)] < 0)
             for (int k = 0; k < 3; ++k)
@@ -757,7 +788,8 @@ RunMesh updateRunMesh(const RunMesh& prev, const RefinementForest& f, const Mesh
         if (n2o[static_cast<std::size_t>(p)] < 0)
             for (int k = 0; k < 3; ++k)
                 touched[static_cast<std::size_t>(m.cell_vertex(p, k))] = 1;
-    std::vector<int> vt_ptr(static_cast<std::size_t>(nv) + 1, 0);
+    std::vector<int>& vt_ptr = scratch.vt_ptr;
+    vt_ptr.assign(static_cast<std::size_t>(nv) + 1, 0);
     for (int p = 0; p < nc; ++p)
         for (int k = 0; k < 3; ++k) {
             const auto v = static_cast<std::size_t>(m.cell_vertex(p, k));
@@ -766,8 +798,10 @@ RunMesh updateRunMesh(const RunMesh& prev, const RefinementForest& f, const Mesh
         }
     for (int b = 0; b < nv; ++b)
         vt_ptr[static_cast<std::size_t>(b) + 1] += vt_ptr[static_cast<std::size_t>(b)];
-    std::vector<int> vt_idx(static_cast<std::size_t>(vt_ptr[static_cast<std::size_t>(nv)]));
-    std::vector<int> cursor(vt_ptr.begin(), vt_ptr.end() - 1);
+    std::vector<int>& vt_idx = scratch.vt_idx;
+    vt_idx.resize(static_cast<std::size_t>(vt_ptr[static_cast<std::size_t>(nv)]));
+    std::vector<int>& cursor = scratch.cursor;
+    cursor.assign(vt_ptr.begin(), vt_ptr.end() - 1);
     for (int p = 0; p < nc; ++p)
         for (int k = 0; k < 3; ++k) {
             const auto v = static_cast<std::size_t>(m.cell_vertex(p, k));

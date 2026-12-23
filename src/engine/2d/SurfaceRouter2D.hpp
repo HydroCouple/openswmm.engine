@@ -1919,6 +1919,7 @@ private:
     /// The state buffer an adapt transfers into; the state it replaces becomes the next one's
     /// buffer, so the per-cell arrays keep their capacity from adapt to adapt.
     SurfaceStateData amr_spare_state_;
+    RunMeshScratch amr_update_scratch_; ///< updateRunMesh()'s scratch, kept between adapts
     /// The edge table the fresh marcher adopts at an adapt, updated from the previous marcher's
     /// through the cell maps; the previous table becomes the next adapt's buffer.
     InertialEdges amr_spare_edges_;

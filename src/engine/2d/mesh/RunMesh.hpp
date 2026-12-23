@@ -132,6 +132,19 @@ RunMeshDelta runMeshDelta(const RefinementForest& forest, const RunMesh& prev,
 RunMesh updateRunMesh(const RunMesh& prev, const RefinementForest& forest, const MeshData& authored,
                       std::span<const std::uint8_t> pinned_authored, RunMeshDelta delta);
 
+/// updateRunMesh()'s scratch: per authored cell and per vertex, kept between adapts by the caller
+/// so the update allocates nothing after the first one.
+struct RunMeshScratch {
+    std::vector<double> best;                ///< per authored cell: the best claim seen
+    std::vector<std::uint8_t> touched;       ///< per vertex: a changed cell has it
+    std::vector<int> vt_ptr, vt_idx, cursor; ///< the touched vertices' cells, CSR
+};
+
+/// updateRunMesh() with the caller's scratch; the form above uses a fresh one.
+RunMesh updateRunMesh(const RunMesh& prev, const RefinementForest& forest, const MeshData& authored,
+                      std::span<const std::uint8_t> pinned_authored, RunMeshDelta delta,
+                      RunMeshScratch& scratch);
+
 /**
  * @brief The cell maps between two run meshes of one forest, by the rule of runMeshDelta(): a
  * cell of `to` is a cell of `from` when `from` has a cell of the same node with the same three

@@ -582,6 +582,7 @@ TEST(AmrRunMesh, DeltaAgainstThePreviousRunMeshIsTheFullBuild) {
     std::mt19937 rng(7);
     int steps_with_change = 0, added_total = 0, removed_total = 0, identity_steps = 0;
     int changed_nodes_total = 0;
+    RunMeshScratch scratch; // kept across the steps, as the router keeps it
     for (int step = 0; step < 40; ++step) {
         SCOPED_TRACE("step " + std::to_string(step));
         int changed = 0;
@@ -635,7 +636,7 @@ TEST(AmrRunMesh, DeltaAgainstThePreviousRunMeshIsTheFullBuild) {
         // I2: the run mesh built from the delta is the full build, array for array.
         {
             SCOPED_TRACE("incremental build");
-            const RunMesh inc = updateRunMesh(run, f, a, pinned, runMeshDelta(f, run));
+            const RunMesh inc = updateRunMesh(run, f, a, pinned, runMeshDelta(f, run), scratch);
             expectSameRunMesh(inc, full);
         }
 
