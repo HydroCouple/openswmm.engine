@@ -57,12 +57,16 @@ set(TEST_DATA_ROOT     ${CMAKE_CURRENT_SOURCE_DIR})
 # copying the imported targets' $<TARGET_FILE:…> is enough.
 function(openswmm_stage_test_runtime_deps TARGET_NAME)
     if(WIN32)
+        # Tests that share an output directory copy the same DLLs into it and are
+        # linked in parallel, so the copy waits for a DLL another test is writing
+        # (StageRuntimeDlls.cmake) where `cmake -E copy_if_different` failed the build.
         add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            COMMAND ${CMAKE_COMMAND}
+                -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/StageRuntimeDlls.cmake" --
+                $<TARGET_FILE_DIR:${TARGET_NAME}>
                 $<TARGET_RUNTIME_DLLS:${TARGET_NAME}>
                 $<TARGET_RUNTIME_DLLS:openswmm_engine>
                 $<TARGET_RUNTIME_DLLS:openswmm_legacy_engine>
-                $<TARGET_FILE_DIR:${TARGET_NAME}>
             COMMAND_EXPAND_LISTS
         )
     else()

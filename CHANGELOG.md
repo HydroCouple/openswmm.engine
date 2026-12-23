@@ -23,6 +23,12 @@ retroactive.
 
 ## [Unreleased]
 
+- **Windows test builds no longer fail on a DLL that another test is copying.** Test programs
+  that share an output directory each copied the same runtime DLLs into it after linking, and
+  linked in parallel one copy could find a DLL locked by another (`open_for_read(...
+  openswmm.engine.dll): permission denied`, Unit Testing on Windows). The copy
+  (`tests/StageRuntimeDlls.cmake`) now waits for a locked file, up to 30 s, and skips files
+  already in place. Linking stays parallel; other platforms are unchanged.
 - **Rainfall per region of the 2D mesh (#411).** A new section, `[2D_RAINFALL]`
   (`TAG GAGE [FACTOR]`), gives the cells carrying a tag their own rain gage and factor; the other
   cells follow `RAINFALL_MODE`. A tag on no cell is an error at initialize. C API
