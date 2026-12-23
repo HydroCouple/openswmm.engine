@@ -272,8 +272,8 @@ OPENSWMM_KERNEL_FN double grnampt_getF2(double f1, double c1, double ks, double 
  * @return Infiltration ft/s, zero without available water above kTiny. Resets T to
  * 5400/lu/recovery_factor when wet, bounds Fu by Fumax, and supplies no rollback/status. */
 OPENSWMM_KERNEL_FN double grnampt_getSatInfil(GreenAmptState& s, double tstep, double irate,
-                                              double depth, double ks,
-                                              double lu, double Fumax, double recovery_factor) {
+                                              double depth, double ks, double lu, double Fumax,
+                                              double recovery_factor) {
     // --- total available inflow rate (rain + ponded depth)
     double ia = irate + depth / tstep;
     OPENSWMM_INFIL_COUNT(infil_ga_sat);
@@ -406,7 +406,8 @@ OPENSWMM_KERNEL_FN double grnampt_getUnsatInfil(GreenAmptState& s, double tstep,
 }
 
 OPENSWMM_KERNEL_FN double greenAmpt(GreenAmptState& state, double precip, double depth, double dt,
-                        InfilModel model_type, double infil_factor, double recovery_factor) {
+                                    InfilModel model_type, double infil_factor,
+                                    double recovery_factor) {
     // Legacy grnampt_getInfil: the factor-scaled locals, then dispatch on
     // the saturation flag. lu = 0 cannot happen for validated input (legacy
     // rejects Ks <= 0 at parse), so the divisions below are legacy's own.
@@ -422,7 +423,7 @@ OPENSWMM_KERNEL_FN double greenAmpt(GreenAmptState& state, double precip, double
 }
 
 OPENSWMM_KERNEL_FN double curveNumber(CurveNumState& state, double precip, double depth, double dt,
-                         double recovery_factor) {
+                                      double recovery_factor) {
     // Matches legacy infil.c::curvenum_getInfil() exactly. MIN_TOTAL_DEPTH is
     // legacy consts.h's 0.05 in (a former 0.0001 ft here kept the ponded
     // water of a drying pervious area infiltrating long after legacy had
@@ -517,8 +518,8 @@ OPENSWMM_KERNEL_FN double hortonStep(HortonState& hs, bool modified, double prec
     hs.f0 *= infil_factor;
     hs.fmin *= infil_factor;
     hs.regen *= recovery_factor;
-    const double f = modified ? modHorton(hs, precip + runon, depth, dt)
-                              : horton(hs, precip + runon, depth, dt);
+    const double f =
+        modified ? modHorton(hs, precip + runon, depth, dt) : horton(hs, precip + runon, depth, dt);
     hs.f0 = save_f0;
     hs.fmin = save_fmin;
     hs.regen = save_regen;

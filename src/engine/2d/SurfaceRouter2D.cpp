@@ -2893,8 +2893,9 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
                 // span accounted so far, then let the refresh start the next offer.
                 if (infil_.appliedMemory() && !infil_applied_since_.empty()) {
                     ensureHostLedgers(ISurfaceSolver::kLedgerMemory);
-                    infil_.commitApplied(infil_applied_since_, infil_offered_since_, infil_span_since_,
-                                         surface::infiltrationFactors(ctx, t), options_.num_threads);
+                    infil_.commitApplied(infil_applied_since_, infil_offered_since_,
+                                         infil_span_since_, surface::infiltrationFactors(ctx, t),
+                                         options_.num_threads);
                     std::fill(infil_offered_since_.begin(), infil_offered_since_.end(), 0.0);
                     std::fill(infil_applied_since_.begin(), infil_applied_since_.end(), 0.0);
                     infil_span_since_ = 0.0;
@@ -5678,12 +5679,10 @@ void SurfaceRouter2D::attachSolver(SimulationContext& ctx) {
         if (announce)
             thread_warnings_.emplace_back(buf);
         if (announce && options_.flux_precision == 1) {
-            const bool applied = options_.momentum == Momentum2D::FULL_SWE &&
-                                 options_.reconstruction_order == 1 &&
-                                 (backend_name_.rfind("omp", 0) == 0 ||
-                                  backend_name_.rfind("cuda", 0) == 0 ||
-                                  backend_name_.rfind("hip", 0) == 0 ||
-                                  backend_name_.rfind("sycl", 0) == 0);
+            const bool applied =
+                options_.momentum == Momentum2D::FULL_SWE && options_.reconstruction_order == 1 &&
+                (backend_name_.rfind("omp", 0) == 0 || backend_name_.rfind("cuda", 0) == 0 ||
+                 backend_name_.rfind("hip", 0) == 0 || backend_name_.rfind("sycl", 0) == 0);
             thread_warnings_.emplace_back(
                 applied ? "2D solver: FLUX_PRECISION SINGLE: face fluxes are solved in single "
                           "precision; results differ slightly from DOUBLE."

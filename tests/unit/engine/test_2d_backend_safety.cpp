@@ -700,17 +700,20 @@ InfiltrationRun runInfiltrationBasin(const char* backend, const char* memory) {
             }
         f << "[2D_INFILTRATION_OPTIONS]\nINFIL_STEP 00:00:10\n"
              "[2D_INFILTRATION_DEFAULTS]\n* HORTON 60 3 4 0.02 12\n[2D_INFILTRATION]\n";
-        const char* rows[] = {"HORTON 60 3 4 0.02 12", "MODIFIED_HORTON 60 3 4 0.02 12",
-                              "GREEN_AMPT 90 8 0.3",   "MODIFIED_GREEN_AMPT 90 8 0.3",
-                              "CURVE_NUMBER 80 0 0.02", "CONSTANT 8", "NONE"};
+        const char* rows[] = {"HORTON 60 3 4 0.02 12",
+                              "MODIFIED_HORTON 60 3 4 0.02 12",
+                              "GREEN_AMPT 90 8 0.3",
+                              "MODIFIED_GREEN_AMPT 90 8 0.3",
+                              "CURVE_NUMBER 80 0 0.02",
+                              "CONSTANT 8",
+                              "NONE"};
         for (int c = 0; c < nx * ny; ++c)
             f << c + 1 << " " << rows[c % 7] << "\n";
     }
     InfiltrationRun run;
     SWMM_Engine e = swmm_engine_create();
-    EXPECT_EQ(
-        swmm_engine_open(e, (stem + ".inp").c_str(), (stem + ".rpt").c_str(), "", nullptr),
-        SWMM_OK)
+    EXPECT_EQ(swmm_engine_open(e, (stem + ".inp").c_str(), (stem + ".rpt").c_str(), "", nullptr),
+              SWMM_OK)
         << swmm_get_last_error_msg(e);
     EXPECT_EQ(swmm_engine_initialize(e), SWMM_OK) << swmm_get_last_error_msg(e);
     EXPECT_EQ(swmm_engine_start(e, 0), SWMM_OK) << swmm_get_last_error_msg(e);
@@ -722,8 +725,7 @@ InfiltrationRun runInfiltrationBasin(const char* backend, const char* memory) {
     int code = SWMM_OK;
     do {
         code = swmm_engine_step(e, &elapsed);
-        run.host_rate_stale =
-            run.host_rate_stale || std::isnan(router.state().infil_rate.front());
+        run.host_rate_stale = run.host_rate_stale || std::isnan(router.state().infil_rate.front());
     } while (code == SWMM_OK && elapsed > 0.0);
     EXPECT_EQ(code, SWMM_OK) << swmm_get_last_error_msg(e);
     router.ensureHostSurface(ISurfaceSolver::kHostAll);

@@ -251,10 +251,10 @@ public:
         std::function<void(InfiltrationHistory&)> export_history;
         /// The depths the host has offered since its last refresh, at the hand-over; else null.
         const std::vector<double>* offered_since = nullptr;
-        double dt = 0.0;               ///< the interval the new offer advances the histories by (s)
-        double commit_span = 0.0;      ///< span accounted since the last refresh; 0 commits nothing
-        bool applied_memory = false;   ///< INFIL_MEMORY APPLIED
-        double infil_factor = 1.0;     ///< pattern factors of this instant
+        double dt = 0.0;             ///< the interval the new offer advances the histories by (s)
+        double commit_span = 0.0;    ///< span accounted since the last refresh; 0 commits nothing
+        bool applied_memory = false; ///< INFIL_MEMORY APPLIED
+        double infil_factor = 1.0;   ///< pattern factors of this instant
         double recovery_factor = 1.0;
         double feet_per_metre = 0.0, metres_per_foot = 0.0; ///< the bank's own conversions
     };

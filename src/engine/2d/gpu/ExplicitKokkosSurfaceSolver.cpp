@@ -5990,8 +5990,8 @@ void ExplicitKokkosSurfaceSolver::ledgerBlockFold(bool consume, bool infiltratio
     auto out = d_fold_out_;
     auto rain = d_rain_, rate = d_infil_, rain_cum = d_rain_cum_, offered = d_infil_offered_;
     const bool track_rain = rain_cum.extent(0) == static_cast<std::size_t>(nt);
-    const bool track_offer = infil_on_device_ && infiltration &&
-                             offered.extent(0) == static_cast<std::size_t>(nt);
+    const bool track_offer =
+        infil_on_device_ && infiltration && offered.extent(0) == static_cast<std::size_t>(nt);
     const bool track_cum = cum.extent(0) == static_cast<std::size_t>(nt);
     const bool track_memory = since.extent(0) == static_cast<std::size_t>(nt);
     const bool track_coupling = coupling_cum.extent(0) == static_cast<std::size_t>(nt);

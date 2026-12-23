@@ -135,7 +135,9 @@ TEST(AmrOptions, WritersKeepTheKeysOnlyWhenSet) {
         std::vector<std::pair<std::string, std::string>> want; ///< key, value read back
     };
     const std::vector<Case> cases = {
-        {"defaults", "", {{"AMR", "OFF"}, {"AMR_TERRAIN_TOL", "0.05"}, {"FLUX_PRECISION", "DOUBLE"}}},
+        {"defaults",
+         "",
+         {{"AMR", "OFF"}, {"AMR_TERRAIN_TOL", "0.05"}, {"FLUX_PRECISION", "DOUBLE"}}},
         {"set",
          "AMR DYNAMIC\nAMR_TERRAIN_TOL 0.2\nFLUX_PRECISION SINGLE\n",
          {{"AMR", "DYNAMIC"}, {"AMR_TERRAIN_TOL", "0.2"}, {"FLUX_PRECISION", "SINGLE"}}},
