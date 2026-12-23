@@ -14,8 +14,8 @@ a level pool to isolate kinetics from advective mixing.
 invariant in this isolated pool. COUPLING FULL integrates both rates from
 the same evolving A. The wall example checks an attached local density;
 it does not assert a water-volume mass balance for W or a wall-to-bulk
-geometry conversion. It runs under LEGACY; ARD falls back to LEGACY for
-WALL systems and LAGRANGIAN refuses them.
+geometry conversion. It runs under LEGACY; EULERIAN_ARD also carries WALL
+species, with a density per mesh cell, and LAGRANGIAN refuses them.
 
 For element-specific kinetics append `NODE Tank k 0.6` or `LINK Pipe k 0.15`
 under `[REACTION_PARAMETERS]` in the parent/product configuration. The
@@ -41,7 +41,7 @@ LID units use the separate layer scope demonstrated below.
 
 ## Additional qualified examples
 
-- `wall_geometry`: prescribed M2 contact areas with equal-unit bulk/wall exchange; A*water_litres + W*reference_area is constant and bulk A follows an exponential. Uses LEGACY; ARD falls back to it.
+- `wall_geometry`: prescribed M2 contact areas with equal-unit bulk/wall exchange; A*water_litres + W*reference_area is constant and bulk A follows an exponential. Uses LEGACY.
 - `dry_buildup`: land-use A→B conversion before accrual/washoff. At one hour, remaining A=1000 exp(-0.3) project mass units and A+B=1000. No rainfall or accrual masks the dry reactor.
 - `lid_layers`: a fully covered bioretention system, deliberately saturated and overloaded to exercise surface and drain exports. A+B=tracer in retained inventories and exported concentrations; this is a conservation example, without an analytic history.
 - `setpoint`: positive clean-water inflow with a 2 mg/L mixed-store target. All three network solvers report Tank A=2.
@@ -54,7 +54,9 @@ two-conduit, pond and outfall network. Formulas and units are in each `.rxn`
 header. Coefficients are illustrative, not calibrated. All use LEGACY with
 WALL_GEOMETRY and RK5. Mass is BULK concentration times water volume, or WALL
 density times reference area; the engine test
-`test_reaction_sediment_examples.cpp` checks each invariant.
+`test_reaction_sediment_examples.cpp` checks each invariant. The decks also run
+with `QUALITY_SOLVER EULERIAN_ARD`, which gives the bed a profile along each
+pipe; `test_reaction_ard_attached.cpp` checks the invariants there.
 
 | Deck | Closures | Invariant |
 | --- | --- | --- |

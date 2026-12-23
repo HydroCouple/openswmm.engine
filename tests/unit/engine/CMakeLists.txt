@@ -269,7 +269,11 @@ add_gtest_unit(test_engine_ard
     test_ard_e5b.cpp
     test_ard_node_store.cpp
     test_heat_ard_binding.cpp
+    test_reaction_ard_attached.cpp
 )
+target_compile_definitions(test_engine_ard PRIVATE
+    ARD_ATTACHED_OUT_DIR="${CMAKE_CURRENT_BINARY_DIR}/ard_attached_out"
+    SEDIMENT_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples/reactions")
 add_gtest_unit(test_engine_quality
     test_initial_quality.cpp
     test_outfall_backflow_quality.cpp

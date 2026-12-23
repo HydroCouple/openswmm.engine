@@ -117,11 +117,51 @@ takes the project mass conversion, `UG` a thousandth of it, anything else is
 carried unconverted. The per-species tolerances, when given, replace the
 global `ATOL` and `RTOL` of `[REACTION_OPTIONS]` for that species alone.
 
-`WALL` species remain attached to their own network element under LEGACY;
+`WALL` species remain attached to their own network element under LEGACY and
+to their own mesh cell or storage node under EULERIAN_ARD (§8.2.1.1);
 they are excluded from dissolved advection, evaporation concentration and
-the BULK water-mass routing ledger. ARD falls back to LEGACY for systems
-containing WALL species. LAGRANGIAN refuses WALL systems. `WALL_GEOMETRY YES` enables geometry-aware AV (AREA_UNITS/litre), with conduit wetted contact and explicit storage areas. WALL densities use fixed reference area and wetted-fraction kinetics; dry inventory is retained. WALL EQUIL/FORMULA projections are refused in this mode.
+the BULK water-mass routing ledger. LAGRANGIAN refuses WALL systems. `WALL_GEOMETRY YES` enables geometry-aware AV (AREA_UNITS/litre), with conduit wetted contact and explicit storage areas. WALL densities use fixed reference area and wetted-fraction kinetics; dry inventory is retained. WALL EQUIL/FORMULA projections are refused in this mode.
 On the 2D mesh a WALL species is held on the cell's plan area (§10.2.6).
+
+#### 8.2.1.1 Attached species under EULERIAN_ARD
+
+The Eulerian engine resolves a conduit into cells, and each cell holds its own
+density of every WALL species. A bed or biofilm therefore varies along a
+pipe, where LEGACY gives a conduit one density. The rules are those of LEGACY
+applied to a cell, so a balanced `.rxn` conserves mass under both:
+
+- With `WALL_GEOMETRY YES` a cell's reference area and its wetted area are the
+  conduit's, shared in proportion to cell length. `AV` is the cell's wetted
+  area over the litres in that cell, and a WALL rate is scaled by the conduit's
+  wetted fraction. All cells of a conduit read one depth, as they read one set
+  of hydraulic variables (§8.3). A cell with no more than its share of one
+  litre, or in a conduit with no more than one litre, does not react and keeps
+  its density.
+- With `WALL_GEOMETRY NO`, `AV` is zero and no area scaling is made. As under
+  LEGACY the density goes on reacting in a dry cell, with every dissolved
+  concentration read as zero.
+- A storage node holds one density and reacts above one litre. A junction that
+  LEGACY does not treat as a reactor holds its density and does not react.
+  This applies to the whole tank system, BULK rates included, in models with a
+  WALL species.
+- `[REACTION_QUALITY]` seeds every cell of a conduit with its LINK value;
+  `[REACTION_PARAMETERS]` and `[REACTION_WALLS]` LINK rows apply to the conduit,
+  the area being shared by length.
+
+The value reported for a link is the length-weighted mean density of its
+cells. Multiplied by the conduit's reference area it is the attached
+inventory. The densities of single cells are written to the
+`DETAILED_OUTPUT` file of `[TRANSPORT_OPTIONS]`. Session checkpoints keep
+them. `SAVE HOTSTART` is refused under this engine; a hot start file written
+under LEGACY seeds the cells of a conduit with one value. A
+`[TRANSPORT_BOUNDARIES]` or `[TRANSPORT_SOURCES]` row for a WALL species is an
+error.
+
+The report lists the Reaction Species Routing Continuity table for a system
+with a WALL species under this engine too. As under LEGACY it has BULK rows
+only: a transfer to the wall is `Mass Reacted`.
+
+<!-- source: src/engine/transport/components/ReactionModule/ReactionArdBinding.cpp (reactArdStage, cell_attached); src/engine/transport/components/EulerianArdComponent/ArdEngine.cpp (init, publish, writeDetailRows, reactStructureWalls) -->
 
 A coefficient is declared as `CONSTANT` or `PARAMETER` with a value. A `PARAMETER` may be overridden on a named node or link through
 `[REACTION_PARAMETERS]`; a `CONSTANT` may not. A coefficient may not share a name with a species or another

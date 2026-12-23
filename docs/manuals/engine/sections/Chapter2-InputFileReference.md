@@ -4421,7 +4421,9 @@ AV is active contact area / litres of water. WALL density is declared mass /
 reference area. WALL RATE expressions scale by active/reference contact; dry
 and sub-litre geometry-mode pools retain attached mass and skip kinetics.
 WALL EQUIL/FORMULA projections are refused because no conservative wet/dry
-area projection is defined. ARD WALL systems use LEGACY; LARD refuses WALL.
+area projection is defined. EULERIAN_ARD holds a WALL density in each mesh cell
+and shares a conduit's area among its cells by length; the reported link value
+is their length-weighted mean. LAGRANGIAN refuses WALL.
 
 ### Component section: [REACTION_LIDS] {#engine_manual_sect_REACTION_LIDS}
 
@@ -4808,7 +4810,7 @@ Parameters:
 | `SCALAR_SCHEME` | Face reconstruction of the transported scalars. An alias of `[OPTIONS] FV_SCALAR_SCHEME`; this file wins because the component applies after the options. | UPWIND, MUSCL or QUICKEST_ULTIMATE | MUSCL |
 | `LIMITER` | Slope limiter for the higher-order schemes. An alias of `[OPTIONS] FV_LIMITER`. | MINMOD, VANLEER or SUPERBEE | MINMOD |
 | `TARGET_DX` | Transport-mesh cell length under non-FV hydraulic routing. Under `FLOW_ROUTING FV` the solver mesh governs and this key is ignored with a warning. | display length units, greater than 0 | 0 (the `FV_CELL_LENGTH` rules) |
-| `DETAILED_OUTPUT` | Path of a per-cell CSV sidecar written during the run. A relative path resolves against the directory of the component file, not the `.inp`. | path | none |
+| `DETAILED_OUTPUT` | Path of a per-cell CSV sidecar written during the run. A relative path resolves against the directory of the component file, not the `.inp`. Concentrations; a WALL species is written as its density per AREA_UNITS. | path | none |
 
 Remarks:
 Keys are case-insensitive and each takes exactly one argument; an unknown key

@@ -53,8 +53,8 @@
  *            first.
  *          - MsxOnlyModelRunsUnderArd: no [POLLUTANTS] at all (np = 0,
  *            pollutant pointer null end to end).
- *          - WallSpeciesFallsBackToLegacy: precise warning + LEGACY
- *            fallback (no transport semantics for attached species).
+ *          - WallSpeciesRunNatively: no LEGACY fallback; the attached
+ *            species is held while the BULK one is transported.
  *          - FailureContainmentNamesArdElement: an explosive RATE under
  *            EUL must fail LOUDLY (warning names the ARD element and the
  *            integrator's remedy) and non-fatally, with finite state.
@@ -472,20 +472,21 @@ TEST(ReactionArdBindingTest, MsxOnlyModelRunsUnderArd) {
 }
 
 // ---------------------------------------------------------------------------
-// Gate 7 — WALL species fall back to LEGACY with a precise warning.
+// Gate 7 — WALL species run on this engine (step 1.5; before, the whole model fell back to
+// LEGACY). Their kinetics and budgets are gated in test_reaction_ard_attached.cpp.
 // ---------------------------------------------------------------------------
-TEST(ReactionArdBindingTest, WallSpeciesFallsBackToLegacy) {
+TEST(ReactionArdBindingTest, WallSpeciesRunNatively) {
     write_rxn("_e4_wl.rxn", "[REACTION_OPTIONS]\nRATE_UNITS SEC\n"
                             "[REACTION_SPECIES]\nBULK X MG\nWALL W MG\n"
                             "[REACTION_TANKS]\nRATE X 0\n"
-                            "[REACTION_QUALITY]\nGLOBAL X 8\n");
+                            "[REACTION_QUALITY]\nGLOBAL X 8\nGLOBAL W 3\n");
     write_deck("_e4_wl.inp", pc_line("_e4_wl.rxn"));
-    const auto rec = run_recording("_e4_wl.inp", "_e4_wl.rpt", "_e4_wl.out", 0);
+    const auto rec = run_recording("_e4_wl.inp", "_e4_wl.rpt", "_e4_wl.out", 2);
     ASSERT_TRUE(rec.ok);
-    EXPECT_TRUE(warned(rec.warnings, "WALL species have no transport"))
-        << "WALL species under EULERIAN_ARD fell through without a word";
-    EXPECT_TRUE(warned(rec.warnings, "falling back to LEGACY"))
-        << "the engine did not report the LEGACY fallback";
+    EXPECT_FALSE(warned(rec.warnings, "falling back to LEGACY"));
+    EXPECT_LT(rec.msx_link[4 * 2].back(), 0.9 * kMsx0) << "the BULK species was not transported";
+    for (const double w : rec.msx_link[4 * 2 + 1])
+        ASSERT_EQ(w, 3.0) << "an inert WALL species changed";
 }
 
 // ---------------------------------------------------------------------------

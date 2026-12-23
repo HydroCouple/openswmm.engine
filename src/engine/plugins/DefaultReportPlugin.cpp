@@ -1845,7 +1845,8 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
     // =====================================================================
     // Review B14 (2026-10-15): Reaction Species Routing Continuity — the
     // [REACTION_SPECIES] twin of the block above, under QUALITY_SOLVER
-    // LEGACY. Same raw basis (concentration × ft³) and conversion: MG and
+    // LEGACY (and EULERIAN_ARD when a species is WALL). Same raw basis
+    // (concentration × ft³) and conversion: MG and
     // UG species report mass like a pollutant; any other unit reports
     // concentration × litres. The clamp row is mass ADDED where a reaction
     // step drove a concentration negative (review A2).

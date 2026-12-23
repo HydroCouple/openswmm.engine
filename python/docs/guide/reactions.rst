@@ -223,7 +223,8 @@ PATTERN_TIMESTEP is in seconds and defaults to 3600.
 
 Hidden output species continue to react. Native output columns are selected
 without changing the internal species stride. WALL state stays attached under
-LEGACY; LAGRANGIAN refuses WALL systems and ARD falls back to LEGACY. Wet
+LEGACY and is held per mesh cell under EULERIAN_ARD, which reports the cells'
+length-weighted mean; LAGRANGIAN refuses WALL systems. Wet
 non-LID subcatchment pools are available through ``ReactionScope.SUBCATCHMENT``
 and ``[REACTION_SUBCATCHMENTS]``; they have a separate restricted context and
 mix/react/allocate splitting. Porous LID-layer reaction transport and exact
