@@ -169,6 +169,8 @@ std::string format2DOptionValue(const SolverOptions2D& opts, const std::string& 
         return opts.order2_time_scheme ? "HANCOCK" : "RK2";
     if (iequals(key, "LTS_WINDOW_ALIGN"))
         return opts.lts_window_align ? "YES" : "NO";
+    if (iequals(key, "FLUX_PRECISION"))
+        return opts.flux_precision ? "SINGLE" : "DOUBLE";
     if (iequals(key, "AMR"))
         return opts.amr == 1 ? "DYNAMIC" : "OFF";
     if (iequals(key, "AMR_TERRAIN_TOL"))

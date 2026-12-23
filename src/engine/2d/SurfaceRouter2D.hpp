@@ -1476,7 +1476,10 @@ public:
      * contents/invalidate views. No copy, reset, queue consumption, ownership transfer or
      * synchronization occurs in this query.
      */
-    const std::vector<double>& rainCumulative() const noexcept { return rain_cum_; }
+    const std::vector<double>& rainCumulative() const noexcept {
+        ensureHostLedgers(ISurfaceSolver::kLedgerCumulative);
+        return rain_cum_;
+    }
 
     /**
      * @brief Static rainfall weights built at initialize() (diagnostic inspection).
@@ -1959,6 +1962,11 @@ private:
     /// cadence). Advanced on the routing/co-advance cadence, NEVER per
     /// marcher substep.
     double infil_elapsed_ = 0.0;
+    /// The solver's backend owns the infiltration histories, rates and offers
+    /// (ISurfaceSolver::refreshInfiltration); infil_'s bank is then no longer current.
+    bool infil_on_device_ = false;
+    bool cellRatesAreWholeSource() const noexcept;
+    bool refreshInfiltrationOnDevice(surface::InfilBank::Factors factors);
 
     /// Per-cell APPLIED cumulative infiltrated depth (m) — see
     /// infilCumulative(). Filled in accumulateMassBalance() by draining the

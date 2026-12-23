@@ -1352,6 +1352,8 @@ static bool write2DSections(FILE* f, const SimulationContext& ctx, const std::st
     // YES is the default (2026-12-16); a model that keeps the global tail names it.
     if (o.lts_window_align == 0)
         std::fprintf(f, "%-22s %s\n", "LTS_WINDOW_ALIGN", "NO");
+    if (o.flux_precision != 0)
+        std::fprintf(f, "%-22s %s\n", "FLUX_PRECISION", "SINGLE");
     if (o.amr != 0)
         std::fprintf(f, "%-22s %s\n", "AMR", "DYNAMIC");
     if (o.amr_terrain_tol != 0.05)

@@ -1991,6 +1991,7 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
             "Coupled groundwater SSP-RK2: CLOSED_FORM/ENSLAVED/SIGMA transport/age CPU profile with symmetric groundwater/surface reactions, global stepping and knot-aligned wells and aquifer HEAD/FLOW edges. Singular wetting-front startup is bounded without a second-order claim.");
     }
     infil_elapsed_ = 0.0;
+    infil_on_device_ = false;
     frost_slabs_.clear();
     frost_slab_of_.clear();
     state_.frost_enthalpy.clear();
@@ -2849,6 +2850,7 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
         // Under AMR DYNAMIC, per authored cell like rain_cum_ (plan §3.3); the cell forcings
         // are refused there, so their rows are skipped.
         gageRatesToCells(ctx, report_gage_depth, report_rain_cum_, /*authored_view=*/true);
+        ensureHostLedgers(ISurfaceSolver::kLedgerCumulative); // rain_cum_ below
         const MeshData& rain_mesh = amr_dynamic_ ? authored_mesh_ : mesh_;
         const bool cell_forcings = !amr_dynamic_;
         const double span = std::clamp(report_s - sim_time_, 0.0, dt);
@@ -2886,35 +2888,37 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
             perf::ProcessTimer infil_timer(perf::ProcessPhase::surface_infil);
             if (options_.lazy_source_landing != 0 && solver_)
                 solver_->landLazySources(); // the held infiltration rate is about to change
-            // INFIL_MEMORY APPLIED: commit the histories to what the surface took over the
-            // span accounted so far, then let the refresh start the next offer.
-            if (infil_.appliedMemory() && !infil_applied_since_.empty()) {
-                ensureHostLedgers(ISurfaceSolver::kLedgerMemory);
-                infil_.commitApplied(infil_applied_since_, infil_offered_since_, infil_span_since_,
-                                     surface::infiltrationFactors(ctx, t), options_.num_threads);
-                std::fill(infil_offered_since_.begin(), infil_offered_since_.end(), 0.0);
-                std::fill(infil_applied_since_.begin(), infil_applied_since_.end(), 0.0);
-                infil_span_since_ = 0.0;
-                ledgersChangedOnHost(ISurfaceSolver::kLedgerMemory);
-            }
-            ensureHostSurface(
-                ISurfaceSolver::kHostDepth); // the capacity ramps on every cell's depth
-            if (amr_dynamic_) {
-                // A5' D4: the rates come from the authored cells, on a fresh publication of
-                // their depths and rainfall; the run cells take the area-weighted sum.
-                published_stale_ = true;
-                publishIfStale();
-                if (!amr_publish_error_.empty())
-                    throw std::runtime_error("AMR DYNAMIC publication failed: " +
-                                             amr_publish_error_);
-                infil_.updateRates(authored_mesh_, published_, infil_elapsed_,
-                                   surface::infiltrationFactors(ctx, t), options_.num_threads);
-                amr_infil_rate_ = published_.infil_rate;
-                amrInfilRatesToRun();
-            } else {
-                infil_.updateRates(mesh_, state_, infil_elapsed_,
-                                   surface::infiltrationFactors(ctx, t), options_.num_threads,
-                                   state_.frost_open.empty() ? nullptr : &state_.frost_open);
+            if (!refreshInfiltrationOnDevice(surface::infiltrationFactors(ctx, t))) {
+                // INFIL_MEMORY APPLIED: commit the histories to what the surface took over the
+                // span accounted so far, then let the refresh start the next offer.
+                if (infil_.appliedMemory() && !infil_applied_since_.empty()) {
+                    ensureHostLedgers(ISurfaceSolver::kLedgerMemory);
+                    infil_.commitApplied(infil_applied_since_, infil_offered_since_, infil_span_since_,
+                                         surface::infiltrationFactors(ctx, t), options_.num_threads);
+                    std::fill(infil_offered_since_.begin(), infil_offered_since_.end(), 0.0);
+                    std::fill(infil_applied_since_.begin(), infil_applied_since_.end(), 0.0);
+                    infil_span_since_ = 0.0;
+                    ledgersChangedOnHost(ISurfaceSolver::kLedgerMemory);
+                }
+                ensureHostSurface(
+                    ISurfaceSolver::kHostDepth); // the capacity ramps on every cell's depth
+                if (amr_dynamic_) {
+                    // A5' D4: the rates come from the authored cells, on a fresh publication of
+                    // their depths and rainfall; the run cells take the area-weighted sum.
+                    published_stale_ = true;
+                    publishIfStale();
+                    if (!amr_publish_error_.empty())
+                        throw std::runtime_error("AMR DYNAMIC publication failed: " +
+                                                 amr_publish_error_);
+                    infil_.updateRates(authored_mesh_, published_, infil_elapsed_,
+                                       surface::infiltrationFactors(ctx, t), options_.num_threads);
+                    amr_infil_rate_ = published_.infil_rate;
+                    amrInfilRatesToRun();
+                } else {
+                    infil_.updateRates(mesh_, state_, infil_elapsed_,
+                                       surface::infiltrationFactors(ctx, t), options_.num_threads,
+                                       state_.frost_open.empty() ? nullptr : &state_.frost_open);
+                }
             }
             if (subsurface_.active())
                 subsurface_.publishInfiltration(state_, infil_.stepSeconds(),
@@ -4822,7 +4826,7 @@ void SurfaceRouter2D::surfaceRestoredFromHotstart(SimulationContext& ctx) {
         return;
     solver_->resyncFromVolumes(sim_time_);
     ledgersChangedOnHost(ISurfaceSolver::kLedgerAll | ISurfaceSolver::kHostTransport |
-                         ISurfaceSolver::kHostEdgeFlux);
+                         ISurfaceSolver::kHostEdgeFlux | ISurfaceSolver::kHostInfilRate);
     if (amr_dynamic_) { // the restore wrote the run state (hotstartState): republish from it
         if (!amr_infil_rate_.empty())
             amr_infil_rate_ = state_.infil_rate;
@@ -5221,6 +5225,47 @@ void SurfaceRouter2D::resolveBoundaryValues(SimulationContext& ctx, double t) {
 }
 
 /**
+ * @brief True when each cell's held rates are the whole of its rainfall and infiltration.
+ * @details Snow, a staged groundwater coupling, the RK2 rain receipts, frozen ground, an aquifer
+ * and an adapting mesh each add a host-side share or a per-cell rule; those runs keep the host
+ * passes. Every condition is fixed at initialize().
+ */
+bool SurfaceRouter2D::cellRatesAreWholeSource() const noexcept {
+    return !amr_dynamic_ && !common_stage_ && !subsurface_.active() && !state_.snow.active() &&
+           state_.rk2_rain_pending.empty() && state_.frost_open.empty();
+}
+
+/**
+ * @brief Offer the infiltration refresh to the solver's backend (ISurfaceSolver).
+ * @return false when the host commits and refreshes the rates itself.
+ */
+bool SurfaceRouter2D::refreshInfiltrationOnDevice(surface::InfilBank::Factors factors) {
+    if (!solver_ || !cellRatesAreWholeSource())
+        return false;
+    ISurfaceSolver::InfiltrationRefresh refresh;
+    refresh.export_history = [this](InfiltrationHistory& out) { infil_.exportHistory(out); };
+    refresh.dt = infil_elapsed_;
+    refresh.applied_memory = infil_.appliedMemory();
+    refresh.commit_span =
+        infil_.appliedMemory() && !infil_applied_since_.empty() ? infil_span_since_ : 0.0;
+    refresh.infil_factor = factors.infiltration;
+    refresh.recovery_factor = factors.recovery;
+    refresh.metres_per_foot = ucf::FT_TO_M;
+    refresh.feet_per_metre = 1.0 / ucf::FT_TO_M;
+    if (!infil_on_device_ && infil_offered_since_.size() == state_.infil_rate.size())
+        refresh.offered_since = &infil_offered_since_;
+    if (!solver_->refreshInfiltration(refresh)) {
+        if (infil_on_device_)
+            throw std::runtime_error("The 2D backend gave up the infiltration histories mid-run.");
+        return false;
+    }
+    infil_on_device_ = true;
+    if (refresh.commit_span > 0.0)
+        infil_span_since_ = 0.0;
+    return true;
+}
+
+/**
  * @brief Consume one completed surface batch's accepted receipts into SI water/report ledgers.
  * @param[in,out] ctx Matching mass_balance_2d and current native coupling_volume before queue
  * handoff.
@@ -5282,14 +5327,19 @@ void SurfaceRouter2D::accumulateMassBalance(SimulationContext& ctx, double dt) {
     device_fold_request.block_partials = partials;
     device_fold_request.nblocks = nblocks;
     device_fold_request.infiltration = do_infil;
+    device_fold_request.dt = dt;
+    device_fold_request.rainfall = cellRatesAreWholeSource();
     const bool device_fold = solver_ && solver_->foldLedgers(device_fold_request);
     if (!device_fold)
         ensureHostSurface(ISurfaceSolver::kHostVolume); // the storage term reads every cell
+    // Nothing is left for the host when the device booked the rainfall and holds the offers.
+    const bool host_pass =
+        !(device_fold && device_fold_request.rainfall && (infil_on_device_ || !track_memory));
     const int mb_threads = route_aq ? 1 : std::max(1, std::min(options_.num_threads, nblocks));
 #if defined(SWMM_USE_OPENMP)
 #pragma omp parallel for schedule(static) num_threads(mb_threads) if (mb_threads > 1)
 #endif
-    for (int b = 0; b < nblocks; ++b) {
+    for (int b = 0; b < (host_pass ? nblocks : 0); ++b) {
         double rain_b = 0.0, infil_b = 0.0, storage_b = 0.0, snow_b = 0.0;
         const int i_end = std::min(nt, (b + 1) * kMassBalanceBlock);
         for (int i = b * kMassBalanceBlock; i < i_end; ++i) {
@@ -5300,7 +5350,9 @@ void SurfaceRouter2D::accumulateMassBalance(SimulationContext& ctx, double dt) {
                 common_stage_
                     ? std::max(0.0, state_.runtime_forcings.rate(1, i, state_.rainfall[ui]))
                     : state_.rainfall[ui];
-            if (split_snow) {
+            if (device_fold && device_fold_request.rainfall) {
+                // booked on the device
+            } else if (split_snow) {
                 rain_cum_[ui] += rain_rate * weather_area * dt;
                 snow_b += state_.snow.owns(i) ? state_.snow.ledgers()[ui].liquid : rain_cum_[ui];
             } else if (!state_.rk2_rain_pending.empty()) {
@@ -5316,7 +5368,7 @@ void SurfaceRouter2D::accumulateMassBalance(SimulationContext& ctx, double dt) {
             }
             // The offered infiltration of the memory reads host arrays only, so it stays here
             // whichever side folds the applied ledgers.
-            if (do_infil && track_memory)
+            if (do_infil && track_memory && !infil_on_device_)
                 infil_offered_since_[ui] += state_.infil_rate[ui] * dt;
             if (device_fold)
                 continue; // the backend consumed the applied ledgers and summed the storage
@@ -5371,7 +5423,8 @@ void SurfaceRouter2D::accumulateMassBalance(SimulationContext& ctx, double dt) {
             }
             storage_b += state_.volume[ui];
         }
-        partials[4 * b] = rain_b;
+        if (!(device_fold && device_fold_request.rainfall))
+            partials[4 * b] = rain_b;
         if (!device_fold) {
             partials[4 * b + 1] = infil_b;
             partials[4 * b + 2] = storage_b;
@@ -5624,6 +5677,20 @@ void SurfaceRouter2D::attachSolver(SimulationContext& ctx) {
                       mesh_.n_quads(), reason.c_str());
         if (announce)
             thread_warnings_.emplace_back(buf);
+        if (announce && options_.flux_precision == 1) {
+            const bool applied = options_.momentum == Momentum2D::FULL_SWE &&
+                                 options_.reconstruction_order == 1 &&
+                                 (backend_name_.rfind("omp", 0) == 0 ||
+                                  backend_name_.rfind("cuda", 0) == 0 ||
+                                  backend_name_.rfind("hip", 0) == 0 ||
+                                  backend_name_.rfind("sycl", 0) == 0);
+            thread_warnings_.emplace_back(
+                applied ? "2D solver: FLUX_PRECISION SINGLE: face fluxes are solved in single "
+                          "precision; results differ slightly from DOUBLE."
+                        : "2D solver: FLUX_PRECISION SINGLE has no effect here: it applies to "
+                          "MOMENTUM_EQUATION FULL_SWE with RECONSTRUCTION_ORDER 1 on the OMP, "
+                          "CUDA, HIP and SYCL backends.");
+        }
         if (announce && options_.momentumPhysics()) {
             std::snprintf(
                 buf, sizeof buf,
@@ -5692,6 +5759,7 @@ void SurfaceRouter2D::attachSolver(SimulationContext& ctx) {
     ledgers.coupling_cumulative = &coupling_cum_applied_;
     ledgers.subcatch_recharge = &subcatch_recharge_;
     ledgers.cell_subcatch = &cell_subcatch_;
+    ledgers.rain_cumulative = &rain_cum_;
     solver_->bindLedgers(ledgers);
 }
 

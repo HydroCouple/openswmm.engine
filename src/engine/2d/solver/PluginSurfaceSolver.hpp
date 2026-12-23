@@ -156,6 +156,9 @@ public:
     bool foldLedgers(const LedgerFold& fold) override {
         return owner_->invoke([&] { return solver_->foldLedgers(fold); });
     }
+    bool refreshInfiltration(const InfiltrationRefresh& refresh) override {
+        return owner_->invoke([&] { return solver_->refreshInfiltration(refresh); });
+    }
     void ensureHost(unsigned fields) noexcept override {
         try {
             owner_->invoke([&] { solver_->ensureHost(fields); });

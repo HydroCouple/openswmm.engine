@@ -23,6 +23,12 @@ retroactive.
 
 ## [Unreleased]
 
+- **Less fixed work per window on the 2D GPU solver (#411).** The Kokkos solver rebuilds its lists
+  only when a cell changes activity or time-step tier, forms edge fluxes only when something reads
+  them, and runs infiltration and its share of the mass balance on the device. Results are
+  identical on the OpenMP backend; not yet run on a CUDA device. The solver plugin ABI is 24.
+- **`[2D_OPTIONS] FLUX_PRECISION SINGLE` (#411).** Opt-in single-precision face fluxes for
+  first-order FULL_SWE on the Kokkos backends, for cards that are slow in double precision.
 - **Windows test builds no longer fail on a DLL that another test is copying.** Test programs
   that share an output directory each copied the same runtime DLLs into it after linking, in
   place. vcpkg's `z-applocal`, which runs on that directory after every link, stopped the

@@ -135,10 +135,10 @@ TEST(AmrOptions, WritersKeepTheKeysOnlyWhenSet) {
         std::vector<std::pair<std::string, std::string>> want; ///< key, value read back
     };
     const std::vector<Case> cases = {
-        {"defaults", "", {{"AMR", "OFF"}, {"AMR_TERRAIN_TOL", "0.05"}}},
+        {"defaults", "", {{"AMR", "OFF"}, {"AMR_TERRAIN_TOL", "0.05"}, {"FLUX_PRECISION", "DOUBLE"}}},
         {"set",
-         "AMR DYNAMIC\nAMR_TERRAIN_TOL 0.2\n",
-         {{"AMR", "DYNAMIC"}, {"AMR_TERRAIN_TOL", "0.2"}}},
+         "AMR DYNAMIC\nAMR_TERRAIN_TOL 0.2\nFLUX_PRECISION SINGLE\n",
+         {{"AMR", "DYNAMIC"}, {"AMR_TERRAIN_TOL", "0.2"}, {"FLUX_PRECISION", "SINGLE"}}},
     };
     const char* kGpkgId = "org.hydrocouple.openswmm.plugins.geopackage";
     for (const auto& c : cases) {
@@ -151,6 +151,7 @@ TEST(AmrOptions, WritersKeepTheKeysOnlyWhenSet) {
         const auto text = slurp(saved);
         if (c.extra.empty()) {
             EXPECT_EQ(text.find("\nAMR"), std::string::npos) << text;
+            EXPECT_EQ(text.find("FLUX_PRECISION"), std::string::npos) << text;
         } else {
             EXPECT_NE(text.find("AMR                    DYNAMIC\n"), std::string::npos) << text;
             EXPECT_NE(text.find("AMR_TERRAIN_TOL        0.20000000000000001\n"), std::string::npos)

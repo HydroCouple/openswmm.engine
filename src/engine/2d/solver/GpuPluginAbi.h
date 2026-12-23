@@ -119,7 +119,10 @@ extern "C" {
 /* v23: SurfaceStateData adds the forcing change epochs (rain_epoch, coupling_epoch, evap_epoch,
  * infil_epoch) and MeshData adds edge_conveyance_epoch (the WebGPU host's prep epochs), so both
  * layouts change. Rebuild surface plugins. */
-#define OPENSWMM_GPU_ABI_VERSION 23
+/* v24: ISurfaceSolver adds refreshInfiltration (the infiltration kernels on the device), and
+ * LedgerBindings and LedgerFold gain the rainfall share, so the vtable and both layouts change.
+ * Rebuild surface plugins. */
+#define OPENSWMM_GPU_ABI_VERSION 24
 
 /**
  * @name Surface solver capabilities (OpenSwmmGpuProbe::capabilities)

@@ -356,6 +356,9 @@ public:
      * edits are not validated here. No allocation or ownership transfer.
      */
     surface::InfilBank& bank() noexcept { return bank_; }
+    /// The kernels' parameters and histories for a device backend; a cell with no method of its
+    /// own, or one its aquifer owns, gets method -1 (updateRates skips the same cells).
+    void exportHistory(InfiltrationHistory& out) const;
     /// Read-only view of bank(), for checkpoint copies.
     const surface::InfilBank& bank() const noexcept { return bank_; }
 

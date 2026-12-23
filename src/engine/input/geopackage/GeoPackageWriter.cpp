@@ -2852,6 +2852,8 @@ static void write_options_2d(sqlite3* db, const SimulationContext& ctx, const st
         insert("2D_ORDER2_TIME_SCHEME", o.order2_time_scheme != 0 ? "HANCOCK" : "RK2");
     if (o.lts_window_align == 0)
         insert("2D_LTS_WINDOW_ALIGN", "NO");
+    if (o.flux_precision != 0)
+        insert("2D_FLUX_PRECISION", "SINGLE");
     if (o.amr != 0)
         insert("2D_AMR", "DYNAMIC");
     if (o.amr_terrain_tol != 0.05)

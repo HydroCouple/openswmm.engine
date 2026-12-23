@@ -710,6 +710,10 @@ struct SolverOptions2D {
     /// the coarsest level a leaf may reach (0 = the base of the tree). Appended after
     /// lts_window_align for the same plugin-layout reason; no marcher reads them.
     int amr = 0;                     ///< 0 OFF, 1 DYNAMIC
+    /// [2D_OPTIONS] FLUX_PRECISION DOUBLE|SINGLE: the arithmetic of the first-order FULL_SWE face
+    /// flux on a Kokkos plugin. SINGLE changes results slightly; volumes, transfers and ledgers
+    /// stay double, so water is conserved as before. Other solvers and schemes ignore it.
+    int flux_precision = 0;          ///< 0 DOUBLE (default), 1 SINGLE
     double amr_terrain_tol = 0.05;   ///< AMR_TERRAIN_TOL (m)
     double amr_terrain_ratio = 0.25; ///< AMR_TERRAIN_RATIO (share of the family's mean depth)
     double amr_surface_tol = 0.002;  ///< AMR_SURFACE_TOL (m)

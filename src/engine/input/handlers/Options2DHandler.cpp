@@ -303,6 +303,13 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
             opts.lts_window_align = 0;
         else
             return "Unknown LTS_WINDOW_ALIGN: " + val + " (expected NO|YES)";
+    } else if (iequals(key, "FLUX_PRECISION")) {
+        if (iequals(val, "DOUBLE"))
+            opts.flux_precision = 0;
+        else if (iequals(val, "SINGLE"))
+            opts.flux_precision = 1;
+        else
+            return "Unknown FLUX_PRECISION: " + val + " (expected DOUBLE|SINGLE)";
     } else if (iequals(key, "AMR")) {
         if (iequals(val, "OFF"))
             opts.amr = 0;
@@ -733,6 +740,7 @@ std::span<const char* const> current2DOptionKeys() {
         "SMAGORINSKY_CS",
         "EDDY_VISCOSITY_BACKGROUND",
         "MIXING_LENGTH_COEFFICIENT",
+        "FLUX_PRECISION",
         "RECONSTRUCTION_ORDER",
         "ORDER2_TIME_SCHEME",
         "LTS_WINDOW_ALIGN",
