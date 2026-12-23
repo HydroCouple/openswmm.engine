@@ -77,6 +77,34 @@ RunMesh buildRunMesh(const RefinementForest& forest, const MeshData& authored,
                      std::span<const std::uint8_t> pinned_authored, bool validate = true);
 
 /**
+ * @brief The forest's current leaves against a previous run mesh (plan
+ * 2D_AMR_INCREMENTAL_RUN_MESH_PLAN_2026-12-22, step I1): the new leaf mesh and overlaps in run
+ * order, as buildRunMesh() produces them, and the maps between the two cell numberings.
+ * @details A new cell is unchanged when the previous run mesh has a cell of the same forest node
+ * with the same three vertices and the same green flag; every other cell is added, and a
+ * previous cell no new cell matches is removed. Only the added cells' overlaps are computed (an
+ * unchanged cell keeps its previous row), and the cells are ordered by the same key and the
+ * same stable sort as the full build, so the order is the full build's.
+ */
+struct RunMeshDelta {
+    LeafMesh leaf;               ///< The new leaves in run order
+    CellOverlaps overlaps;       ///< Their overlaps, in run order
+    std::vector<int> old_of_new; ///< New run cell -> previous run cell, -1 when added
+    std::vector<int> new_of_old; ///< Previous run cell -> new run cell, -1 when removed
+    int n_added = 0;             ///< New cells with no previous cell
+    int n_removed = 0;           ///< Previous cells with no new cell
+};
+
+/**
+ * @brief The delta of the forest's current leaves against `prev` (see RunMeshDelta).
+ * @param[in] forest Attached to the authored mesh `prev` was built over.
+ * @param[in] prev The run mesh of this forest's leaves before the latest edits.
+ * @throws std::invalid_argument if the forest is not attached or `prev` is not this forest's;
+ * std::logic_error if the forest has vertices the authored mesh lacks.
+ */
+RunMeshDelta runMeshDelta(const RefinementForest& forest, const RunMesh& prev);
+
+/**
  * @brief The mesh-side part of plan §4.1 rule 1: may this family be joined?
  * @details True when `parent` is a split node whose four children are leaves at or above
  * `min_level` + 1, none of the children's run cells is pinned, no same-level neighbor across a

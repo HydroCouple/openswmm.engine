@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -484,4 +485,120 @@ TEST(AmrRunMesh, HaloByDistanceTakesEachFrontCellsOwnReach) {
     EXPECT_GT(in_both, in_halo);
     std::printf("[AMR-halo] own reach: fronts %d and %d, ring %d, one wave %d, both %d of %d\n", lo,
                 hi, in_ring, in_halo, in_both, nc);
+}
+
+// Plan 2D_AMR_INCREMENTAL_RUN_MESH_PLAN_2026-12-22, I1: over random joins and splits the delta
+// against the previous run mesh gives the full build's leaves and overlaps in the full build's
+// order, its maps pair exactly the cells with the same vertices, and it names every change.
+TEST(AmrRunMesh, DeltaAgainstThePreviousRunMeshIsTheFullBuild) {
+    const Base b = grid(8, 7, 1.5);
+    RefinementForest f = attachedMesherForest(b);
+    MeshData a = authoredOf(f);
+    BoundaryData bd;
+    decorate(a, bd);
+    const auto pinned = pinnedAuthoredCells(a, &bd, {});
+    RunMesh run = buildRunMesh(f, a, pinned);
+
+    std::mt19937 rng(7);
+    int steps_with_change = 0, added_total = 0, removed_total = 0, identity_steps = 0;
+    for (int step = 0; step < 40; ++step) {
+        SCOPED_TRACE("step " + std::to_string(step));
+        int changed = 0;
+        if (step % 2 == 0) {
+            // Join a random half of the eligible families.
+            std::vector<int> families = eligibleFamilies(f, run, a);
+            std::shuffle(families.begin(), families.end(), rng);
+            families.resize(families.size() / 2 + (families.empty() ? 0 : 1));
+            changed = f.coarsen(families);
+        } else {
+            // Split one to three random leaves that are not authored cells.
+            std::vector<int> leaves;
+            for (int n = 0; n < f.nodeCount(); ++n)
+                if (f.isLeaf(n) && !f.authoredLeaf(n))
+                    leaves.push_back(n);
+            std::shuffle(leaves.begin(), leaves.end(), rng);
+            leaves.resize(std::min<std::size_t>(leaves.size(), 1 + rng() % 3));
+            changed = f.refine(leaves);
+        }
+        const RunMeshDelta d = runMeshDelta(f, run);
+        const RunMesh full = buildRunMesh(f, a, pinned);
+        const int nc = full.mesh.n_cells();
+
+        // The full build's leaves and overlaps, in its order.
+        EXPECT_EQ(d.leaf.tri, full.leaf.tri);
+        EXPECT_EQ(d.leaf.node, full.leaf.node);
+        EXPECT_EQ(d.leaf.level, full.leaf.level);
+        EXPECT_EQ(d.leaf.green, full.leaf.green);
+        EXPECT_EQ(d.leaf.base_cell, full.leaf.base_cell);
+        EXPECT_EQ(d.leaf.leaf_vertex, full.leaf.leaf_vertex);
+        EXPECT_EQ(d.overlaps.offset, full.overlaps.offset);
+        EXPECT_EQ(d.overlaps.authored, full.overlaps.authored);
+        EXPECT_EQ(d.overlaps.fraction, full.overlaps.fraction);
+
+        // The maps: inverse of each other, and a pair has the same vertices and level.
+        ASSERT_EQ(d.old_of_new.size(), static_cast<std::size_t>(nc));
+        ASSERT_EQ(d.new_of_old.size(), static_cast<std::size_t>(run.mesh.n_cells()));
+        std::set<std::array<int, 3>> old_triples;
+        for (int c = 0; c < run.mesh.n_cells(); ++c)
+            old_triples.insert({run.mesh.cell_vertex(c, 0), run.mesh.cell_vertex(c, 1),
+                                run.mesh.cell_vertex(c, 2)});
+        int added = 0, removed = 0;
+        for (int p = 0; p < nc; ++p) {
+            const int c = d.old_of_new[static_cast<std::size_t>(p)];
+            const std::array<int, 3> t{full.mesh.cell_vertex(p, 0), full.mesh.cell_vertex(p, 1),
+                                       full.mesh.cell_vertex(p, 2)};
+            if (c < 0) {
+                ++added;
+                EXPECT_EQ(old_triples.count(t), 0u) << "new cell " << p << " was in the old mesh";
+                continue;
+            }
+            ASSERT_LT(c, run.mesh.n_cells());
+            EXPECT_EQ(d.new_of_old[static_cast<std::size_t>(c)], p);
+            EXPECT_TRUE(sameTriple(run.mesh, c, full.mesh, p)) << "new " << p << " old " << c;
+            EXPECT_EQ(run.level[static_cast<std::size_t>(c)],
+                      full.level[static_cast<std::size_t>(p)]);
+            EXPECT_EQ(run.leaf.node[static_cast<std::size_t>(c)],
+                      full.leaf.node[static_cast<std::size_t>(p)]);
+        }
+        for (int c = 0; c < run.mesh.n_cells(); ++c) {
+            const int p = d.new_of_old[static_cast<std::size_t>(c)];
+            if (p < 0)
+                ++removed;
+            else
+                EXPECT_EQ(d.old_of_new[static_cast<std::size_t>(p)], c);
+        }
+        EXPECT_EQ(d.n_added, added);
+        EXPECT_EQ(d.n_removed, removed);
+        EXPECT_EQ(nc - added, run.mesh.n_cells() - removed) << "the unchanged cells disagree";
+        if (changed == 0) {
+            EXPECT_EQ(added, 0);
+            EXPECT_EQ(removed, 0);
+            ++identity_steps;
+        } else {
+            EXPECT_GT(added + removed, 0);
+            ++steps_with_change;
+        }
+        added_total += added;
+        removed_total += removed;
+        run = full;
+    }
+    EXPECT_GT(steps_with_change, 10);
+    EXPECT_GT(added_total, 0);
+    EXPECT_GT(removed_total, 0);
+
+    // With the forest unchanged the delta is the identity.
+    const RunMeshDelta same = runMeshDelta(f, run);
+    EXPECT_EQ(same.n_added, 0);
+    EXPECT_EQ(same.n_removed, 0);
+    EXPECT_EQ(same.overlaps.authored, run.overlaps.authored);
+    for (int p = 0; p < run.mesh.n_cells(); ++p)
+        EXPECT_EQ(same.old_of_new[static_cast<std::size_t>(p)], p);
+
+    // A delta against a run mesh of another forest is refused.
+    const Base other = grid(4, 4, 0.5);
+    const RefinementForest g = attachedMesherForest(other);
+    EXPECT_THROW((void)runMeshDelta(g, run), std::invalid_argument);
+    std::printf("[AMR-I1] delta: %d steps changed the mesh, %d left it (%d added, %d removed in "
+                "all), %d cells now\n",
+                steps_with_change, identity_steps, added_total, removed_total, run.mesh.n_cells());
 }

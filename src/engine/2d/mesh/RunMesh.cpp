@@ -88,20 +88,19 @@ std::vector<std::uint8_t> pinnedAuthoredCells(const MeshData& a, const BoundaryD
 
 namespace {
 
-/// Order the run cells by the first authored cell each covers. [2D_TRIANGLES] is required to be
-/// in the tree's closure order (closureMismatch), so with nothing coarsened the leaf order is the
-/// authored order already; under coarsening this keeps the run order aligned with it, a coarse
-/// cell sitting where its first authored cell was.
-void orderByFirstAuthored(LeafMesh& lm, CellOverlaps& ov) {
-    const int nc = static_cast<int>(lm.tri.size() / 3);
-    std::vector<int> key(static_cast<std::size_t>(nc), std::numeric_limits<int>::max());
-    for (int c = 0; c < nc; ++c)
-        for (int e = ov.offset[static_cast<std::size_t>(c)];
-             e < ov.offset[static_cast<std::size_t>(c) + 1]; ++e)
-            key[static_cast<std::size_t>(c)] = std::min(key[static_cast<std::size_t>(c)],
-                                                        ov.authored[static_cast<std::size_t>(e)]);
-    // Counting sort on the key, stable: the order a stable sort by key gives, in linear time.
-    // A cell without overlaps (key INT_MAX) goes after every other, as the sort placed it.
+/// The lowest authored cell under run cell c of `ov`; INT_MAX when it covers none.
+int firstAuthored(const CellOverlaps& ov, int c) {
+    int key = std::numeric_limits<int>::max();
+    for (int e = ov.offset[static_cast<std::size_t>(c)];
+         e < ov.offset[static_cast<std::size_t>(c) + 1]; ++e)
+        key = std::min(key, ov.authored[static_cast<std::size_t>(e)]);
+    return key;
+}
+
+/// The order a stable sort by key gives, as a counting sort in linear time. A cell without a key
+/// (INT_MAX) goes after every other, as the sort placed it.
+std::vector<int> stableOrderByKey(std::span<const int> key) {
+    const int nc = static_cast<int>(key.size());
     int n_key = 0;
     for (const int k : key)
         if (k != std::numeric_limits<int>::max())
@@ -118,6 +117,19 @@ void orderByFirstAuthored(LeafMesh& lm, CellOverlaps& ov) {
     std::vector<int> order(static_cast<std::size_t>(nc));
     for (int c = 0; c < nc; ++c)
         order[static_cast<std::size_t>(start[bucket(c)]++)] = c;
+    return order;
+}
+
+/// Order the run cells by the first authored cell each covers. [2D_TRIANGLES] is required to be
+/// in the tree's closure order (closureMismatch), so with nothing coarsened the leaf order is the
+/// authored order already; under coarsening this keeps the run order aligned with it, a coarse
+/// cell sitting where its first authored cell was.
+void orderByFirstAuthored(LeafMesh& lm, CellOverlaps& ov) {
+    const int nc = static_cast<int>(lm.tri.size() / 3);
+    std::vector<int> key(static_cast<std::size_t>(nc));
+    for (int c = 0; c < nc; ++c)
+        key[static_cast<std::size_t>(c)] = firstAuthored(ov, c);
+    const std::vector<int> order = stableOrderByKey(key);
     LeafMesh pl;
     pl.vx = std::move(lm.vx);
     pl.vy = std::move(lm.vy);
@@ -334,6 +346,108 @@ RunMesh buildRunMesh(const RefinementForest& f, const MeshData& a,
             throw std::invalid_argument("RunMesh: " + why);
     buildVertexStencils(m);
     return r;
+}
+
+RunMeshDelta runMeshDelta(const RefinementForest& f, const RunMesh& prev) {
+    if (!f.attached())
+        throw std::invalid_argument("runMeshDelta: the forest is not attached to an authored mesh");
+    if (f.vertexCount() != f.baseVertexCount())
+        throw std::logic_error("runMeshDelta: the forest has vertices the authored mesh lacks");
+    const int no = prev.mesh.n_cells();
+    if (prev.cells_of_node.size() != static_cast<std::size_t>(f.nodeCount()) ||
+        prev.level.size() != static_cast<std::size_t>(no) ||
+        prev.overlaps.offset.size() != static_cast<std::size_t>(no) + 1)
+        throw std::invalid_argument("runMeshDelta: the previous run mesh is not this forest's");
+
+    // The leaves in leaf order; every vertex is authored, so the ids are the forest's.
+    LeafMesh lm = f.leafMesh();
+    const int nc = static_cast<int>(lm.tri.size() / 3);
+
+    // 1. Each new cell against the previous cells of its node: the same three vertices and the
+    //    same green flag make it unchanged. The rest are added.
+    std::vector<int> old_of(static_cast<std::size_t>(nc), -1);
+    std::vector<int> added_of(static_cast<std::size_t>(nc), -1); // leaf index -> row in `added`
+    LeafMesh added;
+    for (int i = 0; i < nc; ++i) {
+        const auto ui = static_cast<std::size_t>(i);
+        const int n = lm.node[ui];
+        const bool green = lm.green[ui] != 0;
+        for (const int c : prev.cells_of_node[static_cast<std::size_t>(n)]) {
+            if (c < 0 || (prev.level[static_cast<std::size_t>(c)] < 0) != green)
+                continue;
+            if (prev.mesh.cell_vertex(c, 0) == lm.tri[ui * 3] &&
+                prev.mesh.cell_vertex(c, 1) == lm.tri[ui * 3 + 1] &&
+                prev.mesh.cell_vertex(c, 2) == lm.tri[ui * 3 + 2]) {
+                old_of[ui] = c;
+                break;
+            }
+        }
+        if (old_of[ui] >= 0)
+            continue;
+        added_of[ui] = static_cast<int>(added.node.size());
+        for (int k = 0; k < 3; ++k)
+            added.tri.push_back(lm.tri[ui * 3 + static_cast<std::size_t>(k)]);
+        added.base_cell.push_back(lm.base_cell[ui]);
+        added.node.push_back(n);
+        added.level.push_back(lm.level[ui]);
+        added.green.push_back(lm.green[ui]);
+    }
+
+    // 2. Overlaps for the added cells only: an unchanged cell's row is its previous row, the
+    //    overlaps of a cell being a function of its node, vertices and green flag alone.
+    const CellOverlaps add_ov = f.overlaps(added);
+
+    // 3. The same key and the same stable sort as the full build give the same order.
+    std::vector<int> key(static_cast<std::size_t>(nc));
+    for (int i = 0; i < nc; ++i) {
+        const auto ui = static_cast<std::size_t>(i);
+        key[ui] = old_of[ui] >= 0 ? firstAuthored(prev.overlaps, old_of[ui])
+                                  : firstAuthored(add_ov, added_of[ui]);
+    }
+    const std::vector<int> order = stableOrderByKey(key);
+
+    // 4. The leaves and overlaps in run order, and the maps.
+    RunMeshDelta d;
+    d.leaf.vx = std::move(lm.vx);
+    d.leaf.vy = std::move(lm.vy);
+    d.leaf.vz = std::move(lm.vz);
+    d.leaf.leaf_vertex = std::move(lm.leaf_vertex);
+    d.leaf.tri.reserve(lm.tri.size());
+    d.leaf.base_cell.reserve(static_cast<std::size_t>(nc));
+    d.leaf.node.reserve(static_cast<std::size_t>(nc));
+    d.leaf.level.reserve(static_cast<std::size_t>(nc));
+    d.leaf.green.reserve(static_cast<std::size_t>(nc));
+    d.overlaps.offset.reserve(static_cast<std::size_t>(nc) + 1);
+    d.overlaps.offset.push_back(0);
+    d.old_of_new.resize(static_cast<std::size_t>(nc));
+    d.new_of_old.assign(static_cast<std::size_t>(no), -1);
+    for (int p = 0; p < nc; ++p) {
+        const int i = order[static_cast<std::size_t>(p)];
+        const auto ui = static_cast<std::size_t>(i);
+        for (int k = 0; k < 3; ++k)
+            d.leaf.tri.push_back(lm.tri[ui * 3 + static_cast<std::size_t>(k)]);
+        d.leaf.base_cell.push_back(lm.base_cell[ui]);
+        d.leaf.node.push_back(lm.node[ui]);
+        d.leaf.level.push_back(lm.level[ui]);
+        d.leaf.green.push_back(lm.green[ui]);
+        const bool kept = old_of[ui] >= 0;
+        const CellOverlaps& src = kept ? prev.overlaps : add_ov;
+        const auto row = static_cast<std::size_t>(kept ? old_of[ui] : added_of[ui]);
+        for (int e = src.offset[row]; e < src.offset[row + 1]; ++e) {
+            d.overlaps.authored.push_back(src.authored[static_cast<std::size_t>(e)]);
+            d.overlaps.fraction.push_back(src.fraction[static_cast<std::size_t>(e)]);
+        }
+        d.overlaps.offset.push_back(static_cast<int>(d.overlaps.authored.size()));
+        d.old_of_new[static_cast<std::size_t>(p)] = old_of[ui];
+        if (kept)
+            d.new_of_old[static_cast<std::size_t>(old_of[ui])] = p;
+        else
+            ++d.n_added;
+    }
+    for (const int p : d.new_of_old)
+        if (p < 0)
+            ++d.n_removed;
+    return d;
 }
 
 bool familyMayCoarsen(const RefinementForest& f, const RunMesh& run, const MeshData& a, int parent,
