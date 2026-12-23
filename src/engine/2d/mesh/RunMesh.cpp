@@ -382,52 +382,55 @@ bool familyMayCoarsen(const RefinementForest& f, const RunMesh& run, const MeshD
 
 std::vector<std::uint8_t> haloByDistance(const MeshData& mesh, std::span<const std::uint8_t> front,
                                          double reach) {
+    const std::vector<double> each(static_cast<std::size_t>(mesh.n_cells()), reach);
+    return haloByDistance(mesh, front, each);
+}
+
+std::vector<std::uint8_t> haloByDistance(const MeshData& mesh, std::span<const std::uint8_t> front,
+                                         std::span<const double> reach) {
     const int nc = mesh.n_cells();
     std::vector<std::uint8_t> in(static_cast<std::size_t>(nc), 0);
-    // near[c]: the distance from the front to the side of c the wave enters by; the front and
-    // its first ring start at zero.
-    std::vector<double> near(static_cast<std::size_t>(nc), std::numeric_limits<double>::infinity());
+    // left[c]: the most distance any front cell's wave has left on reaching the side of c it
+    // enters by; a front cell and its first ring start with that front cell's whole reach.
+    std::vector<double> left(static_cast<std::size_t>(nc),
+                             -std::numeric_limits<double>::infinity());
     using Item = std::pair<double, int>;
-    std::priority_queue<Item, std::vector<Item>, std::greater<Item>> heap;
+    std::priority_queue<Item> heap; // the wave with the most distance left first
+    const auto offer = [&](int c, double budget) {
+        const auto uc = static_cast<std::size_t>(c);
+        in[uc] = 1;
+        if (budget > left[uc]) {
+            left[uc] = budget;
+            heap.emplace(budget, c);
+        }
+    };
     for (int c = 0; c < nc; ++c) {
         if (c >= static_cast<int>(front.size()) || !front[static_cast<std::size_t>(c)])
             continue;
-        in[static_cast<std::size_t>(c)] = 1;
-        near[static_cast<std::size_t>(c)] = 0.0;
-        heap.emplace(0.0, c);
+        const double r =
+            c < static_cast<int>(reach.size()) && reach[static_cast<std::size_t>(c)] > 0.0
+                ? reach[static_cast<std::size_t>(c)]
+                : 0.0;
+        offer(c, r);
         for (int k = 0; k < mesh.cell_vertex_count(c); ++k) {
             const int nb = mesh.cell_neighbour(c, k);
-            if (nb < 0)
-                continue;
-            const auto unb = static_cast<std::size_t>(nb);
-            if (!in[unb]) {
-                in[unb] = 1;
-                near[unb] = 0.0;
-                heap.emplace(0.0, nb);
-            }
+            if (nb >= 0)
+                offer(nb, r);
         }
     }
-    if (!(reach > 0.0))
-        return in;
     while (!heap.empty()) {
-        const auto [d, c] = heap.top();
+        const auto [b, c] = heap.top();
         heap.pop();
         const auto uc = static_cast<std::size_t>(c);
-        if (d > near[uc])
-            continue; // a shorter way to c was found after this entry was queued
-        const double through = d + std::sqrt(mesh.tri_area[uc]);
-        if (through > reach)
+        if (b < left[uc])
+            continue; // a wave with more left reached c after this entry was queued
+        const double through = b - std::sqrt(mesh.tri_area[uc]);
+        if (through < 0.0)
             continue;
         for (int k = 0; k < mesh.cell_vertex_count(c); ++k) {
             const int nb = mesh.cell_neighbour(c, k);
-            if (nb < 0)
-                continue;
-            const auto unb = static_cast<std::size_t>(nb);
-            if (through < near[unb]) {
-                near[unb] = through;
-                in[unb] = 1;
-                heap.emplace(through, nb);
-            }
+            if (nb >= 0 && through > left[static_cast<std::size_t>(nb)])
+                offer(nb, through);
         }
     }
     return in;

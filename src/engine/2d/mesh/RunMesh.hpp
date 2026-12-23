@@ -106,6 +106,19 @@ bool familyMayCoarsen(const RefinementForest& forest, const RunMesh& run, const 
 std::vector<std::uint8_t> haloByDistance(const MeshData& mesh, std::span<const std::uint8_t> front,
                                          double reach);
 
+/**
+ * @brief The halo with a reach of its own for every front cell (plan §4.2; A4'): the sweep of
+ * the one-reach form, where each front cell's wave starts with its own distance budget and a
+ * cell is taken when any wave reaches its near side with budget to spare. The front cells and
+ * their first ring are always taken; a reach at or below zero takes that cell's ring only.
+ * @param[in] mesh Mesh with topology built.
+ * @param[in] front One flag per cell: the wet/dry front.
+ * @param[in] reach One distance per cell in the mesh's length unit, read for the front cells.
+ * @return One flag per cell.
+ */
+std::vector<std::uint8_t> haloByDistance(const MeshData& mesh, std::span<const std::uint8_t> front,
+                                         std::span<const double> reach);
+
 } // namespace openswmm::twoD
 
 #endif // OPENSWMM_ENGINE_2D_MESH_RUN_MESH_HPP

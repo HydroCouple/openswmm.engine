@@ -432,3 +432,56 @@ TEST(AmrRunMesh, HaloByDistanceCountsEachCellForItsOwnSize) {
                 "reach %.0f m -> %d cells, of %d (rings by the smallest cell: %d)\n",
                 c0, amax, in_ring, reach, in_halo, 2.0 * reach, in_wider, nc, rings_by_smallest);
 }
+TEST(AmrRunMesh, HaloByDistanceTakesEachFrontCellsOwnReach) {
+    const RefinementForest f = attachedMesherForest(grid(6, 5, 1.5));
+    const MeshData a = authoredOf(f);
+    const int nc = a.n_cells();
+    int lo = 0, hi = 0;
+    double amax = 0.0;
+    for (int c = 0; c < nc; ++c) {
+        if (a.tri_cx[c] < a.tri_cx[lo])
+            lo = c;
+        if (a.tri_cx[c] > a.tri_cx[hi])
+            hi = c;
+        amax = std::max(amax, a.tri_area[static_cast<std::size_t>(c)]);
+    }
+    const double lmax = std::sqrt(amax), reach = 25.0;
+    ASSERT_GT(a.tri_cx[hi] - a.tri_cx[lo], reach + 2.0 * lmax)
+        << "the fronts must sit beyond each other's reach";
+    std::vector<std::uint8_t> front(static_cast<std::size_t>(nc), 0);
+    front[static_cast<std::size_t>(lo)] = front[static_cast<std::size_t>(hi)] = 1;
+    const auto dist = [&](int c, int from) {
+        return std::hypot(a.tri_cx[c] - a.tri_cx[from], a.tri_cy[c] - a.tri_cy[from]);
+    };
+
+    // The same reach for every front cell is the one-reach sweep, cell for cell.
+    std::vector<double> each(static_cast<std::size_t>(nc), 0.0);
+    each[static_cast<std::size_t>(lo)] = each[static_cast<std::size_t>(hi)] = reach;
+    EXPECT_EQ(haloByDistance(a, front, each), haloByDistance(a, front, reach));
+
+    // The low front's wave is still (its ring only); the high front's wave reaches.
+    each[static_cast<std::size_t>(lo)] = 0.0;
+    const auto halo = haloByDistance(a, front, each);
+    const auto ring = haloByDistance(a, front, 0.0);
+    const auto both = haloByDistance(a, front, reach);
+    int in_halo = 0, in_ring = 0, in_both = 0;
+    for (int c = 0; c < nc; ++c) {
+        const auto uc = static_cast<std::size_t>(c);
+        in_halo += halo[uc];
+        in_ring += ring[uc];
+        in_both += both[uc];
+        if (ring[uc])
+            EXPECT_TRUE(halo[uc]) << "ring cell " << c;
+        if (halo[uc])
+            EXPECT_TRUE(both[uc]) << "cell " << c;
+        if (halo[uc] && !ring[uc])
+            EXPECT_LE(dist(c, hi), reach + 2.0 * lmax)
+                << "cell " << c << " was reached from the still front at " << dist(c, lo);
+        if (both[uc] && !halo[uc])
+            EXPECT_LT(dist(c, lo), dist(c, hi)) << "cell " << c << " is on the reaching side";
+    }
+    EXPECT_GT(in_halo, in_ring);
+    EXPECT_GT(in_both, in_halo);
+    std::printf("[AMR-halo] own reach: fronts %d and %d, ring %d, one wave %d, both %d of %d\n", lo,
+                hi, in_ring, in_halo, in_both, nc);
+}

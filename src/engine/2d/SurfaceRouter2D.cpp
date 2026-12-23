@@ -6310,8 +6310,9 @@ void SurfaceRouter2D::amrAdaptIfDue(SimulationContext& ctx, double dt, bool fina
 /**
  * @brief Mark the families to coarsen and the coarse leaves to refine (plan §4.1, §4.2).
  * @details The front is every wet cell with a dry neighbor and every dry cell with a wet one;
- * the halo is every cell a wave can reach from it in one adapt interval (max |u| + √(gh) over
- * the wet cells; each cell crossed counts for its own length) and the front's first ring. A coarse
+ * the halo is every cell a wave can reach from it in one adapt interval (each front cell's own
+ * wave: max |u| + 2√(gh) over it and the wet cells within two rings of it, the dam-break front
+ * over a dry bed; each cell crossed counts for its own length) and the front's first ring. A coarse
  * leaf refines in the halo, or wet with a free surface its neighbors disagree with by more than
  * AMR_SURFACE_TOL, or with hidden terrain above AMR_TERRAIN_TOL or AMR_TERRAIN_RATIO of its
  * depth. A family coarsens when the forest can join it, familyMayCoarsen() allows it (the pins
@@ -6359,16 +6360,9 @@ void SurfaceRouter2D::amrMark(double dt_interval, std::vector<int>& to_join,
     const double dry = options_.dry_depth;
     std::vector<std::uint8_t> wet(static_cast<std::size_t>(nc), 0),
         front(static_cast<std::size_t>(nc), 0);
-    double speed = 0.0;
-    for (int c = 0; c < nc; ++c) {
-        const auto uc = static_cast<std::size_t>(c);
-        const double h = state_.depth[uc];
-        if (h > dry) {
-            wet[uc] = 1;
-            speed = std::max(speed, std::hypot(state_.face_vx[uc], state_.face_vy[uc]) +
-                                        std::sqrt(constants::GRAVITY_SI * h));
-        }
-    }
+    for (int c = 0; c < nc; ++c)
+        if (state_.depth[static_cast<std::size_t>(c)] > dry)
+            wet[static_cast<std::size_t>(c)] = 1;
     for (int c = 0; c < nc; ++c) {
         const auto uc = static_cast<std::size_t>(c);
         for (int k = 0; k < mesh_.cell_vertex_count(c) && !front[uc]; ++k) {
@@ -6377,8 +6371,38 @@ void SurfaceRouter2D::amrMark(double dt_interval, std::vector<int>& to_join,
                 front[uc] = 1;
         }
     }
-    const std::vector<std::uint8_t> guard =
-        haloByDistance(mesh_, front, dt_interval > 0.0 ? speed * dt_interval : 0.0);
+    // Each front cell's reach is its own wave's: the fastest the water within two rings of it
+    // can arrive, |u| + 2√(gh) (the dam-break front over a dry bed), over one interval. The
+    // jet at an inlet or a spill no longer sets the reach at a calm pool's shore.
+    std::vector<double> reach(static_cast<std::size_t>(nc), 0.0);
+    if (dt_interval > 0.0) {
+        const auto celerity = [&](int c) {
+            const auto uc = static_cast<std::size_t>(c);
+            if (!wet[uc])
+                return 0.0;
+            return std::hypot(state_.face_vx[uc], state_.face_vy[uc]) +
+                   2.0 * std::sqrt(constants::GRAVITY_SI * state_.depth[uc]);
+        };
+        for (int c = 0; c < nc; ++c) {
+            const auto uc = static_cast<std::size_t>(c);
+            if (!front[uc])
+                continue;
+            double speed = celerity(c);
+            for (int k = 0; k < mesh_.cell_vertex_count(c); ++k) {
+                const int nb = mesh_.cell_neighbour(c, k);
+                if (nb < 0)
+                    continue;
+                speed = std::max(speed, celerity(nb));
+                for (int j = 0; j < mesh_.cell_vertex_count(nb); ++j) {
+                    const int nb2 = mesh_.cell_neighbour(nb, j);
+                    if (nb2 >= 0)
+                        speed = std::max(speed, celerity(nb2));
+                }
+            }
+            reach[uc] = speed * dt_interval;
+        }
+    }
+    const std::vector<std::uint8_t> guard = haloByDistance(mesh_, front, reach);
 
     // §4.2: coarse leaves that refine back.
     for (int c = 0; c < nc; ++c) {
