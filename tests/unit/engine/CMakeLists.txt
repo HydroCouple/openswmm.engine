@@ -1549,7 +1549,9 @@ if(OPENSWMM_BUILD_2D)
     # attached (WALL) species held on the cell's bed.
     add_gtest_unit(test_engine_2d_transport_attached test_2d_transport_attached.cpp)
     target_compile_definitions(test_engine_2d_transport_attached PRIVATE
-        OPENSWMM_MESH_ATTACHED_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+        OPENSWMM_MESH_ATTACHED_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output"
+        SEDIMENT_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples/reactions"
+        BENCHMARK_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/benchmarks")
     if(TARGET openswmm_gpu_omp)
         # The particle rules on the OpenMP plugin, alone and against the CPU marcher, in process.
         add_dependencies(test_engine_2d_transport_attached openswmm_gpu_omp)

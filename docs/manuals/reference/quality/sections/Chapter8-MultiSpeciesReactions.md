@@ -253,7 +253,8 @@ admits — but the current set is:
 | `GW_DEPTH_M` | Depth of the reacting layer's centre below the ground surface (m) | groundwater |
 
 The hydraulic variables are supplied in the project's units, as treatment
-expressions are: lengths in ft or m and flow in the project's `FLOW_UNITS`.
+expressions are: lengths in ft or m, flow in the project's `FLOW_UNITS` and
+rainfall in in/hr or mm/hr.
 
 | Name | Meaning | Available in |
 |---|---|---|
@@ -263,11 +264,18 @@ expressions are: lengths in ft or m and flow in the project's `FLOW_UNITS`.
 | `RE` | Reynolds number, 4 R U / viscosity | pipes and mesh cells |
 | `US` | Shear velocity from Manning friction (ft/s or m/s) | pipes and mesh cells |
 | `FF` | Darcy-Weisbach friction factor from Manning roughness | pipes and mesh cells |
+| `RAIN` | Rainfall intensity on the element (in/hr or mm/hr, as a rain gage's) | mesh cells; 0 in pipes |
 
 Under `EULERIAN_ARD` and `LAGRANGIAN` every cell or parcel of a conduit reads
 that conduit's values. A link that is not a conduit reads `Q` only. An
 expression that reads a variable its scope does not have is refused by name
 rather than left to read zero.
+
+`RAIN` is the one exception. The cells of a 2D mesh run the pipe expressions
+(§10.2.6), so a pipe expression may read it, but a conduit receives no rain and
+reads 0. A model that reads it without a mesh carrying reaction species gets a
+warning that names the species. Tanks, groundwater, wet pools and LID layers
+refuse it.
 
 `TEMP` is the connection between Chapters 8 and 9: with `HEAT_TRANSPORT` on,
 each element's reaction expressions see **that element's own** temperature,

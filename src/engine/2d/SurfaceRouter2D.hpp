@@ -2156,13 +2156,17 @@ private:
     /// cell; empty unless the reaction system uses them.
     std::vector<double> react_hyd_, react_av_;
     /**
-     * @brief Fill react_hyd_ with D, Q, U, RE, US and FF of every wet cell, in project units.
+     * @brief Fill react_hyd_ with D, Q, U, RE, US, FF and RAIN of every wet cell, in project units.
      * @note D is state.depth, which the marcher keeps as V/area under both closures and uses in its
      * own friction and velocity. U is the cell speed, brought up to date
      * here because the engine otherwise refreshes it on the statistics cadence only; a wet cell
      * whose velocity cannot be resolved reads U = 0. RE, US and FF follow from Manning's law with
      * the cell's own roughness and D as the hydraulic radius (sheet flow). Q stays 0: no mesh
-     * expression can read it (initialize() refuses the model). Dry cells are left at zero.
+     * expression can read it (initialize() refuses the model). RAIN is the gross rainfall held over
+     * the advance the stage follows (its exact mean over the window, forcings included), before
+     * infiltration and evaporation; a snow cell reads only the precipitation that fell on its
+     * snow-free part, no melt. The host owns the rainfall on every backend. Dry cells are left at
+     * zero.
      */
     void fillReactionHydraulics(const SimulationOptions& project);
     /**

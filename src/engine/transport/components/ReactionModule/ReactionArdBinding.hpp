@@ -74,8 +74,9 @@ bool ardReactionsActive(const SimulationContext& ctx);
 /// True when any declared MSX species is WALL (attached, never transported).
 bool ardHasWallSpecies(const SimulationContext& ctx);
 
-/// Values per cell in reactArdStage's cell_hydraulics: D, Q, U, RE, US, FF.
-inline constexpr int kReactionHydraulicVars = 6;
+/// Values per cell in reactArdStage's cell_hydraulics: D, Q, U, RE, US, FF in RxHydVar order, then
+/// RAIN.
+inline constexpr int kReactionHydraulicVars = 7;
 
 /**
  * @brief The E4 reaction stage over one routing step.
@@ -94,8 +95,8 @@ inline constexpr int kReactionHydraulicVars = 6;
  * active, else n_pollut).
  * - Argument min_store_vol: Below this volume a store has no meaningful concentration: MSX tank
  * integration is skipped there (mass-form kdecay still applies).
- * - Argument cell_hydraulics: Optional per-cell D, Q, U, RE, US, FF (kReactionHydraulicVars
- * per cell, cell-major; project units). Null: each cell reads its conduit's values.
+ * - Argument cell_hydraulics: Optional per-cell D, Q, U, RE, US, FF, RAIN (kReactionHydraulicVars
+ * per cell, cell-major; project units). Null: each cell reads its conduit's values and RAIN = 0.
  * - Argument cell_av: Optional per-cell contact area per litre of water (AV, AREA_UNITS/L), read
  * under WALL_GEOMETRY YES; a WALL species' row of cell_phi then holds a density on that area.
  * Null: AV from the cell's conduit.

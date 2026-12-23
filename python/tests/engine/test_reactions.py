@@ -184,7 +184,7 @@ class TestReactionStatics(unittest.TestCase):
         self.assertEqual(
             names,
             ["D", "Q", "U", "RE", "US", "FF", "AV", "HRT", "DT", "TEMP",
-             "GW_THETA", "GW_POROSITY", "GW_SE", "GW_DEPTH_M"])
+             "GW_THETA", "GW_POROSITY", "GW_SE", "GW_DEPTH_M", "RAIN"])
 
     def test_functions_need_no_solver(self):
         functions = Reactions.functions()

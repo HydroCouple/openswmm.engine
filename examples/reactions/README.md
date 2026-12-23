@@ -50,9 +50,9 @@ LID units use the separate layer scope demonstrated below.
 ## Sediment closure library
 
 Small decks that each isolate reusable `[REACTION_TERMS]` closures, on the same
-two-conduit, pond and outfall network. Formulas and units are in each `.rxn`
-header. Coefficients are illustrative, not calibrated. All use LEGACY with
-WALL_GEOMETRY and RK5. Mass is BULK concentration times water volume, or WALL
+two-conduit, pond and outfall network (the mesh deck is described below).
+Formulas and units are in each `.rxn` header. Coefficients are illustrative,
+not calibrated. All use LEGACY with WALL_GEOMETRY and RK5. Mass is BULK concentration times water volume, or WALL
 density times reference area; the engine test
 `test_reaction_sediment_examples.cpp` checks each invariant. The decks also run
 with `QUALITY_SOLVER EULERIAN_ARD`, which gives the bed a profile along each
@@ -64,6 +64,18 @@ pipe; `test_reaction_ard_attached.cpp` checks the invariants there.
 | `sediment_heteroaggregation` | number-form heteroaggregation with shear kernel (pipes), breakup, settling | C_bg + BED; P_free + P_het + PH_BED |
 | `sediment_sorption_dissolution` | dissolution; kinetic linear sorption; settling | C_bg + BED; P_free + C_dis + C_sorb + S_BED |
 | `sediment_biofilm` | logistic growth; detachment; shear sloughing (pipes) | X_sus + X_bf - X_grown = initial X_bf. Biomass itself is not conserved: growth creates it, and no substrate is tracked |
+
+### On a 2D mesh
+
+`sediment_rain_detachment` is a 12 m by 4 m bare plot on the 2D mesh, under a
+half-hour storm with infiltration, runoff over one edge and drying. Rain
+detaches the original soil until the deposited layer shields it and lifts that
+layer again (Hairsine and Rose, one size class). It needs an engine built with
+the 2D module. The engine test `test_2d_transport_attached.cpp` runs it.
+
+| Deck | Closures | Invariant |
+| --- | --- | --- |
+| `sediment_rain_detachment` | rain detachment with a deposited-layer shield, redetachment, settling; `RAIN` | C + SOIL + DEP + sediment in the runoff |
 
 The engine tests separately qualify full native continuation across network solvers,
 wet/dry inventories, bioretention/permeable-pavement layers and bucket/Richards

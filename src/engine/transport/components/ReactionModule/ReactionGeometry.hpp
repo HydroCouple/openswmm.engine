@@ -104,14 +104,15 @@ inline void reactionWallScales(const SimulationContext& c, bool link_element, in
             scales[s] = reference > 0 ? std::clamp(active / reference, 0., 1.) : 0.;
 }
 /**
- * @brief Test whether any compiled expression reads D, Q, U, RE, US or FF.
+ * @brief Test whether any compiled expression reads D, Q, U, RE, US, FF or RAIN.
  * @param[in] rx Compiled reaction system; scans the whole shared token pool.
  * @return True when a hydraulic variable must be supplied; a system that reads none skips the
  * section lookups entirely. No allocation or mutation.
  */
 inline bool reactionUsesHydraulics(const ReactionData& rx) {
     for (const auto& token : rx.token_pool)
-        if (token.op == RxToken::PUSH_HYDVAR && token.idx <= int(RxHydVar::FF))
+        if (token.op == RxToken::PUSH_HYDVAR &&
+            (token.idx <= int(RxHydVar::FF) || token.idx == int(RxHydVar::RAIN)))
             return true;
     return false;
 }

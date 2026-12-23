@@ -151,7 +151,7 @@ bool ardHasWallSpecies(const SimulationContext& ctx) {
  * @param[in] conduit_link Optional conduit->native-link IDs; both mapping pointers required for
  * geometry/overrides.
  * @param[in] cell_hydraulics Optional n_cells * kReactionHydraulicVars values, cell-major in
- * RxHydVar order D..FF (ft, cfs, ft/s); null derives them from each cell's conduit.
+ * RxHydVar order D..FF, then RAIN (project units); null derives them from each cell's conduit.
  * @param[in] cell_av Optional n_cells contact areas per litre of water, AREA_UNITS/L, read only
  * under WALL_GEOMETRY YES; null takes AV from each cell's conduit.
  * @param[in,out] cell_attached Optional n_species * n_cells attached densities, species-major;
@@ -309,10 +309,12 @@ void reactArdStage(SimulationContext& ctx, double dt, double* cell_phi, const do
             hydvar[static_cast<int>(RxHydVar::AV)] = cell_av[ucell];
         // D, Q, U, RE, US, FF: the caller's own per-cell values (2D mesh), else
         // the cell's conduit (every cell of a conduit reads the same values).
-        if (cell_hydraulics)
+        if (cell_hydraulics) {
+            const double* cell = cell_hydraulics + ucell * kReactionHydraulicVars;
             for (int h = 0; h <= static_cast<int>(RxHydVar::FF); ++h)
-                hydvar[h] = cell_hydraulics[ucell * kReactionHydraulicVars + h];
-        else if (hydraulics)
+                hydvar[h] = cell[h];
+            hydvar[static_cast<int>(RxHydVar::RAIN)] = cell[kReactionHydraulicVars - 1];
+        } else if (hydraulics)
             reactionHydraulics(ctx, true, link, hydvar);
         // TEMP: the cell's own heat-transport temperature row when the mesh
         // carries one, else the [REACTION_OPTIONS] TEMPERATURE constant.

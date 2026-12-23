@@ -26,7 +26,8 @@
  *          water and the bed, flow cannot move it, and a dry cell keeps it. The particle rules of
  *          [REACTION_PARTICLES] are the exception: infiltrating water and a cell that goes dry
  *          leave a particle species on the bed instead of taking it away or holding it. They run on
- *          the CPU marcher and, where the build has it, the Kokkos OpenMP plugin.
+ *          the CPU marcher and, where the build has it, the Kokkos OpenMP plugin. Last, RAIN: the
+ *          rainfall a cell receives, and the rain-detachment closure of the shipped example.
  *
  *          Decks and engine files are written to tests/output/mesh_attached for review.
  *
@@ -38,7 +39,9 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -46,6 +49,7 @@
 #include <numeric>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <openswmm/engine/openswmm_2d.h>
@@ -75,6 +79,8 @@ struct Grid {
     std::function<double(double, double)> depth = [](double, double) { return 0.5; }; ///< centroid
     std::string options_2d;                                                           ///< rows
     std::string end_time = "00:10:00";
+    std::string flow_units = "CMS";
+    double routing_step = 1.0; ///< s
     std::string sections;   ///< further sections of the deck
     std::string after_mesh; ///< rows that name vertices or cells already read
 };
@@ -82,10 +88,12 @@ struct Grid {
 std::string gridDeck(const Grid& g) {
     std::ostringstream d;
     d.precision(17);
-    d << "[OPTIONS]\nFLOW_UNITS CMS\nINFILTRATION HORTON\nFLOW_ROUTING DYNWAVE\n"
+    d << "[OPTIONS]\nFLOW_UNITS " << g.flow_units
+      << "\nINFILTRATION HORTON\nFLOW_ROUTING DYNWAVE\n"
          "START_DATE 01/01/2026\nSTART_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME "
-      << g.end_time
-      << "\nREPORT_STEP 00:01:00\nWET_STEP 00:01:00\nDRY_STEP 00:01:00\nROUTING_STEP 1\n"
+      << g.end_time << "\nREPORT_STEP 00:01:00\nWET_STEP 00:01:00\nDRY_STEP 00:01:00\nROUTING_STEP "
+      << g.routing_step
+      << "\n"
          "THREADS 1\nWATER_AGE YES\n\n"
          "[JUNCTIONS]\nJ1 -10 5 0 0 0\n\n[OUTFALLS]\nO1 -10.5 FREE NO\n\n"
          "[CONDUITS]\nC1 J1 O1 100 0.013 0 0 0\n\n[XSECTIONS]\nC1 CIRCULAR 0.5 0 0 0 1\n\n"
@@ -949,3 +957,417 @@ TEST(MeshParticleRules, PathsWithoutTheRulesRefuseTheModel) {
     refused(rk2, "refused_rk2_aquifer", "ORDER2_TIME_SCHEME RK2", "ORDER2_TIME_SCHEME HANCOCK");
     refused(amr, "refused_amr", "AMR DYNAMIC", "AMR OFF");
 }
+
+// ---------------------------------------------------------------------------
+// RAIN and the rain-detachment closure
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// P takes the cell's rainfall and T the length of the stage. The offset shows that an element
+/// evaluated the expression where RAIN is 0.
+const std::string kRainProbe = "[REACTION_SPECIES]\nBULK P X\nBULK T S\n\n"
+                               "[REACTION_PIPES]\nFORMULA P RAIN+7\nFORMULA T DT\n\n";
+
+/// Intensity at time t: `peak` from 2 to 4 min, twice that from 4 to 5 min, no rain otherwise.
+double storm(double t, double peak) {
+    return t < 120.0 || t >= 300.0 ? 0.0 : t < 240.0 ? peak : 2.0 * peak;
+}
+std::string stormRows(const std::string& name, double peak) {
+    std::ostringstream s;
+    s << name << " 0:00 0\n"
+      << name << " 0:02 " << peak << "\n"
+      << name << " 0:03 " << peak << "\n"
+      << name << " 0:04 " << 2.0 * peak << "\n"
+      << name << " 0:05 0\n";
+    return s.str();
+}
+std::string gage(const std::string& name) {
+    return "[RAINGAGES]\n" + name + " INTENSITY 0:01 1.0 TIMESERIES S" + name +
+           "\n\n[TIMESERIES]\n";
+}
+
+std::string readFile(const fs::path& path) {
+    std::ifstream in(path);
+    std::stringstream text;
+    text << in.rdbuf();
+    return text.str();
+}
+const fs::path kExample = fs::path(SEDIMENT_EXAMPLES_DIR) / "sediment_rain_detachment";
+
+/// The shipped closure as sections of a deck.
+std::string closure() {
+    return readFile(kExample.string() + ".rxn");
+}
+
+/// Replace what follows `from` up to the end of its line; `from` must be there.
+void setLine(std::string& text, const std::string& from, const std::string& to) {
+    const auto at = text.find(from);
+    ASSERT_NE(at, std::string::npos) << from;
+    text.replace(at, text.find('\n', at) - at, to);
+}
+
+/// The closure's sediment in the water and on the bed.
+double sediment(const Model& r) {
+    return r.rowTotal("C") + r.attachedTotal("SOIL") + r.attachedTotal("DEP");
+}
+
+/// Rain, infiltration and drying over a bowl whose water sloshes, on the shipped closure.
+Grid rainyBowl() {
+    Grid g;
+    g.nx = g.ny = 6;
+    g.bed = [](double x, double y) {
+        return 0.004 * ((x - 15.0) * (x - 15.0) + (y - 15.0) * (y - 15.0));
+    };
+    g.depth = [bed = g.bed](double x, double y) {
+        return x < 20.0 ? std::max(0.0, 0.05 - bed(x, y)) : 0.0;
+    };
+    g.options_2d = "MOMENTUM_EQUATION FULL_SWE\nRAINFALL_MODE SYSTEM\n";
+    g.sections = closure() + "\n[2D_INITIAL_QUALITY]\n* C 40\n* SOIL 5e5\n\n" +
+                 "[2D_INFILTRATION_DEFAULTS]\n* CONSTANT 60 - - - -\n\n" + gage("R1") +
+                 stormRows("SR1", 90) + "\n";
+    return g;
+}
+
+/// The shipped example, its .rxn beside it in the output directory.
+std::string exampleDeck() {
+    fs::create_directories(kOutDir);
+    std::ofstream(kOutDir / "sediment_rain_detachment.rxn", std::ios::trunc) << closure();
+    return readFile(kExample.string() + ".inp");
+}
+
+} // namespace
+
+// Every stage of every cell reads the gage intensity in the project's unit, 0 when it does not
+// rain, and the exact mean where a 7 s step straddles a change of rate.
+TEST_P(MeshParticleBackends, RainIsTheStormInProjectUnits) {
+    for (const auto& [units, peak, to_m] :
+         {std::tuple{"CFS", 1.5, 0.0254 / 3600.0}, std::tuple{"CMS", 36.0, 0.001 / 3600.0}})
+        for (const double step : {1.0, 7.0}) {
+            const std::string name = "rain_" + std::string(units) + (step == 1.0 ? "_1s" : "_7s");
+            SCOPED_TRACE(name);
+            Grid g;
+            g.flow_units = units;
+            g.routing_step = step;
+            g.end_time = "00:07:00";
+            g.options_2d = "RAINFALL_MODE SYSTEM\n";
+            g.sections = kRainProbe + gage("R1") + stormRows("SR1", peak) +
+                         "\n[INFLOWS]\nJ1 FLOW \"\" FLOW 1.0 1.0 0.01\n\n";
+            Model r(tag(name), gridDeck(g));
+            ASSERT_TRUE(serves(r));
+            EXPECT_FALSE(r.warned("reads 'RAIN'"));
+            const double volume0 = r.surface().volume[0];
+            double t = 0.0, depth = 0.0, age = r.conc("__WATER_AGE__", 0);
+            int stages = 0, straddled = 0;
+            while (r.step()) {
+                const double now = r.conc("__WATER_AGE__", 0);
+                if (now == age)
+                    continue; // the surface held this step for its next batch
+                age = now;
+                const double dt = r.conc("T", 0);
+                double mean = 0.0; // of the storm over the stage, by its three breakpoints
+                std::vector<double> cut = {t, t + dt};
+                for (const double b : {120.0, 240.0, 300.0})
+                    if (b > t && b < t + dt)
+                        cut.push_back(b);
+                std::sort(cut.begin(), cut.end());
+                for (std::size_t k = 1; k < cut.size(); ++k)
+                    mean += storm(0.5 * (cut[k - 1] + cut[k]), peak) * (cut[k] - cut[k - 1]) / dt;
+                straddled += cut.size() > 2;
+                for (int c = 0; c < r.tr().n_cells; ++c)
+                    ASSERT_NEAR(r.conc("P", c) - 7.0, mean, 1e-9 * peak)
+                        << "t " << t << " cell " << c;
+                t += dt;
+                depth += (r.conc("P", 0) - 7.0) * dt * to_m;
+                ++stages;
+            }
+            EXPECT_TRUE(r.error.empty()) << r.error;
+            EXPECT_GT(stages, 400 / static_cast<int>(step));
+            EXPECT_EQ(straddled, 3) << "the steps never straddled a change of rate";
+            // It is the water the cell received.
+            EXPECT_NEAR(depth, 4.0 * 60.0 * peak * to_m, 1e-9);
+            EXPECT_NEAR((r.surface().volume[0] - volume0) / r.area()[0], depth, 1e-9);
+            // The conduit of the same model evaluated the expression with no rain.
+            EXPECT_EQ(r.eng->context().reactions.msx_link_conc.at(0), 7.0);
+        }
+}
+
+// With interpolated rain each cell reads its own value, the one the marcher adds to it.
+TEST_P(MeshParticleBackends, RainVariesOverTheMesh) {
+    for (const std::string mode : {"NEAREST_NEIGHBOUR", "NATURAL_NEIGHBOUR"}) {
+        SCOPED_TRACE(mode);
+        Grid g;
+        g.end_time = "00:04:00";
+        g.options_2d = "RAINFALL_MODE " + mode + "\n";
+        g.sections = kRainProbe +
+                     "[RAINGAGES]\nR1 INTENSITY 0:01 1.0 TIMESERIES S1\n"
+                     "R2 INTENSITY 0:01 1.0 TIMESERIES S2\n\n[SYMBOLS]\nR1 2 10\nR2 18 10\n\n"
+                     "[TIMESERIES]\n" +
+                     stormRows("S1", 20) + stormRows("S2", 50) + "\n";
+        Model r(tag("rain_" + mode), gridDeck(g));
+        ASSERT_TRUE(serves(r));
+        r.finish();
+        double lowest = 1e9, highest = 0.0;
+        for (int c = 0; c < r.tr().n_cells; ++c) {
+            const double rain = r.conc("P", c) - 7.0;
+            EXPECT_NEAR(rain, r.surface().rainfall[static_cast<std::size_t>(c)] * 3.6e6, 1e-9) << c;
+            if (mode == "NEAREST_NEIGHBOUR") {
+                const auto& m = r.router().mesh();
+                const auto uc = static_cast<std::size_t>(c);
+                EXPECT_NEAR(rain, m.tri_cx[uc] < 10.0 ? 20.0 : 50.0, 1e-9) << c;
+            }
+            lowest = std::min(lowest, rain);
+            highest = std::max(highest, rain);
+        }
+        EXPECT_LT(lowest + 10.0, highest) << "the field is uniform";
+    }
+}
+
+// Snowfall and melt are not rain: a cell with a pack reads only what falls as rain on its bare
+// part, while a cell without one takes all precipitation as rain, as its water does.
+TEST(MeshReactionRain, SnowfallAndMeltDoNotCount) {
+    Grid g;
+    g.end_time = "00:06:00";
+    g.options_2d = "RAINFALL_MODE SYSTEM\n";
+    g.sections = kRainProbe +
+                 "[TEMPERATURE]\nTIMESERIES Air\nSNOWMELT 0 0.5 0.6 0 50 0\n"
+                 "SNOWMELT_MODEL DEGREE_DAY\nSNOW_STEP 00:01\n\n"
+                 "[SNOWPACKS]\nSP PLOWABLE 1 1 0 0.1 0 0 0\nSP IMPERVIOUS 1 1 0 0.1 0 0 0\n"
+                 "SP PERVIOUS 1 1 0 0.1 5 0 0\n\n"
+                 "[2D_SNOW_DEFAULTS]\n* SNOWPACK SP\n[2D_SNOW]\nCELL 2 SNOWPACK NONE\n\n" +
+                 gage("R1") + stormRows("SR1", 36) +
+                 "Air 0:00 -10\nAir 0:03 -10\nAir 0:03:01 10\nAir 1:00 10\n\n";
+    Model r("rain_snow", gridDeck(g));
+    ASSERT_TRUE(r.started) << r.error;
+    ASSERT_TRUE(r.surface().snow.owns(0));
+    ASSERT_FALSE(r.surface().snow.owns(1));
+    double pack = 0.0, melt = 0.0;
+    while (r.step()) {
+        if (r.conc("T", 0) == 0.0)
+            continue; // no stage has run yet
+        const double on_snow = r.conc("P", 0) - 7.0, open = r.conc("P", 1) - 7.0;
+        const auto& s = r.surface();
+        ASSERT_NEAR(open, s.rainfall[1] * 3.6e6, 1e-9);
+        ASSERT_GE(on_snow, -1e-12);
+        ASSERT_LE(on_snow, open + 1e-9);
+        const auto& out = s.snow.outputs()[0];
+        pack = std::max(pack, out.swe_m);
+        if (out.cover_frac > 0.999) {
+            ASSERT_NEAR(on_snow, 0.0, 1e-9);
+        }
+        melt = std::max(melt, s.liquidRainfall(0));
+    }
+    EXPECT_TRUE(r.error.empty()) << r.error;
+    EXPECT_GT(pack, 0.0) << "no snow fell";
+    EXPECT_GT(melt, 0.0) << "nothing melted";
+}
+
+// The mesh does not carry the species: RAIN is 0 throughout and the model says so by name.
+TEST(MeshReactionRain, AMeshWithoutTheSpeciesWarns) {
+    Grid g;
+    g.sections = kRainProbe;
+    g.options_2d = "TRANSPORT_MSX NO\n";
+    Model r("rain_not_carried", gridDeck(g));
+    ASSERT_TRUE(r.started) << r.error;
+    EXPECT_TRUE(r.warned("reaction species 'P' reads 'RAIN'"));
+}
+
+// Reading RAIN is an observation: beside a probe, the water and another species' kinetics are bit
+// for bit what they are without it.
+TEST_P(MeshParticleBackends, ReadingRainDisturbsNothing) {
+    Grid g;
+    g.depth = [](double x, double) { return x < 10.0 ? 0.6 : 0.2; };
+    g.options_2d = "RAINFALL_MODE SYSTEM\n";
+    const std::string tail =
+        "[2D_INITIAL_QUALITY]\n* A 3\n\n" + gage("R1") + stormRows("SR1", 36) + "\n";
+    g.sections = "[REACTION_SPECIES]\nBULK A MG\n\n[REACTION_PIPES]\nRATE A -2*A\n\n" + tail;
+    Model plain(tag("rain_identity_plain"), gridDeck(g));
+    g.sections = "[REACTION_SPECIES]\nBULK A MG\nBULK P X\n\n"
+                 "[REACTION_PIPES]\nRATE A -2*A\nFORMULA P RAIN\n\n" +
+                 tail;
+    Model probed(tag("rain_identity_probed"), gridDeck(g));
+    ASSERT_TRUE(serves(plain));
+    ASSERT_TRUE(serves(probed));
+    plain.finish();
+    probed.finish();
+    EXPECT_EQ(plain.surface().volume, probed.surface().volume);
+    EXPECT_EQ(rowMass(plain, "A"), rowMass(probed, "A"));
+}
+
+// The shipped closure on a level pan whose rain and infiltration balance follows the closed form
+// of tests/benchmarks/manufactured/reaction-rain-detachment-shield, with a splitting error that
+// halves with the step, and settles where deposition balances redetachment, detachment balances
+// what infiltrates, and the shield is 1/(1 + (I/WS)(A_RED/A_DET)) = 1/3.
+TEST_P(MeshParticleBackends, RainDetachmentFollowsTheClosedForm) {
+    std::string rxn = closure();
+    setLine(rxn, "CONSTANT WS", "CONSTANT WS 5e-4");
+    setLine(rxn, "CONSTANT M_STAR", "CONSTANT M_STAR 2e5");
+    rxn.erase(rxn.find("[REACTION_PARTICLES]"));
+    std::vector<std::array<double, 3>> reference;
+    std::istringstream rows(readFile(fs::path(BENCHMARK_DATA_DIR) / "manufactured" /
+                                     "reaction-rain-detachment-shield" / "reference.csv"));
+    for (std::string row; std::getline(rows, row);) {
+        std::array<double, 3> v{};
+        if (std::sscanf(row.c_str(), "%lf,%lf,%lf", &v[0], &v[1], &v[2]) == 3)
+            reference.push_back(v);
+    }
+    ASSERT_EQ(reference.size(), 21u);
+    const double c_eq = 4.0e4 / 3.0, dep_eq = 2.0e5 / 3.0, p = 0.1; // p: rain in L/m2/s
+    double errors[2] = {};
+    for (const int k : {0, 1}) {
+        Grid g;
+        g.nx = g.ny = 2;
+        g.depth = [](double, double) { return 0.02; };
+        g.routing_step = k == 0 ? 1.0 : 0.5;
+        g.end_time = "00:40:00";
+        g.options_2d = "RAINFALL_MODE SYSTEM\n";
+        g.sections = "[OPTIONS]\nVARIABLE_STEP 0\n\n" + rxn +
+                     "\n[2D_INITIAL_QUALITY]\n* SOIL 1e8\n\n" +
+                     "[2D_INFILTRATION_DEFAULTS]\n* CONSTANT 360 - - - -\n\n" +
+                     "[RAINGAGES]\nR1 INTENSITY 1:00 1.0 TIMESERIES S\n\n"
+                     "[TIMESERIES]\nS 0:00 360\nS 1:00 360\n\n";
+        Model r(tag(k == 0 ? "shield_1s" : "shield_0.5s"), gridDeck(g));
+        ASSERT_TRUE(serves(r));
+        const double total = sediment(r);
+        const auto row = static_cast<std::size_t>(r.tr().rowIndex("C"));
+        const auto dep = static_cast<std::size_t>(r.tr().attachedIndex("DEP")) *
+                         static_cast<std::size_t>(r.tr().n_cells);
+        std::size_t next = 1;
+        std::vector<double> rain(static_cast<std::size_t>(r.tr().n_cells));
+        while (r.step()) {
+            // The surface trails the routing clock; the rain it has booked is its own time.
+            ASSERT_EQ(swmm_2d_get_rain_volume_bulk(r.e, rain.data()), SWMM_OK);
+            const double t = rain[0] / r.area()[0] / 1e-4;
+            ASSERT_NEAR(r.surface().depth[0], 0.02, 1e-10) << t;
+            if (next == reference.size() || t < reference[next][0] - 1e-6)
+                continue;
+            ASSERT_NEAR(t, reference[next][0], 1e-6);
+            errors[k] =
+                std::max({errors[k], std::abs(r.conc("C", 0) - reference[next][1]) / c_eq,
+                          std::abs(r.tr().attached_density[dep] - reference[next][2]) / dep_eq});
+            ++next;
+        }
+        EXPECT_TRUE(r.error.empty()) << r.error;
+        EXPECT_EQ(next, reference.size());
+        EXPECT_NEAR(sediment(r) + r.tr().lost_infiltration[row], total, 1e-9 * total);
+        for (int c = 0; c < r.tr().n_cells; ++c) {
+            const double conc = r.conc("C", c);
+            const double h = r.tr().attached_density[dep + static_cast<std::size_t>(c)] / 2e5;
+            const double detached = 2e4 * p * (1 - h), redetached = 2e5 * p * h;
+            // The splitting error remains at equilibrium too.
+            EXPECT_NEAR(h, 1.0 / 3.0, 2e-3 * g.routing_step);
+            EXPECT_NEAR(0.5 * conc, redetached, 1e-2 * g.routing_step * redetached);
+            EXPECT_NEAR(p * conc, detached, 1e-2 * g.routing_step * detached);
+        }
+    }
+    std::printf("[ rain     ] %s max error of the equilibrium: %.3e at 1 s, %.3e at 0.5 s\n",
+                GetParam(), errors[0], errors[1]);
+    // The generator integrates the same sequence of operations and predicts these errors.
+    EXPECT_NEAR(errors[0], 4.14843e-3, 1e-7);
+    EXPECT_NEAR(errors[1], 2.07598e-3, 1e-7);
+}
+
+// Flow, infiltration, drying and rain together conserve the sediment in the water and in the two
+// layers, and no layer goes negative although the rain can strip the soil.
+TEST_P(MeshParticleBackends, RainDetachmentConservesInABowl) {
+    Model r(tag("rainy_bowl"), gridDeck(rainyBowl()));
+    ASSERT_TRUE(serves(r));
+    const double total = sediment(r), soil0 = r.attachedTotal("SOIL");
+    double worst = 0.0;
+    std::size_t dried = 0;
+    std::vector<char> wet(static_cast<std::size_t>(r.tr().n_cells), 0);
+    while (r.step()) {
+        worst = std::max(worst, std::abs(sediment(r) - total) / total);
+        for (const double density : r.tr().attached_density)
+            ASSERT_GE(density, 0.0);
+        for (std::size_t c = 0; c < wet.size(); ++c) {
+            const bool now = r.surface().volume[c] > 0.001 * r.area()[c];
+            dried += wet[c] && !now;
+            wet[c] = now;
+        }
+    }
+    EXPECT_TRUE(r.error.empty()) << r.error;
+    std::printf("[ rain     ] %s bowl: conservation %.2e, soil left %.3f, %zu dryings\n",
+                GetParam(), worst, r.attachedTotal("SOIL") / soil0, dried);
+    EXPECT_LT(worst, 1e-9);
+    EXPECT_LT(r.attachedTotal("SOIL"), 0.999 * soil0);
+    EXPECT_GT(dried, 0u);
+    EXPECT_GT(r.tr().settled[static_cast<std::size_t>(r.tr().rowIndex("C"))], 0.0);
+    EXPECT_FALSE(r.eng->context().reactions.warned_negative_clamp);
+    EXPECT_FALSE(r.eng->context().reactions.warned_react_failure);
+}
+
+// A thin soil is stripped to nothing, not below.
+TEST(MeshReactionRain, DetachmentStopsWithTheSoil) {
+    Grid g = rainyBowl();
+    const std::string soil = "* SOIL 5e5";
+    g.sections.replace(g.sections.find(soil), soil.size(), "* SOIL 2e3");
+    Model r("thin_soil", gridDeck(g));
+    ASSERT_TRUE(r.started) << r.error;
+    const double total = sediment(r);
+    while (r.step()) {
+        ASSERT_NEAR(sediment(r), total, 1e-9 * total);
+        for (const double density : r.tr().attached_density)
+            ASSERT_GE(density, 0.0);
+    }
+    // Some cells are wet through the whole storm; the rim is not.
+    const auto first = r.tr().attached_density.begin() +
+                       r.tr().attachedIndex("SOIL") * static_cast<std::ptrdiff_t>(r.tr().n_cells);
+    EXPECT_LT(*std::min_element(first, first + r.tr().n_cells), 1e-6 * 2e3);
+    EXPECT_FALSE(r.eng->context().reactions.warned_negative_clamp);
+}
+
+// The shipped example: the storm lifts sediment, some leaves with the runoff, the plot dries with
+// the rest on the bed, and what is left and what left are the initial soil.
+TEST_P(MeshParticleBackends, ShippedRainDetachmentDeckConserves) {
+    Model r(tag("sediment_rain_detachment"), exampleDeck());
+    ASSERT_TRUE(serves(r));
+    const double total = sediment(r);
+    ASSERT_GT(total, 0.0);
+    const auto c = static_cast<std::size_t>(r.tr().rowIndex("C"));
+    double worst = 0.0, highest = 0.0;
+    while (r.step()) {
+        worst = std::max(worst, std::abs(sediment(r) + r.tr().lost_boundary[c] - total));
+        highest = std::max(highest, r.rowTotal("C"));
+        for (const double density : r.tr().attached_density)
+            ASSERT_GE(density, 0.0);
+    }
+    EXPECT_TRUE(r.error.empty()) << r.error;
+    const double eroded = r.tr().lost_boundary[c];
+    std::printf("[ rain     ] %s example: conservation %.2e of the soil, %.2e of the yield; yield "
+                "%.3e of the soil; left on the bed %.3e\n",
+                GetParam(), worst / total, worst / eroded, eroded / total,
+                r.attachedTotal("DEP") / total);
+    EXPECT_LT(worst, 1e-9 * total);
+    EXPECT_LT(worst, 1e-9 * eroded);
+    EXPECT_GT(highest, 0.0);
+    EXPECT_GT(eroded, 0.0);
+    EXPECT_GT(r.attachedTotal("DEP"), 0.0);
+    // Water that reaches a cell already dry may bring it a trace that stays in suspension.
+    EXPECT_LT(r.rowTotal("C"), 1e-12 * highest) << "the plot did not dry";
+    EXPECT_EQ(r.tr().lost_infiltration[c], 0.0);
+    EXPECT_FALSE(r.eng->context().reactions.warned_negative_clamp);
+    EXPECT_FALSE(r.eng->context().reactions.warned_react_failure);
+}
+
+#ifdef OPENSWMM_TEST_OMP_DIRECTORY
+// The plugin's host stage sees the CPU marcher's rain: every row and both layers are its bits.
+TEST(MeshReactionRain, OpenMpPluginMatchesTheMarcher) {
+    for (const auto& [name, deck] :
+         {std::pair{"bowl", gridDeck(rainyBowl())}, std::pair{"example", exampleDeck()}}) {
+        SCOPED_TRACE(name);
+        Model cpu(std::string("rain_parity_cpu_") + name, deck);
+        const BackendScope scope("omp");
+        Model omp(std::string("rain_parity_omp_") + name, deck);
+        ASSERT_TRUE(cpu.started && omp.started) << cpu.error << omp.error;
+        ASSERT_EQ(omp.router().backendName().rfind("omp", 0), 0u) << omp.router().backendName();
+        cpu.finish();
+        omp.finish();
+        EXPECT_TRUE(omp.error.empty()) << omp.error;
+        EXPECT_EQ(cpu.surface().volume, omp.surface().volume);
+        EXPECT_EQ(cpu.tr().cell_mass, omp.tr().cell_mass);
+        EXPECT_EQ(cpu.tr().attached_density, omp.tr().attached_density);
+        EXPECT_GT(cpu.attachedTotal("DEP"), 0.0);
+    }
+}
+#endif

@@ -54,6 +54,7 @@ enum class RxHydVar : int {
     GW_POROSITY, ///< porosity (dimensionless), groundwater only
     GW_SE,       ///< effective saturation (dimensionless), groundwater only
     GW_DEPTH_M,  ///< reactor centre depth below the ground surface (m)
+    RAIN,        ///< rainfall intensity on a 2D mesh cell (project rainfall units); 0 in pipes
     COUNT_
 };
 

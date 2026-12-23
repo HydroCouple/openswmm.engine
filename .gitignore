@@ -181,6 +181,8 @@ docs/figures/cache/
 !/examples/reactions/sediment_sorption_dissolution.rxn
 !/examples/reactions/sediment_biofilm.inp
 !/examples/reactions/sediment_biofilm.rxn
+!/examples/reactions/sediment_rain_detachment.inp
+!/examples/reactions/sediment_rain_detachment.rxn
 
 # Reusable mapped-outfall split composition.
 !/examples/hydrocouple/split-outfall/

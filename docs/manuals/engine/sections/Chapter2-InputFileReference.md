@@ -4115,7 +4115,10 @@ water (`AREA_UNITS` per litre; 0 while the element holds less than a litre).
 Pipe expressions may also read, in project units, `D` depth (ft or m), `Q`
 flow magnitude (`FLOW_UNITS`), `U` mean velocity magnitude (ft/s or m/s), `RE`
 Reynolds number, `US` shear velocity (ft/s or m/s) and `FF` Darcy-Weisbach
-friction factor, the last two from Manning roughness; tank expressions may read `D` only, and one that reads another of
+friction factor, the last two from Manning roughness, and `RAIN`, the rainfall
+intensity (in/hr or mm/hr) on a cell of the 2D mesh, which runs the pipe
+expressions; a conduit reads 0 for it, and a model without a mesh that carries
+reaction species is warned. Tank expressions may read `D` only, and one that reads another of
 these is refused rather than left to read zero. Variable names are case-insensitive. If the
 section is absent every species is given no pipe expression.
 
