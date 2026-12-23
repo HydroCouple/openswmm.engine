@@ -755,6 +755,8 @@ private:
 
     void refreshConveyance(); ///< Synchronize runtime LI factors and reconstructed cell discharge.
     InertialEdges edges_;
+    InertialEdges adopted_edges_; ///< AMR: the table initialize() adopts instead of building one
+    bool edges_adopted_ = false;  ///< adopted_edges_ is for the mesh initialize() will receive
     /// Per unique interior face (m²/s). LOCAL_INERTIAL: the prognostic face
     /// discharge per open width; transported flux is q * xi * conveyance.
     /// FULL_SWE / DIFFUSIVE_WAVE: the last evaluated face mass
@@ -1480,6 +1482,20 @@ public:
      * owner access.
      */
     const InertialEdges& inertialEdges() const noexcept { return edges_; }
+
+    /**
+     * @brief AMR: hand the marcher the edge table of the mesh its initialize() will receive,
+     * computed by InertialEdges::update() from the previous marcher's table with the same needs;
+     * initialize() adopts it instead of building one.
+     * @throws std::invalid_argument at initialize() if the table is not that mesh's.
+     */
+    void adoptEdges(InertialEdges&& edges) {
+        adopted_edges_ = std::move(edges);
+        edges_adopted_ = true;
+    }
+    /// AMR: take the edge table out, for reuse as the next adapt's buffer; the marcher is then
+    /// only fit to be destroyed.
+    InertialEdges takeEdges() noexcept { return std::move(edges_); }
 };
 
 } // namespace openswmm::twoD

@@ -5646,6 +5646,11 @@ void SurfaceRouter2D::attachSolver(SimulationContext& ctx) {
     if (!(options_.water_heat_capacity > 0) || !std::isfinite(options_.water_heat_capacity))
         throw std::runtime_error(
             "[2D heat] Water density and specific heat must give a finite positive capacity.");
+    if (amr_adopt_edges_) {
+        amr_adopt_edges_ = false;
+        if (auto* m = dynamic_cast<ExplicitInertialSolver*>(solver_.get()))
+            m->adoptEdges(std::move(amr_spare_edges_));
+    }
     solver_->initialize(mesh_, state_, options_);
     // Outfall transfers land in these cells between advances; every backend
     // keeps them active on tier zero. The GPU backend used to miss the pins,
@@ -6620,9 +6625,15 @@ void SurfaceRouter2D::amrApply(SimulationContext& ctx, const std::vector<int>& t
     // The marcher: a fresh initialize on the new mesh (edges, tiers, pins, readers), then the
     // transferred momentum and the volumes it reconstructs from.
     perf::ProcessTimer t_attach(perf::ProcessPhase::surface_amr_attach);
+    // The fresh marcher's edge table, from the old one through the cell maps (what a build on the
+    // new mesh gives); the old table becomes the next adapt's buffer.
+    amr_spare_edges_.update(mesh_, marcher->inertialEdges(), old_of_new);
+    amr_adopt_edges_ = true;
     amr_prior_stats_ = foldRunStats(amr_prior_stats_, solver_->run_stats());
+    InertialEdges reuse = marcher->takeEdges();
     solver_.reset();
     attachSolver(ctx);
+    amr_spare_edges_ = std::move(reuse);
     marcher = dynamic_cast<ExplicitInertialSolver*>(solver_.get());
     if (marcher == nullptr)
         throw std::logic_error("AMR DYNAMIC runs on the CPU explicit marcher only");

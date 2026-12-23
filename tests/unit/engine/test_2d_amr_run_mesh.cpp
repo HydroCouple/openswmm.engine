@@ -27,6 +27,7 @@
 #include "2d/mesh/MeshBuilder.hpp"
 #include "2d/mesh/RefinementForest.hpp"
 #include "2d/mesh/RunMesh.hpp"
+#include "2d/solver/InertialEdges.hpp"
 
 using namespace openswmm::twoD;
 
@@ -728,4 +729,108 @@ TEST(AmrRunMesh, DeltaAgainstThePreviousRunMeshIsTheFullBuild) {
                 "all), %d cells now; %d changed nodes recorded in all\n",
                 steps_with_change, identity_steps, added_total, removed_total, run.mesh.n_cells(),
                 changed_nodes_total);
+}
+
+namespace {
+
+void expectSameEdges(const InertialEdges& x, const InertialEdges& y) {
+    EXPECT_EQ(x.ne, y.ne);
+    EXPECT_EQ(x.needs.vfr_faces, y.needs.vfr_faces);
+    EXPECT_EQ(x.needs.n_face, y.needs.n_face);
+    EXPECT_EQ(x.needs.n2_face, y.needs.n2_face);
+    EXPECT_EQ(x.cL, y.cL);
+    EXPECT_EQ(x.cR, y.cR);
+    EXPECT_EQ(x.slotL, y.slotL);
+    EXPECT_EQ(x.slotR, y.slotR);
+    EXPECT_EQ(x.xi, y.xi);
+    EXPECT_EQ(x.conveyance, y.conveyance);
+    EXPECT_EQ(x.inv_dx, y.inv_dx);
+    EXPECT_EQ(x.zface, y.zface);
+    EXPECT_EQ(x.ze_lo, y.ze_lo);
+    EXPECT_EQ(x.ze_hi, y.ze_hi);
+    EXPECT_EQ(x.nx, y.nx);
+    EXPECT_EQ(x.ny, y.ny);
+    EXPECT_EQ(x.mx, y.mx);
+    EXPECT_EQ(x.my, y.my);
+    EXPECT_EQ(x.inv_dx_normal, y.inv_dx_normal);
+    EXPECT_EQ(x.n2_face, y.n2_face);
+    EXPECT_EQ(x.n_face, y.n_face);
+    EXPECT_EQ(x.cell_lchar, y.cell_lchar);
+    EXPECT_EQ(x.cell_lpos, y.cell_lpos);
+    EXPECT_EQ(x.cell_ptr, y.cell_ptr);
+    EXPECT_EQ(x.cell_edge, y.cell_edge);
+    EXPECT_EQ(x.cell_sign, y.cell_sign);
+    EXPECT_EQ(x.cell_arm_x, y.cell_arm_x);
+    EXPECT_EQ(x.cell_arm_y, y.cell_arm_y);
+}
+
+} // namespace
+
+// I3: the edge table updated through the cell maps is the table a fresh build gives, array for
+// array, over random joins and splits, for every set of needs, with the buffer reused as the
+// router reuses it.
+TEST(AmrRunMesh, EdgeTableUpdateIsTheBuild) {
+    const Base b = grid(8, 7, 1.5);
+    RefinementForest f = attachedMesherForest(b);
+    MeshData a = authoredOf(f);
+    BoundaryData bd;
+    decorate(a, bd);
+    const auto pinned = pinnedAuthoredCells(a, &bd, {});
+    RunMesh run = buildRunMesh(f, a, pinned);
+    (void)f.takeChangedNodes();
+
+    constexpr std::size_t kVariants = 3;
+    const InertialEdges::Needs variants[kVariants] = {
+        {true, true, true}, {false, false, false}, {true, false, true}};
+    InertialEdges prev[kVariants], buf[kVariants];
+    for (std::size_t v = 0; v < kVariants; ++v)
+        prev[v].build(run.mesh, variants[v]);
+
+    std::mt19937 rng(11);
+    int faces_total = 0, faces_kept = 0;
+    for (int step = 0; step < 40; ++step) {
+        SCOPED_TRACE("step " + std::to_string(step));
+        if (step % 2 == 0) {
+            std::vector<int> families = eligibleFamilies(f, run, a);
+            std::shuffle(families.begin(), families.end(), rng);
+            families.resize(families.size() / 2 + (families.empty() ? 0 : 1));
+            f.coarsen(families);
+        } else {
+            std::vector<int> leaves;
+            for (int n = 0; n < f.nodeCount(); ++n)
+                if (f.isLeaf(n) && !f.authoredLeaf(n))
+                    leaves.push_back(n);
+            std::shuffle(leaves.begin(), leaves.end(), rng);
+            leaves.resize(std::min<std::size_t>(leaves.size(), 1 + rng() % 3));
+            f.refine(leaves);
+        }
+        RunMeshDelta d = runMeshDelta(f, run, f.takeChangedNodes());
+        const std::vector<int> old_of_new = d.old_of_new;
+        RunMesh next = updateRunMesh(run, f, a, pinned, std::move(d));
+        for (std::size_t v = 0; v < kVariants; ++v) {
+            SCOPED_TRACE("needs variant " + std::to_string(v));
+            InertialEdges full;
+            full.build(next.mesh, variants[v]);
+            buf[v].update(next.mesh, prev[v], old_of_new);
+            expectSameEdges(buf[v], full);
+            std::swap(prev[v], buf[v]);
+        }
+        for (int e = 0; e < prev[0].ne; ++e) {
+            ++faces_total;
+            if (old_of_new[static_cast<std::size_t>(prev[0].cL[static_cast<std::size_t>(e)])] >=
+                    0 &&
+                old_of_new[static_cast<std::size_t>(prev[0].cR[static_cast<std::size_t>(e)])] >= 0)
+                ++faces_kept;
+        }
+        run = std::move(next);
+    }
+    EXPECT_GT(faces_kept, 0);
+    EXPECT_GT(faces_total, faces_kept);
+
+    // A map that does not fit the mesh is refused.
+    InertialEdges bad;
+    EXPECT_THROW(bad.update(run.mesh, prev[0], std::span<const int>{}), std::invalid_argument);
+    std::printf("[AMR-I3] edge table: %d of %d faces over 40 steps copied from the previous "
+                "table\n",
+                faces_kept, faces_total);
 }

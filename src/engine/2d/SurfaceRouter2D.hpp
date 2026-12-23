@@ -63,6 +63,7 @@
 #include <string>
 #include <vector>
 #include "solver/ISurfaceSolver.hpp"
+#include "solver/InertialEdges.hpp"
 
 namespace openswmm::runoff {
 class SourceWaterDriver;
@@ -1918,6 +1919,10 @@ private:
     /// The state buffer an adapt transfers into; the state it replaces becomes the next one's
     /// buffer, so the per-cell arrays keep their capacity from adapt to adapt.
     SurfaceStateData amr_spare_state_;
+    /// The edge table the fresh marcher adopts at an adapt, updated from the previous marcher's
+    /// through the cell maps; the previous table becomes the next adapt's buffer.
+    InertialEdges amr_spare_edges_;
+    bool amr_adopt_edges_ = false;        ///< amr_spare_edges_ is for the mesh attachSolver() sees
     double amr_gage_to_si_ = 1.0;         ///< the gage-coordinate factor interp_ was built with
     /// A5' D4: the held infiltration rate per authored cell (the run cells hold its area-weighted
     /// sum), and per run cell the applied depth of the routing step being booked.

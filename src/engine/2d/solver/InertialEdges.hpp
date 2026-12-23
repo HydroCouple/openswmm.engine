@@ -47,6 +47,7 @@
 #define OPENSWMM_ENGINE_2D_INERTIAL_EDGES_HPP
 
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace openswmm::twoD {
@@ -136,7 +137,29 @@ struct InertialEdges {
         bool n2_face = true;   ///< the inertial law
     };
     /// build() filling only the mode-specific arrays @p needs asks for; the others stay empty.
-    void build(const MeshData& mesh, Needs needs);
+    void build(const MeshData& mesh, Needs wanted);
+    Needs needs; ///< what build() or update() filled
+    /**
+     * @brief The table of `mesh` from the table `prev` of the mesh it was adapted from, through
+     * `old_of_new` (per cell of `mesh`: its cell in the previous mesh, -1 when added), with
+     * `prev.needs`. The faces come in build()'s order; a face between two unchanged cells copies
+     * the previous face's values with its slots remapped, a face at a changed cell is computed as
+     * build() computes it, and the per-cell arrays, the VFR faces and the conveyance are
+     * recomputed as build() recomputes them. Equal to build(mesh, prev.needs) when the unchanged
+     * cells kept their geometry, neighbors, roughness and local edge numbering, as the AMR run
+     * mesh keeps them.
+     * @throws std::invalid_argument if the map does not fit the mesh; std::logic_error if a face
+     * of two unchanged cells has no previous face.
+     */
+    void update(const MeshData& mesh, const InertialEdges& prev, std::span<const int> old_of_new);
+    void clearFaces() noexcept;              ///< build()'s reset of the per-face arrays
+    void reserveFaces(const MeshData& mesh); ///< build()'s reservation, by a count of the faces
+    /// build()'s per-face values of the face at cell `t`'s local edge `e` toward `nb`, appended;
+    /// `e2` receives `nb`'s local edge of the face, -1 when `nb` does not list `t`.
+    void appendFace(const MeshData& mesh, int t, int e, int nb, int& e2);
+    /// build()'s per-cell tail: VFR faces, conveyance, `cell_lchar`, `cell_lpos`, the incidence.
+    /// `slot_edge` is the face of each mesh slot, -1 for none.
+    void finishCells(const MeshData& mesh, const std::vector<int>& slot_edge);
 
     /// Fill ze_lo / ze_hi from the mesh if build() left them out (the face mode was switched to
     /// VFR_FACE after the build). No-op when they are there. Call from serial code only.
