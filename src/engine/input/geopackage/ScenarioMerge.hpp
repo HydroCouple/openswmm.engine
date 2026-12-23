@@ -139,6 +139,25 @@ std::string mergeBase(sqlite3* db, const std::string& a, const std::string& b,
 MergeState merge(sqlite3* db, const std::string& theirs_ref, const Actor& who);
 
 /**
+ * @brief What merge() would do now, writing nothing.
+ *
+ * @details With no merge in progress, a new merge is refused as merge() refuses it, and its
+ *          conflicts are numbered as merge() would number them, all open. With a merge in
+ *          progress, it is checked again as merge() checks it, its answers kept. Nothing is
+ *          stored and the working copy is not written, so a combined model that does not load is
+ *          found only by merge() itself.
+ *
+ * @param[in] db Open database of any schema version.
+ * @param[in] theirs_ref As for merge().
+ * @param[in] who As for merge().
+ * @return The merge as merge() would leave it before writing; MergeState::written only for a
+ *     merge in progress whose combined model is written.
+ * @throws HistoryError as merge() does; NotFound also for a file without the history tables,
+ *     which a check does not create.
+ */
+MergeState mergeCheck(sqlite3* db, const std::string& theirs_ref, const Actor& who);
+
+/**
  * @brief Answer one conflict of the merge in progress; the last answer writes the combined
  *        model.
  *

@@ -865,6 +865,27 @@ SWMM_ENGINE_API int swmm_scn_merge(SWMM_Gpkg g, const char* theirs_ref, SWMM_Scn
     });
 }
 
+SWMM_ENGINE_API int swmm_scn_merge_check(SWMM_Gpkg g, const char* theirs_ref, SWMM_ScnMerge* out) {
+    if (out)
+        *out = nullptr;
+    return guarded(g, [&](sqlite3* db) {
+        auto list = std::make_unique<MergeList>();
+        list->state = scn::mergeCheck(db, text(theirs_ref), {});
+        const scn::MergeState& m = list->state;
+        const int code = m.nothing                    ? SWMM_SCN_NOTHING_TO_COMMIT
+                         : m.written || m.open() == 0 ? SWMM_SCN_OK
+                                                      : SWMM_SCN_ERR_CONFLICT;
+        if (code == SWMM_SCN_ERR_CONFLICT)
+            as_handle(g)->error_msg =
+                std::to_string(m.open()) + " conflicts of the merge have no answer";
+        list->apply.report = std::move(list->state.report);
+        list->state.report = {};
+        if (out)
+            *out = list.release();
+        return code;
+    });
+}
+
 SWMM_ENGINE_API int swmm_scn_resolve(SWMM_Gpkg g, int conflict, int choice, const char* value) {
     scn::Resolution::Choice c;
     switch (choice) {

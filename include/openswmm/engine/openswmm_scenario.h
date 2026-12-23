@@ -902,6 +902,28 @@ typedef struct SWMM_ScnMergeConflict {
 SWMM_ENGINE_API int swmm_scn_merge(SWMM_Gpkg g, const char* theirs_ref, SWMM_ScnMerge* out);
 
 /**
+ * @brief Report what swmm_scn_merge() would do now, writing nothing.
+ *
+ * @details With no merge in progress, a merge of @p theirs_ref is checked as swmm_scn_merge()
+ *          would start it, with the same refusals. Its conflicts are all open and carry the seq
+ *          a merge started now would give them, so answers can be prepared before the merge
+ *          starts. With a merge in progress, it is checked again with its answers. Nothing is
+ *          stored and the working copy is not written, so a combined model that does not load
+ *          is found only by swmm_scn_merge().
+ *
+ * @param[in] g Open GeoPackage.
+ * @param[in] theirs_ref As for swmm_scn_merge().
+ * @param[out] out The merge as swmm_scn_merge() would leave it before writing; may be NULL.
+ *     Free with swmm_scn_merge_free().
+ * @return SWMM_SCN_OK when every conflict has an answer or there is none, so the merge would
+ *     write the combined model (or a merge in progress has written it); SWMM_SCN_ERR_CONFLICT
+ *     while a conflict has no answer; otherwise as swmm_scn_merge(), and
+ *     SWMM_SCN_ERR_NOT_FOUND also for a file without the history tables, which a check does
+ *     not create.
+ */
+SWMM_ENGINE_API int swmm_scn_merge_check(SWMM_Gpkg g, const char* theirs_ref, SWMM_ScnMerge* out);
+
+/**
  * @brief Answer one conflict of the merge in progress.
  *
  * @details An answer can be changed until the combined model is written, which the last answer

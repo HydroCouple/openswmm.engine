@@ -173,6 +173,48 @@ void syncConflicts(sqlite3* db, MergeState& m, const ApplyReport& r) {
         }
 }
 
+/// The conflicts syncConflicts() would store for the check @p r, without writing: a stored one
+/// the check still finds keeps its number and answer; a new one is numbered after the highest
+/// kept, in the report's order, as SQLite numbers the rows syncConflicts() inserts.
+std::vector<MergeConflict> conflictsAfter(const std::vector<MergeConflict>& stored,
+                                          const ApplyReport& r) {
+    std::map<ConflictKey, const ApplyItem*> found;
+    for (const auto& it : r.items)
+        if (it.status == "conflict")
+            found.emplace(keyOf(it), &it);
+    std::vector<MergeConflict> out;
+    std::set<ConflictKey> kept;
+    int seq = 0;
+    for (const auto& c : stored)
+        if (found.count(keyOf(c))) {
+            kept.insert(keyOf(c));
+            seq = std::max(seq, c.seq);
+            out.push_back(c);
+        }
+    for (const auto& it : r.items) {
+        if (it.status != "conflict" || !kept.insert(keyOf(it)).second)
+            continue;
+        MergeConflict c;
+        c.seq = ++seq;
+        c.kind = it.kind;
+        c.id = it.id;
+        c.table = it.table;
+        c.column = it.column;
+        c.key = it.key;
+        c.ancestor = it.expected;
+        c.ours = it.target;
+        c.theirs = it.patch;
+        c.reason = it.reason;
+        out.push_back(std::move(c));
+    }
+    for (auto& c : out) {
+        const ApplyItem* f = found.at(keyOf(c));
+        c.can_take = f->can_take;
+        c.can_value = f->can_value;
+    }
+    return out;
+}
+
 /// The stored answers as resolutions of a check's items.
 std::vector<Resolution> resolutionsOf(const MergeState& m, const ApplyReport& r) {
     std::map<ConflictKey, int> index;
@@ -422,19 +464,23 @@ std::string mergeBase(sqlite3* db, const std::string& a, const std::string& b, b
     return best;
 }
 
-MergeState merge(sqlite3* db, const std::string& theirs_ref, const Actor& who) {
-    enable(db);
-    std::optional<MergeState> current = readMerge(db);
-    if (current) {
-        if (!theirs_ref.empty() && resolve(db, theirs_ref) != current->theirs)
-            throw HistoryError(Error::Invalid, "a merge of " + nameOf(db, current->theirs) +
-                                                   " is in progress: commit it, or switch with "
-                                                   "DISCARD to end it");
-        return proceed(db, std::move(*current));
-    }
-    if (theirs_ref.empty())
-        throw HistoryError(Error::NotFound, "no merge is in progress");
+namespace {
 
+/// The merge in progress, refused when @p theirs_ref names another revision.
+std::optional<MergeState> currentMerge(sqlite3* db, const std::string& theirs_ref) {
+    std::optional<MergeState> current = readMerge(db);
+    if (current && !theirs_ref.empty() && resolve(db, theirs_ref) != current->theirs)
+        throw HistoryError(Error::Invalid, "a merge of " + nameOf(db, current->theirs) +
+                                               " is in progress: commit it, or switch with "
+                                               "DISCARD to end it");
+    if (!current && theirs_ref.empty())
+        throw HistoryError(Error::NotFound, "no merge is in progress");
+    return current;
+}
+
+/// A new merge's revisions, refused as merge() refuses them; MergeState::nothing when theirs is
+/// ours or an ancestor of it.
+MergeState newMerge(sqlite3* db, const std::string& theirs_ref, const Actor& who) {
     const Status s = status(db);
     if (!s.has_working_copy)
         throw HistoryError(Error::NoWorkingCopy, "the file holds no saved model to combine into");
@@ -456,6 +502,18 @@ MergeState merge(sqlite3* db, const std::string& theirs_ref, const Actor& who) {
         throw HistoryError(Error::Invalid,
                            nameOf(db, m.theirs) + " shares no history with the working copy");
     m.actor = who.author.empty() ? std::string(kEngineAuthor) : who.author;
+    return m;
+}
+
+} // namespace
+
+MergeState merge(sqlite3* db, const std::string& theirs_ref, const Actor& who) {
+    enable(db);
+    if (std::optional<MergeState> current = currentMerge(db, theirs_ref))
+        return proceed(db, std::move(*current));
+    MergeState m = newMerge(db, theirs_ref, who);
+    if (m.nothing)
+        return m;
     const std::string text = theirsPatch(db, m);
     ApplyReport r = checkPatch(db, text, optionsFor(db, m));
     {
@@ -480,6 +538,31 @@ MergeState merge(sqlite3* db, const std::string& theirs_ref, const Actor& who) {
         return m;
     }
     write(db, m, text, r, extra);
+    return m;
+}
+
+MergeState mergeCheck(sqlite3* db, const std::string& theirs_ref, const Actor& who) {
+    // A file from before history has nothing to combine; a check does not create the tables.
+    if (!existingTables(db).count("prov_head"))
+        throw HistoryError(Error::NotFound, "the project keeps no history");
+    MergeState m;
+    if (std::optional<MergeState> current = currentMerge(db, theirs_ref)) {
+        m = std::move(*current);
+        if (m.written) {
+            m.report.warnings = notes(db, m);
+            return m;
+        }
+        requireUnchanged(db, m);
+    } else {
+        m = newMerge(db, theirs_ref, who);
+        if (m.nothing)
+            return m;
+    }
+    ApplyReport r = checkPatch(db, theirsPatch(db, m), optionsFor(db, m));
+    m.conflicts = conflictsAfter(m.conflicts, r);
+    const std::vector<std::string> extra = notes(db, m);
+    r.warnings.insert(r.warnings.end(), extra.begin(), extra.end());
+    m.report = std::move(r);
     return m;
 }
 

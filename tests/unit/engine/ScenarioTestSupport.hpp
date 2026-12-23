@@ -205,6 +205,21 @@ inline std::vector<std::string> tablesOf(sqlite3* db) {
     return names;
 }
 
+/// The schema and every row of every table as one text, to show that a call wrote nothing.
+/// sqlite_sequence is left out: opening a project runs INSERT OR IGNORE into an AUTOINCREMENT
+/// table, which moves its sequence though no row changes.
+inline std::string contentOf(const fs::path& gpkg) {
+    Db db(gpkg);
+    std::string out;
+    for (const auto& line : rows(db.get(), "SELECT type || ' ' || name || ' ' || coalesce(sql, "
+                                           "'') FROM sqlite_master ORDER BY type, name"))
+        out += line + "\n";
+    for (const auto& table : tablesOf(db.get()))
+        for (const auto& row : tableRows(db.get(), table))
+            out += table + ": " + row + "\n";
+    return out;
+}
+
 /// Wall-clock seconds taken by @p work.
 template <class F> double seconds(F&& work) {
     const auto start = std::chrono::steady_clock::now();

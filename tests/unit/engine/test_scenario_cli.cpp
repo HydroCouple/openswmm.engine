@@ -32,6 +32,7 @@
 
 #include <array>
 #include <cstdio>
+#include <fstream>
 #include <regex>
 #include <string>
 #include <sys/wait.h>
@@ -109,7 +110,7 @@ TEST(ScenarioCli, HelpListsTheVerbs) {
     const Result r = cli("--help");
     EXPECT_EQ(r.code, 0);
     for (const char* verb : {"status", "commit", "revert", "create", "switch", "tag", "list", "log",
-                             "adopt", "export", "update"})
+                             "adopt", "export", "update", "merge"})
         EXPECT_NE(r.output.find(std::string("openswmm scenario ") + verb), std::string::npos)
             << verb;
     for (const char* line : {"openswmm diff ", "openswmm patch create ", "openswmm patch show "})
@@ -424,6 +425,137 @@ TEST(ScenarioCli, Update) {
     r = cli("scenario update " + p + " --from Nowhere --all");
     EXPECT_EQ(r.code, 1) << r.output;
     EXPECT_NE(r.output.find("Error: update"), std::string::npos) << r.output;
+}
+
+// `scenario merge` (E23): Baseline's roughness fix merges into Alt C cleanly and conflicts with
+// Alt G's and Alt H's own roughness. A refusal and --check write nothing.
+TEST(ScenarioCli, Merge) {
+    const fs::path dir = freshDir("merge");
+    const fs::path gpkg = dir / "project.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(fs::path("provenance") / "base.inp", gpkg, false), "");
+    const std::string p = q(gpkg);
+    auto edit = [&](const std::string& sql) {
+        Db db(gpkg);
+        exec(db.get(), sql);
+    };
+    auto roughness = [](const char* value) {
+        return std::string("UPDATE conduits SET roughness = ") + value +
+               " WHERE simulation_id = 'default' AND link_id = 'C1'";
+    };
+    auto value = [&](const std::string& sql) {
+        Db db(gpkg);
+        return db.scalar(sql);
+    };
+    const std::string kC1 =
+        "SELECT roughness FROM conduits WHERE simulation_id = 'default' AND link_id = 'C1'";
+    const std::string kHead = "SELECT r.kind || '|' || r.author || '|' || r.message || '|' || "
+                              "(SELECT count(*) FROM prov_revision_parents WHERE revision_id = "
+                              "r.revision_id) FROM prov_revisions r JOIN prov_head h ON "
+                              "h.base_revision_id = r.revision_id";
+    ASSERT_EQ(cli("scenario commit " + p + " -m Base").code, 0);
+    for (const char* name : {"Alt C", "Alt G", "Alt H"})
+        ASSERT_EQ(cli("scenario create " + p + " '" + name + "'").code, 0);
+    ASSERT_EQ(cli("scenario switch " + p + " 'Alt C'").code, 0);
+    edit("UPDATE subcatchments SET width = 450 WHERE simulation_id = 'default' AND "
+         "subcatch_id = 'S1'");
+    ASSERT_EQ(cli("scenario commit " + p + " -m 'Widen S1'").code, 0);
+    for (const auto& [name, rough] : {std::pair{"Alt G", "0.011"}, std::pair{"Alt H", "0.009"}}) {
+        ASSERT_EQ(cli("scenario switch " + p + " '" + name + "'").code, 0);
+        edit(roughness(rough));
+        ASSERT_EQ(cli("scenario commit " + p + " -m 'Own C1 roughness'").code, 0);
+    }
+    ASSERT_EQ(cli("scenario switch " + p + " Baseline").code, 0);
+    edit(roughness("0.015"));
+    ASSERT_EQ(cli("scenario commit " + p + " -m 'Fix C1 roughness'").code, 0);
+
+    // A clean merge: --check lists it and writes nothing; the merge commits a merge revision.
+    ASSERT_EQ(cli("scenario switch " + p + " 'Alt C'").code, 0);
+    std::string before = contentOf(gpkg);
+    Result r = cli("scenario merge " + p + " --from Baseline --check");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find(" clean link C1 modify conduits.roughness: 0.013 -> 0.015"),
+              std::string::npos)
+        << r.output;
+    EXPECT_NE(r.output.find("Checked only: nothing was written.\n"), std::string::npos) << r.output;
+    EXPECT_TRUE(contentOf(gpkg) == before) << "--check writes nothing";
+    r = cli("scenario merge " + p + " --from Baseline --author 'Ben Reviewer'");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("Merged Baseline: revision "), std::string::npos) << r.output;
+    EXPECT_EQ(value(kC1), "0.015");
+    EXPECT_EQ(value("SELECT width FROM subcatchments WHERE simulation_id = 'default' AND "
+                    "subcatch_id = 'S1'"),
+              "450.0");
+    EXPECT_EQ(value(kHead), "merge|Ben Reviewer|Combine Baseline into Alt C|2");
+    r = cli("scenario merge " + p + " --from Baseline");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_EQ(r.output, "Nothing to merge: Baseline is in the working copy's history already.\n");
+
+    // A conflict without an answer: listed with its three values, exit 1, nothing written.
+    ASSERT_EQ(cli("scenario switch " + p + " 'Alt G'").code, 0);
+    before = contentOf(gpkg);
+    const std::string conflict =
+        "conflict 1 link C1 conduits.roughness: was 0.013, ours 0.011, theirs 0.015 [";
+    r = cli("scenario merge " + p + " --from Baseline");
+    EXPECT_EQ(r.code, 1) << r.output;
+    EXPECT_NE(r.output.find(conflict), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find("] -> no answer\n1 conflict: 0 answered, 1 without an answer\n"
+                            "Nothing was written: "),
+              std::string::npos)
+        << r.output;
+    EXPECT_TRUE(contentOf(gpkg) == before) << "a refusal writes nothing";
+    r = cli("scenario merge " + p + " --from Baseline --check");
+    EXPECT_EQ(r.code, 1) << r.output;
+    EXPECT_NE(r.output.find("Checked only: nothing was written.\n"), std::string::npos) << r.output;
+    r = cli("scenario merge " + p + " --from Baseline --check --prefer theirs");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("] -> theirs\n1 conflict: 1 answered, 0 without an answer\n"),
+              std::string::npos)
+        << r.output;
+    EXPECT_TRUE(contentOf(gpkg) == before);
+
+    // Answers that do not fit the merge are refused before anything is written.
+    const fs::path answers = dir / "answers.csv";
+    const std::pair<const char*, const char*> bad[] = {
+        {"7,ours\n", "names conflict 7, which the merge does not have"},
+        {"1,maybe\n", "line 1: the answer is not ours, theirs or value"},
+        {"1,value\n", "line 1: a value answer needs the value after it"},
+        {"1,ours,0.012\n", "line 1: only a value answer takes a value"},
+        {"x,ours\n", "line 1: the conflict's seq is not a whole number from 1"},
+        {"1,ours\n1,theirs\n", "line 2: this conflict is answered twice"}};
+    for (const auto& [text, error] : bad) {
+        std::ofstream(answers) << text;
+        r = cli("scenario merge " + p + " --from Baseline --answers " + q(answers));
+        EXPECT_EQ(r.code, 1) << text << r.output;
+        EXPECT_NE(r.output.find(error), std::string::npos) << text << r.output;
+    }
+    EXPECT_TRUE(contentOf(gpkg) == before);
+
+    // Answered by file: a value of its own, with a message.
+    std::ofstream(answers) << "# seq,answer[,value]\n\n 1 , value , 0.012 \r\n";
+    r = cli("scenario merge " + p + " --from Baseline --answers " + q(answers) +
+            " -m 'Split the difference'");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("] -> value 0.012\n"), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find("Merged Baseline: revision "), std::string::npos) << r.output;
+    EXPECT_EQ(value(kC1), "0.012");
+    EXPECT_EQ(value(kHead), "merge|Ada Modeler|Split the difference|2");
+    EXPECT_EQ(value("SELECT count(*) FROM prov_merge"), "0");
+
+    // Answered by --prefer: Alt H keeps its own roughness.
+    ASSERT_EQ(cli("scenario switch " + p + " 'Alt H'").code, 0);
+    r = cli("scenario merge " + p + " --from Baseline --prefer ours");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("ours 0.009, theirs 0.015 ["), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find("] -> ours\n"), std::string::npos) << r.output;
+    EXPECT_EQ(value(kC1), "0.009");
+    EXPECT_EQ(value(kHead), "merge|Ada Modeler|Combine Baseline into Alt H|2");
+
+    for (const std::string args : {"", " --check", " --from Baseline --prefer sideways",
+                                   " --from Baseline --bogus", " --from Baseline Alt"})
+        EXPECT_EQ(cli("scenario merge " + p + args).code, 2) << args;
+    r = cli("scenario merge " + p + " --from Nowhere");
+    EXPECT_EQ(r.code, 1) << r.output;
+    EXPECT_NE(r.output.find("Error: merge"), std::string::npos) << r.output;
 }
 
 TEST(ScenarioCli, DiffAndPatch) {

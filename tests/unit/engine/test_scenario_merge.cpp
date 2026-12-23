@@ -171,7 +171,7 @@ struct Item {
 struct Merged {
     int rc = 0;
     std::string error;
-    std::string ours, theirs, ancestor;
+    std::string ours, theirs, ancestor, started_at;
     int conflicts = 0, open = 0, written = 0;
     std::vector<Conflict> list;
     std::vector<Item> items;
@@ -198,13 +198,15 @@ struct Merged {
     }
 };
 
-Merged merged(const fs::path& gpkg, const char* theirs) {
+/// swmm_scn_merge(), or with @p call swmm_scn_merge_check(), on its own handle.
+Merged merged(const fs::path& gpkg, const char* theirs,
+              decltype(&swmm_scn_merge) call = swmm_scn_merge) {
     SWMM_Gpkg g = swmm_gpkg_open(gpkg.string().c_str());
     if (!g)
         throw std::runtime_error("cannot open " + gpkg.string());
     SWMM_ScnMerge m = nullptr;
     Merged out;
-    out.rc = swmm_scn_merge(g, theirs, &m);
+    out.rc = call(g, theirs, &m);
     out.error = str(swmm_gpkg_last_error(g));
     if (m) {
         SWMM_ScnMergeSummary s;
@@ -212,6 +214,7 @@ Merged merged(const fs::path& gpkg, const char* theirs) {
         out.ours = str(s.ours);
         out.theirs = str(s.theirs);
         out.ancestor = str(s.ancestor);
+        out.started_at = str(s.started_at);
         out.conflicts = s.conflicts;
         out.open = s.open;
         out.written = s.written;
@@ -284,6 +287,17 @@ bool mentions(const std::vector<std::string>& lines, const std::string& text) {
 
 std::string firstOf(const std::vector<std::string>& v) {
     return v.empty() ? std::string() : v.front();
+}
+
+/// The conflicts as the check and the merge must both give them.
+std::vector<std::string> rowsOf(const Merged& m) {
+    std::vector<std::string> out;
+    for (const auto& c : m.list)
+        out.push_back(std::to_string(c.seq) + "|" + c.kind + "|" + c.id + "|" + c.table + "|" +
+                      c.column + "|" + c.key + "|" + c.ancestor + "|" + c.ours + "|" + c.theirs +
+                      "|" + c.reason + "|" + std::to_string(c.can_take) +
+                      std::to_string(c.can_value));
+    return out;
 }
 
 const char* kRoughness =
@@ -441,6 +455,72 @@ TEST(ScenarioMerge, TheSameColumnChangedTwoWaysConflicts) {
                         revision + "'"),
               "merge|Combine the roughness");
     EXPECT_EQ(db.scalar("SELECT count(*) FROM prov_merge_conflicts"), "0");
+}
+
+// swmm_scn_merge_check(): what the merge would do, numbered as the merge numbers it, with
+// nothing written (owner, 2026-12-23: "Add swmm_scn_merge_check").
+TEST(ScenarioMerge, ACheckWritesNothingAndNumbersItsConflictsAsTheMerge) {
+    const fs::path dir = freshDir(kOut / "check");
+    const Project p = branches(dir, {kSmoother, kCurveHigher}, {kRougher, kWider, kCurveHighest});
+    const fs::path other = dir / "other.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(kBase, other, false), "");
+    const std::string before = contentOf(p.gpkg);
+    const auto check = [&](const char* ref) { return merged(p.gpkg, ref, swmm_scn_merge_check); };
+
+    const Merged c = check("Alt");
+    ASSERT_EQ(c.rc, SWMM_SCN_ERR_CONFLICT) << c.error;
+    EXPECT_NE(c.error.find("2 conflicts of the merge have no answer"), std::string::npos)
+        << c.error;
+    EXPECT_EQ(c.conflicts, 2);
+    EXPECT_EQ(c.open, 2);
+    EXPECT_EQ(c.written, 0);
+    EXPECT_EQ(c.started_at, "") << "a check starts no merge";
+    EXPECT_EQ(c.ours, p.ours);
+    EXPECT_EQ(c.theirs, p.theirs);
+    EXPECT_EQ(c.ancestor, p.base);
+    EXPECT_EQ(c.item("subcatchment", "S1", "width").status, "clean");
+    EXPECT_TRUE(contentOf(p.gpkg) == before) << "a check writes nothing";
+    EXPECT_EQ(check("Alt").rc, SWMM_SCN_ERR_CONFLICT);
+    EXPECT_TRUE(contentOf(p.gpkg) == before);
+
+    // The merge itself gives the same conflicts under the same numbers.
+    const Merged m = merged(p.gpkg, "Alt");
+    ASSERT_EQ(m.rc, SWMM_SCN_ERR_CONFLICT) << m.error;
+    EXPECT_EQ(rowsOf(m), rowsOf(c));
+    EXPECT_NE(m.started_at, "");
+
+    // With a merge in progress, a check keeps its answers and writes nothing.
+    const int first = m.list.at(0).seq, second = m.list.at(1).seq;
+    ASSERT_EQ(resolved(p.gpkg, first, SWMM_SCN_KEEP_TARGET), SWMM_SCN_ERR_CONFLICT);
+    const std::string during = contentOf(p.gpkg);
+    const Merged again = check(nullptr);
+    EXPECT_EQ(again.rc, SWMM_SCN_ERR_CONFLICT) << again.error;
+    EXPECT_EQ(again.started_at, m.started_at);
+    ASSERT_EQ(again.list.size(), 2u);
+    EXPECT_EQ(again.list[0].seq, first);
+    EXPECT_EQ(again.list[0].choice, SWMM_SCN_KEEP_TARGET);
+    EXPECT_EQ(again.list[1].choice, -1);
+    EXPECT_EQ(again.open, 1);
+    EXPECT_EQ(check("Alt").open, 1);
+    EXPECT_EQ(check("Baseline").rc, SWMM_SCN_ERR_INVALID) << "another merge waits for this one";
+    EXPECT_TRUE(contentOf(p.gpkg) == during);
+
+    // Every answer given: the check says the merge would write; the merge writes it.
+    ASSERT_EQ(resolved(p.gpkg, second, SWMM_SCN_TAKE_PATCH), SWMM_SCN_OK);
+    const Merged written = check(nullptr);
+    EXPECT_EQ(written.rc, SWMM_SCN_OK) << written.error;
+    EXPECT_EQ(written.written, 1);
+    ASSERT_EQ(committed(p.gpkg), SWMM_SCN_OK);
+    EXPECT_EQ(check("Alt").rc, SWMM_SCN_NOTHING_TO_COMMIT);
+    EXPECT_EQ(check(nullptr).rc, SWMM_SCN_ERR_NOT_FOUND) << "no merge is in progress";
+
+    // A project with no revision yet is refused as the merge refuses it, and left as it was.
+    const std::string plain = contentOf(other);
+    const Merged none = merged(other, "Baseline", swmm_scn_merge_check);
+    EXPECT_EQ(none.rc, SWMM_SCN_ERR_INVALID);
+    EXPECT_NE(none.error.find("commit the model before combining"), std::string::npos)
+        << none.error;
+    EXPECT_TRUE(contentOf(other) == plain);
 }
 
 // Row 6: deleted on one side and modified on the other. Ours deleted it: keep leaves it deleted,

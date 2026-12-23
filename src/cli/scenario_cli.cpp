@@ -20,7 +20,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -62,6 +64,9 @@ void print_scenario_usage() {
     std::printf("                           [--only REV]... [--method rebase|merge]\n");
     std::printf("                           [--children] [--check] [-m MESSAGE] [--author NAME]\n");
     std::printf("  openswmm scenario update <project.gpkg> --undo last|BATCH\n");
+    std::printf("  openswmm scenario merge  <project.gpkg> --from REF [--check]\n");
+    std::printf("                           [--answers FILE.csv] [--prefer ours|theirs]\n");
+    std::printf("                           [-m MESSAGE] [--author NAME]\n");
     std::printf("  openswmm diff            <project.gpkg> [FROM [TO]]\n");
     std::printf("  openswmm patch create    <project.gpkg> -o FILE [--from REF] [--to REF]\n");
     std::printf("                           [--kinds KIND,...] [--ids ID,...] [--title TEXT]\n");
@@ -89,7 +94,14 @@ void print_scenario_usage() {
     std::printf("  in, and --only sends just those revisions. --children also updates the\n");
     std::printf("  scenarios built on an updated one. A scenario with a conflict is left as it\n");
     std::printf("  is; --check writes nothing and exits 1 when one has a conflict. --undo\n");
-    std::printf("  moves every scenario of an update back.\n\n");
+    std::printf("  moves every scenario of an update back.\n");
+    std::printf("  `scenario merge` combines REF into the working copy (a three-way merge from\n");
+    std::printf("  their nearest common ancestor) and commits a merge revision. While a\n");
+    std::printf("  conflict has no answer it writes nothing, lists the conflicts and exits 1.\n");
+    std::printf("  --answers reads them from a CSV file, one `seq,ours`, `seq,theirs` or\n");
+    std::printf("  `seq,value,VALUE` a line, by the seq --check lists; --prefer answers the\n");
+    std::printf("  rest one way. --check writes nothing and exits 1 when a conflict would have\n");
+    std::printf("  no answer.\n\n");
 }
 
 #ifndef OPENSWMM_HAS_GEOPACKAGE
@@ -488,6 +500,12 @@ bool updateArgsOk(const Args& a) {
            (!method || *method == "rebase" || *method == "merge");
 }
 
+/// True when `scenario merge` has --from, and --prefer, if given, is ours or theirs.
+bool mergeArgsOk(const Args& a) {
+    const auto* prefer = a.get("--prefer");
+    return a.get("--from") && (!prefer || *prefer == "ours" || *prefer == "theirs");
+}
+
 /// `openswmm scenario update`: update scenarios from a source, or undo an update.
 int update(SWMM_Gpkg g, const Args& a) {
     if (const auto* undo = a.get("--undo")) {
@@ -568,6 +586,230 @@ int update(SWMM_Gpkg g, const Args& a) {
         std::printf("Nothing was updated.\n");
     swmm_scn_update_free(report);
     return rc == SWMM_SCN_OK ? 0 : 1;
+}
+
+/// One answer of `scenario merge`.
+struct Answer {
+    int choice = -1;   ///< SWMM_SCN_KEEP_TARGET, SWMM_SCN_TAKE_PATCH or SWMM_SCN_USE_VALUE
+    std::string value; ///< The value of a SWMM_SCN_USE_VALUE answer.
+};
+
+std::string trimmed(const std::string& s) {
+    const auto first = s.find_first_not_of(" \t");
+    if (first == std::string::npos)
+        return {};
+    return s.substr(first, s.find_last_not_of(" \t") - first + 1);
+}
+
+/// Read `--answers`: `seq,ours`, `seq,theirs` or `seq,value,VALUE` a line, `#` lines and blank
+/// lines skipped. The value is everything after `value,`, commas included, trimmed.
+bool readAnswers(const std::string& path, std::map<int, Answer>& out) {
+    std::ifstream in(path);
+    if (!in) {
+        std::fprintf(stderr, "Error: merge: cannot read %s\n", path.c_str());
+        return false;
+    }
+    std::string line;
+    for (int number = 1; std::getline(in, line); ++number) {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        const std::string text = trimmed(line);
+        if (text.empty() || text[0] == '#')
+            continue;
+        auto bad = [&](const char* what) {
+            std::fprintf(stderr, "Error: merge: %s line %d: %s\n", path.c_str(), number, what);
+            return false;
+        };
+        const auto first = text.find(',');
+        if (first == std::string::npos)
+            return bad("expected seq,ours or seq,theirs or seq,value,VALUE");
+        const auto second = text.find(',', first + 1);
+        const std::string seq = trimmed(text.substr(0, first));
+        const std::string word = trimmed(text.substr(
+            first + 1, second == std::string::npos ? std::string::npos : second - first - 1));
+        char* end = nullptr;
+        const long n = std::strtol(seq.c_str(), &end, 10);
+        if (seq.empty() || *end || n < 1)
+            return bad("the conflict's seq is not a whole number from 1");
+        Answer a;
+        if (word == "ours")
+            a.choice = SWMM_SCN_KEEP_TARGET;
+        else if (word == "theirs")
+            a.choice = SWMM_SCN_TAKE_PATCH;
+        else if (word == "value")
+            a.choice = SWMM_SCN_USE_VALUE;
+        else
+            return bad("the answer is not ours, theirs or value");
+        if ((a.choice == SWMM_SCN_USE_VALUE) != (second != std::string::npos))
+            return bad(a.choice == SWMM_SCN_USE_VALUE ? "a value answer needs the value after it"
+                                                      : "only a value answer takes a value");
+        if (second != std::string::npos)
+            a.value = trimmed(text.substr(second + 1));
+        if (!out.emplace(static_cast<int>(n), a).second)
+            return bad("this conflict is answered twice");
+    }
+    return true;
+}
+
+/// A conflict's object and column, the same in a check and in the merge it previews.
+std::string keyOf(const SWMM_ScnMergeConflict& c) {
+    std::string key;
+    for (const char* part : {c.object_kind, c.object_id, c.table_name, c.column_name, c.key})
+        (key += part ? part : "") += '\x1f';
+    return key;
+}
+
+/// One conflict a line: where, the three values, why, and its answer.
+void printConflict(const SWMM_ScnMergeConflict& c, const Answer* a, const char* note) {
+    std::printf("conflict %d %s %s", c.seq, c.object_kind, c.object_id);
+    if (c.table_name)
+        std::printf(" %s%s%s%s.%s", c.table_name, c.key ? "[" : "", c.key ? c.key : "",
+                    c.key ? "]" : "", c.column_name ? c.column_name : "");
+    else if (c.column_name)
+        std::printf(" %s", c.column_name);
+    std::printf(": was %s, ours %s, theirs %s", c.ancestor ? c.ancestor : "(none)",
+                c.ours ? c.ours : "(none)", c.theirs ? c.theirs : "(none)");
+    if (c.reason)
+        std::printf(" [%s]", c.reason);
+    if (!a)
+        std::printf(" -> no answer");
+    else
+        std::printf(" -> %s%s%s",
+                    a->choice == SWMM_SCN_KEEP_TARGET  ? "ours"
+                    : a->choice == SWMM_SCN_TAKE_PATCH ? "theirs"
+                                                       : "value",
+                    a->choice == SWMM_SCN_USE_VALUE ? " " : "",
+                    a->choice == SWMM_SCN_USE_VALUE ? a->value.c_str() : "");
+    if (note)
+        std::printf(" (%s)", note);
+    std::printf("\n");
+}
+
+/// End the merge this command started: switch back to the working copy's base, dropping it.
+void giveUp(SWMM_Gpkg g) {
+    SWMM_ScnStatus st;
+    if (swmm_scn_status(g, &st) == SWMM_SCN_OK)
+        swmm_scn_switch(g, st.scenario[0] ? st.scenario : st.base_revision_id, SWMM_SCN_DISCARD);
+}
+
+/// `openswmm scenario merge`: combine REF into the working copy and commit a merge revision.
+/// The merge is checked first and started only when every conflict has an answer, so a refusal
+/// and --check write nothing.
+int merge(SWMM_Gpkg g, const Args& a) {
+    const bool check = a.get("--check") != nullptr;
+    const std::string author = a.get("--author") ? *a.get("--author") : default_author();
+    if (!check && author.empty()) {
+        std::fprintf(stderr, "Error: no author: pass --author or set OPENSWMM_AUTHOR.\n");
+        return 2;
+    }
+    std::map<int, Answer> answers;
+    if (const auto* file = a.get("--answers"); file && !readAnswers(*file, answers))
+        return 1;
+    const std::string* prefer = a.get("--prefer");
+    const std::string& from = *a.get("--from");
+
+    SWMM_ScnMerge preview = nullptr;
+    const int rc = swmm_scn_merge_check(g, from.c_str(), &preview);
+    if (rc == SWMM_SCN_NOTHING_TO_COMMIT) {
+        std::printf("Nothing to merge: %s is in the working copy's history already.\n",
+                    from.c_str());
+        swmm_scn_merge_free(preview);
+        return 0;
+    }
+    if (rc != SWMM_SCN_OK && rc != SWMM_SCN_ERR_CONFLICT) {
+        swmm_scn_merge_free(preview);
+        return fail(g, "merge");
+    }
+    SWMM_ScnMergeSummary summary;
+    swmm_scn_merge_summary(preview, &summary);
+    if (!summary.written)
+        printReport(swmm_scn_merge_report(preview));
+    // Each conflict's answer: one given before (a merge in progress), then the file's, then
+    // --prefer's.
+    std::map<std::string, Answer> chosen;
+    int open = 0;
+    for (int i = 0; i < swmm_scn_merge_conflict_count(preview); ++i) {
+        SWMM_ScnMergeConflict c;
+        if (swmm_scn_merge_conflict_get(preview, i, &c) != SWMM_SCN_OK)
+            continue;
+        std::optional<Answer> answer;
+        const char* note = nullptr;
+        const auto given = answers.find(c.seq);
+        if (c.choice >= 0) {
+            answer = Answer{c.choice, c.value ? c.value : ""};
+            note = given != answers.end() ? "answered before; the file's answer is not used"
+                                          : "answered before";
+        } else if (given != answers.end())
+            answer = given->second;
+        else if (prefer)
+            answer = Answer{*prefer == "ours" ? SWMM_SCN_KEEP_TARGET : SWMM_SCN_TAKE_PATCH, {}};
+        if (given != answers.end())
+            answers.erase(given);
+        if (answer && answer->choice == SWMM_SCN_TAKE_PATCH && !c.can_take) {
+            note = "theirs cannot be taken";
+            answer.reset();
+        } else if (answer && answer->choice == SWMM_SCN_USE_VALUE && !c.can_value) {
+            note = "it takes no value";
+            answer.reset();
+        }
+        printConflict(c, answer ? &*answer : nullptr, note);
+        if (answer)
+            chosen[keyOf(c)] = *answer;
+        else
+            ++open;
+    }
+    const int conflicts = swmm_scn_merge_conflict_count(preview);
+    swmm_scn_merge_free(preview);
+    if (!answers.empty()) {
+        std::fprintf(stderr,
+                     "Error: merge: --answers names conflict %d, which the merge does "
+                     "not have\n",
+                     answers.begin()->first);
+        return 1;
+    }
+    if (conflicts > 0)
+        std::printf("%d conflict%s: %d answered, %d without an answer\n", conflicts,
+                    conflicts == 1 ? "" : "s", conflicts - open, open);
+    if (check) {
+        std::printf("Checked only: nothing was written.\n");
+        return open > 0 ? 1 : 0;
+    }
+    if (open > 0) {
+        std::printf("Nothing was written: answer every conflict with --answers FILE or --prefer "
+                    "ours|theirs.\n");
+        return 1;
+    }
+
+    // Start the merge (or go on with the one in progress) and answer its open conflicts,
+    // matched to the check's by object and column.
+    const bool started_here = summary.started_at == nullptr;
+    SWMM_ScnMerge m = nullptr;
+    int step = swmm_scn_merge(g, from.c_str(), &m);
+    for (int i = 0; step == SWMM_SCN_ERR_CONFLICT && i < swmm_scn_merge_conflict_count(m); ++i) {
+        SWMM_ScnMergeConflict c;
+        if (swmm_scn_merge_conflict_get(m, i, &c) != SWMM_SCN_OK || c.choice >= 0)
+            continue;
+        const auto answer = chosen.find(keyOf(c));
+        if (answer == chosen.end())
+            break;
+        step = swmm_scn_resolve(
+            g, c.seq, answer->second.choice,
+            answer->second.choice == SWMM_SCN_USE_VALUE ? answer->second.value.c_str() : nullptr);
+    }
+    swmm_scn_merge_free(m);
+    const std::string app = std::string("openswmm ") + OPENSWMM_VERSION_FULL;
+    const SWMM_ScnActor who = {author.c_str(), nullptr, app.c_str()};
+    char id[SWMM_SCN_ID_SIZE] = "";
+    const auto* message = a.get("-m");
+    if (step != SWMM_SCN_OK || swmm_scn_commit(g, message ? message->c_str() : nullptr, &who, id,
+                                               sizeof(id)) != SWMM_SCN_OK) {
+        const int code = fail(g, "merge");
+        if (started_here)
+            giveUp(g);
+        return code;
+    }
+    std::printf("Merged %s: revision %s.\n", from.c_str(), shortId(id).c_str());
+    return 0;
 }
 
 /// `openswmm patch apply`: check or apply a patch to a project or an .inp file.
@@ -733,6 +975,12 @@ int run_scenario_cli(int argc, char* argv[]) {
          1000,
          {"--from", "--only", "--method", "-m", "--author", "--undo"},
          {"--all", "--check", "--children"}},
+        {"scenario",
+         "merge",
+         0,
+         0,
+         {"--from", "--answers", "--prefer", "-m", "--author"},
+         {"--check"}},
         {"diff", "", 0, 2, {}, {}},
         {"patch",
          "create",
@@ -754,6 +1002,7 @@ int run_scenario_cli(int argc, char* argv[]) {
     const Args a = parse(argc - at - 1, argv + at + 1, v->valued, v->flags);
     if (!a.bad.empty() || a.positional.size() < v->min_args || a.positional.size() > v->max_args ||
         (a.get("--park") && a.get("--discard")) || (verb == "update" && !updateArgsOk(a)) ||
+        (verb == "merge" && !mergeArgsOk(a)) ||
         ((verb == "export" || (verb == "create" && word == "patch")) && !a.get("-o"))) {
         std::fprintf(stderr, "Error: bad arguments for '%s'. Usage:\n",
                      (word == "scenario" ? verb : word + (verb.empty() ? "" : " " + verb)).c_str());
@@ -798,6 +1047,8 @@ int run_scenario_cli(int argc, char* argv[]) {
         rc = exportInp(g, a);
     else if (verb == "update")
         rc = update(g, a);
+    else if (verb == "merge")
+        rc = merge(g, a);
     else {
         const int n = swmm_scn_adopt_history(g);
         if (n < 0)
