@@ -176,7 +176,7 @@ const char* kHydVarNames[] = {"D",        "Q",           "U",     "RE",         
                               "GW_THETA", "GW_POROSITY", "GW_SE", "GW_DEPTH_M", "RAIN"};
 const char* kHydVarDescs[] = {
     "Depth (project length units)",
-    "Flow magnitude (project flow units; pipes only)",
+    "Flow magnitude; in tanks, the node's total inflow (project flow units)",
     "Mean velocity magnitude (project length units per second; pipes only)",
     "Reynolds number, 4 R U / viscosity (pipes only)",
     "Shear velocity from Manning friction (project length units per second; pipes only)",
@@ -666,7 +666,7 @@ static bool hydVarAvailable(int idx, int context) {
     if (idx == int(RxHydVar::RAIN))
         return context <= 1;
     const bool ground = idx >= int(RxHydVar::GW_THETA);
-    return context == 5   ? (idx == int(RxHydVar::D) || idx >= int(RxHydVar::AV)) && !ground
+    return context == 5   ? (idx <= int(RxHydVar::Q) || idx >= int(RxHydVar::AV)) && !ground
            : context >= 3 ? idx == int(RxHydVar::DT) || idx == int(RxHydVar::TEMP)
            : context == 2 ? idx >= int(RxHydVar::DT)
                           : reactionHydVarPopulated(idx) || (context == 1 && ground);
@@ -681,7 +681,7 @@ static bool hydVarAvailable(int idx, int context) {
  * @param[in] span Compiled expression span with fitting integer extent and valid species
  * indices.
  * @param[in] context 0 pipe,1 term definition (every variable permitted),2 groundwater,3/4
- * wet/LID contexts,5 tank (D but not Q, U, RE, US, FF or RAIN).
+ * wet/LID contexts,5 tank (D and Q but not U, RE, US, FF or RAIN).
  * @return First descriptive refusal, or empty. Checks token extent and term index, AV
  * wall-geometry requirement, context hydraulic mask, WALL species in GW/wet and pollutant access
  * in wet/LID. Does not validate all opcode/species/hydvar indices or solve readiness; cyclic

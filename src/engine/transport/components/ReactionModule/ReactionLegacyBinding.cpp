@@ -24,6 +24,7 @@
  */
 
 #include "ReactionLegacyBinding.hpp"
+#include "ReactionArdBinding.hpp"
 #include "../../../quality/QualityRouting.hpp"
 
 #include <cmath>
@@ -329,11 +330,16 @@ void reactElements(SimulationContext& ctx, double dt, bool tank, std::vector<dou
             const double v = (ue < volume.size()) ? volume[ue] : 0.0;
             // Net reacted = what the kinetics removed (before the clamp);
             // the clamp's addition is booked on its own row.
+            const double wall =
+                book && ardHasWallSpecies(ctx) ? reactionWallArea(ctx, !tank, e, true) : 0.0;
             if (book)
                 for (int s = 0; s < ns; ++s) {
                     const auto us = static_cast<std::size_t>(s);
+                    const double lost = msx_conc[base + us] - sc.block[us];
                     if (!rx.species_is_wall[us])
-                        led.reacted[us] += (msx_conc[base + us] - sc.block[us]) * v;
+                        led.reacted[us] += lost * v;
+                    else
+                        led.wall_reacted[us] += lost * wall;
                 }
             if (clampRateSpecies(rx, tank, sc.block.data(), sc.added.data()) > 0.0) {
                 noteNegativeClamp(ctx, what);
@@ -342,6 +348,9 @@ void reactElements(SimulationContext& ctx, double dt, bool tank, std::vector<dou
                         if (!rx.species_is_wall[static_cast<std::size_t>(s)])
                             led.clamped[static_cast<std::size_t>(s)] +=
                                 sc.added[static_cast<std::size_t>(s)] * v;
+                        else
+                            led.wall_clamped[static_cast<std::size_t>(s)] +=
+                                sc.added[static_cast<std::size_t>(s)] * wall;
             }
             for (int s = 0; s < ns; ++s)
                 msx_conc[base + static_cast<std::size_t>(s)] =
@@ -371,13 +380,16 @@ void reactElements(SimulationContext& ctx, double dt, bool tank, std::vector<dou
  * @param[in] temp_c Held degC; nonfinite selects reaction default.
  * @param[in] element Matching native node/link ID or negative for no element geometry/override
  * lookup; when wall geometry enabled nonnegative ID must be valid.
- * @note Unlike reactElements, does not book MSX reacted/clamped inventory or apply wall coverage
- * kinetic scaling. Copies through shared static scratch; failure warns once, no water/clock
- * mutation. Allocation/diagnostic exceptions propagate and all bindings across contexts require
- * serialization.
+ * @param[in] volume Water the tuple stands for, ft3: with the routing ledger armed, BULK
+ * reacted and clamped mass is booked on it. WALL species are booked on the element's reference
+ * wall area. Negative books nothing.
+ * @note Unlike reactElements, does not apply wall coverage kinetic scaling. Copies through shared
+ * static scratch; failure warns once, no water/clock mutation. Allocation/diagnostic exceptions
+ * propagate and all bindings across contexts require serialization.
  */
 void reactSpeciesBlock(SimulationContext& ctx, bool tank, double dt, double* species_block,
-                       const double* pollut, double hrt_seconds, double temp_c, int element) {
+                       const double* pollut, double hrt_seconds, double temp_c, int element,
+                       double volume) {
     auto& rx = ctx.reactions;
     const int ns = rx.n_species();
     if (ns == 0)
@@ -397,10 +409,28 @@ void reactSpeciesBlock(SimulationContext& ctx, bool tank, double dt, double* spe
     const auto rep = ReactionIntegrator::step(rx, tank, dt, sc.block.data(), hydvar, sc.ws, pollut,
                                               rx.coefficients(!tank, element, sc.coefficients));
     if (rep.ok) {
-        if (clampRateSpecies(rx, tank, sc.block.data(), nullptr) > 0.0)
+        auto& led = rx.msx_ledger;
+        const bool book = led.armed && volume >= 0.0;
+        const double wall = book && element >= 0 && ardHasWallSpecies(ctx)
+                                ? reactionWallArea(ctx, !tank, element, true)
+                                : 0.0;
+        for (int s = 0; book && s < ns; ++s) {
+            const auto us = static_cast<std::size_t>(s);
+            const double lost = species_block[s] - sc.block[us];
+            if (!rx.species_is_wall[us])
+                led.reacted[us] += lost * volume;
+            else
+                led.wall_reacted[us] += lost * wall;
+        }
+        if (clampRateSpecies(rx, tank, sc.block.data(), sc.added.data()) > 0.0)
             noteNegativeClamp(ctx, "a LARD element");
-        for (int s = 0; s < ns; ++s)
-            species_block[s] = sc.block[static_cast<std::size_t>(s)];
+        for (int s = 0; s < ns; ++s) {
+            const auto us = static_cast<std::size_t>(s);
+            if (book)
+                (rx.species_is_wall[us] ? led.wall_clamped : led.clamped)[us] +=
+                    sc.added[us] * (rx.species_is_wall[us] ? wall : volume);
+            species_block[s] = sc.block[us];
+        }
     } else if (!rx.warned_react_failure) {
         rx.warned_react_failure = true;
         ctx.warnings.push_back(std::string("Reaction step failed on a LARD element "

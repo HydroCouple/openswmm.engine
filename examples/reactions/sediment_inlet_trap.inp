@@ -1,0 +1,108 @@
+;; UNITS: SI (m)
+[TITLE]
+Sediment closure at a street inlet: a gully pot that sorts three size classes
+A 12 m by 4 m street at 1 percent drains into one gully pot at its low end, and
+the pot into a 10 m pipe. 1 L/s of water with 200 mg/L of each class enters the
+street throughout. From 1:00 to 1:15 another 7 L/s of clean water enters beside
+it. The pot is a storage node coupled to a mesh vertex: 0.16 m2 in plan, its
+rim at street level, its outlet 0.6 m above its floor.
+[OPTIONS]
+FLOW_UNITS LPS
+FLOW_ROUTING DYNWAVE
+QUALITY_SOLVER LEGACY
+START_DATE 01/01/2026
+START_TIME 00:00:00
+END_DATE 01/01/2026
+END_TIME 02:00:00
+WET_STEP 00:01:00
+DRY_STEP 00:01:00
+ROUTING_STEP 1
+VARIABLE_STEP 0
+REPORT_STEP 00:01:00
+[TIMESERIES]
+;; flow into the street, L/s per metre of the 2 m edges, outward positive
+Dirty 0:00 -0.5
+Dirty 24:00 -0.5
+Clean 0:00 0
+Clean 1:00 0
+Clean 1:01 -3.5
+Clean 1:15 -3.5
+Clean 1:16 0
+Clean 24:00 0
+[STORAGE]
+Pot -0.9 0.9 0.6 FUNCTIONAL 0 0 0.16 0 0
+[OUTFALLS]
+Sewer -0.5 FREE NO
+[CONDUITS]
+Conn Pot Sewer 10 0.013 0.6 0 0
+[XSECTIONS]
+Conn CIRCULAR 0.15 0 0 0
+[PROCESS_COMPONENTS]
+org.hydrocouple.openswmm.reactions config="sediment_inlet_trap.rxn"
+[2D_OPTIONS]
+INTEGRATOR EXPLICIT
+RAINFALL_MODE NONE
+DRY_DEPTH 0.0005
+[2D_VERTICES]
+0 0 0.16
+2 0 0.14
+4 0 0.12
+6 0 0.1
+8 0 0.08
+10 0 0.06
+12 0 0.04
+0 2 0.12
+2 2 0.1
+4 2 0.08
+6 2 0.06
+8 2 0.04
+10 2 0.02
+12 2 0
+0 4 0.16
+2 4 0.14
+4 4 0.12
+6 4 0.1
+8 4 0.08
+10 4 0.06
+12 4 0.04
+[2D_TRIANGLES]
+;; vertices, Manning n, initial depth
+0 1 8 0.015 0
+0 8 7 0.015 0
+1 2 9 0.015 0
+1 9 8 0.015 0
+2 3 10 0.015 0
+2 10 9 0.015 0
+3 4 11 0.015 0
+3 11 10 0.015 0
+4 5 12 0.015 0
+4 12 11 0.015 0
+5 6 13 0.015 0
+5 13 12 0.015 0
+7 8 15 0.015 0
+7 15 14 0.015 0
+8 9 16 0.015 0
+8 16 15 0.015 0
+9 10 17 0.015 0
+9 17 16 0.015 0
+10 11 18 0.015 0
+10 18 17 0.015 0
+11 12 19 0.015 0
+11 19 18 0.015 0
+12 13 20 0.015 0
+12 20 19 0.015 0
+[2D_VERTEX_NODE_MAP]
+;; vertex, node, discharge coefficient, open area of the grate (m2)
+13 Pot 0.65 0.1
+[2D_BOUNDARY_CONDITIONS]
+;; edge 1, opposite the second vertex, of the two west-edge cells
+1 1 TS_FLOW Dirty
+13 1 TS_FLOW Clean
+[2D_BOUNDARY_QUALITY]
+1 1 C_1 200
+1 1 C_2 200
+1 1 C_3 200
+[REPORT]
+INPUT NO
+NODES ALL
+LINKS ALL

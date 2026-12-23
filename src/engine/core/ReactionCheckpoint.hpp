@@ -71,7 +71,7 @@ inline void reactionModel(CompletedSourceArchive& a, const SimulationContext& c)
     a(sub.coverage, sub.curb_length, land.sweep_interval, land.sweep_removal, land.last_swept);
 }
 /**
- * @brief Archive or restore persistent reaction inventories in schema version three.
+ * @brief Archive or restore persistent reaction inventories in schema version four.
  *
  * Rejects other versions with runtime_error. No whole-object rollback on read failure and no
  * dimensional/finite validation here; caller decodes into staging state, then calls
@@ -83,9 +83,9 @@ inline void reactionModel(CompletedSourceArchive& a, const SimulationContext& c)
  *     participate; authored laws/config remain unchanged.
  */
 inline void reactionState(CompletedSourceArchive& a, ReactionData& r) {
-    uint32_t version = 3;
+    uint32_t version = 4;
     a(version);
-    if (version != 3)
+    if (version != 4)
         throw std::runtime_error("Unsupported reaction checkpoint version.");
     a(r.booster_mass);
     a(r.warned_react_failure, r.warned_negative_clamp, r.msx_node_conc, r.msx_link_conc,
@@ -95,7 +95,7 @@ inline void reactionState(CompletedSourceArchive& a, ReactionData& r) {
       r.lid.surface_carry, r.lid.subcatchments);
     auto& l = r.msx_ledger;
     a(l.armed, l.init, l.inflow, l.outflow, l.flooding, l.seepage, l.reacted, l.clamped,
-      l.final_dry);
+      l.final_dry, l.source, l.wall_init, l.wall_reacted, l.wall_clamped);
     auto& s = r.surface;
     a(s.buildup, s.washoff_conc, s.washoff_conc_old, s.ponded_qual, s.runon_qual_rate,
       s.lid_drain_load, s.lid_drain_load_old, s.lid_drain_runon_load, s.led_init_buildup,
@@ -180,8 +180,9 @@ inline void validateReactionState(const ReactionData& r, const SimulationContext
         if (x < 0)
             throw std::runtime_error("Negative booster injection in checkpoint.");
     const auto& l = r.msx_ledger;
-    for (const auto* v : {&l.init, &l.inflow, &l.outflow, &l.flooding, &l.seepage, &l.reacted,
-                          &l.clamped, &l.final_dry})
+    for (const auto* v :
+         {&l.init, &l.inflow, &l.outflow, &l.flooding, &l.seepage, &l.reacted, &l.clamped,
+          &l.final_dry, &l.source, &l.wall_init, &l.wall_reacted, &l.wall_clamped})
         row(*v, l.armed ? ns : 0);
     const auto& s = r.surface;
     const auto sc = std::size_t(c.n_subcatches()) * ns;

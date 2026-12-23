@@ -313,27 +313,32 @@ struct ReactionData {
     /// (transport::drainMsxCouplingQueue). Empty until a seam books into it.
     std::vector<double> msx_coupling_queue;
 
-    /// Review B14 (2026-10-15): the reaction-species routing ledger under
-    /// QUALITY_SOLVER LEGACY, per species, in conc-units × ft³ (the
-    /// pollutant ledger's convention). Armed by the first routeLegacyMsx
-    /// call; ARD keeps its own ledger and LARD is not yet booked here.
-    ///   init + inflow + clamped = outflow + flooding + seepage + reacted
-    ///                             + final storage (+ final_dry) + residual
+    /// Review B14 (2026-10-15): the reaction-species routing ledger of the 1D
+    /// network, per species, in conc-units × ft³ (the pollutant ledger's
+    /// convention). Armed by the first routed step of every QUALITY_SOLVER.
+    ///   init + inflow + source + clamped = outflow + flooding + seepage
+    ///                       + reacted + final storage (+ final_dry) + residual
+    /// The BULK rows skip WALL species. Those have the wall_ rows, in species
+    /// units (density × reference wall area, no ft³):
+    ///   wall_init + wall_clamped = wall_reacted + final attached + residual
     struct MsxRoutingLedger {
         bool armed = false;
         std::vector<double> init, inflow, outflow, flooding, seepage, reacted, clamped, final_dry;
+        std::vector<double> source; ///< [TRANSPORT_SOURCES] mass delivered, signed
+        std::vector<double> wall_init, wall_reacted, wall_clamped;
         /**
-         * @brief Zero and activate the legacy MSX routing ledger.
+         * @brief Zero and activate the network species routing ledger.
          *
          * Sets armed before independent zero-filled vector assignments; allocation failure can leave
-         * partially resized columns. Ledger quantities are concentration-units*ft3.
+         * partially resized columns. Ledger quantities are concentration-units*ft3, the wall_
+         * ones species units.
          *
          * @param[in] ns Reaction species count used for every ledger column.
          */
         void arm(std::size_t ns) {
             armed = true;
-            for (auto* v :
-                 {&init, &inflow, &outflow, &flooding, &seepage, &reacted, &clamped, &final_dry})
+            for (auto* v : {&init, &inflow, &outflow, &flooding, &seepage, &reacted, &clamped,
+                            &final_dry, &source, &wall_init, &wall_reacted, &wall_clamped})
                 v->assign(ns, 0.0);
         }
     };

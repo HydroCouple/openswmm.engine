@@ -2067,6 +2067,7 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     // Seed the global 2D mass balance. init_storage is the surface volume at
     // the dry initial condition (0 unless a nonzero initial depth is set).
     ctx.mass_balance_2d.active = true;
+    snapshotInitialSpecies();
     ctx.mass_balance_2d.init_storage = totalVolume();
     ctx.mass_balance_2d.final_storage = ctx.mass_balance_2d.init_storage;
     prev_boundary_cum_ = 0.0;
@@ -4928,6 +4929,7 @@ void SurfaceRouter2D::finalize(SimulationContext& ctx) {
             mb.amr_cells_min = amr_stats_.cells_min;
             mb.amr_cells_max = amr_stats_.cells_max;
         }
+        ensureHostSurface(ISurfaceSolver::kHostMass); // the report sums the species rows
         solver_->finalize();
     }
     if (active_ && perf::enabled() &&
@@ -5008,6 +5010,18 @@ double SurfaceRouter2D::surfaceReactionLoss(int row) const noexcept {
     return 0;
 }
 
+void SurfaceRouter2D::snapshotInitialSpecies() {
+    ensureHostSurface(ISurfaceSolver::kHostMass);
+    const auto& tr = state_.transport;
+    initial_species_mass_.assign(static_cast<std::size_t>(tr.n_species), 0.0);
+    for (int s = 0; s < tr.n_species; ++s)
+        for (int c = 0; c < tr.n_cells; ++c)
+            initial_species_mass_[static_cast<std::size_t>(s)] += tr.cell_mass[tr.idx(s, c)];
+    initial_attached_mass_.assign(tr.attached_species.size(), 0.0);
+    for (std::size_t a = 0; a < tr.attached_species.size(); ++a)
+        initial_attached_mass_[a] = tr.attachedTotal(static_cast<int>(a), mesh_.tri_area);
+}
+
 void SurfaceRouter2D::surfaceRestoredFromHotstart(SimulationContext& ctx) {
     if (!active_ || !solver_)
         return;
@@ -5020,6 +5034,7 @@ void SurfaceRouter2D::surfaceRestoredFromHotstart(SimulationContext& ctx) {
             amr_infil_rate_ = state_.infil_rate;
         published_stale_ = true;
     }
+    snapshotInitialSpecies();
     ctx.mass_balance_2d.init_storage = totalVolume();
     ctx.mass_balance_2d.final_storage = ctx.mass_balance_2d.init_storage;
     render_dirty_ = true;

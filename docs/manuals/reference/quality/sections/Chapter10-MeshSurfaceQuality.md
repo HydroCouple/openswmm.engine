@@ -206,8 +206,12 @@ are the shield, the detachment of the original soil, the redetachment of the
 deposited layer and the deposition. The water gains \f$e + e_d - d\f$, `SOIL`
 loses \f$e\f$ and `DEP` gains \f$d - e_d\f$, so the exchange conserves mass.
 \f$e_d\f$ vanishes with \f$m\f$; the original soil needs a factor that vanishes
-with its own store. `examples/reactions/sediment_rain_detachment` writes it so,
-with `C` declared a particle species of `DEP` (§10.2.7).
+with its own store. With several size classes \f$k\f$, each has its own \f$C_k\f$
+and \f$m_k\f$, the shield is that of the whole layer \f$m = \sum_k m_k\f$, the
+original soil is detached in its class fractions, and class \f$k\f$ takes the
+share \f$m_k/m\f$ of the redetachment.
+`examples/reactions/sediment_rain_detachment` writes it so for three classes,
+with each `C_k` declared a particle species of its `DEP_k` (§10.2.7).
 
 In water of constant depth that loses \f$C\f$ at a rate \f$q\,C\f$ per unit
 area, the shield settles at
@@ -393,6 +397,50 @@ reports. Water arriving this way, or through an
 inflow boundary, is not runoff the cell produced (§10.7). Every pathway is
 ledgered per species.
 
+### 10.4.1 Inlet trap as a tank-scope closure
+
+The exchange passes every species at the donor's value, so it sorts nothing by
+size. A gully pot does: it keeps the coarse fraction and gives some of it back in
+a storm. No separate element is needed for it. The pot is a small `[STORAGE]`
+node coupled to the mesh, and its trap a `WALL` species per size class \f$k\f$ in
+`[REACTION_TANKS]` (§8.3), with the pot's floor area \f$A\f$ given in
+`[REACTION_WALLS]` and `WALL_GEOMETRY YES`. With \f$C_k\f$ the suspended
+concentration and \f$m_k\f$ the trapped mass per unit area,
+
+\f[
+k_{s,k} = \frac{w_{s,k}}{D}, \qquad
+k_{r,k} = K \max\left(\frac{Q}{Q_{c,k}} - 1, 0\right), \qquad
+\frac{dm_k}{dt} = w_{s,k} C_k - k_{r,k} m_k
+\f]
+
+are the capture, the release and the store. The water loses what the store
+gains, so the reaction conserves each class. \f$D\f$ is the pot's water
+depth and \f$Q\f$ the inflow of the node. Release stops when the store is
+empty. In a pot of volume \f$V\f$ with a steady flow below \f$Q_{c,k}\f$, what
+leaves is
+
+\f[
+\frac{C_k}{C_{in,k}} = \frac{1}{1 + k_{s,k} V / Q}
+\f]
+
+reached to first order in `ROUTING_STEP`, because transport and reaction are
+split. `examples/reactions/sediment_inlet_trap` writes the closure for three
+classes; its coefficients are illustrative. \f$Q_{c,k}\f$ and \f$K\f$ belong to
+a pot of one size and shape, and `[REACTION_PARAMETERS]` can set them per node.
+
+Four limits follow from tank scope:
+
+- The node must be a storage node. A junction holds no water for quality unless it
+  surcharges, so in normal flow it does not react and traps nothing.
+- `[REACTION_TANKS]` applies to every storage node of the model. With the capture
+  multiplied by `STEP(AV)`, as in the example, only a node with a
+  `[REACTION_WALLS]` row traps.
+- The store has no capacity: a full pot goes on trapping, and what it holds takes no
+  volume from the water.
+- LAGRANGIAN refuses `WALL` species. A native hot start under LEGACY carries the
+  trap. EULERIAN_ARD refuses a hot start file with a `WALL` species, and a session
+  checkpoint refuses a network coupled to a mesh that carries reaction species.
+
 <!-- source: src/engine/2d/solver/ExplicitInertialSolver.cpp:318-347, 386-400, 1719-1766; src/engine/2d/SurfaceRouter2D.cpp:775-783, 1339-1366, 1487-1549, 1761-1787; src/engine/2d/data/SurfaceTransportState.hpp:102-121, 145-176, 224-241; src/engine/transport/components/ReactionModule/MsxLegacyTransport.cpp:372-399; plans/transport/OVERLAND_TRANSPORT_HEAT_MSX_PLAN_2026-09-01.md:90-100 -->
 
 ## 10.5 Coverages
@@ -577,9 +625,29 @@ cadence. The `.out` format has no 2D record.
 editable through `openswmm_sq2d.h`, sharing the file's parsers so the
 grammar exists once, and per-cell buildup is read with
 `swmm_2d_get_buildup_bulk`. Not in this release: a `Mesh2_face_washoff`
-variable, hotstart carry of the store and sweeping counters, per-species
-continuity rows for the mesh in the `.rpt` (the 2D continuity block reports
-water only), and Python and MCP mirrors of the coverage API.
+variable, hotstart carry of the store and sweeping counters, and Python and
+MCP mirrors of the coverage API.
+
+**Species continuity in the report.** A mesh that carries reaction species
+adds the 2D Surface Species Continuity table, with a column for each pollutant
+and BULK species on the mesh: initial mass; rainfall, washoff, 1D → 2D,
+boundary, aquifer return, bed porewater and runtime source inflow; runtime
+source, 2D → 1D and boundary outflow; infiltration loss; mass reacted; mass
+settled to the bed (§10.2.7); final mass and the error, defined as in §7.6. The
+rows are the ledgers `swmm_2d_get_species_ledger` returns; washoff and bed
+porewater have no term there. Evaporation removes no species mass and has no
+row. Water age and temperature are not masses and have no column. A mesh that
+carries only pollutants prints no table.
+
+WALL species follow in 2D Attached Species Storage: initial attached mass, mass
+settled from the water by the particle rules, mass reacted, final attached mass
+and the error. The attached change is booked as one total, so Mass Reacted is
+that total less the settled mass.
+
+The mesh books reaction losses when it holds a WALL species, and under
+second-order `FULL_SWE` stepping with RK2 coupled to an aquifer on the CPU. On any other
+mesh a species or pollutant that reacts shows `n/a` for Mass Reacted and the
+error; its other rows are complete.
 
 <!-- source: src/engine/plugins/DefaultReportPlugin.cpp:562-572, 1847-1884; src/engine/2d/data/Report2DVars.hpp:27-35, 61-90, 120-125; src/engine/2d/data/SolverOptions2D.hpp:186, 193, 196-201; src/engine/2d/output/Default2DOutputPlugin.cpp:740-760, 777-804, 834-855; include/openswmm/engine/openswmm_sq2d.h:57-140; src/engine/2d/SurfaceRouter2D.cpp:1896-1903; plans/transport/OVERLAND_TRANSPORT_HEAT_MSX_PLAN_2026-09-01.md:382-384 -->
 
@@ -600,8 +668,9 @@ water only), and Python and MCP mirrors of the coverage API.
 | GPU transport kernels (S6) | \status{Planned} | Rows run on the CPU marcher |
 | `WALL` species as a bed inventory per cell; `D`, `U`, `US`, `RE`, `FF`, `RAIN` in cell expressions | \status{Implemented} | §10.2.6 |
 | Particle species: infiltration and drying leave them on the bed | \status{Implemented} | §10.2.7 |
-| Bed inventory in the `.h5` and `.rpt` results; kinetics in dry cells and in the built-up store | \status{Planned} | §10.2.6 and §10.9 |
-| `Mesh2_face_washoff`, hotstart carry, 2D species continuity rows | \status{Planned} | §10.10 |
+| Bed inventory in the `.h5` results; kinetics in dry cells and in the built-up store | \status{Planned} | §10.2.6 and §10.9 |
+| `Mesh2_face_washoff`, hotstart carry | \status{Planned} | §10.10 |
+| 2D species continuity and attached inventory in the `.rpt` | \status{Implemented} | §10.10; reaction losses are booked only on a mesh with a WALL species |
 
 <!-- source: plans/transport/OVERLAND_TRANSPORT_HEAT_MSX_PLAN_2026-09-01.md:220-259, 276-302, 403-413; plans/transport/TWOD_TRANSPORT_PLAN.md:258-311; src/engine/data/HeatOverrideData.hpp:81-103; src/engine/2d/SurfaceRouter2D.cpp:850-855, 1519-1523 -->
 

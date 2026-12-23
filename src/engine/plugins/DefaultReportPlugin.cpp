@@ -39,6 +39,7 @@
 #include "../core/SimulationContext.hpp"
 #include "../quality/MsxSurfaceQuality.hpp"
 #include "../quality/MsxLidReactions.hpp"
+#include "../transport/components/ReactionModule/ReactionGeometry.hpp" // attached inventories
 #include "../core/UnitConversion.hpp"
 #include "../core/DateTime.hpp"
 #include "../output/ReportTables.hpp"   // G-08: summary tables shared with swmm_summary_*
@@ -66,6 +67,10 @@
 #include <cstdio>
 #include <ctime>
 #include <cmath>
+#include <limits>
+#include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace openswmm {
@@ -115,6 +120,188 @@ static void timeToStr(double date, char* buf, int buflen) {
     datetime::decodeTime(date, h, mn, s);
     std::snprintf(buf, buflen, "%02d:%02d:%02d", h, mn, s);
 }
+
+/// One species continuity table: rows by label, a column per species. A NaN prints as n/a.
+struct SpeciesTable {
+    struct Column {
+        std::string name, unit;
+        std::vector<double> values;
+    };
+    std::string title;
+    std::vector<const char*> labels;
+    std::vector<Column> columns;
+};
+
+/** @brief Write a species table in the layout of Quality Routing Continuity, five species a block.
+ * @param f Open report stream.
+ * @param table Labels of 26 characters and as many values per column; no columns writes nothing. */
+static void writeSpeciesTable(FILE* f, const SpeciesTable& table) {
+    const auto& cols = table.columns;
+    for (std::size_t c1 = 0; c1 < cols.size(); c1 += 5) {
+        const std::size_t c2 = std::min(c1 + 5, cols.size());
+        std::fprintf(f, "\n  **************************");
+        for (std::size_t c = c1; c < c2; ++c)
+            std::fprintf(f, "%14s", cols[c].name.c_str());
+        std::fprintf(f, "\n  %-26s", table.title.c_str());
+        for (std::size_t c = c1; c < c2; ++c) // a title over 26 characters eats into the first
+            std::fprintf(f, "%*s",
+                         c == c1 ? 14 - std::max(0, static_cast<int>(table.title.size()) - 26) : 14,
+                         cols[c].unit.c_str());
+        std::fprintf(f, "\n  **************************");
+        for (std::size_t c = c1; c < c2; ++c)
+            std::fprintf(f, "    ----------");
+        for (std::size_t k = 0; k < table.labels.size(); ++k) {
+            std::fprintf(f, "\n  %s", table.labels[k]);
+            for (std::size_t c = c1; c < c2; ++c)
+                if (std::isnan(cols[c].values[k]))
+                    std::fprintf(f, "%14s", "n/a");
+                else
+                    std::fprintf(f, "%14.3f", cols[c].values[k]);
+        }
+        std::fprintf(f, "\n  \n  ");
+    }
+}
+
+/** @brief Continuity error of a species, percent of its supply.
+ * @param in Initial mass plus every inflow and the clamp's addition.
+ * @param out Final mass plus every loss except reaction.
+ * @param reacted Net mass reacted; net production (negative) is supply, not a negative loss, so
+ * a species that only reactions make has a denominator.
+ * @return 100 (1 - out/in), as Quality Routing Continuity; 0 for a difference under 0.001. */
+static double speciesError(double in, double out, double reacted) {
+    in += std::max(-reacted, 0.0);
+    out += std::max(reacted, 0.0);
+    if (std::fabs(in - out) < 0.001)
+        return 0.0;
+    if (in > 0.0)
+        return 100.0 * (1.0 - out / in);
+    return out > 0.0 ? 100.0 * (in / out - 1.0) : 0.0;
+}
+
+/** @brief Factor from a reaction species' own mass unit to the reported one, and its name.
+ * @param rx Reaction system.
+ * @param s Valid species index.
+ * @param per_mg Report mass unit (lbs or kg) per mg.
+ * @param load_word Its name.
+ * @return MG and UG species in the report's mass; any other unit unconverted, "conc*L". */
+static std::pair<double, std::string> speciesMassUnit(const ReactionData& rx, std::size_t s,
+                                                      double per_mg, const char* load_word) {
+    std::string u = s < rx.species_units.size() ? rx.species_units[s] : std::string();
+    for (auto& ch : u)
+        ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    if (u.rfind("MG", 0) == 0)
+        return {per_mg, load_word};
+    if (u.rfind("UG", 0) == 0)
+        return {per_mg / 1000.0, load_word};
+    return {1.0, "conc*L"};
+}
+
+#ifdef OPENSWMM_HAS_2D
+/** @brief Write the mesh's species continuity and its attached inventories.
+ * @param f Open report stream.
+ * @param ctx Reaction system and pollutant units.
+ * @param router Finalized mesh router; its ledgers are in concentration x m3.
+ * @param per_mg Report mass unit per mg.
+ * @param load_word Its name.
+ * A row whose reaction the mesh does not book (reaction species without an attached one, outside
+ * the CPU marcher's RK2 stepping coupled to an aquifer) prints n/a for the reaction and the error. */
+static void writeMeshSpeciesTables(FILE* f, const SimulationContext& ctx,
+                                   const twoD::SurfaceRouter2D& router, double per_mg,
+                                   const char* load_word) {
+    constexpr double kLitresPerM3 = 1000.0;
+    const auto& tr = router.state().transport;
+    const auto& rx = ctx.reactions;
+    const auto& init = router.initialSpeciesMass();
+    const auto& options = router.options();
+    const bool booked =
+        !tr.reacted.empty() ||
+        (router.subsurface().active() && router.backendName().rfind("cpu", 0) == 0 &&
+         options.rk2Stages() && options.momentum == twoD::Momentum2D::FULL_SWE);
+    auto at = [](const std::vector<double>& v, std::size_t s) { return s < v.size() ? v[s] : 0.0; };
+    SpeciesTable water{
+        "2D Surface Species Continuity",
+        {"Initial Stored Mass ......", "Rainfall Inflow ..........", "Washoff Inflow ...........",
+         "1D -> 2D Inflow ..........", "Boundary Inflow ..........", "Aquifer Return Inflow ....",
+         "Bed Porewater Net Inflow .", "Runtime Source Inflow ....", "Runtime Source Outflow ...",
+         "2D -> 1D Outflow .........", "Boundary Outflow .........", "Infiltration Loss ........",
+         "Mass Reacted .............", "Settled to Bed ...........", "Final Stored Mass ........",
+         "Continuity Error (%) ....."},
+        {}};
+    for (int row = 0; row < tr.n_pollut + tr.n_msx; ++row) { // age and temperature are no mass
+        const auto s = static_cast<std::size_t>(row);
+        double cf = 1.0;
+        std::string unit = "conc*L";
+        bool reacts;
+        if (row < tr.n_pollut) {
+            const auto mu = ctx.pollutants.units[s];
+            if (mu != MassUnits::COUNTS_PER_L) {
+                cf = mu == MassUnits::UG_PER_L ? per_mg / 1000.0 : per_mg;
+                unit = load_word;
+            }
+            reacts = ctx.pollutants.k_decay[s] != 0.0;
+        } else {
+            const auto m = static_cast<std::size_t>(tr.reactionSpecies(row - tr.n_pollut));
+            std::tie(cf, unit) = speciesMassUnit(rx, m, per_mg, load_word);
+            reacts = rx.pipe_form[m] != ReactionExprForm::NONE;
+        }
+        double fin = 0.0;
+        for (int c = 0; c < tr.n_cells; ++c)
+            fin += tr.cell_mass[tr.idx(row, c)];
+        std::vector<double> v = {at(init, s),
+                                 at(tr.gained_rainfall, s),
+                                 at(tr.gained_washoff, s),
+                                 at(tr.gained_coupling, s),
+                                 at(tr.gained_boundary, s),
+                                 at(tr.gained_exfiltration, s),
+                                 at(tr.gained_bed, s),
+                                 at(tr.gained_external, s),
+                                 at(tr.lost_external, s),
+                                 at(tr.lost_coupling, s),
+                                 at(tr.lost_boundary, s),
+                                 at(tr.lost_infiltration, s),
+                                 router.surfaceReactionLoss(row),
+                                 at(tr.settled, s),
+                                 fin};
+        double in = std::max(v[6], 0.0), out = std::max(-v[6], 0.0) + v[13] + v[14];
+        for (std::size_t k : {0, 1, 2, 3, 4, 5, 7})
+            in += v[k];
+        for (std::size_t k : {8, 9, 10, 11})
+            out += v[k];
+        double err = speciesError(in, out, v[12]);
+        if (reacts && !booked)
+            v[12] = err = std::numeric_limits<double>::quiet_NaN();
+        for (double& x : v)
+            x *= kLitresPerM3 * cf;
+        v.push_back(err);
+        water.columns.push_back({tr.row_names[s], unit, std::move(v)});
+    }
+    SpeciesTable attached{"2D Attached Species Storage",
+                          {"Initial Attached Mass ....", "Settled from Water .......",
+                           "Mass Reacted .............", "Final Attached Mass ......",
+                           "Continuity Error (%) ....."},
+                          {}};
+    for (std::size_t a = 0; a < tr.attached_species.size(); ++a) {
+        const auto m = static_cast<std::size_t>(tr.attached_species[a]);
+        const auto [cf, unit] = speciesMassUnit(rx, m, per_mg, load_word);
+        double settled = 0.0;
+        for (std::size_t s = 0; s < tr.particle_bed.size(); ++s)
+            if (tr.particle_bed[s] == static_cast<int>(a))
+                settled += at(tr.settled, s);
+        const double start = at(router.initialAttachedMass(), a),
+                     reacted = settled - at(tr.attached_gained, a),
+                     fin = tr.attachedTotal(static_cast<int>(a), router.mesh().tri_area);
+        std::vector<double> v = {start, settled, reacted, fin};
+        for (double& x : v)
+            x *= kLitresPerM3 * cf;
+        v.push_back(speciesError(start + settled, fin, reacted));
+        attached.columns.push_back(
+            {tr.attached_names[a], unit == load_word ? unit : rx.species_units[m], std::move(v)});
+    }
+    std::fprintf(f, "\n  \n  ");
+    writeSpeciesTable(f, water);
+    writeSpeciesTable(f, attached);
+}
+#endif
 
 /** @brief Format an integer duration with hours that may exceed twenty-three.
  * @param secs Nonnegative elapsed seconds; negative values are not normalized.
@@ -1515,6 +1702,14 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
         std::fprintf(f, "\n  Continuity Error (%%) .....%14.3f", mb2.error() * 100.0);
 
 #ifdef OPENSWMM_HAS_2D
+        // The mesh's species continuity, printed for a model whose reaction
+        // species ride the mesh: the ledger swmm_2d_get_species_ledger reads
+        // (m³ × concentration), then the attached inventories.
+        if (const auto* router = ctx.twod_io.surface_router;
+            router && (router->state().transport.n_msx > 0 ||
+                       !router->state().transport.attached_species.empty()))
+            writeMeshSpeciesTables(f, ctx, *router, cont_mass, load_word);
+
         // G-O: the two-zone [2D_AQUIFER] ledger, the same terms the .h5
         // /groundwater_2d group and groundwater_ledger series carry. Recharge
         // and capillary rise are internal (unsaturated <-> saturated zone of
@@ -1844,34 +2039,45 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
 
     // =====================================================================
     // Review B14 (2026-10-15): Reaction Species Routing Continuity — the
-    // [REACTION_SPECIES] twin of the block above, under QUALITY_SOLVER
-    // LEGACY (and EULERIAN_ARD when a species is WALL). Same raw basis
-    // (concentration × ft³) and conversion: MG and
-    // UG species report mass like a pollutant; any other unit reports
-    // concentration × litres. The clamp row is mass ADDED where a reaction
-    // step drove a concentration negative (review A2).
+    // [REACTION_SPECIES] twin of the block above, under every QUALITY_SOLVER.
+    // Same raw basis (concentration × ft³). The clamp row is mass ADDED where
+    // a reaction step drove a concentration negative (review A2). Mass Reacted
+    // is signed: a negative value is net production, which speciesError()
+    // counts on the supply side. Attached (WALL) species follow in their own
+    // table, density × reference wall area.
     // =====================================================================
     if (ctx.n_nodes() > 0 && !opt.ignore_routing && !opt.ignore_quality &&
         ctx.reactions.msx_ledger.armed && ctx.reactions.n_species() > 0) {
         const auto& rx = ctx.reactions;
         const auto& led = rx.msx_ledger;
-        const int nsp = rx.n_species();
-        const auto uns = static_cast<std::size_t>(nsp);
-        std::vector<std::size_t> bulk;
-        for (std::size_t s = 0; s < uns; ++s)
-            if (!rx.species_is_wall[s])
-                bulk.push_back(s);
+        const auto uns = static_cast<std::size_t>(rx.n_species());
         auto at = [](const std::vector<double>& v, std::size_t s) {
             return s < v.size() ? v[s] : 0.0;
         };
-        static const char* labels[10] = {"Inflow (all sources) .....", "External Outflow .........",
-                                         "Flooding Loss ............", "Exfiltration Loss ........",
-                                         "Mass Reacted .............", "Clamped to Zero (added) ..",
-                                         "Initial Stored Mass ......", "Final Stored Mass ........",
-                                         "Continuity Error (%) .....", ""};
-        std::vector<std::array<double, 9>> vals(uns);
-        std::vector<std::string> unit_word(uns);
+        SpeciesTable water{"Reaction Species Routing",
+                           {"Inflow at Nodes ..........", "Transport Sources ........",
+                            "External Outflow .........", "Flooding Loss ............",
+                            "Exfiltration Loss ........", "Mass Reacted .............",
+                            "Clamped to Zero (added) ..", "Initial Stored Mass ......",
+                            "Final Stored Mass ........", "Continuity Error (%) ....."},
+                           {}};
+        SpeciesTable attached{"Attached Species Storage",
+                              {"Initial Attached Mass ....", "Mass Reacted .............",
+                               "Clamped to Zero (added) ..", "Final Attached Mass ......",
+                               "Continuity Error (%) ....."},
+                              {}};
         for (std::size_t s = 0; s < uns; ++s) {
+            const auto [cf, unit] = speciesMassUnit(rx, s, cont_mass, load_word);
+            if (rx.species_is_wall[s]) {
+                const double init = at(led.wall_init, s), reacted = at(led.wall_reacted, s),
+                             clamped = at(led.wall_clamped, s),
+                             fin = transport::reactionAttachedMass(ctx, static_cast<int>(s));
+                attached.columns.push_back({rx.species_name[s],
+                                            unit == load_word ? unit : rx.species_units[s],
+                                            {init * cf, reacted * cf, clamped * cf, fin * cf,
+                                             speciesError(init + clamped, fin, reacted)}});
+                continue;
+            }
             double fin = at(led.final_dry, s);
             for (int j = 0; j < ctx.n_nodes(); ++j)
                 // Node water includes a SEMI_IMPLICIT junction's held surcharge water.
@@ -1882,54 +2088,18 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
             for (int j = 0; j < ctx.n_links(); ++j)
                 fin += at(rx.msx_link_conc, static_cast<std::size_t>(j) * uns + s) *
                        ctx.links.volume[static_cast<std::size_t>(j)];
-            const std::array<double, 8> raw = {
-                at(led.inflow, s),  at(led.outflow, s), at(led.flooding, s), at(led.seepage, s),
-                at(led.reacted, s), at(led.clamped, s), at(led.init, s),     fin};
-            const double in_ = raw[0] + raw[5] + raw[6];
-            const double out_ = raw[1] + raw[2] + raw[3] + raw[4] + raw[7];
-            double err = 0.0;
-            if (std::fabs(in_ - out_) < 0.001)
-                err = 0.0;
-            else if (in_ > 0.0)
-                err = 100.0 * (1.0 - out_ / in_);
-            else if (out_ > 0.0)
-                err = 100.0 * (in_ / out_ - 1.0);
-            std::string u = s < rx.species_units.size() ? rx.species_units[s] : std::string();
-            for (auto& ch : u)
-                ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
-            double cf = ucf::FT3_TO_L;
-            if (u.rfind("MG", 0) == 0) {
-                cf *= cont_mass;
-                unit_word[s] = load_word;
-            } else if (u.rfind("UG", 0) == 0) {
-                cf *= cont_mass / 1000.0;
-                unit_word[s] = load_word;
-            } else {
-                unit_word[s] = "conc*L";
-            }
-            for (int k = 0; k < 8; ++k)
-                vals[s][static_cast<std::size_t>(k)] = raw[static_cast<std::size_t>(k)] * cf;
-            vals[s][8] = err;
+            std::vector<double> v = {at(led.inflow, s),   at(led.source, s),  at(led.outflow, s),
+                                     at(led.flooding, s), at(led.seepage, s), at(led.reacted, s),
+                                     at(led.clamped, s),  at(led.init, s),    fin};
+            const double err =
+                speciesError(v[0] + v[1] + v[6] + v[7], v[2] + v[3] + v[4] + v[8], v[5]);
+            for (double& x : v)
+                x *= ucf::FT3_TO_L * cf;
+            v.push_back(err);
+            water.columns.push_back({rx.species_name[s], unit, std::move(v)});
         }
-        for (std::size_t s1 = 0; s1 < bulk.size(); s1 += 5) {
-            const std::size_t s2 = std::min(s1 + 5, bulk.size());
-            std::fprintf(f, "\n  **************************");
-            for (std::size_t s = s1; s < s2; ++s)
-                std::fprintf(f, "%14s", rx.species_name[bulk[s]].c_str());
-            std::fprintf(f, "\n  Reaction Species Routing  ");
-            for (std::size_t s = s1; s < s2; ++s)
-                std::fprintf(f, "%14s", unit_word[bulk[s]].c_str());
-            std::fprintf(f, "\n  **************************");
-            for (std::size_t s = s1; s < s2; ++s)
-                std::fprintf(f, "    ----------");
-            for (int k = 0; k < 9; ++k) {
-                std::fprintf(f, "\n  %s", labels[k]);
-                for (std::size_t s = s1; s < s2; ++s)
-                    std::fprintf(f, "%14.3f", vals[bulk[s]][static_cast<std::size_t>(k)]);
-            }
-            WRITE(f, "");
-            WRITE(f, "");
-        }
+        writeSpeciesTable(f, water);
+        writeSpeciesTable(f, attached);
     }
 
     // =====================================================================

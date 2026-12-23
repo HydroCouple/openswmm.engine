@@ -45,7 +45,7 @@ LID units use the separate layer scope demonstrated below.
 - `dry_buildup`: land-use A→B conversion before accrual/washoff. At one hour, remaining A=1000 exp(-0.3) project mass units and A+B=1000. No rainfall or accrual masks the dry reactor.
 - `lid_layers`: a fully covered bioretention system, deliberately saturated and overloaded to exercise surface and drain exports. A+B=tracer in retained inventories and exported concentrations; this is a conservation example, without an analytic history.
 - `setpoint`: positive clean-water inflow with a 2 mg/L mixed-store target. All three network solvers report Tank A=2.
-- `sediment_prototype`: uncalibrated sediment and target-particle fate (heteroaggregation, settling, erosion, dissolution, sorption, biofilm) with depth-dependent settling and shear-driven pipe erosion. Reaction terms conserve C_bg+BED, and P_free+P_het+C_dis+C_sorb+PH_BED+S_BED, with WALL densities taken over reference area; the routing ledger lists BULK species only and keeps the transport solver's own continuity error. Uses LEGACY with WALL_GEOMETRY.
+- `sediment_prototype`: uncalibrated sediment and target-particle fate (heteroaggregation, settling, erosion, dissolution, sorption, biofilm) with depth-dependent settling and shear-driven pipe erosion. Reaction terms conserve C_bg+BED, and P_free+P_het+C_dis+C_sorb+PH_BED+S_BED, with WALL densities taken over reference area; the report lists BULK species in the Reaction Species Routing Continuity table, which keeps the transport solver's own continuity error, and WALL species in the Attached Species Storage table. Uses LEGACY with WALL_GEOMETRY.
 
 ## Sediment closure library
 
@@ -60,22 +60,41 @@ pipe; `test_reaction_ard_attached.cpp` checks the invariants there.
 
 | Deck | Closures | Invariant |
 | --- | --- | --- |
-| `sediment_settling_resuspension` | depth-dependent settling; excess-shear resuspension (pipes) | C_bg + BED |
-| `sediment_heteroaggregation` | number-form heteroaggregation with shear kernel (pipes), breakup, settling | C_bg + BED; P_free + P_het + PH_BED |
+| `sediment_settling_resuspension` | three size classes: depth-dependent settling; excess-shear resuspension (pipes) | C_bgk + BED_k, each class |
+| `sediment_heteroaggregation` | three size classes: number-form heteroaggregation with shear kernel (pipes), breakup, settling | C_bgk + BED_k, each class; P_free + sum of (P_hetk + PH_BED_k) |
 | `sediment_sorption_dissolution` | dissolution; kinetic linear sorption; settling | C_bg + BED; P_free + C_dis + C_sorb + S_BED |
 | `sediment_biofilm` | logistic growth; detachment; shear sloughing (pipes) | X_sus + X_bf - X_grown = initial X_bf. Biomass itself is not conserved: growth creates it, and no substrate is tracked |
+
+The first two decks split the background solids into fine, medium and coarse
+classes (k = 1, 2, 3), each with its own settling velocity and, for
+resuspension, its own critical shear.
 
 ### On a 2D mesh
 
 `sediment_rain_detachment` is a 12 m by 4 m bare plot on the 2D mesh, under a
 half-hour storm with infiltration, runoff over one edge and drying. Rain
-detaches the original soil until the deposited layer shields it and lifts that
-layer again (Hairsine and Rose, one size class). It needs an engine built with
+detaches the original soil until the deposited layers shield it and lifts those
+layers again (Hairsine and Rose, three size classes with one shared soil store
+and shield). It needs an engine built with
 the 2D module. The engine test `test_2d_transport_attached.cpp` runs it.
 
 | Deck | Closures | Invariant |
 | --- | --- | --- |
-| `sediment_rain_detachment` | rain detachment with a deposited-layer shield, redetachment, settling; `RAIN` | C + SOIL + DEP + sediment in the runoff |
+| `sediment_rain_detachment` | three size classes: rain detachment with a shared deposited-layer shield, redetachment, settling; `RAIN` | SOIL + sum of (C_k + DEP_k) + sediment in the runoff |
+
+### At a street inlet
+
+`sediment_inlet_trap` is a 12 m by 4 m street on the 2D mesh that drains into one
+gully pot, a storage node coupled to the mesh, and through a 10 m pipe to an
+outfall. The pot holds one trap store per size class: it captures by settling
+and releases above a critical inflow, in a 15 minute storm. Capture and release are
+`[REACTION_TANKS]` expressions; the exchange itself passes every class alike. It
+needs an engine built with the 2D module. The engine test
+`test_reaction_inlet_trap.cpp` runs it.
+
+| Deck | Closures | Invariant |
+| --- | --- | --- |
+| `sediment_inlet_trap` | three size classes in a tank: settling into a trap store; release by excess inflow; tank `Q` | C_k + TRAP_k, each class |
 
 The engine tests separately qualify full native continuation across network solvers,
 wet/dry inventories, bioretention/permeable-pavement layers and bucket/Richards

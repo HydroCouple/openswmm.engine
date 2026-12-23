@@ -157,9 +157,10 @@ under LEGACY seeds the cells of a conduit with one value. A
 `[TRANSPORT_BOUNDARIES]` or `[TRANSPORT_SOURCES]` row for a WALL species is an
 error.
 
-The report lists the Reaction Species Routing Continuity table for a system
-with a WALL species under this engine too. As under LEGACY it has BULK rows
-only: a transfer to the wall is `Mass Reacted`.
+The report closes the budget of every species: BULK species in the Reaction
+Species Routing Continuity table, WALL species in Attached Species Storage. A
+transfer to the wall is `Mass Reacted` in both, positive for the species that
+loses mass and negative for the one that gains it (§7.6).
 
 <!-- source: src/engine/transport/components/ReactionModule/ReactionArdBinding.cpp (reactArdStage, cell_attached); src/engine/transport/components/EulerianArdComponent/ArdEngine.cpp (init, publish, writeDetailRows, reactStructureWalls) -->
 
@@ -259,7 +260,7 @@ rainfall in in/hr or mm/hr.
 | Name | Meaning | Available in |
 |---|---|---|
 | `D` | Water depth (ft or m) | pipes, tanks and mesh cells |
-| `Q` | Flow magnitude (`FLOW_UNITS`) | pipes |
+| `Q` | Flow magnitude; in a tank, the node's total inflow (`FLOW_UNITS`) | pipes and tanks |
 | `U` | Mean velocity magnitude (ft/s or m/s) | pipes and mesh cells |
 | `RE` | Reynolds number, 4 R U / viscosity | pipes and mesh cells |
 | `US` | Shear velocity from Manning friction (ft/s or m/s) | pipes and mesh cells |
@@ -267,7 +268,10 @@ rainfall in in/hr or mm/hr.
 | `RAIN` | Rainfall intensity on the element (in/hr or mm/hr, as a rain gage's) | mesh cells; 0 in pipes |
 
 Under `EULERIAN_ARD` and `LAGRANGIAN` every cell or parcel of a conduit reads
-that conduit's values. A link that is not a conduit reads `Q` only. An
+that conduit's values. A link that is not a conduit reads `Q` only. In a tank
+`Q` is the inflow that advances `HRT`: everything entering the node over the
+routing step from links, lateral inflow and the 2D mesh. It is never negative, and
+water leaving the node does not count. §10.4.1 uses it. An
 expression that reads a variable its scope does not have is refused by name
 rather than left to read zero.
 

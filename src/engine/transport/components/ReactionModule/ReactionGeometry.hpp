@@ -71,6 +71,24 @@ inline double reactionWallArea(const SimulationContext& c, bool link_element, in
            reactionAreaFactor(c.reactions.area_units);
 }
 /**
+ * @brief Attached inventory of one WALL species over every link and node of the network.
+ * @param[in] c Prepared wall geometry and sized msx_link_conc / msx_node_conc densities.
+ * @param[in] s Valid WALL species index.
+ * @return Sum of density * reference wall area, species units. Under EULERIAN_ARD a link's
+ * density is the length-weighted mean of its cells, so this is their total too.
+ */
+inline double reactionAttachedMass(const SimulationContext& c, int s) {
+    const auto ns = static_cast<std::size_t>(c.reactions.n_species());
+    double total = 0.;
+    for (const bool link_element : {false, true}) {
+        const auto& density = link_element ? c.reactions.msx_link_conc : c.reactions.msx_node_conc;
+        for (std::size_t e = 0; e * ns < density.size(); ++e)
+            total += density[e * ns + static_cast<std::size_t>(s)] *
+                     reactionWallArea(c, link_element, static_cast<int>(e), true);
+    }
+    return total;
+}
+/**
  * @brief Compute active wetted reaction wall area per litre of water.
  * @param[in] c Stable prepared wall/geometry configuration.
  * @param[in] link_element True link, false node identity.
@@ -161,7 +179,8 @@ inline void reactionFrictionVars(double u, double radius, double n, double* hydv
  * @param[in] link_element True link, false node.
  * @param[in] e Native element ID; invalid leaves all six zero.
  * @param[out] hydvar RxHydVar tuple; the six hydraulic slots are reset, others untouched.
- * @note A node supplies D only (its water depth). A conduit supplies midpoint depth, total
+ * @note A node supplies D (its water depth) and Q (the magnitude of its total hydraulic inflow,
+ * the flow that advances its HRT). A conduit supplies midpoint depth, total
  * flow magnitude, per-barrel mean speed at that depth and the Manning-derived friction
  * variables; a dry conduit and a non-conduit link supply Q only. No allocation or mutation.
  */
@@ -185,8 +204,11 @@ inline void reactionHydraulics(const SimulationContext& c, bool link_element, in
     if (e < 0)
         return;
     if (!link_element) {
-        if (e < c.n_nodes())
-            hydvar[int(RxHydVar::D)] = c.nodes.depth[e] * ucf::UCF(ucf::LENGTH, c.options);
+        if (e < c.n_nodes()) {
+            hydvar[int(RxHydVar::D)] = c.nodes.depth[e];
+            hydvar[int(RxHydVar::Q)] = std::abs(c.nodes.inflow[e]);
+            reactionHydraulicsToProjectUnits(c.options, hydvar);
+        }
         return;
     }
     if (e >= c.n_links())

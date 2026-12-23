@@ -28,7 +28,10 @@ C2 CIRCULAR 0.8 0 0 0
 C3 CIRCULAR 0.5 0 0 0
 [INFLOWS]
 J1 FLOW   Qin
-J1 C_bg   TSS    CONCEN 1.0 1.0
+; the total of 200 mg/L split 40/35/25 % into fine, medium and coarse
+J1 C_bg1  TSS    CONCEN 1.0 0.40
+J1 C_bg2  TSS    CONCEN 1.0 0.35
+J1 C_bg3  TSS    CONCEN 1.0 0.25
 J1 P_free Target CONCEN 1.0 1.0
 [TIMESERIES]
 Qin    0:00 0.02

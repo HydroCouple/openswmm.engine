@@ -160,7 +160,8 @@ bool ardHasWallSpecies(const SimulationContext& ctx) {
  * @note Exact pollutant decay occurs even when native reactions inactive, books signed
  * concentration-volume loss and floors negatives. Native solve uses private scratch; failure
  * preserves that cell/node's native tuple and warns, accepted RATE negatives floor0. Native
- * reacted/clamped mass is booked only with cell_attached. Requires valid compiled
+ * reacted/clamped mass is booked for the 1D network only, the caller that maps cells to
+ * conduits. Requires valid compiled
  * spans/extents and stable row layout. Static
  * scratch makes cross-model calls nonconcurrent. Allocation and diagnostics may leave earlier
  * stages/elements changed; no global rollback.
@@ -230,19 +231,24 @@ void reactArdStage(SimulationContext& ctx, double dt, double* cell_phi, const do
     double hydvar[static_cast<int>(RxHydVar::COUNT_)] = {};
     const bool hydraulics = reactionUsesHydraulics(rx);
 
-    // Attached (WALL) species of the 1D network, by the LEGACY binding's
-    // rules (reactElements): `before` holds the block as gathered, and only
-    // BULK mass has a ledger row.
+    // Attached (WALL) species of the 1D network follow the LEGACY binding's
+    // rules (reactElements). `before` holds the block as gathered, for the
+    // network's species ledger; the 2D mesh keeps its own.
     const auto is_wall = [&](int m) {
         return rx.species_is_wall[static_cast<std::size_t>(m)] != 0;
     };
-    const auto clamp_and_book = [&](bool tank, double volume, const char* where) {
-        auto& led = rx.msx_ledger;
-        const bool book = led.armed && led.reacted.size() == static_cast<std::size_t>(nm);
+    auto& led = rx.msx_ledger;
+    const bool book = cell_conduit && conduit_link && led.armed &&
+                      led.reacted.size() == static_cast<std::size_t>(nm);
+    // `volume` (ft3) and `area` (reference wall, AREA_UNITS) are what the block stands for.
+    const auto clamp_and_book = [&](bool tank, double volume, double area, const char* where) {
         for (int m = 0; book && m < nm; ++m) {
             const auto um = static_cast<std::size_t>(m);
+            const double lost = sc.before[um] - sc.msx[um];
             if (!is_wall(m))
-                led.reacted[um] += (sc.before[um] - sc.msx[um]) * volume;
+                led.reacted[um] += lost * volume;
+            else
+                led.wall_reacted[um] += lost * area;
         }
         if (clampRateSpecies(rx, tank, sc.msx.data(), sc.added.data()) > 0.0)
             noteNegativeClamp(ctx, where);
@@ -250,12 +256,15 @@ void reactArdStage(SimulationContext& ctx, double dt, double* cell_phi, const do
             const auto um = static_cast<std::size_t>(m);
             if (!is_wall(m))
                 led.clamped[um] += sc.added[um] * volume;
+            else
+                led.wall_clamped[um] += sc.added[um] * area;
         }
     };
-    int wall_conduit = -1;    // conduit the three values below belong to
-    double wall_length = 0.0; // ft, sum of its cells
-    double wall_active = 0.0; // AREA_UNITS, wetted wall of the whole conduit
-    bool wall_wet = false;    // it holds more than one litre
+    int wall_conduit = -1;       // conduit the four values below belong to
+    double wall_length = 0.0;    // ft, sum of its cells
+    double wall_active = 0.0;    // AREA_UNITS, wetted wall of the whole conduit
+    double wall_reference = 0.0; // AREA_UNITS, wall its densities refer to
+    bool wall_wet = false;       // it holds more than one litre
 
     // Cells (pipe scope). HRT is a node concept — zero here, matching R4's
     // link treatment; the fuller hydraulic-variable population is E5 work.
@@ -270,6 +279,7 @@ void reactArdStage(SimulationContext& ctx, double dt, double* cell_phi, const do
         hydvar[static_cast<int>(RxHydVar::HRT)] = 0.0;
         const int link = cell_conduit && conduit_link ? conduit_link[cell_conduit[c]] : -1;
         double attached_volume = 0.0; // ft3 the cell's BULK species react in; 0 when it is dry
+        double attached_area = 0.0;   // AREA_UNITS, the cell's share of the reference wall
         if (cell_attached) {
             if (cell_conduit[c] != wall_conduit) { // a conduit's cells are contiguous
                 wall_conduit = cell_conduit[c];
@@ -277,12 +287,14 @@ void reactArdStage(SimulationContext& ctx, double dt, double* cell_phi, const do
                 for (int i = c; i < n_cells && cell_conduit[i] == wall_conduit; ++i)
                     wall_length += cell_dx[i];
                 wall_wet = ctx.links.volume[link] > quality::ZERO_VOLUME;
+                wall_reference = reactionWallArea(ctx, true, link, true);
                 if (rx.wall_geometry) {
                     wall_active = reactionWallArea(ctx, true, link);
                     reactionWallScales(ctx, true, link, ctx.links.volume[link], sc.scales);
                 }
             }
             const double share = cell_dx[ucell] / wall_length;
+            attached_area = wall_reference * share;
             const double volume = cell_a[ucell] * cell_dx[ucell];
             if (wall_wet && volume > quality::ZERO_VOLUME * share)
                 attached_volume = volume;
@@ -300,11 +312,14 @@ void reactArdStage(SimulationContext& ctx, double dt, double* cell_phi, const do
             if (attached_volume == 0.0) // a dry conduit's concentrations, as LEGACY holds them
                 std::fill(sc.pollut.begin(), sc.pollut.end(), 0.0);
             sc.before = sc.msx;
-        } else
+        } else {
+            if (book)
+                sc.before = sc.msx;
             hydvar[static_cast<int>(RxHydVar::AV)] =
                 rx.wall_geometry && link >= 0
                     ? reactionAreaVolume(ctx, true, link, ctx.links.volume[link])
                     : 0;
+        }
         if (cell_av && rx.wall_geometry) // the caller's own contact area (2D mesh bed)
             hydvar[static_cast<int>(RxHydVar::AV)] = cell_av[ucell];
         // D, Q, U, RE, US, FF: the caller's own per-cell values (2D mesh), else
@@ -329,7 +344,7 @@ void reactArdStage(SimulationContext& ctx, double dt, double* cell_phi, const do
             rx.coefficients(true, cell_conduit && conduit_link ? conduit_link[cell_conduit[c]] : -1,
                             sc.coefficients));
         if (rep.ok && cell_attached) {
-            clamp_and_book(false, attached_volume, "a transport cell");
+            clamp_and_book(false, attached_volume, attached_area, "a transport cell");
             for (int m = 0; m < nm; ++m) {
                 const auto um = static_cast<std::size_t>(m);
                 if (is_wall(m))
@@ -338,8 +353,7 @@ void reactArdStage(SimulationContext& ctx, double dt, double* cell_phi, const do
                     cell_phi[static_cast<std::size_t>(n_pollut + m) * unc + ucell] = sc.msx[um];
             }
         } else if (rep.ok) {
-            if (clampRateSpecies(rx, false, sc.msx.data(), nullptr) > 0.0)
-                noteNegativeClamp(ctx, "a transport cell");
+            clamp_and_book(false, cell_a[ucell] * cell_dx[ucell], 0.0, "a transport cell");
             for (int m = 0; m < nm; ++m)
                 cell_phi[static_cast<std::size_t>(n_pollut + m) * unc + ucell] =
                     sc.msx[static_cast<std::size_t>(m)];
@@ -371,7 +385,7 @@ void reactArdStage(SimulationContext& ctx, double dt, double* cell_phi, const do
                     ? node_attached[und * static_cast<std::size_t>(nm) +
                                     static_cast<std::size_t>(m)]
                     : node_mass[und * uns + static_cast<std::size_t>(n_pollut + m)] / vol;
-        if (node_attached)
+        if (node_attached || book)
             sc.before = sc.msx;
         for (int p = 0; p < n_pollut; ++p)
             sc.pollut[static_cast<std::size_t>(p)] =
@@ -390,7 +404,7 @@ void reactArdStage(SimulationContext& ctx, double dt, double* cell_phi, const do
                                      node_attached && rx.wall_geometry ? sc.scales.data() : nullptr,
                                      rx.coefficients(false, nd, sc.coefficients));
         if (rep.ok && node_attached) {
-            clamp_and_book(true, vol, "a node store");
+            clamp_and_book(true, vol, reactionWallArea(ctx, false, nd, true), "a node store");
             for (int m = 0; m < nm; ++m) {
                 const auto um = static_cast<std::size_t>(m);
                 if (is_wall(m))
@@ -400,8 +414,8 @@ void reactArdStage(SimulationContext& ctx, double dt, double* cell_phi, const do
                         sc.msx[um] * vol;
             }
         } else if (rep.ok) {
-            if (clampRateSpecies(rx, true, sc.msx.data(), nullptr) > 0.0)
-                noteNegativeClamp(ctx, "a node store");
+            // A virtual junction's water is its cells'; its store is no inventory.
+            clamp_and_book(true, ctx.nodes.is_virtual[und] ? 0.0 : vol, 0.0, "a node store");
             for (int m = 0; m < nm; ++m)
                 node_mass[und * uns + static_cast<std::size_t>(n_pollut + m)] =
                     sc.msx[static_cast<std::size_t>(m)] * vol;

@@ -240,8 +240,7 @@ private:
     std::vector<double> cell_attached_;
     bool attachedRow(const SimulationContext& ctx, int row) const;
     void reactStructureWalls(SimulationContext& ctx, double dt);
-    /// Book a species mass (conc*ft3) entering the network. Only a system with WALL species
-    /// keeps the species routing ledger under this engine.
+    /// Book a species mass (conc*ft3) entering the network at a node.
     void bookSpeciesInflow(SimulationContext& ctx, int m, double mass) const;
 
     /// H4: per-cell surface heat exchange (plan §1's source term), the

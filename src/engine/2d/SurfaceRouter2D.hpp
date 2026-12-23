@@ -791,6 +791,13 @@ public:
      * occurs.
      */
     double surfaceReactionLoss(int row) const noexcept;
+    /// [row] species mass (m3 x concentration) on the mesh when the run began, after the initial
+    /// quality rows and a hot start.
+    const std::vector<double>& initialSpeciesMass() const noexcept { return initial_species_mass_; }
+    /// [a] attached inventory (m3 x concentration) at the same moment.
+    const std::vector<double>& initialAttachedMass() const noexcept {
+        return initial_attached_mass_;
+    }
 
     /**
      * @brief Access solver options (read-only).
@@ -2178,6 +2185,9 @@ private:
      * DYNAMIC, whose transfers do not move them, or [REACTION_PARTICLES] meets RK2 with an aquifer.
      */
     void attachReactionSpecies(SimulationContext& ctx, int n_attached);
+    /// Take the opening species and attached inventories of the report's continuity.
+    void snapshotInitialSpecies();
+    std::vector<double> initial_species_mass_, initial_attached_mass_;
     /// Record which cells hold more than DRY_DEPTH, the state settleParticles() compares with.
     void markParticleWetCells();
     /**

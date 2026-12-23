@@ -602,14 +602,13 @@ TEST_F(ReactionsConfigTest, NodeLinkQualityWorksEmbedded) {
 // Physics review A1 (2026-10-15): an expression that reads a hydraulic
 // variable nothing supplies would read 0 and the kinetics would silently do
 // nothing, so it is refused, naming the variable and the expression. Pipes
-// supply D, Q, U, RE, US and FF, and RAIN (0 in a conduit); tanks supply D only; AV needs
+// supply D, Q, U, RE, US and FF, and RAIN (0 in a conduit); tanks supply D and Q; AV needs
 // WALL_GEOMETRY.
 // Files are kept in the test's working directory for review.
 // ---------------------------------------------------------------------------
 TEST_F(ReactionsConfigTest, UnpopulatedHydraulicVariablesAreRefused) {
-    const char* kUnpopulated[][2] = {{"Q", "TANKS"},  {"U", "TANKS"},  {"RE", "TANKS"},
-                                     {"US", "TANKS"}, {"FF", "TANKS"}, {"RAIN", "TANKS"},
-                                     {"AV", "PIPES"}};
+    const char* kUnpopulated[][2] = {{"U", "TANKS"},  {"RE", "TANKS"},   {"US", "TANKS"},
+                                     {"FF", "TANKS"}, {"RAIN", "TANKS"}, {"AV", "PIPES"}};
     for (const auto& row : kUnpopulated) {
         const char* v = row[0];
         const std::string tag = std::string("_rx_hv_") + v;
@@ -646,11 +645,11 @@ TEST_F(ReactionsConfigTest, PopulatedHydraulicVariablesStayAccepted) {
               "[REACTION_TANKS]\nRATE  A  -0.001 * A * HRT / (HRT + 1)\n");
     write_deck("_rx_hv_ok.inp", "org.hydrocouple.openswmm.reactions  config=\"_rx_hv_ok.rxn\"");
     EXPECT_EQ(open_deck("_rx_hv_ok.inp", "_rx_hv_ok.rpt", "_rx_hv_ok.out"), SWMM_OK);
-    // Pipes read every hydraulic variable, tanks the depth; a term may hold any of them.
+    // Pipes read every hydraulic variable, tanks the depth and flow; a term may hold any.
     write_rxn("_rx_hv_hyd.rxn",
               "[REACTION_SPECIES]\nBULK A MG\n[REACTION_TERMS]\nKS  0.001 / MAX(D, 0.01)\n"
               "[REACTION_PIPES]\nRATE  A  -KS * A * (1 + 0 * (Q + U + RE + US + FF))\n"
-              "[REACTION_TANKS]\nRATE  A  -KS * A\n");
+              "[REACTION_TANKS]\nRATE  A  -KS * A * (1 + 0 * Q)\n");
     write_deck("_rx_hv_hyd.inp", "org.hydrocouple.openswmm.reactions  config=\"_rx_hv_hyd.rxn\"");
     SWMM_Engine e = swmm_engine_create();
     ASSERT_NE(e, nullptr);

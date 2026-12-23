@@ -1558,9 +1558,53 @@ if(OPENSWMM_BUILD_2D)
         target_compile_definitions(test_engine_2d_transport_attached PRIVATE
             OPENSWMM_TEST_OMP_DIRECTORY="$<TARGET_FILE_DIR:openswmm_gpu_omp>")
     endif()
+    # A gully pot as a mesh-coupled storage node with a trap in tank scope: conservation, size
+    # sorting, release by flow, closed-form capture, tank-scope Q, save and restore.
+    add_gtest_unit(test_engine_2d_inlet_trap test_reaction_inlet_trap.cpp)
+    target_compile_definitions(test_engine_2d_inlet_trap PRIVATE
+        INLET_TRAP_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output/inlet_trap"
+        SEDIMENT_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples/reactions")
+    # Mass balance of reaction species read from the report text: network and mesh tables.
+    add_gtest_unit(test_engine_reaction_species_report test_reaction_species_report.cpp)
+    target_compile_definitions(test_engine_reaction_species_report PRIVATE
+        SPECIES_REPORT_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output"
+        SEDIMENT_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples/reactions")
+    if(TARGET openswmm_gpu_omp)
+        add_dependencies(test_engine_reaction_species_report openswmm_gpu_omp)
+        target_compile_definitions(test_engine_reaction_species_report PRIVATE
+            OPENSWMM_TEST_OMP_DIRECTORY="$<TARGET_FILE_DIR:openswmm_gpu_omp>")
+    endif()
     # S7 (2026-09-19): cell coverages / buildup / washoff / sweeping on the 2D
     # surface (OVERLAND plan §8).
     add_gtest_unit(test_engine_2d_surface_quality test_2d_surface_quality.cpp)
+    # Sediment verification cases (Thacker basin, settling, erosion-deposition equilibrium, node
+    # exchange, dam break) under every momentum closure and time order, on the CPU and OpenMP.
+    # The whole matrix takes minutes and is labelled nightly; the unit label runs the CPU cases
+    # without the two slowest of the diffusive wave.
+    add_gtest_unit(test_engine_2d_sediment_closure_matrix test_2d_sediment_closure_matrix.cpp)
+    set_tests_properties(test_engine_2d_sediment_closure_matrix PROPERTIES LABELS "nightly")
+    add_test(NAME test_engine_2d_sediment_closure_subset
+        COMMAND test_engine_2d_sediment_closure_matrix
+            "--gtest_filter=Cpu/*:Closure*:-*ErosionRelaxes*/DW1:*ParticlesCross*/DW1"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(test_engine_2d_sediment_closure_subset PROPERTIES
+        LABELS "unit" ENVIRONMENT "OPENSWMM_2D_BACKEND=cpu")
+    # Both write their decks to tests/output/closure_matrix.
+    set_property(TEST test_engine_2d_sediment_closure_matrix test_engine_2d_sediment_closure_subset
+        PROPERTY RESOURCE_LOCK closure_matrix_output)
+    target_compile_definitions(test_engine_2d_sediment_closure_matrix PRIVATE
+        OPENSWMM_CLOSURE_MATRIX_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+    if(TARGET openswmm_gpu_omp)
+        add_dependencies(test_engine_2d_sediment_closure_matrix openswmm_gpu_omp)
+        target_compile_definitions(test_engine_2d_sediment_closure_matrix PRIVATE
+            OPENSWMM_TEST_OMP_DIRECTORY="$<TARGET_FILE_DIR:openswmm_gpu_omp>")
+    endif()
+    # A dye pulse through a surcharging manhole splits as the flow does, under each network
+    # quality solver: one committed deck of docs/validation/sheffield_manhole_solute.
+    add_gtest_unit(test_engine_2d_sheffield_manhole_solute test_2d_sheffield_manhole_solute.cpp)
+    target_compile_definitions(test_engine_2d_sheffield_manhole_solute PRIVATE
+        OPENSWMM_SHEFFIELD_DECK="${PROJECT_SOURCE_DIR}/docs/validation/sheffield_manhole_solute/decks/test_4-i.inp"
+        OPENSWMM_SHEFFIELD_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
     # Windowless co-advance coupling gates: cross-domain conservation through
     # the live in-marcher exchange + batch queue delivery, COUPLING_AREA AUTO
     # rederivation, conductance sign + FD parity.

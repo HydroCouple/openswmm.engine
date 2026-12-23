@@ -34,6 +34,7 @@
 #include "../../../core/SimulationContext.hpp"
 #include "../../../quality/QualityRouting.hpp"
 #include "../../../quality/MsxLidReactions.hpp"
+#include "ReactionGeometry.hpp"
 #include "../../../hydrology/LidNode.hpp"
 
 namespace openswmm::transport {
@@ -82,7 +83,8 @@ MsxScratch& scratch() {
  * @param[in,out] ctx Prepared old native water volumes, reaction initial state and native LID
  * held inventories; ensures MSX concentration state then arms/resets matching ledger as needed.
  * @note Initial BULK inventory is node concentration*old ft3 plus held native LID mass, and link
- * concentration*old ft3. WALL rows excluded. Already armed matching ledger preserved.
+ * concentration*old ft3; WALL species open their own rows with density*reference wall area.
+ * Already armed matching ledger preserved.
  * Concentration*ft3 convention, no28.317/user-mass conversion. Requires covered species
  * flags/volumes/seeds; allocation can partially reset. Exclusive initial accepted-routing phase,
  * no water/clock advance.
@@ -118,6 +120,9 @@ void armMsxRoutingLedger(SimulationContext& ctx) {
                 if (!rx.species_is_wall[s])
                     led.init[s] += rx.msx_link_conc[static_cast<std::size_t>(j) * uns + s] *
                                    ctx.links.old_volume[static_cast<std::size_t>(j)];
+        for (std::size_t s = 0; s < uns; ++s)
+            if (rx.species_is_wall[s])
+                led.wall_init[s] = reactionAttachedMass(ctx, static_cast<int>(s));
     }
 }
 

@@ -1,0 +1,71 @@
+; Closure library: an inlet (gully pot) trap in tank scope. Metric units, L/s.
+; Coefficients are illustrative, NOT calibrated.
+;
+; The pot is a storage node coupled to the 2D mesh. The street brings it three
+; suspended size classes k, and each has its own store on the pot floor:
+;   1 fine (silt, about 10 um), 2 medium (about 60 um), 3 coarse (sand, about 200 um).
+; The classes do not interact, and the store has no capacity limit.
+;
+; BULK (mg/L)  C_1, C_2, C_3           suspended solids
+; WALL (mg/m2) TRAP_1, TRAP_2, TRAP_3  solids held in the pot
+;
+; Invariants (mass = C*litres + TRAP*reference area): C_k + TRAP_k, each k.
+;
+; CLOSURE capture    Ks_k = WS_k / MAX(D, D_MIN)                         [1/s]
+;   WS_k settling velocity of class k [m/s], D water depth in the pot [m], D_MIN
+;   floor [m]. A well-mixed pot of volume V under a steady flow Q then passes on
+;   Cin/(1 + Ks_k*V/Q). STEP(AV) switches it off without a wetted area.
+; CLOSURE release    Kr_k = K_REL * MAX(Q/Q_C_k - 1, 0)                  [1/s]
+;   Q the node's total inflow [L/s, the project's FLOW_UNITS], Q_C_k the flow
+;   above which class k is stirred up [L/s], K_REL the rate at twice that flow
+;   [1/s]. The flux is Kr_k*TRAP_k [mg/m2/s], first order in the store, so no
+;   more can leave than was held. Q_C_k belongs to a pot of this size and shape.
+; AV is wall area per litre of water [m2/L]: BULK +F*AV pairs with WALL -F.
+;
+; Only [REACTION_TANKS] is given: street and pipe carry the classes unchanged.
+[REACTION_OPTIONS]
+SOLVER RK5
+COUPLING FULL
+RATE_UNITS SEC
+WALL_GEOMETRY YES
+AREA_UNITS M2
+ATOL 1.0e-8
+RTOL 1.0e-6
+
+[REACTION_SPECIES]
+BULK C_1 MG
+BULK C_2 MG
+BULK C_3 MG
+WALL TRAP_1 MG
+WALL TRAP_2 MG
+WALL TRAP_3 MG
+
+[REACTION_COEFFICIENTS]
+CONSTANT WS_1 1.0e-4       ; m/s
+CONSTANT WS_2 3.0e-3       ; m/s
+CONSTANT WS_3 3.0e-2       ; m/s
+CONSTANT D_MIN 0.01        ; m
+PARAMETER Q_C_1 2          ; L/s
+PARAMETER Q_C_2 3          ; L/s
+PARAMETER Q_C_3 4          ; L/s
+PARAMETER K_REL 5.0e-4     ; 1/s
+
+[REACTION_TERMS]
+Ks_1 STEP(AV) * WS_1 / MAX(D, D_MIN)
+Ks_2 STEP(AV) * WS_2 / MAX(D, D_MIN)
+Ks_3 STEP(AV) * WS_3 / MAX(D, D_MIN)
+Kr_1 K_REL * MAX(Q / Q_C_1 - 1, 0)
+Kr_2 K_REL * MAX(Q / Q_C_2 - 1, 0)
+Kr_3 K_REL * MAX(Q / Q_C_3 - 1, 0)
+area 1 / MAX(AV, 1.0e-12)
+
+[REACTION_TANKS]
+RATE C_1 -Ks_1 * C_1 + Kr_1 * TRAP_1 * AV
+RATE C_2 -Ks_2 * C_2 + Kr_2 * TRAP_2 * AV
+RATE C_3 -Ks_3 * C_3 + Kr_3 * TRAP_3 * AV
+RATE TRAP_1 Ks_1 * C_1 * area - Kr_1 * TRAP_1
+RATE TRAP_2 Ks_2 * C_2 * area - Kr_2 * TRAP_2
+RATE TRAP_3 Ks_3 * C_3 * area - Kr_3 * TRAP_3
+
+[REACTION_WALLS]
+NODE Pot 0.16              ; plan area of the pot floor, m2

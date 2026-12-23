@@ -1,0 +1,1427 @@
+case,backend,scheme,quantity,unit,value
+draining_node,cpu,LEGACY,lowest_concentration,mg/L,3.7
+draining_node,cpu,EULERIAN_ARD,lowest_concentration,mg/L,2.87209
+bed_drop,cpu,DW1,TAU_drop20%,of uniform flow,0.960658
+bed_drop,cpu,DW1,E_drop20%,of uniform flow,0.763946
+bed_drop,cpu,DW1,TAU_drop10%,of uniform flow,1.01511
+bed_drop,cpu,DW1,E_drop10%,of uniform flow,1.09068
+bed_drop,cpu,DW1,TAU_drop5%,of uniform flow,1.04075
+bed_drop,cpu,DW1,E_drop5%,of uniform flow,1.24451
+bed_drop,cpu,LI1,TAU_drop20%,of uniform flow,0.895499
+bed_drop,cpu,LI1,E_drop20%,of uniform flow,0.372992
+bed_drop,cpu,LI1,TAU_drop10%,of uniform flow,0.946284
+bed_drop,cpu,LI1,E_drop10%,of uniform flow,0.677705
+bed_drop,cpu,LI1,TAU_drop5%,of uniform flow,0.974739
+bed_drop,cpu,LI1,E_drop5%,of uniform flow,0.848433
+bed_drop,cpu,SWE1,TAU_drop20%,of uniform flow,0.850287
+bed_drop,cpu,SWE1,E_drop20%,of uniform flow,0.168586
+bed_drop,cpu,SWE1,TAU_drop10%,of uniform flow,0.923859
+bed_drop,cpu,SWE1,E_drop10%,of uniform flow,0.543157
+bed_drop,cpu,SWE1,TAU_drop5%,of uniform flow,0.96046
+bed_drop,cpu,SWE1,E_drop5%,of uniform flow,0.762763
+bed_drop,cpu,SWE2_RK2,TAU_drop20%,of uniform flow,0.962589
+bed_drop,cpu,SWE2_RK2,E_drop20%,of uniform flow,0.775535
+bed_drop,cpu,SWE2_RK2,TAU_drop10%,of uniform flow,0.980815
+bed_drop,cpu,SWE2_RK2,E_drop10%,of uniform flow,0.884893
+bed_drop,cpu,SWE2_RK2,TAU_drop5%,of uniform flow,0.991037
+bed_drop,cpu,SWE2_RK2,E_drop5%,of uniform flow,0.946221
+bed_drop,cpu,SWE2_HANCOCK,TAU_drop20%,of uniform flow,0.961941
+bed_drop,cpu,SWE2_HANCOCK,E_drop20%,of uniform flow,0.771646
+bed_drop,cpu,SWE2_HANCOCK,TAU_drop10%,of uniform flow,0.980676
+bed_drop,cpu,SWE2_HANCOCK,E_drop10%,of uniform flow,0.884059
+bed_drop,cpu,SWE2_HANCOCK,TAU_drop5%,of uniform flow,0.991011
+bed_drop,cpu,SWE2_HANCOCK,E_drop5%,of uniform flow,0.946067
+mild_slope,cpu,DW1_no_floor,TAU,of uniform flow,1.04416
+mild_slope,cpu,DW1_no_floor,E,of uniform flow,1.26495
+mild_slope,cpu,DW1,TAU,of uniform flow,0.87697
+mild_slope,cpu,DW1,E,of uniform flow,0.261817
+thacker,cpu,DW1,uniformity_error,relative,6.65024e-14
+thacker,cpu,DW1,mass_error,relative,2.28876e-15
+thacker,cpu,DW1,lowest_value,mg,0
+thacker,cpu,DW1,cells_dried,count,48
+thacker,cpu,DW1,cells_rewetted,count,0
+thacker,cpu,DW1,bed_share,fraction,0.00467733
+thacker,cpu,DW1,depth_L1_error,relative,0.820696
+thacker,cpu,LI1,uniformity_error,relative,1.33227e-15
+thacker,cpu,LI1,mass_error,relative,1.9073e-15
+thacker,cpu,LI1,lowest_value,mg,0
+thacker,cpu,LI1,cells_dried,count,377
+thacker,cpu,LI1,cells_rewetted,count,251
+thacker,cpu,LI1,bed_share,fraction,0.027343
+thacker,cpu,LI1,depth_L1_error,relative,0.767103
+thacker,cpu,SWE1,uniformity_error,relative,1.77636e-15
+thacker,cpu,SWE1,mass_error,relative,1.9073e-15
+thacker,cpu,SWE1,lowest_value,mg,0
+thacker,cpu,SWE1,cells_dried,count,421
+thacker,cpu,SWE1,cells_rewetted,count,225
+thacker,cpu,SWE1,bed_share,fraction,0.026104
+thacker,cpu,SWE1,depth_L1_error,relative,0.839642
+thacker,cpu,SWE2_RK2,uniformity_error,relative,3.33067e-15
+thacker,cpu,SWE2_RK2,mass_error,relative,2.28876e-15
+thacker,cpu,SWE2_RK2,lowest_value,mg,0
+thacker,cpu,SWE2_RK2,cells_dried,count,621
+thacker,cpu,SWE2_RK2,cells_rewetted,count,431
+thacker,cpu,SWE2_RK2,bed_share,fraction,0.0392737
+thacker,cpu,SWE2_RK2,depth_L1_error,relative,0.477781
+thacker,cpu,SWE2_HANCOCK,uniformity_error,relative,2.22045e-15
+thacker,cpu,SWE2_HANCOCK,mass_error,relative,1.71657e-15
+thacker,cpu,SWE2_HANCOCK,lowest_value,mg,0
+thacker,cpu,SWE2_HANCOCK,cells_dried,count,662
+thacker,cpu,SWE2_HANCOCK,cells_rewetted,count,472
+thacker,cpu,SWE2_HANCOCK,bed_share,fraction,0.0408058
+thacker,cpu,SWE2_HANCOCK,depth_L1_error,relative,0.464354
+column,cpu,DW1,concentration_error,relative,2.22045e-16
+column,cpu,DW1,deposit_error,relative,6.66134e-16
+column,cpu,LI1,concentration_error,relative,2.22045e-16
+column,cpu,LI1,deposit_error,relative,6.66134e-16
+column,cpu,SWE1,concentration_error,relative,2.22045e-16
+column,cpu,SWE1,deposit_error,relative,6.66134e-16
+column,cpu,SWE2_RK2,concentration_error,relative,2.22045e-16
+column,cpu,SWE2_RK2,deposit_error,relative,6.66134e-16
+column,cpu,SWE2_HANCOCK,concentration_error,relative,2.22045e-16
+column,cpu,SWE2_HANCOCK,deposit_error,relative,6.66134e-16
+basin,cpu,DW1,concentration_error_dx5,of inflow,0.0139807
+basin,cpu,DW1,deposit_error_dx5,of inflow,0.0113937
+basin,cpu,DW1,bound_dx5,of inflow,0.015
+basin,cpu,DW1,removal_at_300m_dx5,fraction,0.947876
+basin,cpu,DW1,mass_error_dx5,relative,9.47129e-14
+basin,cpu,DW1,concentration_error_dx2.5,of inflow,0.00727234
+basin,cpu,DW1,deposit_error_dx2.5,of inflow,0.00597881
+basin,cpu,DW1,bound_dx2.5,of inflow,0.0075
+basin,cpu,DW1,removal_at_300m_dx2.5,fraction,0.949038
+basin,cpu,DW1,mass_error_dx2.5,relative,3.95207e-13
+basin,cpu,DW1,error_ratio,-,1.92245
+basin,cpu,LI1,concentration_error_dx5,of inflow,0.0122241
+basin,cpu,LI1,deposit_error_dx5,of inflow,0.00981232
+basin,cpu,LI1,bound_dx5,of inflow,0.015
+basin,cpu,LI1,removal_at_300m_dx5,fraction,0.948117
+basin,cpu,LI1,mass_error_dx5,relative,2.47474e-15
+basin,cpu,LI1,concentration_error_dx2.5,of inflow,0.00632185
+basin,cpu,LI1,deposit_error_dx2.5,of inflow,0.00509426
+basin,cpu,LI1,bound_dx2.5,of inflow,0.0075
+basin,cpu,LI1,removal_at_300m_dx2.5,fraction,0.94917
+basin,cpu,LI1,mass_error_dx2.5,relative,4.49204e-14
+basin,cpu,LI1,error_ratio,-,1.93362
+basin,cpu,SWE1,concentration_error_dx5,of inflow,0.0134915
+basin,cpu,SWE1,deposit_error_dx5,of inflow,0.0107444
+basin,cpu,SWE1,bound_dx5,of inflow,0.015
+basin,cpu,SWE1,removal_at_300m_dx5,fraction,0.947961
+basin,cpu,SWE1,mass_error_dx5,relative,1.65188e-14
+basin,cpu,SWE1,concentration_error_dx2.5,of inflow,0.00693066
+basin,cpu,SWE1,deposit_error_dx2.5,of inflow,0.00559868
+basin,cpu,SWE1,bound_dx2.5,of inflow,0.0075
+basin,cpu,SWE1,removal_at_300m_dx2.5,fraction,0.949087
+basin,cpu,SWE1,mass_error_dx2.5,relative,3.63095e-14
+basin,cpu,SWE1,error_ratio,-,1.94664
+basin,cpu,SWE2_RK2,concentration_error_dx5,of inflow,0.0142455
+basin,cpu,SWE2_RK2,deposit_error_dx5,of inflow,0.0116477
+basin,cpu,SWE2_RK2,bound_dx5,of inflow,0.015
+basin,cpu,SWE2_RK2,removal_at_300m_dx5,fraction,0.947863
+basin,cpu,SWE2_RK2,mass_error_dx5,relative,5.60003e-15
+basin,cpu,SWE2_RK2,concentration_error_dx2.5,of inflow,0.00733872
+basin,cpu,SWE2_RK2,deposit_error_dx2.5,of inflow,0.00604589
+basin,cpu,SWE2_RK2,bound_dx2.5,of inflow,0.0075
+basin,cpu,SWE2_RK2,removal_at_300m_dx2.5,fraction,0.949039
+basin,cpu,SWE2_RK2,mass_error_dx2.5,relative,1.00292e-14
+basin,cpu,SWE2_RK2,error_ratio,-,1.94114
+basin,cpu,SWE2_HANCOCK,concentration_error_dx5,of inflow,0.0133924
+basin,cpu,SWE2_HANCOCK,deposit_error_dx5,of inflow,0.0108263
+basin,cpu,SWE2_HANCOCK,bound_dx5,of inflow,0.015
+basin,cpu,SWE2_HANCOCK,removal_at_300m_dx5,fraction,0.947944
+basin,cpu,SWE2_HANCOCK,mass_error_dx5,relative,2.36996e-15
+basin,cpu,SWE2_HANCOCK,concentration_error_dx2.5,of inflow,0.00690404
+basin,cpu,SWE2_HANCOCK,deposit_error_dx2.5,of inflow,0.00561672
+basin,cpu,SWE2_HANCOCK,bound_dx2.5,of inflow,0.0075
+basin,cpu,SWE2_HANCOCK,removal_at_300m_dx2.5,fraction,0.949082
+basin,cpu,SWE2_HANCOCK,mass_error_dx2.5,relative,4.08781e-15
+basin,cpu,SWE2_HANCOCK,error_ratio,-,1.93979
+equilibrium,cpu,DW1,profile_error,of C_eq,0.0110027
+equilibrium,cpu,DW1,profile_error_for_mean_E,of C_eq,0.0138923
+equilibrium,cpu,DW1,bound,of C_eq,0.015
+equilibrium,cpu,DW1,mass_error,relative,1.6152e-15
+equilibrium,cpu,DW1,C_far,mg/L,133.73
+equilibrium,cpu,DW1,C_eq,mg/L,137.916
+equilibrium,cpu,DW1,D_mean,m,0.969097
+equilibrium,cpu,DW1,U_mean,m/s,1.02555
+equilibrium,cpu,DW1,US_mean,m/s,0.144429
+equilibrium,cpu,DW1,TAU_mean,Pa,20.8599
+equilibrium,cpu,DW1,time_above,fraction,1
+equilibrium,cpu,DW1,U_x205,m/s,1.02535
+equilibrium,cpu,DW1,US_x205,m/s,0.144397
+equilibrium,cpu,DW1,TAU_x205,Pa,20.8505
+equilibrium,cpu,DW1,E_x205,mg/m2/s,688.156
+equilibrium,cpu,DW1,U_x405,m/s,1.02543
+equilibrium,cpu,DW1,US_x405,m/s,0.144409
+equilibrium,cpu,DW1,TAU_x405,Pa,20.854
+equilibrium,cpu,DW1,E_x405,mg/m2/s,688.689
+equilibrium,cpu,DW1,U_x605,m/s,1.02571
+equilibrium,cpu,DW1,US_x605,m/s,0.144456
+equilibrium,cpu,DW1,TAU_x605,Pa,20.8675
+equilibrium,cpu,DW1,E_x605,mg/m2/s,690.744
+equilibrium_q105,cpu,DW1,profile_error,of C_eq,0.0105434
+equilibrium_q105,cpu,DW1,profile_error_for_mean_E,of C_eq,0.0132448
+equilibrium_q105,cpu,DW1,bound,of C_eq,0.0143326
+equilibrium_q105,cpu,DW1,mass_error,relative,1.62808e-15
+equilibrium_q105,cpu,DW1,C_far,mg/L,151.419
+equilibrium_q105,cpu,DW1,C_eq,mg/L,157.086
+equilibrium_q105,cpu,DW1,D_mean,m,0.997895
+equilibrium_q105,cpu,DW1,U_mean,m/s,1.04594
+equilibrium_q105,cpu,DW1,US_mean,m/s,0.146583
+equilibrium_q105,cpu,DW1,TAU_mean,Pa,21.4867
+equilibrium_q105,cpu,DW1,time_above,fraction,1
+equilibrium_q105,cpu,DW1,U_x205,m/s,1.04574
+equilibrium_q105,cpu,DW1,US_x205,m/s,0.146551
+equilibrium_q105,cpu,DW1,TAU_x205,Pa,21.4772
+equilibrium_q105,cpu,DW1,E_x205,mg/m2/s,783.969
+equilibrium_q105,cpu,DW1,U_x405,m/s,1.04582
+equilibrium_q105,cpu,DW1,US_x405,m/s,0.146564
+equilibrium_q105,cpu,DW1,TAU_x405,Pa,21.4809
+equilibrium_q105,cpu,DW1,E_x405,mg/m2/s,784.536
+equilibrium_q105,cpu,DW1,U_x605,m/s,1.0461
+equilibrium_q105,cpu,DW1,US_x605,m/s,0.14661
+equilibrium_q105,cpu,DW1,TAU_x605,Pa,21.4946
+equilibrium_q105,cpu,DW1,E_x605,mg/m2/s,786.64
+equilibrium,cpu,DW1,E_change_per_U_change,-,6.99192
+equilibrium,cpu,DW1,E_change_per_U_change_expected,-,6.93808
+equilibrium,cpu,LI1,profile_error,of C_eq,0.0109042
+equilibrium,cpu,LI1,profile_error_for_mean_E,of C_eq,0.0264049
+equilibrium,cpu,LI1,bound,of C_eq,0.015
+equilibrium,cpu,LI1,mass_error,relative,2.7939e-15
+equilibrium,cpu,LI1,C_far,mg/L,92.6574
+equilibrium,cpu,LI1,C_eq,mg/L,94.9288
+equilibrium,cpu,LI1,D_mean,m,0.998907
+equilibrium,cpu,LI1,U_mean,m/s,0.995405
+equilibrium,cpu,LI1,US_mean,m/s,0.139478
+equilibrium,cpu,LI1,TAU_mean,Pa,19.4542
+equilibrium,cpu,LI1,time_above,fraction,1
+equilibrium,cpu,LI1,U_x205,m/s,0.994474
+equilibrium,cpu,LI1,US_x205,m/s,0.139325
+equilibrium,cpu,LI1,TAU_x205,Pa,19.4115
+equilibrium,cpu,LI1,E_x205,mg/m2/s,468.125
+equilibrium,cpu,LI1,U_x405,m/s,0.994834
+equilibrium,cpu,LI1,US_x405,m/s,0.139384
+equilibrium,cpu,LI1,TAU_x405,Pa,19.428
+equilibrium,cpu,LI1,E_x405,mg/m2/s,470.638
+equilibrium,cpu,LI1,U_x605,m/s,0.996172
+equilibrium,cpu,LI1,US_x605,m/s,0.139604
+equilibrium,cpu,LI1,TAU_x605,Pa,19.4892
+equilibrium,cpu,LI1,E_x605,mg/m2/s,480.003
+equilibrium_q105,cpu,LI1,profile_error,of C_eq,0.010468
+equilibrium_q105,cpu,LI1,profile_error_for_mean_E,of C_eq,0.021294
+equilibrium_q105,cpu,LI1,bound,of C_eq,0.0143326
+equilibrium_q105,cpu,LI1,mass_error,relative,3.72528e-15
+equilibrium_q105,cpu,LI1,C_far,mg/L,109.324
+equilibrium_q105,cpu,LI1,C_eq,mg/L,112.811
+equilibrium_q105,cpu,LI1,D_mean,m,1.02858
+equilibrium_q105,cpu,LI1,U_mean,m/s,1.01519
+equilibrium_q105,cpu,LI1,US_mean,m/s,0.141559
+equilibrium_q105,cpu,LI1,TAU_mean,Pa,20.0389
+equilibrium_q105,cpu,LI1,time_above,fraction,1
+equilibrium_q105,cpu,LI1,U_x205,m/s,1.01425
+equilibrium_q105,cpu,LI1,US_x205,m/s,0.141405
+equilibrium_q105,cpu,LI1,TAU_x205,Pa,19.9953
+equilibrium_q105,cpu,LI1,E_x205,mg/m2/s,557.378
+equilibrium_q105,cpu,LI1,U_x405,m/s,1.01463
+equilibrium_q105,cpu,LI1,US_x405,m/s,0.141466
+equilibrium_q105,cpu,LI1,TAU_x405,Pa,20.0127
+equilibrium_q105,cpu,LI1,E_x405,mg/m2/s,560.046
+equilibrium_q105,cpu,LI1,U_x605,m/s,1.01598
+equilibrium_q105,cpu,LI1,US_x605,m/s,0.141688
+equilibrium_q105,cpu,LI1,TAU_x605,Pa,20.0754
+equilibrium_q105,cpu,LI1,E_x605,mg/m2/s,569.628
+equilibrium,cpu,LI1,E_change_per_U_change,-,9.47536
+equilibrium,cpu,LI1,E_change_per_U_change_expected,-,9.40066
+equilibrium,cpu,SWE1,profile_error,of C_eq,0.0109994
+equilibrium,cpu,SWE1,profile_error_for_mean_E,of C_eq,0.0486366
+equilibrium,cpu,SWE1,bound,of C_eq,0.015
+equilibrium,cpu,SWE1,mass_error,relative,2.79396e-15
+equilibrium,cpu,SWE1,C_far,mg/L,85.3888
+equilibrium,cpu,SWE1,C_eq,mg/L,88.6174
+equilibrium,cpu,SWE1,D_mean,m,0.995634
+equilibrium,cpu,SWE1,U_mean,m/s,0.989563
+equilibrium,cpu,SWE1,US_mean,m/s,0.138735
+equilibrium,cpu,SWE1,TAU_mean,Pa,19.2478
+equilibrium,cpu,SWE1,time_above,fraction,1
+equilibrium,cpu,SWE1,U_x205,m/s,0.990299
+equilibrium,cpu,SWE1,US_x205,m/s,0.138857
+equilibrium,cpu,SWE1,TAU_x205,Pa,19.2814
+equilibrium,cpu,SWE1,E_x205,mg/m2/s,448.231
+equilibrium,cpu,SWE1,U_x405,m/s,0.990048
+equilibrium,cpu,SWE1,US_x405,m/s,0.138815
+equilibrium,cpu,SWE1,TAU_x405,Pa,19.2699
+equilibrium,cpu,SWE1,E_x405,mg/m2/s,446.473
+equilibrium,cpu,SWE1,U_x605,m/s,0.988985
+equilibrium,cpu,SWE1,US_x605,m/s,0.13864
+equilibrium,cpu,SWE1,TAU_x605,Pa,19.2213
+equilibrium,cpu,SWE1,E_x605,mg/m2/s,439.039
+equilibrium_q105,cpu,SWE1,profile_error,of C_eq,0.0105328
+equilibrium_q105,cpu,SWE1,profile_error_for_mean_E,of C_eq,0.0417774
+equilibrium_q105,cpu,SWE1,bound,of C_eq,0.0143326
+equilibrium_q105,cpu,SWE1,mass_error,relative,2.42143e-15
+equilibrium_q105,cpu,SWE1,C_far,mg/L,102.138
+equilibrium_q105,cpu,SWE1,C_eq,mg/L,106.46
+equilibrium_q105,cpu,SWE1,D_mean,m,1.02542
+equilibrium_q105,cpu,SWE1,U_mean,m/s,1.0094
+equilibrium_q105,cpu,SWE1,US_mean,m/s,0.140823
+equilibrium_q105,cpu,SWE1,TAU_mean,Pa,19.8313
+equilibrium_q105,cpu,SWE1,time_above,fraction,1
+equilibrium_q105,cpu,SWE1,U_x205,m/s,1.01012
+equilibrium_q105,cpu,SWE1,US_x205,m/s,0.140941
+equilibrium_q105,cpu,SWE1,TAU_x205,Pa,19.8648
+equilibrium_q105,cpu,SWE1,E_x205,mg/m2/s,537.424
+equilibrium_q105,cpu,SWE1,U_x405,m/s,1.00987
+equilibrium_q105,cpu,SWE1,US_x405,m/s,0.140899
+equilibrium_q105,cpu,SWE1,TAU_x405,Pa,19.8529
+equilibrium_q105,cpu,SWE1,E_x405,mg/m2/s,535.605
+equilibrium_q105,cpu,SWE1,U_x605,m/s,1.00882
+equilibrium_q105,cpu,SWE1,US_x605,m/s,0.140727
+equilibrium_q105,cpu,SWE1,TAU_x605,Pa,19.8044
+equilibrium_q105,cpu,SWE1,E_x605,mg/m2/s,528.201
+equilibrium,cpu,SWE1,E_change_per_U_change,-,10.0455
+equilibrium,cpu,SWE1,E_change_per_U_change_expected,-,9.96335
+equilibrium,cpu,SWE2_RK2,profile_error,of C_eq,0.0102937
+equilibrium,cpu,SWE2_RK2,profile_error_for_mean_E,of C_eq,0.0320006
+equilibrium,cpu,SWE2_RK2,bound,of C_eq,0.015
+equilibrium,cpu,SWE2_RK2,mass_error,relative,2.23517e-15
+equilibrium,cpu,SWE2_RK2,C_far,mg/L,95.3307
+equilibrium,cpu,SWE2_RK2,C_eq,mg/L,98.0594
+equilibrium,cpu,SWE2_RK2,D_mean,m,1.00154
+equilibrium,cpu,SWE2_RK2,U_mean,m/s,0.99846
+equilibrium,cpu,SWE2_RK2,US_mean,m/s,0.139845
+equilibrium,cpu,SWE2_RK2,TAU_mean,Pa,19.5565
+equilibrium,cpu,SWE2_RK2,time_above,fraction,1
+equilibrium,cpu,SWE2_RK2,U_x205,m/s,0.998064
+equilibrium,cpu,SWE2_RK2,US_x205,m/s,0.13978
+equilibrium,cpu,SWE2_RK2,TAU_x205,Pa,19.5385
+equilibrium,cpu,SWE2_RK2,E_x205,mg/m2/s,487.531
+equilibrium,cpu,SWE2_RK2,U_x405,m/s,0.998199
+equilibrium,cpu,SWE2_RK2,US_x405,m/s,0.139802
+equilibrium,cpu,SWE2_RK2,TAU_x405,Pa,19.5446
+equilibrium,cpu,SWE2_RK2,E_x405,mg/m2/s,488.469
+equilibrium,cpu,SWE2_RK2,U_x605,m/s,0.998763
+equilibrium,cpu,SWE2_RK2,US_x605,m/s,0.139894
+equilibrium,cpu,SWE2_RK2,TAU_x605,Pa,19.5703
+equilibrium,cpu,SWE2_RK2,E_x605,mg/m2/s,492.406
+equilibrium_q105,cpu,SWE2_RK2,profile_error,of C_eq,0.00984849
+equilibrium_q105,cpu,SWE2_RK2,profile_error_for_mean_E,of C_eq,0.0287409
+equilibrium_q105,cpu,SWE2_RK2,bound,of C_eq,0.0143326
+equilibrium_q105,cpu,SWE2_RK2,mass_error,relative,2.79397e-15
+equilibrium_q105,cpu,SWE2_RK2,C_far,mg/L,111.977
+equilibrium_q105,cpu,SWE2_RK2,C_eq,mg/L,115.907
+equilibrium_q105,cpu,SWE2_RK2,D_mean,m,1.03124
+equilibrium_q105,cpu,SWE2_RK2,U_mean,m/s,1.0182
+equilibrium_q105,cpu,SWE2_RK2,US_mean,m/s,0.141916
+equilibrium_q105,cpu,SWE2_RK2,TAU_mean,Pa,20.1401
+equilibrium_q105,cpu,SWE2_RK2,time_above,fraction,1
+equilibrium_q105,cpu,SWE2_RK2,U_x205,m/s,1.01779
+equilibrium_q105,cpu,SWE2_RK2,US_x205,m/s,0.14185
+equilibrium_q105,cpu,SWE2_RK2,TAU_x205,Pa,20.1215
+equilibrium_q105,cpu,SWE2_RK2,E_x205,mg/m2/s,576.679
+equilibrium_q105,cpu,SWE2_RK2,U_x405,m/s,1.01793
+equilibrium_q105,cpu,SWE2_RK2,US_x405,m/s,0.141872
+equilibrium_q105,cpu,SWE2_RK2,TAU_x405,Pa,20.1278
+equilibrium_q105,cpu,SWE2_RK2,E_x405,mg/m2/s,577.642
+equilibrium_q105,cpu,SWE2_RK2,U_x605,m/s,1.01851
+equilibrium_q105,cpu,SWE2_RK2,US_x605,m/s,0.141968
+equilibrium_q105,cpu,SWE2_RK2,TAU_x605,Pa,20.1548
+equilibrium_q105,cpu,SWE2_RK2,E_x605,mg/m2/s,581.776
+equilibrium,cpu,SWE2_RK2,E_change_per_U_change,-,9.20818
+equilibrium,cpu,SWE2_RK2,E_change_per_U_change_expected,-,9.14843
+equilibrium,cpu,SWE2_HANCOCK,profile_error,of C_eq,0.0100993
+equilibrium,cpu,SWE2_HANCOCK,profile_error_for_mean_E,of C_eq,0.0331148
+equilibrium,cpu,SWE2_HANCOCK,bound,of C_eq,0.015
+equilibrium,cpu,SWE2_HANCOCK,mass_error,relative,2.79397e-15
+equilibrium,cpu,SWE2_HANCOCK,C_far,mg/L,95.1992
+equilibrium,cpu,SWE2_HANCOCK,C_eq,mg/L,97.9438
+equilibrium,cpu,SWE2_HANCOCK,D_mean,m,1.00147
+equilibrium,cpu,SWE2_HANCOCK,U_mean,m/s,0.998352
+equilibrium,cpu,SWE2_HANCOCK,US_mean,m/s,0.139831
+equilibrium,cpu,SWE2_HANCOCK,TAU_mean,Pa,19.5528
+equilibrium,cpu,SWE2_HANCOCK,time_above,fraction,1
+equilibrium,cpu,SWE2_HANCOCK,U_x205,m/s,0.998004
+equilibrium,cpu,SWE2_HANCOCK,US_x205,m/s,0.139774
+equilibrium,cpu,SWE2_HANCOCK,TAU_x205,Pa,19.5369
+equilibrium,cpu,SWE2_HANCOCK,E_x205,mg/m2/s,487.288
+equilibrium,cpu,SWE2_HANCOCK,U_x405,m/s,0.998111
+equilibrium,cpu,SWE2_HANCOCK,US_x405,m/s,0.139792
+equilibrium,cpu,SWE2_HANCOCK,TAU_x405,Pa,19.5417
+equilibrium,cpu,SWE2_HANCOCK,E_x405,mg/m2/s,488.033
+equilibrium,cpu,SWE2_HANCOCK,U_x605,m/s,0.998625
+equilibrium,cpu,SWE2_HANCOCK,US_x605,m/s,0.139876
+equilibrium,cpu,SWE2_HANCOCK,TAU_x605,Pa,19.5652
+equilibrium,cpu,SWE2_HANCOCK,E_x605,mg/m2/s,491.622
+equilibrium_q105,cpu,SWE2_HANCOCK,profile_error,of C_eq,0.00970791
+equilibrium_q105,cpu,SWE2_HANCOCK,profile_error_for_mean_E,of C_eq,0.0295264
+equilibrium_q105,cpu,SWE2_HANCOCK,bound,of C_eq,0.0143326
+equilibrium_q105,cpu,SWE2_HANCOCK,mass_error,relative,3.16649e-15
+equilibrium_q105,cpu,SWE2_HANCOCK,C_far,mg/L,111.854
+equilibrium_q105,cpu,SWE2_HANCOCK,C_eq,mg/L,115.791
+equilibrium_q105,cpu,SWE2_HANCOCK,D_mean,m,1.03117
+equilibrium_q105,cpu,SWE2_HANCOCK,U_mean,m/s,1.01809
+equilibrium_q105,cpu,SWE2_HANCOCK,US_mean,m/s,0.141903
+equilibrium_q105,cpu,SWE2_HANCOCK,TAU_mean,Pa,20.1364
+equilibrium_q105,cpu,SWE2_HANCOCK,time_above,fraction,1
+equilibrium_q105,cpu,SWE2_HANCOCK,U_x205,m/s,1.01771
+equilibrium_q105,cpu,SWE2_HANCOCK,US_x205,m/s,0.141842
+equilibrium_q105,cpu,SWE2_HANCOCK,TAU_x205,Pa,20.1191
+equilibrium_q105,cpu,SWE2_HANCOCK,E_x205,mg/m2/s,576.321
+equilibrium_q105,cpu,SWE2_HANCOCK,U_x405,m/s,1.01784
+equilibrium_q105,cpu,SWE2_HANCOCK,US_x405,m/s,0.141862
+equilibrium_q105,cpu,SWE2_HANCOCK,TAU_x405,Pa,20.1249
+equilibrium_q105,cpu,SWE2_HANCOCK,E_x405,mg/m2/s,577.207
+equilibrium_q105,cpu,SWE2_HANCOCK,U_x605,m/s,1.01838
+equilibrium_q105,cpu,SWE2_HANCOCK,US_x605,m/s,0.14195
+equilibrium_q105,cpu,SWE2_HANCOCK,TAU_x605,Pa,20.1498
+equilibrium_q105,cpu,SWE2_HANCOCK,E_x605,mg/m2/s,581.008
+equilibrium,cpu,SWE2_HANCOCK,E_change_per_U_change,-,9.21772
+equilibrium,cpu,SWE2_HANCOCK,E_change_per_U_change_expected,-,9.15746
+exchange_constant,cpu,DW1,mesh_error,relative,1.48643e-14
+exchange_constant,cpu,DW1,spill_error,relative,2.13058e-14
+exchange_constant,cpu,DW1,seam_error,of feed,1.3939e-14
+exchange_constant,cpu,DW1,network_own_error,of feed,-0.00368387
+exchange_constant,cpu,DW1,donor_error,relative,1.69753e-13
+exchange_constant,cpu,DW1,spill_volume,m3,47.6977
+exchange_constant,cpu,DW1,drain_volume,m3,15.9833
+exchange_constant,cpu,DW1,bed_share,of mesh supply,0.049218
+exchange_changing,cpu,DW1,mesh_error,relative,2.08314e-14
+exchange_changing,cpu,DW1,spill_error,relative,1.56858e-14
+exchange_changing,cpu,DW1,seam_error,of feed,1.63705e-15
+exchange_changing,cpu,DW1,network_own_error,of feed,0.00558796
+exchange_changing,cpu,DW1,spill_volume,m3,47.6977
+exchange_changing,cpu,DW1,drain_volume,m3,15.9833
+exchange_changing,cpu,DW1,bed_share,of mesh supply,0.0410821
+exchange_constant,cpu,LI1,mesh_error,relative,6.79827e-15
+exchange_constant,cpu,LI1,spill_error,relative,1.29612e-14
+exchange_constant,cpu,LI1,seam_error,of feed,1.11473e-15
+exchange_constant,cpu,LI1,network_own_error,of feed,-0.00331162
+exchange_constant,cpu,LI1,donor_error,relative,1.53211e-14
+exchange_constant,cpu,LI1,spill_volume,m3,47.7952
+exchange_constant,cpu,LI1,drain_volume,m3,17.7364
+exchange_constant,cpu,LI1,bed_share,of mesh supply,0.0491469
+exchange_changing,cpu,LI1,mesh_error,relative,7.32273e-16
+exchange_changing,cpu,LI1,spill_error,relative,3.58312e-15
+exchange_changing,cpu,LI1,seam_error,of feed,1.42744e-15
+exchange_changing,cpu,LI1,network_own_error,of feed,0.0036658
+exchange_changing,cpu,LI1,spill_volume,m3,47.7952
+exchange_changing,cpu,LI1,drain_volume,m3,17.7364
+exchange_changing,cpu,LI1,bed_share,of mesh supply,0.0420864
+exchange_constant,cpu,SWE1,mesh_error,relative,3.40352e-15
+exchange_constant,cpu,SWE1,spill_error,relative,6.27362e-15
+exchange_constant,cpu,SWE1,seam_error,of feed,3.55964e-15
+exchange_constant,cpu,SWE1,network_own_error,of feed,-0.00497031
+exchange_constant,cpu,SWE1,donor_error,relative,1.5099e-14
+exchange_constant,cpu,SWE1,spill_volume,m3,47.7083
+exchange_constant,cpu,SWE1,drain_volume,m3,16.0354
+exchange_constant,cpu,SWE1,bed_share,of mesh supply,0.0492103
+exchange_changing,cpu,SWE1,mesh_error,relative,2.49386e-15
+exchange_changing,cpu,SWE1,spill_error,relative,9.30501e-15
+exchange_changing,cpu,SWE1,seam_error,of feed,2.31724e-15
+exchange_changing,cpu,SWE1,network_own_error,of feed,0.00262959
+exchange_changing,cpu,SWE1,spill_volume,m3,47.7083
+exchange_changing,cpu,SWE1,drain_volume,m3,16.0354
+exchange_changing,cpu,SWE1,bed_share,of mesh supply,0.0427014
+exchange_constant,cpu,SWE2_RK2,mesh_error,relative,2.27107e-16
+exchange_constant,cpu,SWE2_RK2,spill_error,relative,2.48347e-15
+exchange_constant,cpu,SWE2_RK2,seam_error,of feed,9.18059e-16
+exchange_constant,cpu,SWE2_RK2,network_own_error,of feed,-0.00310723
+exchange_constant,cpu,SWE2_RK2,donor_error,relative,1.84297e-14
+exchange_constant,cpu,SWE2_RK2,spill_volume,m3,47.6468
+exchange_constant,cpu,SWE2_RK2,drain_volume,m3,15.9083
+exchange_constant,cpu,SWE2_RK2,bed_share,of mesh supply,0.049255
+exchange_changing,cpu,SWE2_RK2,mesh_error,relative,1.32192e-15
+exchange_changing,cpu,SWE2_RK2,spill_error,relative,1.99641e-15
+exchange_changing,cpu,SWE2_RK2,seam_error,of feed,1.22622e-15
+exchange_changing,cpu,SWE2_RK2,network_own_error,of feed,0.00375841
+exchange_changing,cpu,SWE2_RK2,spill_volume,m3,47.6468
+exchange_changing,cpu,SWE2_RK2,drain_volume,m3,15.9083
+exchange_changing,cpu,SWE2_RK2,bed_share,of mesh supply,0.0432286
+exchange_constant,cpu,SWE2_HANCOCK,mesh_error,relative,9.75519e-15
+exchange_constant,cpu,SWE2_HANCOCK,spill_error,relative,7.14738e-15
+exchange_constant,cpu,SWE2_HANCOCK,seam_error,of feed,6.87981e-15
+exchange_constant,cpu,SWE2_HANCOCK,network_own_error,of feed,-0.00553453
+exchange_constant,cpu,SWE2_HANCOCK,donor_error,relative,2.06501e-14
+exchange_constant,cpu,SWE2_HANCOCK,spill_volume,m3,47.7191
+exchange_constant,cpu,SWE2_HANCOCK,drain_volume,m3,16.0447
+exchange_constant,cpu,SWE2_HANCOCK,bed_share,of mesh supply,0.0492024
+exchange_changing,cpu,SWE2_HANCOCK,mesh_error,relative,3.66673e-15
+exchange_changing,cpu,SWE2_HANCOCK,spill_error,relative,3.32257e-15
+exchange_changing,cpu,SWE2_HANCOCK,seam_error,of feed,2.42798e-15
+exchange_changing,cpu,SWE2_HANCOCK,network_own_error,of feed,0.00190012
+exchange_changing,cpu,SWE2_HANCOCK,spill_volume,m3,47.7191
+exchange_changing,cpu,SWE2_HANCOCK,drain_volume,m3,16.0447
+exchange_changing,cpu,SWE2_HANCOCK,bed_share,of mesh supply,0.0433973
+dam_break_tauc2,cpu,DW1,mass_error,relative,8.14907e-16
+dam_break_tauc2,cpu,DW1,eroded,kg,69.3904
+dam_break_tauc2,cpu,DW1,suspended_at_end,kg,43.0984
+dam_break_tauc2,cpu,DW1,U_x31,m/s,0.27148
+dam_break_tauc2,cpu,DW1,US_x31,m/s,0.0267624
+dam_break_tauc2,cpu,DW1,TAU_x31,Pa,3.12391
+dam_break_tauc2,cpu,DW1,time_above_x31,fraction,0.210417
+dam_break_tauc2,cpu,DW1,E_x31,mg/m2/s,3278.35
+dam_break_tauc2,cpu,DW1,U_x45,m/s,0.407541
+dam_break_tauc2,cpu,DW1,US_x45,m/s,0.0405508
+dam_break_tauc2,cpu,DW1,TAU_x45,Pa,8.10079
+dam_break_tauc2,cpu,DW1,time_above_x45,fraction,0.233333
+dam_break_tauc2,cpu,DW1,E_x45,mg/m2/s,9457.28
+dam_break_tauc2,cpu,DW1,U_x51,m/s,0.466824
+dam_break_tauc2,cpu,DW1,US_x51,m/s,0.0469895
+dam_break_tauc2,cpu,DW1,TAU_x51,Pa,11.9694
+dam_break_tauc2,cpu,DW1,time_above_x51,fraction,0.233333
+dam_break_tauc2,cpu,DW1,E_x51,mg/m2/s,14287.2
+dam_break_tauc2,cpu,DW1,U_x61,m/s,0.462036
+dam_break_tauc2,cpu,DW1,US_x61,m/s,0.048049
+dam_break_tauc2,cpu,DW1,TAU_x61,Pa,11.3685
+dam_break_tauc2,cpu,DW1,time_above_x61,fraction,0.23125
+dam_break_tauc2,cpu,DW1,E_x61,mg/m2/s,13544.1
+dam_break_tauc2,cpu,DW1,U_x75,m/s,0.354929
+dam_break_tauc2,cpu,DW1,US_x75,m/s,0.0381097
+dam_break_tauc2,cpu,DW1,TAU_x75,Pa,7.36144
+dam_break_tauc2,cpu,DW1,time_above_x75,fraction,0.2
+dam_break_tauc2,cpu,DW1,E_x75,mg/m2/s,8613.85
+dam_break_tauc20,cpu,DW1,mass_error,relative,6.98492e-16
+dam_break_tauc20,cpu,DW1,eroded,kg,4.15928
+dam_break_tauc20,cpu,DW1,suspended_at_end,kg,2.55537
+dam_break_tauc20,cpu,DW1,U_x31,m/s,0.27148
+dam_break_tauc20,cpu,DW1,US_x31,m/s,0.0267624
+dam_break_tauc20,cpu,DW1,TAU_x31,Pa,3.12391
+dam_break_tauc20,cpu,DW1,time_above_x31,fraction,0.05625
+dam_break_tauc20,cpu,DW1,E_x31,mg/m2/s,80.6427
+dam_break_tauc20,cpu,DW1,U_x45,m/s,0.407541
+dam_break_tauc20,cpu,DW1,US_x45,m/s,0.0405508
+dam_break_tauc20,cpu,DW1,TAU_x45,Pa,8.10079
+dam_break_tauc20,cpu,DW1,time_above_x45,fraction,0.110417
+dam_break_tauc20,cpu,DW1,E_x45,mg/m2/s,585.992
+dam_break_tauc20,cpu,DW1,U_x51,m/s,0.466824
+dam_break_tauc20,cpu,DW1,US_x51,m/s,0.0469895
+dam_break_tauc20,cpu,DW1,TAU_x51,Pa,11.9694
+dam_break_tauc20,cpu,DW1,time_above_x51,fraction,0.13125
+dam_break_tauc20,cpu,DW1,E_x51,mg/m2/s,1039.46
+dam_break_tauc20,cpu,DW1,U_x61,m/s,0.462036
+dam_break_tauc20,cpu,DW1,US_x61,m/s,0.048049
+dam_break_tauc20,cpu,DW1,TAU_x61,Pa,11.3685
+dam_break_tauc20,cpu,DW1,time_above_x61,fraction,0.15
+dam_break_tauc20,cpu,DW1,E_x61,mg/m2/s,950.846
+dam_break_tauc20,cpu,DW1,U_x75,m/s,0.354929
+dam_break_tauc20,cpu,DW1,US_x75,m/s,0.0381097
+dam_break_tauc20,cpu,DW1,TAU_x75,Pa,7.36144
+dam_break_tauc20,cpu,DW1,time_above_x75,fraction,0.13125
+dam_break_tauc20,cpu,DW1,E_x75,mg/m2/s,517.96
+dam_break_tauc2,cpu,LI1,mass_error,relative,5.82077e-16
+dam_break_tauc2,cpu,LI1,eroded,kg,84.7219
+dam_break_tauc2,cpu,LI1,suspended_at_end,kg,65.4818
+dam_break_tauc2,cpu,LI1,U_x31,m/s,0.708784
+dam_break_tauc2,cpu,LI1,US_x31,m/s,0.0719432
+dam_break_tauc2,cpu,LI1,TAU_x31,Pa,7.85453
+dam_break_tauc2,cpu,LI1,time_above_x31,fraction,0.635417
+dam_break_tauc2,cpu,LI1,E_x31,mg/m2/s,8138.94
+dam_break_tauc2,cpu,LI1,U_x45,m/s,1.04899
+dam_break_tauc2,cpu,LI1,US_x45,m/s,0.106412
+dam_break_tauc2,cpu,LI1,TAU_x45,Pa,12.4059
+dam_break_tauc2,cpu,LI1,time_above_x45,fraction,0.93125
+dam_break_tauc2,cpu,LI1,E_x45,mg/m2/s,13120.7
+dam_break_tauc2,cpu,LI1,U_x51,m/s,1.11766
+dam_break_tauc2,cpu,LI1,US_x51,m/s,0.113166
+dam_break_tauc2,cpu,LI1,TAU_x51,Pa,13.5535
+dam_break_tauc2,cpu,LI1,time_above_x51,fraction,0.977083
+dam_break_tauc2,cpu,LI1,E_x51,mg/m2/s,14472.8
+dam_break_tauc2,cpu,LI1,U_x61,m/s,0.943049
+dam_break_tauc2,cpu,LI1,US_x61,m/s,0.0954523
+dam_break_tauc2,cpu,LI1,TAU_x61,Pa,11.321
+dam_break_tauc2,cpu,LI1,time_above_x61,fraction,0.810417
+dam_break_tauc2,cpu,LI1,E_x61,mg/m2/s,12044
+dam_break_tauc2,cpu,LI1,U_x75,m/s,0.632413
+dam_break_tauc2,cpu,LI1,US_x75,m/s,0.0641386
+dam_break_tauc2,cpu,LI1,TAU_x75,Pa,7.40991
+dam_break_tauc2,cpu,LI1,time_above_x75,fraction,0.539583
+dam_break_tauc2,cpu,LI1,E_x75,mg/m2/s,7816.41
+dam_break_tauc20,cpu,LI1,mass_error,relative,6.98492e-16
+dam_break_tauc20,cpu,LI1,eroded,kg,0.134764
+dam_break_tauc20,cpu,LI1,suspended_at_end,kg,0.0945359
+dam_break_tauc20,cpu,LI1,U_x31,m/s,0.708784
+dam_break_tauc20,cpu,LI1,US_x31,m/s,0.0719432
+dam_break_tauc20,cpu,LI1,TAU_x31,Pa,7.85453
+dam_break_tauc20,cpu,LI1,time_above_x31,fraction,0.00625
+dam_break_tauc20,cpu,LI1,E_x31,mg/m2/s,0.323459
+dam_break_tauc20,cpu,LI1,U_x45,m/s,1.04899
+dam_break_tauc20,cpu,LI1,US_x45,m/s,0.106412
+dam_break_tauc20,cpu,LI1,TAU_x45,Pa,12.4059
+dam_break_tauc20,cpu,LI1,time_above_x45,fraction,0.0833333
+dam_break_tauc20,cpu,LI1,E_x45,mg/m2/s,20.9647
+dam_break_tauc20,cpu,LI1,U_x51,m/s,1.11766
+dam_break_tauc20,cpu,LI1,US_x51,m/s,0.113166
+dam_break_tauc20,cpu,LI1,TAU_x51,Pa,13.5535
+dam_break_tauc20,cpu,LI1,time_above_x51,fraction,0.152083
+dam_break_tauc20,cpu,LI1,E_x51,mg/m2/s,42.9725
+dam_break_tauc20,cpu,LI1,U_x61,m/s,0.943049
+dam_break_tauc20,cpu,LI1,US_x61,m/s,0.0954523
+dam_break_tauc20,cpu,LI1,TAU_x61,Pa,11.321
+dam_break_tauc20,cpu,LI1,time_above_x61,fraction,0.120833
+dam_break_tauc20,cpu,LI1,E_x61,mg/m2/s,26.9384
+dam_break_tauc20,cpu,LI1,U_x75,m/s,0.632413
+dam_break_tauc20,cpu,LI1,US_x75,m/s,0.0641386
+dam_break_tauc20,cpu,LI1,TAU_x75,Pa,7.40991
+dam_break_tauc20,cpu,LI1,time_above_x75,fraction,0.0604167
+dam_break_tauc20,cpu,LI1,E_x75,mg/m2/s,14.1195
+dam_break_tauc2,cpu,SWE1,mass_error,relative,8.14907e-16
+dam_break_tauc2,cpu,SWE1,eroded,kg,75.6688
+dam_break_tauc2,cpu,SWE1,suspended_at_end,kg,56.3527
+dam_break_tauc2,cpu,SWE1,U_x31,m/s,0.657096
+dam_break_tauc2,cpu,SWE1,US_x31,m/s,0.067424
+dam_break_tauc2,cpu,SWE1,TAU_x31,Pa,5.85613
+dam_break_tauc2,cpu,SWE1,time_above_x31,fraction,0.695833
+dam_break_tauc2,cpu,SWE1,E_x31,mg/m2/s,5317.63
+dam_break_tauc2,cpu,SWE1,U_x45,m/s,0.935183
+dam_break_tauc2,cpu,SWE1,US_x45,m/s,0.0960996
+dam_break_tauc2,cpu,SWE1,TAU_x45,Pa,10.6207
+dam_break_tauc2,cpu,SWE1,time_above_x45,fraction,0.927083
+dam_break_tauc2,cpu,SWE1,E_x45,mg/m2/s,10895.7
+dam_break_tauc2,cpu,SWE1,U_x51,m/s,1.04527
+dam_break_tauc2,cpu,SWE1,US_x51,m/s,0.108092
+dam_break_tauc2,cpu,SWE1,TAU_x51,Pa,13.4998
+dam_break_tauc2,cpu,SWE1,time_above_x51,fraction,0.947917
+dam_break_tauc2,cpu,SWE1,E_x51,mg/m2/s,14442.3
+dam_break_tauc2,cpu,SWE1,U_x61,m/s,0.926991
+dam_break_tauc2,cpu,SWE1,US_x61,m/s,0.0960426
+dam_break_tauc2,cpu,SWE1,TAU_x61,Pa,11.9488
+dam_break_tauc2,cpu,SWE1,time_above_x61,fraction,0.8
+dam_break_tauc2,cpu,SWE1,E_x61,mg/m2/s,12748
+dam_break_tauc2,cpu,SWE1,U_x75,m/s,0.644009
+dam_break_tauc2,cpu,SWE1,US_x75,m/s,0.0670122
+dam_break_tauc2,cpu,SWE1,TAU_x75,Pa,8.08251
+dam_break_tauc2,cpu,SWE1,time_above_x75,fraction,0.395833
+dam_break_tauc2,cpu,SWE1,E_x75,mg/m2/s,8558.75
+dam_break_tauc20,cpu,SWE1,mass_error,relative,5.82077e-16
+dam_break_tauc20,cpu,SWE1,eroded,kg,0.541716
+dam_break_tauc20,cpu,SWE1,suspended_at_end,kg,0.372976
+dam_break_tauc20,cpu,SWE1,U_x31,m/s,0.657096
+dam_break_tauc20,cpu,SWE1,US_x31,m/s,0.067424
+dam_break_tauc20,cpu,SWE1,TAU_x31,Pa,5.85613
+dam_break_tauc20,cpu,SWE1,time_above_x31,fraction,0
+dam_break_tauc20,cpu,SWE1,E_x31,mg/m2/s,0
+dam_break_tauc20,cpu,SWE1,U_x45,m/s,0.935183
+dam_break_tauc20,cpu,SWE1,US_x45,m/s,0.0960996
+dam_break_tauc20,cpu,SWE1,TAU_x45,Pa,10.6207
+dam_break_tauc20,cpu,SWE1,time_above_x45,fraction,0.127083
+dam_break_tauc20,cpu,SWE1,E_x45,mg/m2/s,10.1234
+dam_break_tauc20,cpu,SWE1,U_x51,m/s,1.04527
+dam_break_tauc20,cpu,SWE1,US_x51,m/s,0.108092
+dam_break_tauc20,cpu,SWE1,TAU_x51,Pa,13.4998
+dam_break_tauc20,cpu,SWE1,time_above_x51,fraction,0.29375
+dam_break_tauc20,cpu,SWE1,E_x51,mg/m2/s,179.43
+dam_break_tauc20,cpu,SWE1,U_x61,m/s,0.926991
+dam_break_tauc20,cpu,SWE1,US_x61,m/s,0.0960426
+dam_break_tauc20,cpu,SWE1,TAU_x61,Pa,11.9488
+dam_break_tauc20,cpu,SWE1,time_above_x61,fraction,0.254167
+dam_break_tauc20,cpu,SWE1,E_x61,mg/m2/s,146.016
+dam_break_tauc20,cpu,SWE1,U_x75,m/s,0.644009
+dam_break_tauc20,cpu,SWE1,US_x75,m/s,0.0670122
+dam_break_tauc20,cpu,SWE1,TAU_x75,Pa,8.08251
+dam_break_tauc20,cpu,SWE1,time_above_x75,fraction,0.195833
+dam_break_tauc20,cpu,SWE1,E_x75,mg/m2/s,73.7258
+dam_break_tauc2,cpu,SWE2_RK2,mass_error,relative,6.98492e-16
+dam_break_tauc2,cpu,SWE2_RK2,eroded,kg,78.9455
+dam_break_tauc2,cpu,SWE2_RK2,suspended_at_end,kg,58.887
+dam_break_tauc2,cpu,SWE2_RK2,U_x31,m/s,0.672633
+dam_break_tauc2,cpu,SWE2_RK2,US_x31,m/s,0.0690522
+dam_break_tauc2,cpu,SWE2_RK2,TAU_x31,Pa,6.27232
+dam_break_tauc2,cpu,SWE2_RK2,time_above_x31,fraction,0.6875
+dam_break_tauc2,cpu,SWE2_RK2,E_x31,mg/m2/s,5866.35
+dam_break_tauc2,cpu,SWE2_RK2,U_x45,m/s,0.962789
+dam_break_tauc2,cpu,SWE2_RK2,US_x45,m/s,0.0990114
+dam_break_tauc2,cpu,SWE2_RK2,TAU_x45,Pa,11.2792
+dam_break_tauc2,cpu,SWE2_RK2,time_above_x45,fraction,0.939583
+dam_break_tauc2,cpu,SWE2_RK2,E_x45,mg/m2/s,11701.3
+dam_break_tauc2,cpu,SWE2_RK2,U_x51,m/s,1.06693
+dam_break_tauc2,cpu,SWE2_RK2,US_x51,m/s,0.110434
+dam_break_tauc2,cpu,SWE2_RK2,TAU_x51,Pa,14.0313
+dam_break_tauc2,cpu,SWE2_RK2,time_above_x51,fraction,0.960417
+dam_break_tauc2,cpu,SWE2_RK2,E_x51,mg/m2/s,15079.8
+dam_break_tauc2,cpu,SWE2_RK2,U_x61,m/s,0.937072
+dam_break_tauc2,cpu,SWE2_RK2,US_x61,m/s,0.0970473
+dam_break_tauc2,cpu,SWE2_RK2,TAU_x61,Pa,12.122
+dam_break_tauc2,cpu,SWE2_RK2,time_above_x61,fraction,0.804167
+dam_break_tauc2,cpu,SWE2_RK2,E_x61,mg/m2/s,12966.5
+dam_break_tauc2,cpu,SWE2_RK2,U_x75,m/s,0.64693
+dam_break_tauc2,cpu,SWE2_RK2,US_x75,m/s,0.0673238
+dam_break_tauc2,cpu,SWE2_RK2,TAU_x75,Pa,8.17053
+dam_break_tauc2,cpu,SWE2_RK2,time_above_x75,fraction,0.4375
+dam_break_tauc2,cpu,SWE2_RK2,E_x75,mg/m2/s,8655.58
+dam_break_tauc20,cpu,SWE2_RK2,mass_error,relative,8.14907e-16
+dam_break_tauc20,cpu,SWE2_RK2,eroded,kg,0.588957
+dam_break_tauc20,cpu,SWE2_RK2,suspended_at_end,kg,0.404884
+dam_break_tauc20,cpu,SWE2_RK2,U_x31,m/s,0.672633
+dam_break_tauc20,cpu,SWE2_RK2,US_x31,m/s,0.0690522
+dam_break_tauc20,cpu,SWE2_RK2,TAU_x31,Pa,6.27232
+dam_break_tauc20,cpu,SWE2_RK2,time_above_x31,fraction,0
+dam_break_tauc20,cpu,SWE2_RK2,E_x31,mg/m2/s,0
+dam_break_tauc20,cpu,SWE2_RK2,U_x45,m/s,0.962789
+dam_break_tauc20,cpu,SWE2_RK2,US_x45,m/s,0.0990114
+dam_break_tauc20,cpu,SWE2_RK2,TAU_x45,Pa,11.2792
+dam_break_tauc20,cpu,SWE2_RK2,time_above_x45,fraction,0.185417
+dam_break_tauc20,cpu,SWE2_RK2,E_x45,mg/m2/s,44.5673
+dam_break_tauc20,cpu,SWE2_RK2,U_x51,m/s,1.06693
+dam_break_tauc20,cpu,SWE2_RK2,US_x51,m/s,0.110434
+dam_break_tauc20,cpu,SWE2_RK2,TAU_x51,Pa,14.0313
+dam_break_tauc20,cpu,SWE2_RK2,time_above_x51,fraction,0.29375
+dam_break_tauc20,cpu,SWE2_RK2,E_x51,mg/m2/s,222.401
+dam_break_tauc20,cpu,SWE2_RK2,U_x61,m/s,0.937072
+dam_break_tauc20,cpu,SWE2_RK2,US_x61,m/s,0.0970473
+dam_break_tauc20,cpu,SWE2_RK2,TAU_x61,Pa,12.122
+dam_break_tauc20,cpu,SWE2_RK2,time_above_x61,fraction,0.25625
+dam_break_tauc20,cpu,SWE2_RK2,E_x61,mg/m2/s,146.337
+dam_break_tauc20,cpu,SWE2_RK2,U_x75,m/s,0.64693
+dam_break_tauc20,cpu,SWE2_RK2,US_x75,m/s,0.0673238
+dam_break_tauc20,cpu,SWE2_RK2,TAU_x75,Pa,8.17053
+dam_break_tauc20,cpu,SWE2_RK2,time_above_x75,fraction,0.195833
+dam_break_tauc20,cpu,SWE2_RK2,E_x75,mg/m2/s,73.3255
+dam_break_tauc2,cpu,SWE2_HANCOCK,mass_error,relative,6.98492e-16
+dam_break_tauc2,cpu,SWE2_HANCOCK,eroded,kg,79.5829
+dam_break_tauc2,cpu,SWE2_HANCOCK,suspended_at_end,kg,59.3863
+dam_break_tauc2,cpu,SWE2_HANCOCK,U_x31,m/s,0.673597
+dam_break_tauc2,cpu,SWE2_HANCOCK,US_x31,m/s,0.0691575
+dam_break_tauc2,cpu,SWE2_HANCOCK,TAU_x31,Pa,6.31444
+dam_break_tauc2,cpu,SWE2_HANCOCK,time_above_x31,fraction,0.683333
+dam_break_tauc2,cpu,SWE2_HANCOCK,E_x31,mg/m2/s,5927.37
+dam_break_tauc2,cpu,SWE2_HANCOCK,U_x45,m/s,0.965163
+dam_break_tauc2,cpu,SWE2_HANCOCK,US_x45,m/s,0.0992715
+dam_break_tauc2,cpu,SWE2_HANCOCK,TAU_x45,Pa,11.3272
+dam_break_tauc2,cpu,SWE2_HANCOCK,time_above_x45,fraction,0.941667
+dam_break_tauc2,cpu,SWE2_HANCOCK,E_x45,mg/m2/s,11757.4
+dam_break_tauc2,cpu,SWE2_HANCOCK,U_x51,m/s,1.07009
+dam_break_tauc2,cpu,SWE2_HANCOCK,US_x51,m/s,0.110735
+dam_break_tauc2,cpu,SWE2_HANCOCK,TAU_x51,Pa,14.0767
+dam_break_tauc2,cpu,SWE2_HANCOCK,time_above_x51,fraction,0.966667
+dam_break_tauc2,cpu,SWE2_HANCOCK,E_x51,mg/m2/s,15127.9
+dam_break_tauc2,cpu,SWE2_HANCOCK,U_x61,m/s,0.94075
+dam_break_tauc2,cpu,SWE2_HANCOCK,US_x61,m/s,0.0973893
+dam_break_tauc2,cpu,SWE2_HANCOCK,TAU_x61,Pa,12.194
+dam_break_tauc2,cpu,SWE2_HANCOCK,time_above_x61,fraction,0.80625
+dam_break_tauc2,cpu,SWE2_HANCOCK,E_x61,mg/m2/s,13054.6
+dam_break_tauc2,cpu,SWE2_HANCOCK,U_x75,m/s,0.648574
+dam_break_tauc2,cpu,SWE2_HANCOCK,US_x75,m/s,0.0674629
+dam_break_tauc2,cpu,SWE2_HANCOCK,TAU_x75,Pa,8.21832
+dam_break_tauc2,cpu,SWE2_HANCOCK,time_above_x75,fraction,0.460417
+dam_break_tauc2,cpu,SWE2_HANCOCK,E_x75,mg/m2/s,8712.29
+dam_break_tauc20,cpu,SWE2_HANCOCK,mass_error,relative,9.31323e-16
+dam_break_tauc20,cpu,SWE2_HANCOCK,eroded,kg,0.608531
+dam_break_tauc20,cpu,SWE2_HANCOCK,suspended_at_end,kg,0.418389
+dam_break_tauc20,cpu,SWE2_HANCOCK,U_x31,m/s,0.673597
+dam_break_tauc20,cpu,SWE2_HANCOCK,US_x31,m/s,0.0691575
+dam_break_tauc20,cpu,SWE2_HANCOCK,TAU_x31,Pa,6.31444
+dam_break_tauc20,cpu,SWE2_HANCOCK,time_above_x31,fraction,0
+dam_break_tauc20,cpu,SWE2_HANCOCK,E_x31,mg/m2/s,0
+dam_break_tauc20,cpu,SWE2_HANCOCK,U_x45,m/s,0.965163
+dam_break_tauc20,cpu,SWE2_HANCOCK,US_x45,m/s,0.0992715
+dam_break_tauc20,cpu,SWE2_HANCOCK,TAU_x45,Pa,11.3272
+dam_break_tauc20,cpu,SWE2_HANCOCK,time_above_x45,fraction,0.1875
+dam_break_tauc20,cpu,SWE2_HANCOCK,E_x45,mg/m2/s,45.4147
+dam_break_tauc20,cpu,SWE2_HANCOCK,U_x51,m/s,1.07009
+dam_break_tauc20,cpu,SWE2_HANCOCK,US_x51,m/s,0.110735
+dam_break_tauc20,cpu,SWE2_HANCOCK,TAU_x51,Pa,14.0767
+dam_break_tauc20,cpu,SWE2_HANCOCK,time_above_x51,fraction,0.29375
+dam_break_tauc20,cpu,SWE2_HANCOCK,E_x51,mg/m2/s,223.761
+dam_break_tauc20,cpu,SWE2_HANCOCK,U_x61,m/s,0.94075
+dam_break_tauc20,cpu,SWE2_HANCOCK,US_x61,m/s,0.0973893
+dam_break_tauc20,cpu,SWE2_HANCOCK,TAU_x61,Pa,12.194
+dam_break_tauc20,cpu,SWE2_HANCOCK,time_above_x61,fraction,0.258333
+dam_break_tauc20,cpu,SWE2_HANCOCK,E_x61,mg/m2/s,150.627
+dam_break_tauc20,cpu,SWE2_HANCOCK,U_x75,m/s,0.648574
+dam_break_tauc20,cpu,SWE2_HANCOCK,US_x75,m/s,0.0674629
+dam_break_tauc20,cpu,SWE2_HANCOCK,TAU_x75,Pa,8.21832
+dam_break_tauc20,cpu,SWE2_HANCOCK,time_above_x75,fraction,0.197917
+dam_break_tauc20,cpu,SWE2_HANCOCK,E_x75,mg/m2/s,77.3448
+thacker,omp,DW1,uniformity_error,relative,6.65024e-14
+thacker,omp,DW1,mass_error,relative,2.28876e-15
+thacker,omp,DW1,lowest_value,mg,0
+thacker,omp,DW1,cells_dried,count,48
+thacker,omp,DW1,cells_rewetted,count,0
+thacker,omp,DW1,bed_share,fraction,0.00467733
+thacker,omp,DW1,depth_L1_error,relative,0.820696
+thacker,omp,LI1,uniformity_error,relative,1.33227e-15
+thacker,omp,LI1,mass_error,relative,1.9073e-15
+thacker,omp,LI1,lowest_value,mg,0
+thacker,omp,LI1,cells_dried,count,377
+thacker,omp,LI1,cells_rewetted,count,251
+thacker,omp,LI1,bed_share,fraction,0.027343
+thacker,omp,LI1,depth_L1_error,relative,0.767103
+thacker,omp,SWE1,uniformity_error,relative,1.77636e-15
+thacker,omp,SWE1,mass_error,relative,1.9073e-15
+thacker,omp,SWE1,lowest_value,mg,0
+thacker,omp,SWE1,cells_dried,count,421
+thacker,omp,SWE1,cells_rewetted,count,225
+thacker,omp,SWE1,bed_share,fraction,0.026104
+thacker,omp,SWE1,depth_L1_error,relative,0.839642
+thacker,omp,SWE2_RK2,uniformity_error,relative,3.33067e-15
+thacker,omp,SWE2_RK2,mass_error,relative,2.28876e-15
+thacker,omp,SWE2_RK2,lowest_value,mg,0
+thacker,omp,SWE2_RK2,cells_dried,count,621
+thacker,omp,SWE2_RK2,cells_rewetted,count,431
+thacker,omp,SWE2_RK2,bed_share,fraction,0.0392737
+thacker,omp,SWE2_RK2,depth_L1_error,relative,0.477781
+thacker,omp,SWE2_HANCOCK,uniformity_error,relative,2.22045e-15
+thacker,omp,SWE2_HANCOCK,mass_error,relative,1.71657e-15
+thacker,omp,SWE2_HANCOCK,lowest_value,mg,0
+thacker,omp,SWE2_HANCOCK,cells_dried,count,662
+thacker,omp,SWE2_HANCOCK,cells_rewetted,count,472
+thacker,omp,SWE2_HANCOCK,bed_share,fraction,0.0408058
+thacker,omp,SWE2_HANCOCK,depth_L1_error,relative,0.464354
+column,omp,DW1,concentration_error,relative,2.22045e-16
+column,omp,DW1,deposit_error,relative,6.66134e-16
+column,omp,LI1,concentration_error,relative,2.22045e-16
+column,omp,LI1,deposit_error,relative,6.66134e-16
+column,omp,SWE1,concentration_error,relative,2.22045e-16
+column,omp,SWE1,deposit_error,relative,6.66134e-16
+column,omp,SWE2_RK2,concentration_error,relative,2.22045e-16
+column,omp,SWE2_RK2,deposit_error,relative,6.66134e-16
+column,omp,SWE2_HANCOCK,concentration_error,relative,2.22045e-16
+column,omp,SWE2_HANCOCK,deposit_error,relative,6.66134e-16
+basin,omp,DW1,concentration_error_dx5,of inflow,0.0139807
+basin,omp,DW1,deposit_error_dx5,of inflow,0.0113937
+basin,omp,DW1,bound_dx5,of inflow,0.015
+basin,omp,DW1,removal_at_300m_dx5,fraction,0.947876
+basin,omp,DW1,mass_error_dx5,relative,1.73484e-14
+basin,omp,DW1,concentration_error_dx2.5,of inflow,0.00727234
+basin,omp,DW1,deposit_error_dx2.5,of inflow,0.00597881
+basin,omp,DW1,bound_dx2.5,of inflow,0.0075
+basin,omp,DW1,removal_at_300m_dx2.5,fraction,0.949038
+basin,omp,DW1,mass_error_dx2.5,relative,5.27059e-14
+basin,omp,DW1,error_ratio,-,1.92245
+basin,omp,LI1,concentration_error_dx5,of inflow,0.0122241
+basin,omp,LI1,deposit_error_dx5,of inflow,0.00981232
+basin,omp,LI1,bound_dx5,of inflow,0.015
+basin,omp,LI1,removal_at_300m_dx5,fraction,0.948117
+basin,omp,LI1,mass_error_dx5,relative,1.73321e-15
+basin,omp,LI1,concentration_error_dx2.5,of inflow,0.00632185
+basin,omp,LI1,deposit_error_dx2.5,of inflow,0.00509426
+basin,omp,LI1,bound_dx2.5,of inflow,0.0075
+basin,omp,LI1,removal_at_300m_dx2.5,fraction,0.94917
+basin,omp,LI1,mass_error_dx2.5,relative,4.69552e-14
+basin,omp,LI1,error_ratio,-,1.93362
+basin,omp,SWE1,concentration_error_dx5,of inflow,0.0134915
+basin,omp,SWE1,deposit_error_dx5,of inflow,0.0107444
+basin,omp,SWE1,bound_dx5,of inflow,0.015
+basin,omp,SWE1,removal_at_300m_dx5,fraction,0.947961
+basin,omp,SWE1,mass_error_dx5,relative,1.68939e-14
+basin,omp,SWE1,concentration_error_dx2.5,of inflow,0.00693066
+basin,omp,SWE1,deposit_error_dx2.5,of inflow,0.00559868
+basin,omp,SWE1,bound_dx2.5,of inflow,0.0075
+basin,omp,SWE1,removal_at_300m_dx2.5,fraction,0.949087
+basin,omp,SWE1,mass_error_dx2.5,relative,2.2575e-14
+basin,omp,SWE1,error_ratio,-,1.94664
+basin,omp,SWE2_RK2,concentration_error_dx5,of inflow,0.0142455
+basin,omp,SWE2_RK2,deposit_error_dx5,of inflow,0.0116477
+basin,omp,SWE2_RK2,bound_dx5,of inflow,0.015
+basin,omp,SWE2_RK2,removal_at_300m_dx5,fraction,0.947863
+basin,omp,SWE2_RK2,mass_error_dx5,relative,2.07188e-15
+basin,omp,SWE2_RK2,concentration_error_dx2.5,of inflow,0.00733872
+basin,omp,SWE2_RK2,deposit_error_dx2.5,of inflow,0.00604589
+basin,omp,SWE2_RK2,bound_dx2.5,of inflow,0.0075
+basin,omp,SWE2_RK2,removal_at_300m_dx2.5,fraction,0.949039
+basin,omp,SWE2_RK2,mass_error_dx2.5,relative,3.44256e-15
+basin,omp,SWE2_RK2,error_ratio,-,1.94114
+basin,omp,SWE2_HANCOCK,concentration_error_dx5,of inflow,0.0133924
+basin,omp,SWE2_HANCOCK,deposit_error_dx5,of inflow,0.0108263
+basin,omp,SWE2_HANCOCK,bound_dx5,of inflow,0.015
+basin,omp,SWE2_HANCOCK,removal_at_300m_dx5,fraction,0.947944
+basin,omp,SWE2_HANCOCK,mass_error_dx5,relative,2.79e-15
+basin,omp,SWE2_HANCOCK,concentration_error_dx2.5,of inflow,0.00690404
+basin,omp,SWE2_HANCOCK,deposit_error_dx2.5,of inflow,0.00561672
+basin,omp,SWE2_HANCOCK,bound_dx2.5,of inflow,0.0075
+basin,omp,SWE2_HANCOCK,removal_at_300m_dx2.5,fraction,0.949082
+basin,omp,SWE2_HANCOCK,mass_error_dx2.5,relative,2.7441e-15
+basin,omp,SWE2_HANCOCK,error_ratio,-,1.93979
+equilibrium,omp,DW1,profile_error,of C_eq,0.0110027
+equilibrium,omp,DW1,profile_error_for_mean_E,of C_eq,0.0138923
+equilibrium,omp,DW1,bound,of C_eq,0.015
+equilibrium,omp,DW1,mass_error,relative,1.29071e-15
+equilibrium,omp,DW1,C_far,mg/L,133.73
+equilibrium,omp,DW1,C_eq,mg/L,137.916
+equilibrium,omp,DW1,D_mean,m,0.969097
+equilibrium,omp,DW1,U_mean,m/s,1.02555
+equilibrium,omp,DW1,US_mean,m/s,0.144429
+equilibrium,omp,DW1,TAU_mean,Pa,20.8599
+equilibrium,omp,DW1,time_above,fraction,1
+equilibrium,omp,DW1,U_x205,m/s,1.02535
+equilibrium,omp,DW1,US_x205,m/s,0.144397
+equilibrium,omp,DW1,TAU_x205,Pa,20.8505
+equilibrium,omp,DW1,E_x205,mg/m2/s,688.156
+equilibrium,omp,DW1,U_x405,m/s,1.02543
+equilibrium,omp,DW1,US_x405,m/s,0.144409
+equilibrium,omp,DW1,TAU_x405,Pa,20.854
+equilibrium,omp,DW1,E_x405,mg/m2/s,688.689
+equilibrium,omp,DW1,U_x605,m/s,1.02571
+equilibrium,omp,DW1,US_x605,m/s,0.144456
+equilibrium,omp,DW1,TAU_x605,Pa,20.8675
+equilibrium,omp,DW1,E_x605,mg/m2/s,690.744
+equilibrium_q105,omp,DW1,profile_error,of C_eq,0.0105434
+equilibrium_q105,omp,DW1,profile_error_for_mean_E,of C_eq,0.0132448
+equilibrium_q105,omp,DW1,bound,of C_eq,0.0143326
+equilibrium_q105,omp,DW1,mass_error,relative,1.30373e-15
+equilibrium_q105,omp,DW1,C_far,mg/L,151.419
+equilibrium_q105,omp,DW1,C_eq,mg/L,157.086
+equilibrium_q105,omp,DW1,D_mean,m,0.997895
+equilibrium_q105,omp,DW1,U_mean,m/s,1.04594
+equilibrium_q105,omp,DW1,US_mean,m/s,0.146583
+equilibrium_q105,omp,DW1,TAU_mean,Pa,21.4867
+equilibrium_q105,omp,DW1,time_above,fraction,1
+equilibrium_q105,omp,DW1,U_x205,m/s,1.04574
+equilibrium_q105,omp,DW1,US_x205,m/s,0.146551
+equilibrium_q105,omp,DW1,TAU_x205,Pa,21.4772
+equilibrium_q105,omp,DW1,E_x205,mg/m2/s,783.969
+equilibrium_q105,omp,DW1,U_x405,m/s,1.04582
+equilibrium_q105,omp,DW1,US_x405,m/s,0.146564
+equilibrium_q105,omp,DW1,TAU_x405,Pa,21.4809
+equilibrium_q105,omp,DW1,E_x405,mg/m2/s,784.536
+equilibrium_q105,omp,DW1,U_x605,m/s,1.0461
+equilibrium_q105,omp,DW1,US_x605,m/s,0.14661
+equilibrium_q105,omp,DW1,TAU_x605,Pa,21.4946
+equilibrium_q105,omp,DW1,E_x605,mg/m2/s,786.64
+equilibrium,omp,DW1,E_change_per_U_change,-,6.99192
+equilibrium,omp,DW1,E_change_per_U_change_expected,-,6.93808
+equilibrium,omp,LI1,profile_error,of C_eq,0.0109042
+equilibrium,omp,LI1,profile_error_for_mean_E,of C_eq,0.0264049
+equilibrium,omp,LI1,bound,of C_eq,0.015
+equilibrium,omp,LI1,mass_error,relative,2.7939e-15
+equilibrium,omp,LI1,C_far,mg/L,92.6574
+equilibrium,omp,LI1,C_eq,mg/L,94.9288
+equilibrium,omp,LI1,D_mean,m,0.998907
+equilibrium,omp,LI1,U_mean,m/s,0.995405
+equilibrium,omp,LI1,US_mean,m/s,0.139478
+equilibrium,omp,LI1,TAU_mean,Pa,19.4542
+equilibrium,omp,LI1,time_above,fraction,1
+equilibrium,omp,LI1,U_x205,m/s,0.994474
+equilibrium,omp,LI1,US_x205,m/s,0.139325
+equilibrium,omp,LI1,TAU_x205,Pa,19.4115
+equilibrium,omp,LI1,E_x205,mg/m2/s,468.125
+equilibrium,omp,LI1,U_x405,m/s,0.994834
+equilibrium,omp,LI1,US_x405,m/s,0.139384
+equilibrium,omp,LI1,TAU_x405,Pa,19.428
+equilibrium,omp,LI1,E_x405,mg/m2/s,470.638
+equilibrium,omp,LI1,U_x605,m/s,0.996172
+equilibrium,omp,LI1,US_x605,m/s,0.139604
+equilibrium,omp,LI1,TAU_x605,Pa,19.4892
+equilibrium,omp,LI1,E_x605,mg/m2/s,480.003
+equilibrium_q105,omp,LI1,profile_error,of C_eq,0.010468
+equilibrium_q105,omp,LI1,profile_error_for_mean_E,of C_eq,0.021294
+equilibrium_q105,omp,LI1,bound,of C_eq,0.0143326
+equilibrium_q105,omp,LI1,mass_error,relative,3.72528e-15
+equilibrium_q105,omp,LI1,C_far,mg/L,109.324
+equilibrium_q105,omp,LI1,C_eq,mg/L,112.811
+equilibrium_q105,omp,LI1,D_mean,m,1.02858
+equilibrium_q105,omp,LI1,U_mean,m/s,1.01519
+equilibrium_q105,omp,LI1,US_mean,m/s,0.141559
+equilibrium_q105,omp,LI1,TAU_mean,Pa,20.0389
+equilibrium_q105,omp,LI1,time_above,fraction,1
+equilibrium_q105,omp,LI1,U_x205,m/s,1.01425
+equilibrium_q105,omp,LI1,US_x205,m/s,0.141405
+equilibrium_q105,omp,LI1,TAU_x205,Pa,19.9953
+equilibrium_q105,omp,LI1,E_x205,mg/m2/s,557.378
+equilibrium_q105,omp,LI1,U_x405,m/s,1.01463
+equilibrium_q105,omp,LI1,US_x405,m/s,0.141466
+equilibrium_q105,omp,LI1,TAU_x405,Pa,20.0127
+equilibrium_q105,omp,LI1,E_x405,mg/m2/s,560.046
+equilibrium_q105,omp,LI1,U_x605,m/s,1.01598
+equilibrium_q105,omp,LI1,US_x605,m/s,0.141688
+equilibrium_q105,omp,LI1,TAU_x605,Pa,20.0754
+equilibrium_q105,omp,LI1,E_x605,mg/m2/s,569.628
+equilibrium,omp,LI1,E_change_per_U_change,-,9.47536
+equilibrium,omp,LI1,E_change_per_U_change_expected,-,9.40066
+equilibrium,omp,SWE1,profile_error,of C_eq,0.0109994
+equilibrium,omp,SWE1,profile_error_for_mean_E,of C_eq,0.0486366
+equilibrium,omp,SWE1,bound,of C_eq,0.015
+equilibrium,omp,SWE1,mass_error,relative,2.79396e-15
+equilibrium,omp,SWE1,C_far,mg/L,85.3888
+equilibrium,omp,SWE1,C_eq,mg/L,88.6174
+equilibrium,omp,SWE1,D_mean,m,0.995634
+equilibrium,omp,SWE1,U_mean,m/s,0.989563
+equilibrium,omp,SWE1,US_mean,m/s,0.138735
+equilibrium,omp,SWE1,TAU_mean,Pa,19.2478
+equilibrium,omp,SWE1,time_above,fraction,1
+equilibrium,omp,SWE1,U_x205,m/s,0.990299
+equilibrium,omp,SWE1,US_x205,m/s,0.138857
+equilibrium,omp,SWE1,TAU_x205,Pa,19.2814
+equilibrium,omp,SWE1,E_x205,mg/m2/s,448.231
+equilibrium,omp,SWE1,U_x405,m/s,0.990048
+equilibrium,omp,SWE1,US_x405,m/s,0.138815
+equilibrium,omp,SWE1,TAU_x405,Pa,19.2699
+equilibrium,omp,SWE1,E_x405,mg/m2/s,446.473
+equilibrium,omp,SWE1,U_x605,m/s,0.988985
+equilibrium,omp,SWE1,US_x605,m/s,0.13864
+equilibrium,omp,SWE1,TAU_x605,Pa,19.2213
+equilibrium,omp,SWE1,E_x605,mg/m2/s,439.039
+equilibrium_q105,omp,SWE1,profile_error,of C_eq,0.0105328
+equilibrium_q105,omp,SWE1,profile_error_for_mean_E,of C_eq,0.0417774
+equilibrium_q105,omp,SWE1,bound,of C_eq,0.0143326
+equilibrium_q105,omp,SWE1,mass_error,relative,2.42143e-15
+equilibrium_q105,omp,SWE1,C_far,mg/L,102.138
+equilibrium_q105,omp,SWE1,C_eq,mg/L,106.46
+equilibrium_q105,omp,SWE1,D_mean,m,1.02542
+equilibrium_q105,omp,SWE1,U_mean,m/s,1.0094
+equilibrium_q105,omp,SWE1,US_mean,m/s,0.140823
+equilibrium_q105,omp,SWE1,TAU_mean,Pa,19.8313
+equilibrium_q105,omp,SWE1,time_above,fraction,1
+equilibrium_q105,omp,SWE1,U_x205,m/s,1.01012
+equilibrium_q105,omp,SWE1,US_x205,m/s,0.140941
+equilibrium_q105,omp,SWE1,TAU_x205,Pa,19.8648
+equilibrium_q105,omp,SWE1,E_x205,mg/m2/s,537.424
+equilibrium_q105,omp,SWE1,U_x405,m/s,1.00987
+equilibrium_q105,omp,SWE1,US_x405,m/s,0.140899
+equilibrium_q105,omp,SWE1,TAU_x405,Pa,19.8529
+equilibrium_q105,omp,SWE1,E_x405,mg/m2/s,535.605
+equilibrium_q105,omp,SWE1,U_x605,m/s,1.00882
+equilibrium_q105,omp,SWE1,US_x605,m/s,0.140727
+equilibrium_q105,omp,SWE1,TAU_x605,Pa,19.8044
+equilibrium_q105,omp,SWE1,E_x605,mg/m2/s,528.201
+equilibrium,omp,SWE1,E_change_per_U_change,-,10.0455
+equilibrium,omp,SWE1,E_change_per_U_change_expected,-,9.96335
+equilibrium,omp,SWE2_RK2,profile_error,of C_eq,0.0102937
+equilibrium,omp,SWE2_RK2,profile_error_for_mean_E,of C_eq,0.0320006
+equilibrium,omp,SWE2_RK2,bound,of C_eq,0.015
+equilibrium,omp,SWE2_RK2,mass_error,relative,2.23517e-15
+equilibrium,omp,SWE2_RK2,C_far,mg/L,95.3307
+equilibrium,omp,SWE2_RK2,C_eq,mg/L,98.0594
+equilibrium,omp,SWE2_RK2,D_mean,m,1.00154
+equilibrium,omp,SWE2_RK2,U_mean,m/s,0.99846
+equilibrium,omp,SWE2_RK2,US_mean,m/s,0.139845
+equilibrium,omp,SWE2_RK2,TAU_mean,Pa,19.5565
+equilibrium,omp,SWE2_RK2,time_above,fraction,1
+equilibrium,omp,SWE2_RK2,U_x205,m/s,0.998064
+equilibrium,omp,SWE2_RK2,US_x205,m/s,0.13978
+equilibrium,omp,SWE2_RK2,TAU_x205,Pa,19.5385
+equilibrium,omp,SWE2_RK2,E_x205,mg/m2/s,487.531
+equilibrium,omp,SWE2_RK2,U_x405,m/s,0.998199
+equilibrium,omp,SWE2_RK2,US_x405,m/s,0.139802
+equilibrium,omp,SWE2_RK2,TAU_x405,Pa,19.5446
+equilibrium,omp,SWE2_RK2,E_x405,mg/m2/s,488.469
+equilibrium,omp,SWE2_RK2,U_x605,m/s,0.998763
+equilibrium,omp,SWE2_RK2,US_x605,m/s,0.139894
+equilibrium,omp,SWE2_RK2,TAU_x605,Pa,19.5703
+equilibrium,omp,SWE2_RK2,E_x605,mg/m2/s,492.406
+equilibrium_q105,omp,SWE2_RK2,profile_error,of C_eq,0.00984849
+equilibrium_q105,omp,SWE2_RK2,profile_error_for_mean_E,of C_eq,0.0287409
+equilibrium_q105,omp,SWE2_RK2,bound,of C_eq,0.0143326
+equilibrium_q105,omp,SWE2_RK2,mass_error,relative,2.79397e-15
+equilibrium_q105,omp,SWE2_RK2,C_far,mg/L,111.977
+equilibrium_q105,omp,SWE2_RK2,C_eq,mg/L,115.907
+equilibrium_q105,omp,SWE2_RK2,D_mean,m,1.03124
+equilibrium_q105,omp,SWE2_RK2,U_mean,m/s,1.0182
+equilibrium_q105,omp,SWE2_RK2,US_mean,m/s,0.141916
+equilibrium_q105,omp,SWE2_RK2,TAU_mean,Pa,20.1401
+equilibrium_q105,omp,SWE2_RK2,time_above,fraction,1
+equilibrium_q105,omp,SWE2_RK2,U_x205,m/s,1.01779
+equilibrium_q105,omp,SWE2_RK2,US_x205,m/s,0.14185
+equilibrium_q105,omp,SWE2_RK2,TAU_x205,Pa,20.1215
+equilibrium_q105,omp,SWE2_RK2,E_x205,mg/m2/s,576.679
+equilibrium_q105,omp,SWE2_RK2,U_x405,m/s,1.01793
+equilibrium_q105,omp,SWE2_RK2,US_x405,m/s,0.141872
+equilibrium_q105,omp,SWE2_RK2,TAU_x405,Pa,20.1278
+equilibrium_q105,omp,SWE2_RK2,E_x405,mg/m2/s,577.642
+equilibrium_q105,omp,SWE2_RK2,U_x605,m/s,1.01851
+equilibrium_q105,omp,SWE2_RK2,US_x605,m/s,0.141968
+equilibrium_q105,omp,SWE2_RK2,TAU_x605,Pa,20.1548
+equilibrium_q105,omp,SWE2_RK2,E_x605,mg/m2/s,581.776
+equilibrium,omp,SWE2_RK2,E_change_per_U_change,-,9.20818
+equilibrium,omp,SWE2_RK2,E_change_per_U_change_expected,-,9.14843
+equilibrium,omp,SWE2_HANCOCK,profile_error,of C_eq,0.0100993
+equilibrium,omp,SWE2_HANCOCK,profile_error_for_mean_E,of C_eq,0.0331148
+equilibrium,omp,SWE2_HANCOCK,bound,of C_eq,0.015
+equilibrium,omp,SWE2_HANCOCK,mass_error,relative,2.79397e-15
+equilibrium,omp,SWE2_HANCOCK,C_far,mg/L,95.1992
+equilibrium,omp,SWE2_HANCOCK,C_eq,mg/L,97.9438
+equilibrium,omp,SWE2_HANCOCK,D_mean,m,1.00147
+equilibrium,omp,SWE2_HANCOCK,U_mean,m/s,0.998352
+equilibrium,omp,SWE2_HANCOCK,US_mean,m/s,0.139831
+equilibrium,omp,SWE2_HANCOCK,TAU_mean,Pa,19.5528
+equilibrium,omp,SWE2_HANCOCK,time_above,fraction,1
+equilibrium,omp,SWE2_HANCOCK,U_x205,m/s,0.998004
+equilibrium,omp,SWE2_HANCOCK,US_x205,m/s,0.139774
+equilibrium,omp,SWE2_HANCOCK,TAU_x205,Pa,19.5369
+equilibrium,omp,SWE2_HANCOCK,E_x205,mg/m2/s,487.288
+equilibrium,omp,SWE2_HANCOCK,U_x405,m/s,0.998111
+equilibrium,omp,SWE2_HANCOCK,US_x405,m/s,0.139792
+equilibrium,omp,SWE2_HANCOCK,TAU_x405,Pa,19.5417
+equilibrium,omp,SWE2_HANCOCK,E_x405,mg/m2/s,488.033
+equilibrium,omp,SWE2_HANCOCK,U_x605,m/s,0.998625
+equilibrium,omp,SWE2_HANCOCK,US_x605,m/s,0.139876
+equilibrium,omp,SWE2_HANCOCK,TAU_x605,Pa,19.5652
+equilibrium,omp,SWE2_HANCOCK,E_x605,mg/m2/s,491.622
+equilibrium_q105,omp,SWE2_HANCOCK,profile_error,of C_eq,0.00970791
+equilibrium_q105,omp,SWE2_HANCOCK,profile_error_for_mean_E,of C_eq,0.0295264
+equilibrium_q105,omp,SWE2_HANCOCK,bound,of C_eq,0.0143326
+equilibrium_q105,omp,SWE2_HANCOCK,mass_error,relative,3.16649e-15
+equilibrium_q105,omp,SWE2_HANCOCK,C_far,mg/L,111.854
+equilibrium_q105,omp,SWE2_HANCOCK,C_eq,mg/L,115.791
+equilibrium_q105,omp,SWE2_HANCOCK,D_mean,m,1.03117
+equilibrium_q105,omp,SWE2_HANCOCK,U_mean,m/s,1.01809
+equilibrium_q105,omp,SWE2_HANCOCK,US_mean,m/s,0.141903
+equilibrium_q105,omp,SWE2_HANCOCK,TAU_mean,Pa,20.1364
+equilibrium_q105,omp,SWE2_HANCOCK,time_above,fraction,1
+equilibrium_q105,omp,SWE2_HANCOCK,U_x205,m/s,1.01771
+equilibrium_q105,omp,SWE2_HANCOCK,US_x205,m/s,0.141842
+equilibrium_q105,omp,SWE2_HANCOCK,TAU_x205,Pa,20.1191
+equilibrium_q105,omp,SWE2_HANCOCK,E_x205,mg/m2/s,576.321
+equilibrium_q105,omp,SWE2_HANCOCK,U_x405,m/s,1.01784
+equilibrium_q105,omp,SWE2_HANCOCK,US_x405,m/s,0.141862
+equilibrium_q105,omp,SWE2_HANCOCK,TAU_x405,Pa,20.1249
+equilibrium_q105,omp,SWE2_HANCOCK,E_x405,mg/m2/s,577.207
+equilibrium_q105,omp,SWE2_HANCOCK,U_x605,m/s,1.01838
+equilibrium_q105,omp,SWE2_HANCOCK,US_x605,m/s,0.14195
+equilibrium_q105,omp,SWE2_HANCOCK,TAU_x605,Pa,20.1498
+equilibrium_q105,omp,SWE2_HANCOCK,E_x605,mg/m2/s,581.008
+equilibrium,omp,SWE2_HANCOCK,E_change_per_U_change,-,9.21772
+equilibrium,omp,SWE2_HANCOCK,E_change_per_U_change_expected,-,9.15746
+exchange_constant,omp,DW1,mesh_error,relative,2.25802e-14
+exchange_constant,omp,DW1,spill_error,relative,1.6782e-14
+exchange_constant,omp,DW1,seam_error,of feed,1.60529e-14
+exchange_constant,omp,DW1,network_own_error,of feed,-0.00368387
+exchange_constant,omp,DW1,donor_error,relative,1.69753e-13
+exchange_constant,omp,DW1,spill_volume,m3,47.6977
+exchange_constant,omp,DW1,drain_volume,m3,15.9833
+exchange_constant,omp,DW1,bed_share,of mesh supply,0.049218
+exchange_changing,omp,DW1,mesh_error,relative,9.24211e-15
+exchange_changing,omp,DW1,spill_error,relative,3.05741e-15
+exchange_changing,omp,DW1,seam_error,of feed,1.99479e-15
+exchange_changing,omp,DW1,network_own_error,of feed,0.00558796
+exchange_changing,omp,DW1,spill_volume,m3,47.6977
+exchange_changing,omp,DW1,drain_volume,m3,15.9833
+exchange_changing,omp,DW1,bed_share,of mesh supply,0.0410821
+exchange_constant,omp,LI1,mesh_error,relative,9.97079e-15
+exchange_constant,omp,LI1,spill_error,relative,1.76214e-14
+exchange_constant,omp,LI1,seam_error,of feed,1.11473e-15
+exchange_constant,omp,LI1,network_own_error,of feed,-0.00331162
+exchange_constant,omp,LI1,donor_error,relative,1.53211e-14
+exchange_constant,omp,LI1,spill_volume,m3,47.7952
+exchange_constant,omp,LI1,drain_volume,m3,17.7364
+exchange_constant,omp,LI1,bed_share,of mesh supply,0.0491469
+exchange_changing,omp,LI1,mesh_error,relative,0
+exchange_changing,omp,LI1,spill_error,relative,4.11396e-15
+exchange_changing,omp,LI1,seam_error,of feed,1.42744e-15
+exchange_changing,omp,LI1,network_own_error,of feed,0.0036658
+exchange_changing,omp,LI1,spill_volume,m3,47.7952
+exchange_changing,omp,LI1,drain_volume,m3,17.7364
+exchange_changing,omp,LI1,bed_share,of mesh supply,0.0420864
+exchange_constant,omp,SWE1,mesh_error,relative,1.13451e-15
+exchange_constant,omp,SWE1,spill_error,relative,1.29849e-14
+exchange_constant,omp,SWE1,seam_error,of feed,3.75181e-15
+exchange_constant,omp,SWE1,network_own_error,of feed,-0.00497031
+exchange_constant,omp,SWE1,donor_error,relative,1.5099e-14
+exchange_constant,omp,SWE1,spill_volume,m3,47.7083
+exchange_constant,omp,SWE1,drain_volume,m3,16.0354
+exchange_constant,omp,SWE1,bed_share,of mesh supply,0.0492103
+exchange_changing,omp,SWE1,mesh_error,relative,3.08066e-15
+exchange_changing,omp,SWE1,spill_error,relative,9.96965e-15
+exchange_changing,omp,SWE1,seam_error,of feed,2.31724e-15
+exchange_changing,omp,SWE1,network_own_error,of feed,0.00262959
+exchange_changing,omp,SWE1,spill_volume,m3,47.7083
+exchange_changing,omp,SWE1,drain_volume,m3,16.0354
+exchange_changing,omp,SWE1,bed_share,of mesh supply,0.0427014
+exchange_constant,omp,SWE2_RK2,mesh_error,relative,7.94875e-16
+exchange_constant,omp,SWE2_RK2,spill_error,relative,3.94433e-15
+exchange_constant,omp,SWE2_RK2,seam_error,of feed,9.18059e-16
+exchange_constant,omp,SWE2_RK2,network_own_error,of feed,-0.00310723
+exchange_constant,omp,SWE2_RK2,donor_error,relative,1.84297e-14
+exchange_constant,omp,SWE2_RK2,spill_volume,m3,47.6468
+exchange_constant,omp,SWE2_RK2,drain_volume,m3,15.9083
+exchange_constant,omp,SWE2_RK2,bed_share,of mesh supply,0.049255
+exchange_changing,omp,SWE2_RK2,mesh_error,relative,1.02816e-15
+exchange_changing,omp,SWE2_RK2,spill_error,relative,4.52519e-15
+exchange_changing,omp,SWE2_RK2,seam_error,of feed,1.22622e-15
+exchange_changing,omp,SWE2_RK2,network_own_error,of feed,0.00375841
+exchange_changing,omp,SWE2_RK2,spill_volume,m3,47.6468
+exchange_changing,omp,SWE2_RK2,drain_volume,m3,15.9083
+exchange_changing,omp,SWE2_RK2,bed_share,of mesh supply,0.0432286
+exchange_constant,omp,SWE2_HANCOCK,mesh_error,relative,6.12535e-15
+exchange_constant,omp,SWE2_HANCOCK,spill_error,relative,1.19609e-14
+exchange_constant,omp,SWE2_HANCOCK,seam_error,of feed,6.87981e-15
+exchange_constant,omp,SWE2_HANCOCK,network_own_error,of feed,-0.00553453
+exchange_constant,omp,SWE2_HANCOCK,donor_error,relative,2.06501e-14
+exchange_constant,omp,SWE2_HANCOCK,spill_volume,m3,47.7191
+exchange_constant,omp,SWE2_HANCOCK,drain_volume,m3,16.0447
+exchange_constant,omp,SWE2_HANCOCK,bed_share,of mesh supply,0.0492024
+exchange_changing,omp,SWE2_HANCOCK,mesh_error,relative,5.86677e-16
+exchange_changing,omp,SWE2_HANCOCK,spill_error,relative,6.91094e-15
+exchange_changing,omp,SWE2_HANCOCK,seam_error,of feed,2.42798e-15
+exchange_changing,omp,SWE2_HANCOCK,network_own_error,of feed,0.00190012
+exchange_changing,omp,SWE2_HANCOCK,spill_volume,m3,47.7191
+exchange_changing,omp,SWE2_HANCOCK,drain_volume,m3,16.0447
+exchange_changing,omp,SWE2_HANCOCK,bed_share,of mesh supply,0.0433973
+dam_break_tauc2,omp,DW1,mass_error,relative,8.14907e-16
+dam_break_tauc2,omp,DW1,eroded,kg,69.3904
+dam_break_tauc2,omp,DW1,suspended_at_end,kg,43.0984
+dam_break_tauc2,omp,DW1,U_x31,m/s,0.27148
+dam_break_tauc2,omp,DW1,US_x31,m/s,0.0267624
+dam_break_tauc2,omp,DW1,TAU_x31,Pa,3.12391
+dam_break_tauc2,omp,DW1,time_above_x31,fraction,0.210417
+dam_break_tauc2,omp,DW1,E_x31,mg/m2/s,3278.35
+dam_break_tauc2,omp,DW1,U_x45,m/s,0.407541
+dam_break_tauc2,omp,DW1,US_x45,m/s,0.0405508
+dam_break_tauc2,omp,DW1,TAU_x45,Pa,8.10079
+dam_break_tauc2,omp,DW1,time_above_x45,fraction,0.233333
+dam_break_tauc2,omp,DW1,E_x45,mg/m2/s,9457.28
+dam_break_tauc2,omp,DW1,U_x51,m/s,0.466824
+dam_break_tauc2,omp,DW1,US_x51,m/s,0.0469895
+dam_break_tauc2,omp,DW1,TAU_x51,Pa,11.9694
+dam_break_tauc2,omp,DW1,time_above_x51,fraction,0.233333
+dam_break_tauc2,omp,DW1,E_x51,mg/m2/s,14287.2
+dam_break_tauc2,omp,DW1,U_x61,m/s,0.462036
+dam_break_tauc2,omp,DW1,US_x61,m/s,0.048049
+dam_break_tauc2,omp,DW1,TAU_x61,Pa,11.3685
+dam_break_tauc2,omp,DW1,time_above_x61,fraction,0.23125
+dam_break_tauc2,omp,DW1,E_x61,mg/m2/s,13544.1
+dam_break_tauc2,omp,DW1,U_x75,m/s,0.354929
+dam_break_tauc2,omp,DW1,US_x75,m/s,0.0381097
+dam_break_tauc2,omp,DW1,TAU_x75,Pa,7.36144
+dam_break_tauc2,omp,DW1,time_above_x75,fraction,0.2
+dam_break_tauc2,omp,DW1,E_x75,mg/m2/s,8613.85
+dam_break_tauc20,omp,DW1,mass_error,relative,6.98492e-16
+dam_break_tauc20,omp,DW1,eroded,kg,4.15928
+dam_break_tauc20,omp,DW1,suspended_at_end,kg,2.55537
+dam_break_tauc20,omp,DW1,U_x31,m/s,0.27148
+dam_break_tauc20,omp,DW1,US_x31,m/s,0.0267624
+dam_break_tauc20,omp,DW1,TAU_x31,Pa,3.12391
+dam_break_tauc20,omp,DW1,time_above_x31,fraction,0.05625
+dam_break_tauc20,omp,DW1,E_x31,mg/m2/s,80.6427
+dam_break_tauc20,omp,DW1,U_x45,m/s,0.407541
+dam_break_tauc20,omp,DW1,US_x45,m/s,0.0405508
+dam_break_tauc20,omp,DW1,TAU_x45,Pa,8.10079
+dam_break_tauc20,omp,DW1,time_above_x45,fraction,0.110417
+dam_break_tauc20,omp,DW1,E_x45,mg/m2/s,585.992
+dam_break_tauc20,omp,DW1,U_x51,m/s,0.466824
+dam_break_tauc20,omp,DW1,US_x51,m/s,0.0469895
+dam_break_tauc20,omp,DW1,TAU_x51,Pa,11.9694
+dam_break_tauc20,omp,DW1,time_above_x51,fraction,0.13125
+dam_break_tauc20,omp,DW1,E_x51,mg/m2/s,1039.46
+dam_break_tauc20,omp,DW1,U_x61,m/s,0.462036
+dam_break_tauc20,omp,DW1,US_x61,m/s,0.048049
+dam_break_tauc20,omp,DW1,TAU_x61,Pa,11.3685
+dam_break_tauc20,omp,DW1,time_above_x61,fraction,0.15
+dam_break_tauc20,omp,DW1,E_x61,mg/m2/s,950.846
+dam_break_tauc20,omp,DW1,U_x75,m/s,0.354929
+dam_break_tauc20,omp,DW1,US_x75,m/s,0.0381097
+dam_break_tauc20,omp,DW1,TAU_x75,Pa,7.36144
+dam_break_tauc20,omp,DW1,time_above_x75,fraction,0.13125
+dam_break_tauc20,omp,DW1,E_x75,mg/m2/s,517.96
+dam_break_tauc2,omp,LI1,mass_error,relative,5.82077e-16
+dam_break_tauc2,omp,LI1,eroded,kg,84.7219
+dam_break_tauc2,omp,LI1,suspended_at_end,kg,65.4818
+dam_break_tauc2,omp,LI1,U_x31,m/s,0.708784
+dam_break_tauc2,omp,LI1,US_x31,m/s,0.0719432
+dam_break_tauc2,omp,LI1,TAU_x31,Pa,7.85453
+dam_break_tauc2,omp,LI1,time_above_x31,fraction,0.635417
+dam_break_tauc2,omp,LI1,E_x31,mg/m2/s,8138.94
+dam_break_tauc2,omp,LI1,U_x45,m/s,1.04899
+dam_break_tauc2,omp,LI1,US_x45,m/s,0.106412
+dam_break_tauc2,omp,LI1,TAU_x45,Pa,12.4059
+dam_break_tauc2,omp,LI1,time_above_x45,fraction,0.93125
+dam_break_tauc2,omp,LI1,E_x45,mg/m2/s,13120.7
+dam_break_tauc2,omp,LI1,U_x51,m/s,1.11766
+dam_break_tauc2,omp,LI1,US_x51,m/s,0.113166
+dam_break_tauc2,omp,LI1,TAU_x51,Pa,13.5535
+dam_break_tauc2,omp,LI1,time_above_x51,fraction,0.977083
+dam_break_tauc2,omp,LI1,E_x51,mg/m2/s,14472.8
+dam_break_tauc2,omp,LI1,U_x61,m/s,0.943049
+dam_break_tauc2,omp,LI1,US_x61,m/s,0.0954523
+dam_break_tauc2,omp,LI1,TAU_x61,Pa,11.321
+dam_break_tauc2,omp,LI1,time_above_x61,fraction,0.810417
+dam_break_tauc2,omp,LI1,E_x61,mg/m2/s,12044
+dam_break_tauc2,omp,LI1,U_x75,m/s,0.632413
+dam_break_tauc2,omp,LI1,US_x75,m/s,0.0641386
+dam_break_tauc2,omp,LI1,TAU_x75,Pa,7.40991
+dam_break_tauc2,omp,LI1,time_above_x75,fraction,0.539583
+dam_break_tauc2,omp,LI1,E_x75,mg/m2/s,7816.41
+dam_break_tauc20,omp,LI1,mass_error,relative,6.98492e-16
+dam_break_tauc20,omp,LI1,eroded,kg,0.134764
+dam_break_tauc20,omp,LI1,suspended_at_end,kg,0.0945359
+dam_break_tauc20,omp,LI1,U_x31,m/s,0.708784
+dam_break_tauc20,omp,LI1,US_x31,m/s,0.0719432
+dam_break_tauc20,omp,LI1,TAU_x31,Pa,7.85453
+dam_break_tauc20,omp,LI1,time_above_x31,fraction,0.00625
+dam_break_tauc20,omp,LI1,E_x31,mg/m2/s,0.323459
+dam_break_tauc20,omp,LI1,U_x45,m/s,1.04899
+dam_break_tauc20,omp,LI1,US_x45,m/s,0.106412
+dam_break_tauc20,omp,LI1,TAU_x45,Pa,12.4059
+dam_break_tauc20,omp,LI1,time_above_x45,fraction,0.0833333
+dam_break_tauc20,omp,LI1,E_x45,mg/m2/s,20.9647
+dam_break_tauc20,omp,LI1,U_x51,m/s,1.11766
+dam_break_tauc20,omp,LI1,US_x51,m/s,0.113166
+dam_break_tauc20,omp,LI1,TAU_x51,Pa,13.5535
+dam_break_tauc20,omp,LI1,time_above_x51,fraction,0.152083
+dam_break_tauc20,omp,LI1,E_x51,mg/m2/s,42.9725
+dam_break_tauc20,omp,LI1,U_x61,m/s,0.943049
+dam_break_tauc20,omp,LI1,US_x61,m/s,0.0954523
+dam_break_tauc20,omp,LI1,TAU_x61,Pa,11.321
+dam_break_tauc20,omp,LI1,time_above_x61,fraction,0.120833
+dam_break_tauc20,omp,LI1,E_x61,mg/m2/s,26.9384
+dam_break_tauc20,omp,LI1,U_x75,m/s,0.632413
+dam_break_tauc20,omp,LI1,US_x75,m/s,0.0641386
+dam_break_tauc20,omp,LI1,TAU_x75,Pa,7.40991
+dam_break_tauc20,omp,LI1,time_above_x75,fraction,0.0604167
+dam_break_tauc20,omp,LI1,E_x75,mg/m2/s,14.1195
+dam_break_tauc2,omp,SWE1,mass_error,relative,8.14907e-16
+dam_break_tauc2,omp,SWE1,eroded,kg,75.6688
+dam_break_tauc2,omp,SWE1,suspended_at_end,kg,56.3527
+dam_break_tauc2,omp,SWE1,U_x31,m/s,0.657096
+dam_break_tauc2,omp,SWE1,US_x31,m/s,0.067424
+dam_break_tauc2,omp,SWE1,TAU_x31,Pa,5.85613
+dam_break_tauc2,omp,SWE1,time_above_x31,fraction,0.695833
+dam_break_tauc2,omp,SWE1,E_x31,mg/m2/s,5317.63
+dam_break_tauc2,omp,SWE1,U_x45,m/s,0.935183
+dam_break_tauc2,omp,SWE1,US_x45,m/s,0.0960996
+dam_break_tauc2,omp,SWE1,TAU_x45,Pa,10.6207
+dam_break_tauc2,omp,SWE1,time_above_x45,fraction,0.927083
+dam_break_tauc2,omp,SWE1,E_x45,mg/m2/s,10895.7
+dam_break_tauc2,omp,SWE1,U_x51,m/s,1.04527
+dam_break_tauc2,omp,SWE1,US_x51,m/s,0.108092
+dam_break_tauc2,omp,SWE1,TAU_x51,Pa,13.4998
+dam_break_tauc2,omp,SWE1,time_above_x51,fraction,0.947917
+dam_break_tauc2,omp,SWE1,E_x51,mg/m2/s,14442.3
+dam_break_tauc2,omp,SWE1,U_x61,m/s,0.926991
+dam_break_tauc2,omp,SWE1,US_x61,m/s,0.0960426
+dam_break_tauc2,omp,SWE1,TAU_x61,Pa,11.9488
+dam_break_tauc2,omp,SWE1,time_above_x61,fraction,0.8
+dam_break_tauc2,omp,SWE1,E_x61,mg/m2/s,12748
+dam_break_tauc2,omp,SWE1,U_x75,m/s,0.644009
+dam_break_tauc2,omp,SWE1,US_x75,m/s,0.0670122
+dam_break_tauc2,omp,SWE1,TAU_x75,Pa,8.08251
+dam_break_tauc2,omp,SWE1,time_above_x75,fraction,0.395833
+dam_break_tauc2,omp,SWE1,E_x75,mg/m2/s,8558.75
+dam_break_tauc20,omp,SWE1,mass_error,relative,5.82077e-16
+dam_break_tauc20,omp,SWE1,eroded,kg,0.541716
+dam_break_tauc20,omp,SWE1,suspended_at_end,kg,0.372976
+dam_break_tauc20,omp,SWE1,U_x31,m/s,0.657096
+dam_break_tauc20,omp,SWE1,US_x31,m/s,0.067424
+dam_break_tauc20,omp,SWE1,TAU_x31,Pa,5.85613
+dam_break_tauc20,omp,SWE1,time_above_x31,fraction,0
+dam_break_tauc20,omp,SWE1,E_x31,mg/m2/s,0
+dam_break_tauc20,omp,SWE1,U_x45,m/s,0.935183
+dam_break_tauc20,omp,SWE1,US_x45,m/s,0.0960996
+dam_break_tauc20,omp,SWE1,TAU_x45,Pa,10.6207
+dam_break_tauc20,omp,SWE1,time_above_x45,fraction,0.127083
+dam_break_tauc20,omp,SWE1,E_x45,mg/m2/s,10.1234
+dam_break_tauc20,omp,SWE1,U_x51,m/s,1.04527
+dam_break_tauc20,omp,SWE1,US_x51,m/s,0.108092
+dam_break_tauc20,omp,SWE1,TAU_x51,Pa,13.4998
+dam_break_tauc20,omp,SWE1,time_above_x51,fraction,0.29375
+dam_break_tauc20,omp,SWE1,E_x51,mg/m2/s,179.43
+dam_break_tauc20,omp,SWE1,U_x61,m/s,0.926991
+dam_break_tauc20,omp,SWE1,US_x61,m/s,0.0960426
+dam_break_tauc20,omp,SWE1,TAU_x61,Pa,11.9488
+dam_break_tauc20,omp,SWE1,time_above_x61,fraction,0.254167
+dam_break_tauc20,omp,SWE1,E_x61,mg/m2/s,146.016
+dam_break_tauc20,omp,SWE1,U_x75,m/s,0.644009
+dam_break_tauc20,omp,SWE1,US_x75,m/s,0.0670122
+dam_break_tauc20,omp,SWE1,TAU_x75,Pa,8.08251
+dam_break_tauc20,omp,SWE1,time_above_x75,fraction,0.195833
+dam_break_tauc20,omp,SWE1,E_x75,mg/m2/s,73.7258
+dam_break_tauc2,omp,SWE2_RK2,mass_error,relative,6.98492e-16
+dam_break_tauc2,omp,SWE2_RK2,eroded,kg,78.9455
+dam_break_tauc2,omp,SWE2_RK2,suspended_at_end,kg,58.887
+dam_break_tauc2,omp,SWE2_RK2,U_x31,m/s,0.672633
+dam_break_tauc2,omp,SWE2_RK2,US_x31,m/s,0.0690522
+dam_break_tauc2,omp,SWE2_RK2,TAU_x31,Pa,6.27232
+dam_break_tauc2,omp,SWE2_RK2,time_above_x31,fraction,0.6875
+dam_break_tauc2,omp,SWE2_RK2,E_x31,mg/m2/s,5866.35
+dam_break_tauc2,omp,SWE2_RK2,U_x45,m/s,0.962789
+dam_break_tauc2,omp,SWE2_RK2,US_x45,m/s,0.0990114
+dam_break_tauc2,omp,SWE2_RK2,TAU_x45,Pa,11.2792
+dam_break_tauc2,omp,SWE2_RK2,time_above_x45,fraction,0.939583
+dam_break_tauc2,omp,SWE2_RK2,E_x45,mg/m2/s,11701.3
+dam_break_tauc2,omp,SWE2_RK2,U_x51,m/s,1.06693
+dam_break_tauc2,omp,SWE2_RK2,US_x51,m/s,0.110434
+dam_break_tauc2,omp,SWE2_RK2,TAU_x51,Pa,14.0313
+dam_break_tauc2,omp,SWE2_RK2,time_above_x51,fraction,0.960417
+dam_break_tauc2,omp,SWE2_RK2,E_x51,mg/m2/s,15079.8
+dam_break_tauc2,omp,SWE2_RK2,U_x61,m/s,0.937072
+dam_break_tauc2,omp,SWE2_RK2,US_x61,m/s,0.0970473
+dam_break_tauc2,omp,SWE2_RK2,TAU_x61,Pa,12.122
+dam_break_tauc2,omp,SWE2_RK2,time_above_x61,fraction,0.804167
+dam_break_tauc2,omp,SWE2_RK2,E_x61,mg/m2/s,12966.5
+dam_break_tauc2,omp,SWE2_RK2,U_x75,m/s,0.64693
+dam_break_tauc2,omp,SWE2_RK2,US_x75,m/s,0.0673238
+dam_break_tauc2,omp,SWE2_RK2,TAU_x75,Pa,8.17053
+dam_break_tauc2,omp,SWE2_RK2,time_above_x75,fraction,0.4375
+dam_break_tauc2,omp,SWE2_RK2,E_x75,mg/m2/s,8655.58
+dam_break_tauc20,omp,SWE2_RK2,mass_error,relative,8.14907e-16
+dam_break_tauc20,omp,SWE2_RK2,eroded,kg,0.588957
+dam_break_tauc20,omp,SWE2_RK2,suspended_at_end,kg,0.404884
+dam_break_tauc20,omp,SWE2_RK2,U_x31,m/s,0.672633
+dam_break_tauc20,omp,SWE2_RK2,US_x31,m/s,0.0690522
+dam_break_tauc20,omp,SWE2_RK2,TAU_x31,Pa,6.27232
+dam_break_tauc20,omp,SWE2_RK2,time_above_x31,fraction,0
+dam_break_tauc20,omp,SWE2_RK2,E_x31,mg/m2/s,0
+dam_break_tauc20,omp,SWE2_RK2,U_x45,m/s,0.962789
+dam_break_tauc20,omp,SWE2_RK2,US_x45,m/s,0.0990114
+dam_break_tauc20,omp,SWE2_RK2,TAU_x45,Pa,11.2792
+dam_break_tauc20,omp,SWE2_RK2,time_above_x45,fraction,0.185417
+dam_break_tauc20,omp,SWE2_RK2,E_x45,mg/m2/s,44.5673
+dam_break_tauc20,omp,SWE2_RK2,U_x51,m/s,1.06693
+dam_break_tauc20,omp,SWE2_RK2,US_x51,m/s,0.110434
+dam_break_tauc20,omp,SWE2_RK2,TAU_x51,Pa,14.0313
+dam_break_tauc20,omp,SWE2_RK2,time_above_x51,fraction,0.29375
+dam_break_tauc20,omp,SWE2_RK2,E_x51,mg/m2/s,222.401
+dam_break_tauc20,omp,SWE2_RK2,U_x61,m/s,0.937072
+dam_break_tauc20,omp,SWE2_RK2,US_x61,m/s,0.0970473
+dam_break_tauc20,omp,SWE2_RK2,TAU_x61,Pa,12.122
+dam_break_tauc20,omp,SWE2_RK2,time_above_x61,fraction,0.25625
+dam_break_tauc20,omp,SWE2_RK2,E_x61,mg/m2/s,146.337
+dam_break_tauc20,omp,SWE2_RK2,U_x75,m/s,0.64693
+dam_break_tauc20,omp,SWE2_RK2,US_x75,m/s,0.0673238
+dam_break_tauc20,omp,SWE2_RK2,TAU_x75,Pa,8.17053
+dam_break_tauc20,omp,SWE2_RK2,time_above_x75,fraction,0.195833
+dam_break_tauc20,omp,SWE2_RK2,E_x75,mg/m2/s,73.3255
+dam_break_tauc2,omp,SWE2_HANCOCK,mass_error,relative,6.98492e-16
+dam_break_tauc2,omp,SWE2_HANCOCK,eroded,kg,79.5829
+dam_break_tauc2,omp,SWE2_HANCOCK,suspended_at_end,kg,59.3863
+dam_break_tauc2,omp,SWE2_HANCOCK,U_x31,m/s,0.673597
+dam_break_tauc2,omp,SWE2_HANCOCK,US_x31,m/s,0.0691575
+dam_break_tauc2,omp,SWE2_HANCOCK,TAU_x31,Pa,6.31444
+dam_break_tauc2,omp,SWE2_HANCOCK,time_above_x31,fraction,0.683333
+dam_break_tauc2,omp,SWE2_HANCOCK,E_x31,mg/m2/s,5927.37
+dam_break_tauc2,omp,SWE2_HANCOCK,U_x45,m/s,0.965163
+dam_break_tauc2,omp,SWE2_HANCOCK,US_x45,m/s,0.0992715
+dam_break_tauc2,omp,SWE2_HANCOCK,TAU_x45,Pa,11.3272
+dam_break_tauc2,omp,SWE2_HANCOCK,time_above_x45,fraction,0.941667
+dam_break_tauc2,omp,SWE2_HANCOCK,E_x45,mg/m2/s,11757.4
+dam_break_tauc2,omp,SWE2_HANCOCK,U_x51,m/s,1.07009
+dam_break_tauc2,omp,SWE2_HANCOCK,US_x51,m/s,0.110735
+dam_break_tauc2,omp,SWE2_HANCOCK,TAU_x51,Pa,14.0767
+dam_break_tauc2,omp,SWE2_HANCOCK,time_above_x51,fraction,0.966667
+dam_break_tauc2,omp,SWE2_HANCOCK,E_x51,mg/m2/s,15127.9
+dam_break_tauc2,omp,SWE2_HANCOCK,U_x61,m/s,0.94075
+dam_break_tauc2,omp,SWE2_HANCOCK,US_x61,m/s,0.0973893
+dam_break_tauc2,omp,SWE2_HANCOCK,TAU_x61,Pa,12.194
+dam_break_tauc2,omp,SWE2_HANCOCK,time_above_x61,fraction,0.80625
+dam_break_tauc2,omp,SWE2_HANCOCK,E_x61,mg/m2/s,13054.6
+dam_break_tauc2,omp,SWE2_HANCOCK,U_x75,m/s,0.648574
+dam_break_tauc2,omp,SWE2_HANCOCK,US_x75,m/s,0.0674629
+dam_break_tauc2,omp,SWE2_HANCOCK,TAU_x75,Pa,8.21832
+dam_break_tauc2,omp,SWE2_HANCOCK,time_above_x75,fraction,0.460417
+dam_break_tauc2,omp,SWE2_HANCOCK,E_x75,mg/m2/s,8712.29
+dam_break_tauc20,omp,SWE2_HANCOCK,mass_error,relative,9.31323e-16
+dam_break_tauc20,omp,SWE2_HANCOCK,eroded,kg,0.608531
+dam_break_tauc20,omp,SWE2_HANCOCK,suspended_at_end,kg,0.418389
+dam_break_tauc20,omp,SWE2_HANCOCK,U_x31,m/s,0.673597
+dam_break_tauc20,omp,SWE2_HANCOCK,US_x31,m/s,0.0691575
+dam_break_tauc20,omp,SWE2_HANCOCK,TAU_x31,Pa,6.31444
+dam_break_tauc20,omp,SWE2_HANCOCK,time_above_x31,fraction,0
+dam_break_tauc20,omp,SWE2_HANCOCK,E_x31,mg/m2/s,0
+dam_break_tauc20,omp,SWE2_HANCOCK,U_x45,m/s,0.965163
+dam_break_tauc20,omp,SWE2_HANCOCK,US_x45,m/s,0.0992715
+dam_break_tauc20,omp,SWE2_HANCOCK,TAU_x45,Pa,11.3272
+dam_break_tauc20,omp,SWE2_HANCOCK,time_above_x45,fraction,0.1875
+dam_break_tauc20,omp,SWE2_HANCOCK,E_x45,mg/m2/s,45.4147
+dam_break_tauc20,omp,SWE2_HANCOCK,U_x51,m/s,1.07009
+dam_break_tauc20,omp,SWE2_HANCOCK,US_x51,m/s,0.110735
+dam_break_tauc20,omp,SWE2_HANCOCK,TAU_x51,Pa,14.0767
+dam_break_tauc20,omp,SWE2_HANCOCK,time_above_x51,fraction,0.29375
+dam_break_tauc20,omp,SWE2_HANCOCK,E_x51,mg/m2/s,223.761
+dam_break_tauc20,omp,SWE2_HANCOCK,U_x61,m/s,0.94075
+dam_break_tauc20,omp,SWE2_HANCOCK,US_x61,m/s,0.0973893
+dam_break_tauc20,omp,SWE2_HANCOCK,TAU_x61,Pa,12.194
+dam_break_tauc20,omp,SWE2_HANCOCK,time_above_x61,fraction,0.258333
+dam_break_tauc20,omp,SWE2_HANCOCK,E_x61,mg/m2/s,150.627
+dam_break_tauc20,omp,SWE2_HANCOCK,U_x75,m/s,0.648574
+dam_break_tauc20,omp,SWE2_HANCOCK,US_x75,m/s,0.0674629
+dam_break_tauc20,omp,SWE2_HANCOCK,TAU_x75,Pa,8.21832
+dam_break_tauc20,omp,SWE2_HANCOCK,time_above_x75,fraction,0.197917
+dam_break_tauc20,omp,SWE2_HANCOCK,E_x75,mg/m2/s,77.3448

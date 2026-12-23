@@ -106,6 +106,7 @@
 #include "../../transport/InitialQualitySeeds.hpp"
 #include "../NegativeSources.hpp"
 #include "../QualityRouting.hpp"
+#include "../../transport/components/ReactionModule/MsxLegacyTransport.hpp"
 #include "../../transport/components/ReactionModule/ReactionLegacyBinding.hpp"
 #include "../../transport/components/ReactionModule/ReactionGeometry.hpp"
 #include "../../transport/TransportPolicy.hpp" // E2
@@ -428,6 +429,8 @@ public:
             return;
         if (!initialized_)
             init(ctx);
+        if (L.msx_first >= 0)
+            transport::armMsxRoutingLedger(ctx);
 
         const int nl = ctx.n_links();
         auto& links = ctx.links;
@@ -626,10 +629,16 @@ public:
                 if (m < 0.0 && !is_temp) {
                     if (is_age)
                         quality::bookNegativeAgeClamp(ctx, n);
-                    else if (!is_msx) // L3: species have no ledger row
+                    else if (!is_msx)
                         quality::bookNegativeSourceClamp(ctx, n, s, -m);
+                    else // the species ledger books m_ext below: return the unmet part
+                        ctx.reactions.msx_ledger
+                            .inflow[static_cast<std::size_t>(s - L.msx_first)] -= m;
                     m = 0.0;
                 }
+                if (is_msx)
+                    ctx.reactions.msx_ledger.inflow[static_cast<std::size_t>(s - L.msx_first)] +=
+                        m_ext;
                 const double denom = v_old + v_in + nodes.qual_vol_in[un] * frac;
                 // ALWAYS divide by the full denominator. m/denom is a convex
                 // combination of st_old and the arriving values, so it can
@@ -837,7 +846,7 @@ public:
                                                   : std::numeric_limits<double>::quiet_NaN();
                     transport::reactSpeciesBlock(ctx, /*tank=*/false, dt, msx_block_.data(),
                                                  np > 0 ? msx_poll_.data() : nullptr, 0.0,
-                                                 seg_temp_c, l);
+                                                 seg_temp_c, l, store_.seg_volume(l, i));
                     for (int sp = 0; sp < nsp; ++sp)
                         store_.set_seg_conc(l, i, L.msx_first + sp,
                                             msx_block_[static_cast<std::size_t>(sp)]);
@@ -860,7 +869,7 @@ public:
                                                : std::numeric_limits<double>::quiet_NaN();
                 transport::reactSpeciesBlock(ctx, /*tank=*/true, dt, msx_block_.data(),
                                              np > 0 ? msx_poll_.data() : nullptr, hrt, node_temp_c,
-                                             n);
+                                             n, nodes.volume[un]);
                 for (int sp = 0; sp < nsp; ++sp)
                     rx.msx_node_conc[un * static_cast<std::size_t>(nsp) +
                                      static_cast<std::size_t>(sp)] =

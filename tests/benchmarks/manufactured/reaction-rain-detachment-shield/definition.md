@@ -3,8 +3,10 @@
 ## Purpose
 
 Validates the single-class Hairsine-Rose rain detachment, redetachment and
-deposition closure (`examples/reactions/sediment_rain_detachment.rxn`) against
-a closed form, and the `RAIN` variable that drives it on a 2D mesh cell.
+deposition closure against a closed form, and the `RAIN` variable that drives
+it on a 2D mesh cell. The shipped deck
+`examples/reactions/sediment_rain_detachment.rxn` carries three size classes;
+with equal settling velocities their sum is this single class.
 
 ## Physics
 
@@ -62,7 +64,8 @@ of the equilibrium.
 1. Kinetics alone: the system is compiled through the engine open and advanced
    with `ReactionIntegrator::step` in pipe scope, with `RAIN`, `D` and `AV` set
    and the withdrawal written as a reaction.
-2. Whole engine: the shipped `.rxn` on a level 2D pan, with rain and a constant
+2. Whole engine: the shipped `.rxn`, its three settling velocities set equal so
+   the classes sum to this one, on a level 2D pan, with rain and a constant
    infiltration of the same rate and no `[REACTION_PARTICLES]`, so the
    infiltrating water removes `C`. The mesh applies rain and infiltration in the
    advance and the kinetics after it, so the error is first order in the step.

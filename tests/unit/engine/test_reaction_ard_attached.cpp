@@ -405,7 +405,8 @@ TEST(ReactionArdAttached, InertWallSpeciesLeavesBulkTransportUnchanged) {
     start(with, "inert_with", chain("EULERIAN_ARD", system("WALL W MG\n")));
     start(without, "inert_without", chain("EULERIAN_ARD", system("")));
     const auto &a = with.context().reactions, &b = without.context().reactions;
-    EXPECT_FALSE(b.msx_ledger.armed); // no ledger, so no report block, without a WALL species
+    advance(without, 5);
+    EXPECT_TRUE(b.msx_ledger.armed); // the report block does not need a WALL species
     for (double t = 5; t < 7000; t += 5) {
         advance(with, t);
         advance(without, t);
@@ -484,11 +485,15 @@ TEST(ReactionArdAttached, SedimentExamplesCloseTheirBudgets) {
         std::vector<std::pair<std::string, double>> wall; ///< species, sign
     };
     const Case cases[] = {
-        {"sediment_settling_resuspension", {"C_bg"}, {{"BED", 1}}},
+        {"sediment_settling_resuspension", {"C_bg1"}, {{"BED_1", 1}}},
+        {"sediment_settling_resuspension", {"C_bg2"}, {{"BED_2", 1}}},
+        {"sediment_settling_resuspension", {"C_bg3"}, {{"BED_3", 1}}},
         {"sediment_prototype",
          {"P_free", "P_het", "C_dis", "C_sorb"},
          {{"PH_BED", 1}, {"S_BED", 1}}},
-        {"sediment_heteroaggregation", {"P_free", "P_het"}, {{"PH_BED", 1}}},
+        {"sediment_heteroaggregation",
+         {"P_free", "P_het1", "P_het2", "P_het3"},
+         {{"PH_BED_1", 1}, {"PH_BED_2", 1}, {"PH_BED_3", 1}}},
         {"sediment_sorption_dissolution", {"P_free", "C_dis", "C_sorb"}, {{"S_BED", 1}}},
         {"sediment_biofilm", {"X_sus"}, {{"X_bf", 1}, {"X_grown", -1}}},
     };

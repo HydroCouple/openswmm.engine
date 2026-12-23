@@ -316,17 +316,58 @@ either reading.
 
 ## 7.6 Mass Balance
 
-All three engines report through the same continuity table described in
-Chapter 5. Two caveats apply to the newer engines:
+All three engines report pollutants through the continuity table described in
+Chapter 5, which is indexed by pollutant. Species declared through the
+multi-species reaction system (Chapter 8) have a table of their own, Reaction
+Species Routing Continuity, under every engine. It has one column per BULK
+species:
 
-- Species declared through the multi-species reaction system (Chapter 8) are
-  carried on the transport mesh but do **not** yet have per-species
-  mass-balance rows; the continuity table is indexed by pollutant. Mass
-  delivered by `[TRANSPORT_SOURCES]`, which addresses reaction species,
-  therefore appears in the continuity *error* rather than as a labelled inflow
-  term. The exception is a reaction system with an attached (WALL) species:
-  `EULERIAN_ARD` reports its BULK species in the Reaction Species Routing
-  Continuity table that LEGACY uses (§8.2.1.1).
+| Row | Contents |
+|---|---|
+| Inflow at Nodes | Mass entering at a node: `[INFLOWS]` and the other external inflows, `[TRANSPORT_BOUNDARIES]`, `[REACTION_SOURCES]`, water taken in by an outfall |
+| Transport Sources | Mass delivered along conduits by `[TRANSPORT_SOURCES]` (EULERIAN_ARD); negative for an extraction |
+| External Outflow, Flooding Loss, Exfiltration Loss | Mass leaving the network |
+| Mass Reacted | Net mass the reactions removed, transfer to an attached species included; negative when they made more than they removed |
+| Clamped to Zero (added) | Mass added where a reaction step ended at a negative concentration, which is set to zero |
+| Initial, Final Stored Mass | Mass in the nodes and links |
+| Continuity Error (%) | See below |
+
+The error is a percentage of the species' supply. With net reacted mass
+\f$R\f$,
+
+\f[
+\begin{aligned}
+In &= Initial + Inflow + Transport\ Sources + Clamped + \max(-R, 0) \\
+Out &= Outflow + Flooding + Exfiltration + Final + \max(R, 0) \\
+Error &= 100\,(1 - Out/In)
+\end{aligned}
+\f]
+
+so mass made by a reaction counts as supply, and a species whose only source
+is a reaction has an error of zero when its budget closes. A difference
+under 0.001 concentration-units × ft³ is reported as zero, as for a
+pollutant.
+
+A species in `MG` or `UG` is reported in pounds or kilograms. Any other unit
+is reported as concentration × litres (`conc*L`), so a count species shows
+its count.
+
+WALL species follow in the Attached Species Storage table, their density times
+the reference wall area of §8.2.1 summed over links and nodes: initial
+attached mass, mass reacted, mass added by the clamp, final attached mass and
+the error by the same definition. Both tables use one sign. For a reaction
+that only moves mass between the water and the wall, the Mass Reacted values
+of the species involved sum to zero, and the suspended and attached budget
+closes from the two tables. An element with no wall area, such as a storage
+node without a `[REACTION_WALLS]` row, holds no attached mass.
+
+Transfers no row books show as continuity error: seepage from conduits and
+storage nodes under `EULERIAN_ARD` and `LAGRANGIAN`, and the exchange with the
+bed zone of §9.3.11, both as for a pollutant. The transport scheme's own error
+adds to them. Under Steady Flow routing the reactions act on the water a
+conduit holds, not on the water passing through it in the step, so a species
+that reacts in conduits does not close.
+
 All three engines now apply treatment expressions, the multi-species reaction
 system, and the bed zone of §9.3.11; there are no remaining silent bypasses,
 and any configuration an engine cannot honour is refused or warned by name at

@@ -106,10 +106,12 @@ inline constexpr int kReactionHydraulicVars = 7;
  * by active / reference area and AV is the cell's share of its conduit's wetted wall over the
  * cell's own litres (shares proportional to cell length); a conduit or cell holding no more than
  * its share of one litre does not react and keeps its density. Only nodes LEGACY treats as
- * reactors react. BULK mass reacted and clamped is booked in ReactionData::msx_ledger.
+ * reactors react.
  * Null: every row of cell_phi / node_mass is the species' own state.
  * - Argument node_attached: Attached densities per node, [nd * n_species + m]; required with
  * cell_attached.
+ * With both conduit mappings (the 1D network) the reacted and clamped mass of every species is
+ * booked in ReactionData::msx_ledger; the 2D mesh keeps its own ledger.
  */
 void reactArdStage(SimulationContext& ctx, double dt, double* cell_phi, const double* cell_a,
                    const double* cell_dx, int n_cells, double* node_mass, const double* node_vol,

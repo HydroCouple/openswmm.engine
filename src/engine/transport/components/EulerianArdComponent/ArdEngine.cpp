@@ -1043,8 +1043,8 @@ void ArdEngine::substep(SimulationContext& ctx, double dt_sub, double load_frac)
             }
             // U2: species rows np..np+nm-1 take the [INFLOWS] species loads
             // (msx_ext_mass_in, a rate; empty when no such row exists).
-            // Same signed-with-floor rule as the pollutant rows above, minus
-            // the ledger booking (species have no ledger row, L3).
+            // Same signed-with-floor rule as the pollutant rows above; the
+            // species ledger books what was actually added.
             if (nm_ > 0 &&
                 ctx.reactions.msx_ext_mass_in.size() >=
                     static_cast<std::size_t>(ctx.n_nodes()) * static_cast<std::size_t>(nm_)) {
@@ -1372,7 +1372,9 @@ void ArdEngine::substep(SimulationContext& ctx, double dt_sub, double load_frac)
                 dphi = -phi;
             }
             phi += dphi;
-            bookSpeciesInflow(ctx, src_srow_[i] - ctx.n_pollutants(), dphi * a * mesh_.cell_dx[uc]);
+            ctx.reactions.msx_ledger
+                .source[static_cast<std::size_t>(src_srow_[i] - ctx.n_pollutants())] +=
+                dphi * a * mesh_.cell_dx[uc];
         }
         if (shortfall > 0.0)
             quality::bookNegativeCellSourceClamp(ctx, src_crow_[i], shortfall);
@@ -1421,7 +1423,7 @@ void ArdEngine::step(SimulationContext& ctx, double dt) {
     ctx.links.conc_old = ctx.links.conc;
     ctx.nodes.conc_old = ctx.nodes.conc;
 
-    if (!cell_attached_.empty())
+    if (nm_ > 0)
         transport::armMsxRoutingLedger(ctx);
 
     projectHydraulics(ctx, dt);
@@ -1567,14 +1569,13 @@ bool ArdEngine::attachedRow(const SimulationContext& ctx, int row) const {
 }
 
 /**
- * @brief Book reaction-species mass entering the network from outside.
+ * @brief Book reaction-species mass entering the network at a node.
  * @param[in,out] ctx Armed species routing ledger.
  * @param[in] m Reaction species index.
  * @param[in] mass Signed concentration*ft3 actually added to the state.
  */
 void ArdEngine::bookSpeciesInflow(SimulationContext& ctx, int m, double mass) const {
-    if (!cell_attached_.empty())
-        ctx.reactions.msx_ledger.inflow[static_cast<std::size_t>(m)] += mass;
+    ctx.reactions.msx_ledger.inflow[static_cast<std::size_t>(m)] += mass;
 }
 
 /**
@@ -1598,9 +1599,9 @@ void ArdEngine::reactStructureWalls(SimulationContext& ctx, double dt) {
         const auto ul = static_cast<std::size_t>(link);
         double* held = &rx.msx_link_conc[ul * unm];
         std::copy_n(held, unm, block.begin());
-        reactSpeciesBlock(ctx, false, dt, block.data(),
-                          unp > 0 ? &ctx.links.conc[ul * unp] : nullptr, 0.0,
-                          temp_row_ >= 0 ? ctx.heat_state.link_temp[ul] : rx.default_temp_c, link);
+        reactSpeciesBlock(
+            ctx, false, dt, block.data(), unp > 0 ? &ctx.links.conc[ul * unp] : nullptr, 0.0,
+            temp_row_ >= 0 ? ctx.heat_state.link_temp[ul] : rx.default_temp_c, link, 0.0);
         for (std::size_t m = 0; m < unm; ++m)
             if (rx.species_is_wall[m])
                 held[m] = block[m];

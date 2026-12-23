@@ -231,13 +231,13 @@ TEST_F(ReactionsApiTest, ValidationOutcomes) {
 
     // Physics review A1 (2026-10-15): a hydraulic variable the scope does
     // not supply is refused here exactly as at load, pointing at itself.
-    // Pipes supply D, Q, U, RE, US and FF; tanks supply D only.
+    // Pipes supply D, Q, U, RE, US and FF; tanks supply D and Q.
     EXPECT_EQ(swmm_reaction_validate_expression(engine_, SWMM_RXN_SCOPE_PIPE,
                                                 "MIN(HOCL, 2) * k1 + TSS * U", err, 256, &col),
               SWMM_OK)
         << err;
     EXPECT_EQ(swmm_reaction_validate_expression(engine_, SWMM_RXN_SCOPE_TANK,
-                                                "MIN(HOCL, 2) * k1 + TSS * D", err, 256, &col),
+                                                "MIN(HOCL, 2) * k1 + TSS * D * Q", err, 256, &col),
               SWMM_OK)
         << err;
     EXPECT_EQ(swmm_reaction_validate_expression(engine_, SWMM_RXN_SCOPE_TANK,

@@ -1,0 +1,34 @@
+{
+  "stated": "2026-12-23, after the data inventory (the laboratory curves, flows and the authors' CFD curves had been read) and before any engine run of these tests existed.",
+  "baselines_and_windows": {
+    "baseline": "median of the samples more than 1 s before the upstream sensor first exceeds 10 % of its record maximum, per sensor and record; subtracted from laboratory curves, results floored at 0 for the model inflow only",
+    "window": "record start to record end; where the record ends during a pulse (tests 1, 2 and 3: third pulse), to 1 s before that pulse begins",
+    "cfd_curves": "never an acceptance target; shown for reference only"
+  },
+  "variants": {
+    "primary": "the 2017 rig model and its calibrated exchange law unchanged; measured inflows and measured sewer outlet pressure imposed",
+    "flow_matched": "as primary, with only the outlet stage adjusted until the simulated sewer outflow equals the measured one within 0.2 %. A hydraulic boundary adjustment to flow data, not to solute data. Its flow partition is an input, so it is not scored under hydraulics."
+  },
+  "hydraulics": {
+    "applies_to": "primary",
+    "exchange_flow_error_max": "the measurement band of Q_e: 2.5 % flow-meter agreement (Rubinato et al. 2018, doi:10.1080/1573062X.2018.1424217) propagated in quadrature through Q_e = Q_InS - Q_OutS",
+    "flow_meter_relative_uncertainty": 0.025,
+    "steady_window_drift_max_pct": 2.0
+  },
+  "solute": {
+    "donor_concentration_mass_minus_flow_fraction_max": 0.01,
+    "mass_partition_vs_lab_max": 0.03,
+    "curve_nse_min": 0.95,
+    "curve_peak_error_max_pct": 5.0,
+    "curve_added_lag_error_max_s": 0.3,
+    "curve_added_variance_factor_max": 1.5
+  },
+  "engine_mass_balance": {
+    "flow_routing_continuity_max_pct": 0.5,
+    "quality_routing_continuity_max_pct": 1.0,
+    "surface_species_closure_max_pct": 0.1
+  },
+  "amendments_before_scoring": [
+    "2026-12-23, after debugging runs of test 4 with synthetic dye inputs (which showed the primary exchange flow well above the measured one) and before any curve, partition or balance was scored: (1) masses and moments are taken over pulse windows, from 1 s before the upstream sensor rises through 10 % of its maximum to 12 s after it falls below it, because the sensors settle 0.005 to 0.007 above their pre-injection level and that offset, integrated over the 50 to 60 s after a pulse, dominates a second moment; the Nash-Sutcliffe efficiency still uses the whole window. (2) Peak is the maximum of a 1 s running mean, because of sensor noise. (3) MIN_SURFAREA is 0.0005 m2, not the shaft area, because EULERIAN_ARD and LAGRANGIAN mix a junction over MIN_SURFAREA times depth and the two sensor junctions have no storage; the flows are the same with either value. No threshold was changed."
+  ]
+}

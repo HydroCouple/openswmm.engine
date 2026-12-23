@@ -1007,9 +1007,19 @@ void setLine(std::string& text, const std::string& from, const std::string& to) 
     text.replace(at, text.find('\n', at) - at, to);
 }
 
+/// The closure's size classes, fine to coarse.
+const std::array<std::string, 3> kClasses = {"1", "2", "3"};
+
+double suspended(const Model& r) {
+    return r.rowTotal("C_1") + r.rowTotal("C_2") + r.rowTotal("C_3");
+}
+double layer(const Model& r) {
+    return r.attachedTotal("DEP_1") + r.attachedTotal("DEP_2") + r.attachedTotal("DEP_3");
+}
+
 /// The closure's sediment in the water and on the bed.
 double sediment(const Model& r) {
-    return r.rowTotal("C") + r.attachedTotal("SOIL") + r.attachedTotal("DEP");
+    return suspended(r) + r.attachedTotal("SOIL") + layer(r);
 }
 
 /// Rain, infiltration and drying over a bowl whose water sloshes, on the shipped closure.
@@ -1023,7 +1033,8 @@ Grid rainyBowl() {
         return x < 20.0 ? std::max(0.0, 0.05 - bed(x, y)) : 0.0;
     };
     g.options_2d = "MOMENTUM_EQUATION FULL_SWE\nRAINFALL_MODE SYSTEM\n";
-    g.sections = closure() + "\n[2D_INITIAL_QUALITY]\n* C 40\n* SOIL 5e5\n\n" +
+    g.sections = closure() +
+                 "\n[2D_INITIAL_QUALITY]\n* C_1 12\n* C_2 16\n* C_3 12\n* SOIL 5e5\n\n" +
                  "[2D_INFILTRATION_DEFAULTS]\n* CONSTANT 60 - - - -\n\n" + gage("R1") +
                  stormRows("SR1", 90) + "\n";
     return g;
@@ -1194,13 +1205,15 @@ TEST_P(MeshParticleBackends, ReadingRainDisturbsNothing) {
     EXPECT_EQ(rowMass(plain, "A"), rowMass(probed, "A"));
 }
 
-// The shipped closure on a level pan whose rain and infiltration balance follows the closed form
+// The shipped closure, its three classes given one settling velocity so that their sum is the
+// single class of the benchmark, on a level pan whose rain and infiltration balance follows the closed form
 // of tests/benchmarks/manufactured/reaction-rain-detachment-shield, with a splitting error that
 // halves with the step, and settles where deposition balances redetachment, detachment balances
 // what infiltrates, and the shield is 1/(1 + (I/WS)(A_RED/A_DET)) = 1/3.
 TEST_P(MeshParticleBackends, RainDetachmentFollowsTheClosedForm) {
     std::string rxn = closure();
-    setLine(rxn, "CONSTANT WS", "CONSTANT WS 5e-4");
+    for (const auto& k : kClasses)
+        setLine(rxn, "CONSTANT WS_" + k, "CONSTANT WS_" + k + " 5e-4");
     setLine(rxn, "CONSTANT M_STAR", "CONSTANT M_STAR 2e5");
     rxn.erase(rxn.find("[REACTION_PARTICLES]"));
     std::vector<std::array<double, 3>> reference;
@@ -1229,9 +1242,16 @@ TEST_P(MeshParticleBackends, RainDetachmentFollowsTheClosedForm) {
         Model r(tag(k == 0 ? "shield_1s" : "shield_0.5s"), gridDeck(g));
         ASSERT_TRUE(serves(r));
         const double total = sediment(r);
-        const auto row = static_cast<std::size_t>(r.tr().rowIndex("C"));
-        const auto dep = static_cast<std::size_t>(r.tr().attachedIndex("DEP")) *
-                         static_cast<std::size_t>(r.tr().n_cells);
+        const auto suspended_at = [&](int c) {
+            return r.conc("C_1", c) + r.conc("C_2", c) + r.conc("C_3", c);
+        };
+        const auto layer_at = [&](int c) {
+            double m = 0.0;
+            for (const auto& k : kClasses)
+                m += r.tr().attached_density[static_cast<std::size_t>(
+                    r.tr().attachedIndex("DEP_" + k) * r.tr().n_cells + c)];
+            return m;
+        };
         std::size_t next = 1;
         std::vector<double> rain(static_cast<std::size_t>(r.tr().n_cells));
         while (r.step()) {
@@ -1242,17 +1262,20 @@ TEST_P(MeshParticleBackends, RainDetachmentFollowsTheClosedForm) {
             if (next == reference.size() || t < reference[next][0] - 1e-6)
                 continue;
             ASSERT_NEAR(t, reference[next][0], 1e-6);
-            errors[k] =
-                std::max({errors[k], std::abs(r.conc("C", 0) - reference[next][1]) / c_eq,
-                          std::abs(r.tr().attached_density[dep] - reference[next][2]) / dep_eq});
+            errors[k] = std::max({errors[k], std::abs(suspended_at(0) - reference[next][1]) / c_eq,
+                                  std::abs(layer_at(0) - reference[next][2]) / dep_eq});
             ++next;
         }
         EXPECT_TRUE(r.error.empty()) << r.error;
         EXPECT_EQ(next, reference.size());
-        EXPECT_NEAR(sediment(r) + r.tr().lost_infiltration[row], total, 1e-9 * total);
+        double infiltrated = 0.0;
+        for (const auto& cls : kClasses)
+            infiltrated +=
+                r.tr().lost_infiltration[static_cast<std::size_t>(r.tr().rowIndex("C_" + cls))];
+        EXPECT_NEAR(sediment(r) + infiltrated, total, 1e-9 * total);
         for (int c = 0; c < r.tr().n_cells; ++c) {
-            const double conc = r.conc("C", c);
-            const double h = r.tr().attached_density[dep + static_cast<std::size_t>(c)] / 2e5;
+            const double conc = suspended_at(c);
+            const double h = layer_at(c) / 2e5;
             const double detached = 2e4 * p * (1 - h), redetached = 2e5 * p * h;
             // The splitting error remains at equilibrium too.
             EXPECT_NEAR(h, 1.0 / 3.0, 2e-3 * g.routing_step);
@@ -1292,7 +1315,8 @@ TEST_P(MeshParticleBackends, RainDetachmentConservesInABowl) {
     EXPECT_LT(worst, 1e-9);
     EXPECT_LT(r.attachedTotal("SOIL"), 0.999 * soil0);
     EXPECT_GT(dried, 0u);
-    EXPECT_GT(r.tr().settled[static_cast<std::size_t>(r.tr().rowIndex("C"))], 0.0);
+    for (const auto& k : kClasses)
+        EXPECT_GT(r.tr().settled[static_cast<std::size_t>(r.tr().rowIndex("C_" + k))], 0.0) << k;
     EXPECT_FALSE(r.eng->context().reactions.warned_negative_clamp);
     EXPECT_FALSE(r.eng->context().reactions.warned_react_failure);
 }
@@ -1318,34 +1342,57 @@ TEST(MeshReactionRain, DetachmentStopsWithTheSoil) {
 }
 
 // The shipped example: the storm lifts sediment, some leaves with the runoff, the plot dries with
-// the rest on the bed, and what is left and what left are the initial soil.
+// the rest on the bed, and what is left and what left are the initial soil. The classes sort by
+// size: the coarser a class, the larger the fraction of what was detached that stays on the plot.
 TEST_P(MeshParticleBackends, ShippedRainDetachmentDeckConserves) {
     Model r(tag("sediment_rain_detachment"), exampleDeck());
     ASSERT_TRUE(serves(r));
     const double total = sediment(r);
     ASSERT_GT(total, 0.0);
-    const auto c = static_cast<std::size_t>(r.tr().rowIndex("C"));
+    const double soil0 = r.attachedTotal("SOIL");
+    std::array<std::size_t, 3> c{};
+    for (int k = 0; k < 3; ++k)
+        c[k] = static_cast<std::size_t>(r.tr().rowIndex("C_" + kClasses[k]));
+    const auto exported = [&] {
+        return r.tr().lost_boundary[c[0]] + r.tr().lost_boundary[c[1]] + r.tr().lost_boundary[c[2]];
+    };
     double worst = 0.0, highest = 0.0;
     while (r.step()) {
-        worst = std::max(worst, std::abs(sediment(r) + r.tr().lost_boundary[c] - total));
-        highest = std::max(highest, r.rowTotal("C"));
+        worst = std::max(worst, std::abs(sediment(r) + exported() - total));
+        highest = std::max(highest, suspended(r));
         for (const double density : r.tr().attached_density)
             ASSERT_GE(density, 0.0);
     }
     EXPECT_TRUE(r.error.empty()) << r.error;
-    const double eroded = r.tr().lost_boundary[c];
+    const double eroded = exported();
     std::printf("[ rain     ] %s example: conservation %.2e of the soil, %.2e of the yield; yield "
                 "%.3e of the soil; left on the bed %.3e\n",
-                GetParam(), worst / total, worst / eroded, eroded / total,
-                r.attachedTotal("DEP") / total);
+                GetParam(), worst / total, worst / eroded, eroded / total, layer(r) / total);
     EXPECT_LT(worst, 1e-9 * total);
     EXPECT_LT(worst, 1e-9 * eroded);
     EXPECT_GT(highest, 0.0);
     EXPECT_GT(eroded, 0.0);
-    EXPECT_GT(r.attachedTotal("DEP"), 0.0);
+    EXPECT_GT(layer(r), 0.0);
     // Water that reaches a cell already dry may bring it a trace that stays in suspension.
-    EXPECT_LT(r.rowTotal("C"), 1e-12 * highest) << "the plot did not dry";
-    EXPECT_EQ(r.tr().lost_infiltration[c], 0.0);
+    EXPECT_LT(suspended(r), 1e-12 * highest) << "the plot did not dry";
+    // What rain detached of each class from the soil, and where it ended.
+    const double detached = soil0 - r.attachedTotal("SOIL");
+    const std::array<double, 3> fraction = {0.4, 0.35, 0.25}; // F_k of the shipped closure
+    std::array<double, 3> kept{}, out{};
+    for (int k = 0; k < 3; ++k) {
+        EXPECT_EQ(r.tr().lost_infiltration[c[k]], 0.0);
+        const double supplied = fraction[k] * detached;
+        const double deposited = r.attachedTotal("DEP_" + kClasses[k]);
+        kept[k] = deposited / supplied;
+        out[k] = r.tr().lost_boundary[c[k]];
+        EXPECT_NEAR(r.rowTotal("C_" + kClasses[k]) + deposited + out[k], supplied, 1e-9 * total);
+        std::printf("[ sorting  ] %s class %d supplied=%.4e deposited=%.4e exported=%.4e "
+                    "(kept %.4f)\n",
+                    GetParam(), k + 1, supplied, deposited, out[k], kept[k]);
+    }
+    EXPECT_LT(kept[0], kept[1]);
+    EXPECT_LT(kept[1], kept[2]);
+    EXPECT_GT(out[0], out[1] + out[2]);
     EXPECT_FALSE(r.eng->context().reactions.warned_negative_clamp);
     EXPECT_FALSE(r.eng->context().reactions.warned_react_failure);
 }
@@ -1367,7 +1414,7 @@ TEST(MeshReactionRain, OpenMpPluginMatchesTheMarcher) {
         EXPECT_EQ(cpu.surface().volume, omp.surface().volume);
         EXPECT_EQ(cpu.tr().cell_mass, omp.tr().cell_mass);
         EXPECT_EQ(cpu.tr().attached_density, omp.tr().attached_density);
-        EXPECT_GT(cpu.attachedTotal("DEP"), 0.0);
+        EXPECT_GT(layer(cpu), 0.0);
     }
 }
 #endif

@@ -82,10 +82,13 @@ double clampRateSpecies(const ReactionData& rx, bool tank, double* block, double
 /// `temp_c` feeds RxHydVar::TEMP (NaN ⇒ the [REACTION_OPTIONS]
 /// TEMPERATURE constant). On an integrator failure the block is left
 /// unchanged and the once-per-run failure warning fires — the
-/// reactElements contract.
+/// reactElements contract. `volume` >= 0 (ft3) books the reacted and clamped
+/// mass in the armed species routing ledger, WALL species on the element's
+/// reference wall area; the default books nothing.
 void reactSpeciesBlock(SimulationContext& ctx, bool tank, double dt, double* species_block,
                        const double* pollut, double hrt_seconds,
-                       double temp_c = std::numeric_limits<double>::quiet_NaN(), int element = -1);
+                       double temp_c = std::numeric_limits<double>::quiet_NaN(), int element = -1,
+                       double volume = -1.0);
 
 /// Node-side step: exact-exponential pollutant decay + MSX tank-scope
 /// integration. Runs where applyDecay() ran (before updateLinkQuality).

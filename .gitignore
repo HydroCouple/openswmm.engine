@@ -183,6 +183,8 @@ docs/figures/cache/
 !/examples/reactions/sediment_biofilm.rxn
 !/examples/reactions/sediment_rain_detachment.inp
 !/examples/reactions/sediment_rain_detachment.rxn
+!/examples/reactions/sediment_inlet_trap.inp
+!/examples/reactions/sediment_inlet_trap.rxn
 
 # Reusable mapped-outfall split composition.
 !/examples/hydrocouple/split-outfall/

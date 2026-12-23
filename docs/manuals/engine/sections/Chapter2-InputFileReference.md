@@ -4118,7 +4118,8 @@ Reynolds number, `US` shear velocity (ft/s or m/s) and `FF` Darcy-Weisbach
 friction factor, the last two from Manning roughness, and `RAIN`, the rainfall
 intensity (in/hr or mm/hr) on a cell of the 2D mesh, which runs the pipe
 expressions; a conduit reads 0 for it, and a model without a mesh that carries
-reaction species is warned. Tank expressions may read `D` only, and one that reads another of
+reaction species is warned. Tank expressions may read `D` and `Q`, where `Q` is the
+node's total inflow (`FLOW_UNITS`, never negative), and one that reads another of
 these is refused rather than left to read zero. Variable names are case-insensitive. If the
 section is absent every species is given no pipe expression.
 

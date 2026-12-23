@@ -65,13 +65,22 @@ const Deck kDecks[] = {
     {"sediment_prototype",
      {{{"C_bg"}, {{"BED", 1.0}}},
       {{"P_free", "P_het", "C_dis", "C_sorb"}, {{"PH_BED", 1.0}, {"S_BED", 1.0}}}}},
-    {"sediment_settling_resuspension", {{{"C_bg"}, {{"BED", 1.0}}}}},
+    {"sediment_settling_resuspension",
+     {{{"C_bg1"}, {{"BED_1", 1.0}}}, {{"C_bg2"}, {{"BED_2", 1.0}}}, {{"C_bg3"}, {{"BED_3", 1.0}}}}},
     {"sediment_heteroaggregation",
-     {{{"C_bg"}, {{"BED", 1.0}}}, {{"P_free", "P_het"}, {{"PH_BED", 1.0}}}}},
+     {{{"C_bg1"}, {{"BED_1", 1.0}}},
+      {{"C_bg2"}, {{"BED_2", 1.0}}},
+      {{"C_bg3"}, {{"BED_3", 1.0}}},
+      {{"P_free", "P_het1", "P_het2", "P_het3"},
+       {{"PH_BED_1", 1.0}, {"PH_BED_2", 1.0}, {"PH_BED_3", 1.0}}}}},
     {"sediment_sorption_dissolution",
      {{{"C_bg"}, {{"BED", 1.0}}}, {{"P_free", "C_dis", "C_sorb"}, {{"S_BED", 1.0}}}}},
     // Biomass is created by growth; X_grown is the tally that closes the budget.
     {"sediment_biofilm", {{{"X_sus"}, {{"X_bf", 1.0}, {"X_grown", -1.0}}}}},
+#ifdef OPENSWMM_HAS_2D
+    {"sediment_inlet_trap",
+     {{{"C_1"}, {{"TRAP_1", 1.0}}}, {{"C_2"}, {{"TRAP_2", 1.0}}}, {{"C_3"}, {{"TRAP_3", 1.0}}}}},
+#endif
 };
 
 TEST(RxSedimentExamples, DecksRunStayNonNegativeAndCloseInvariants) {
@@ -131,6 +140,28 @@ TEST(RxSedimentExamples, DecksRunStayNonNegativeAndCloseInvariants) {
                         std::fabs(reacted - gain) / std::fabs(gain));
             EXPECT_GT(std::fabs(gain), 1000.0) << "the closure did not move mass";
             EXPECT_NEAR(reacted, gain, 1e-9 * std::fabs(gain)) << inv.bulk.front();
+        }
+        // Size sorting: of what each class brought in, the coarser leaves more on
+        // the bed and less through the outfall, so the fine class leads the export.
+        if (rx.find_species("C_bg3") >= 0) {
+            double kept[3], left[3], out_mass[3];
+            for (int k = 0; k < 3; ++k) {
+                const int s = rx.find_species("C_bg" + std::to_string(k + 1));
+                const double in = rx.msx_ledger.inflow[s];
+                ASSERT_GT(in, 0.0);
+                kept[k] = rx.msx_ledger.reacted[s] / in; // net loss from the water to the bed
+                out_mass[k] = rx.msx_ledger.outflow[s] * openswmm::ucf::FT3_TO_L;
+                left[k] = rx.msx_ledger.outflow[s] / in;
+                std::printf("[ sorting  ] %-31s class %d supplied=%.4e deposited=%.4e "
+                            "exported=%.4e (%.3f, %.3f)\n",
+                            deck.name, k + 1, in * openswmm::ucf::FT3_TO_L,
+                            kept[k] * in * openswmm::ucf::FT3_TO_L, out_mass[k], kept[k], left[k]);
+            }
+            EXPECT_LT(kept[0], kept[1]);
+            EXPECT_LT(kept[1], kept[2]);
+            EXPECT_GT(left[0], left[1]);
+            EXPECT_GT(left[1], left[2]);
+            EXPECT_GT(out_mass[0], out_mass[1] + out_mass[2]);
         }
         ASSERT_EQ(swmm_engine_end(e), SWMM_OK);
         swmm_engine_destroy(e);

@@ -1,0 +1,65 @@
+validation: sheffield_manhole_solute
+type: observed
+verification_class: observed
+description: >
+  Dye pulses in steady flow through a surcharging 0.24 m manhole that links a
+  75 mm pipe to an 8.2 m x 4 m shallow flume (1/6-scale rig, University of
+  Sheffield). Concentration measured in the pipe 0.9 m upstream and 0.9 m
+  downstream of the manhole.
+
+engine_target: 1D-2D exchange of a species at the donor concentration
+  (quality manual section 10.4), COUPLING_LAW WEIR_ORIFICE
+
+source:
+  - author: "Beg, M.N.A., Rubinato, M., Carvalho, R.F., Shucksmith, J.D."
+    year: 2020
+    title: "CFD Modelling of the Transport of Soluble Pollutants from Sewer Networks to Surface Flows during Urban Flood Events"
+    journal: Water
+    volume: 12
+    issue: 9
+    article: 2514
+    doi: 10.3390/w12092514
+    zenodo_record: 4021873
+    license: CC-BY-4.0
+    retrieved: 2026-12-23
+    files:
+      - name: OpenAccess_published_Water.xlsx
+        bytes: 484308
+        sha256: 78ec8d00d6685e8b26cc2ee8651d0916be0cb02ae778322d10f455e5b9f42604
+      - name: beg2020_water.pdf   # renamed; the article PDF of the record
+        bytes: 3737368
+        sha256: 00d05c97cf3e96540bb6955dd7a64708fcc74a7350255ae4aff1fc64fca8374d
+  - author: "Rubinato, M., Martins, R., Shucksmith, J.D."
+    year: 2018
+    title: "Quantification of energy losses at a surcharging manhole"
+    journal: Urban Water Journal
+    doi: 10.1080/1573062X.2018.1424217
+    zenodo_record: 1434158
+    license: CC-BY-4.0
+    retrieved: 2026-12-23
+    used_for: the 2.5 % flow-meter agreement in acceptance.json; no data copied
+  - see: tests/benchmarks/rubinato2017/provenance.yaml
+    used_for: rig geometry and exchange coefficients
+
+files:
+  data_derived/flows.csv: >
+    Sheet Hydraulic_Conditions, rounded to 5 decimals. LAB for tests 1 to 6.
+    Tests 1B and 1C are boundary conditions of CFD runs, marked CFD.
+  data_derived/curves.csv: >
+    Sheet Calibration_comparison_Fig_4 in 1e-6 mg/L. lab_upstream and
+    lab_downstream are fluorimeter records (LAB); cfd_downstream is the
+    authors' CFD. Values are copied without smoothing or baseline correction.
+  data_derived/cfd_step_response.csv: >
+    Sheet Data_of_Production_run_Fig_6. CFD only; no laboratory counterpart.
+  data_derived/simulated_curves.csv: This engine's output, not observations.
+
+attribution: >
+  The derived files in data_derived/ (flows, curves, cfd_step_response) are
+  adapted from Beg et al. (2020), CC-BY-4.0: columns selected, units scaled,
+  values rounded.
+
+notes: >
+  The workbook labels three CFD columns 2A, 3A and 4A, but their flow ratios
+  (0.354, 0.239 and 0.263) are those of tests 4, 2 and 3 (0.341, 0.241 and
+  0.258). They are matched by flow ratio here. The paper's text gives Reynolds
+  numbers of order 1e6 where its Table 1 and the flows give 1e5.

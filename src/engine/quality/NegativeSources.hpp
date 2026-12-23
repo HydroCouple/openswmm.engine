@@ -114,15 +114,8 @@ inline void bookNegativeAgeClamp(SimulationContext& ctx, int node) {
  *
  * 1. `[TRANSPORT_SOURCES]` rows resolve to **MSX species rows only** — `ArdEngine.cpp` pushes
  * `np + src_msx[i]`, so a cell source can never name a pollutant; and
- * 2. **MSX species have no mass-balance row at all.** The ARD component writes to
- * `ctx.mass_balance` nowhere.
- *
- * So a per-pollutant row for this would be permanently zero, and inventing an MSX row here would
- * be a third self-consistent balance (lesson 147) bolted on inside a defect fix. Giving MSX
- * species real ledger rows (sizing the `qual_*` vectors by `np + nm`) is a deliberate, separate
- * round — until it lands, the delivered mass reaches `qual_routing_final` through the end-of-run
- * inventory sweep and therefore surfaces as CONTINUITY ERROR rather than as a labelled term.
- * **Recorded, not hidden.**
+ * 2. the species routing ledger (`ReactionData::msx_ledger.source`) is booked by the caller with
+ * the mass actually applied, so the shortfall never entered it.
  *
  * @param conduit   mesh conduit row of the first clamp (diagnostic only).
  * @param shortfall the UNMET extraction (positive, internal mass units).

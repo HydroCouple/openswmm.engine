@@ -1,0 +1,1022 @@
+{
+ "hydraulics_primary_pass": {
+  "LOCAL_INERTIAL": "0/6",
+  "FULL_SWE": "0/6"
+ },
+ "solute": {
+  "primary/LEGACY/LOCAL_INERTIAL": {
+   "passes": {
+    "donor": "12/12",
+    "partition": "0/12",
+    "nse": "0/12",
+    "peak": "12/12",
+    "lag": "0/12",
+    "variance": "0/12",
+    "balance": "12/12"
+   },
+   "min_mean_max": {
+    "nse": [
+     0.7177,
+     0.7735,
+     0.8354
+    ],
+    "sim_mass_minus_flow_fraction": [
+     -0.0,
+     -0.0,
+     -0.0
+    ],
+    "sim_minus_lab_surface_mass_fraction": [
+     0.1282,
+     0.1927,
+     0.2249
+    ],
+    "lab_mass_minus_flow_fraction": [
+     0.0023,
+     0.0133,
+     0.0532
+    ],
+    "peak_error_pct": [
+     -3.9433,
+     -0.9964,
+     4.1208
+    ],
+    "lab_added_lag_s": [
+     1.2316,
+     1.3267,
+     1.585
+    ],
+    "sim_added_lag_s": [
+     3.6668,
+     3.7697,
+     4.1533
+    ],
+    "lab_added_variance_s2": [
+     1.0951,
+     1.6879,
+     2.0203
+    ],
+    "sim_added_variance_s2": [
+     6.2385,
+     6.5871,
+     7.938
+    ],
+    "lab_manhole_lag_over_full_shaft_residence": [
+     0.1081,
+     0.1381,
+     0.1701
+    ],
+    "flow_routing_continuity_pct": [
+     0.1947,
+     0.2044,
+     0.2404
+    ],
+    "quality_routing_continuity_pct": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "surface_species_closure_pct": [
+     -0.0,
+     0.0,
+     0.0
+    ]
+   }
+  },
+  "primary/LEGACY/FULL_SWE": {
+   "passes": {
+    "donor": "12/12",
+    "partition": "0/12",
+    "nse": "0/12",
+    "peak": "12/12",
+    "lag": "0/12",
+    "variance": "0/12",
+    "balance": "12/12"
+   },
+   "min_mean_max": {
+    "nse": [
+     0.7193,
+     0.7744,
+     0.8362
+    ],
+    "sim_mass_minus_flow_fraction": [
+     -0.0,
+     -0.0,
+     -0.0
+    ],
+    "sim_minus_lab_surface_mass_fraction": [
+     0.1187,
+     0.1781,
+     0.2097
+    ],
+    "lab_mass_minus_flow_fraction": [
+     0.0023,
+     0.0133,
+     0.0532
+    ],
+    "peak_error_pct": [
+     -4.0221,
+     -1.0464,
+     4.0886
+    ],
+    "lab_added_lag_s": [
+     1.2316,
+     1.3267,
+     1.585
+    ],
+    "sim_added_lag_s": [
+     3.6662,
+     3.7701,
+     4.1576
+    ],
+    "lab_added_variance_s2": [
+     1.0951,
+     1.6879,
+     2.0203
+    ],
+    "sim_added_variance_s2": [
+     6.298,
+     6.6518,
+     7.9935
+    ],
+    "lab_manhole_lag_over_full_shaft_residence": [
+     0.1072,
+     0.137,
+     0.1693
+    ],
+    "flow_routing_continuity_pct": [
+     0.1947,
+     0.2044,
+     0.2404
+    ],
+    "quality_routing_continuity_pct": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "surface_species_closure_pct": [
+     -0.0,
+     -0.0,
+     0.0
+    ]
+   }
+  },
+  "primary/EULERIAN_ARD/LOCAL_INERTIAL": {
+   "passes": {
+    "donor": "12/12",
+    "partition": "0/12",
+    "nse": "0/12",
+    "peak": "12/12",
+    "lag": "0/12",
+    "variance": "0/12",
+    "balance": "12/12"
+   },
+   "min_mean_max": {
+    "nse": [
+     0.705,
+     0.7645,
+     0.829
+    ],
+    "sim_mass_minus_flow_fraction": [
+     -0.0,
+     -0.0,
+     -0.0
+    ],
+    "sim_minus_lab_surface_mass_fraction": [
+     0.1282,
+     0.1927,
+     0.2249
+    ],
+    "lab_mass_minus_flow_fraction": [
+     0.0023,
+     0.0133,
+     0.0532
+    ],
+    "peak_error_pct": [
+     -2.628,
+     -0.2898,
+     4.6938
+    ],
+    "lab_added_lag_s": [
+     1.2316,
+     1.3267,
+     1.585
+    ],
+    "sim_added_lag_s": [
+     3.6224,
+     3.7277,
+     4.1088
+    ],
+    "lab_added_variance_s2": [
+     1.0951,
+     1.6879,
+     2.0203
+    ],
+    "sim_added_variance_s2": [
+     5.4267,
+     5.7867,
+     7.1466
+    ],
+    "lab_manhole_lag_over_full_shaft_residence": [
+     0.1081,
+     0.1381,
+     0.1701
+    ],
+    "flow_routing_continuity_pct": [
+     0.1947,
+     0.2044,
+     0.2404
+    ],
+    "quality_routing_continuity_pct": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "surface_species_closure_pct": [
+     -0.0,
+     0.0,
+     0.0
+    ]
+   }
+  },
+  "primary/EULERIAN_ARD/FULL_SWE": {
+   "passes": {
+    "donor": "12/12",
+    "partition": "0/12",
+    "nse": "0/12",
+    "peak": "12/12",
+    "lag": "0/12",
+    "variance": "0/12",
+    "balance": "12/12"
+   },
+   "min_mean_max": {
+    "nse": [
+     0.7083,
+     0.7665,
+     0.8306
+    ],
+    "sim_mass_minus_flow_fraction": [
+     -0.0,
+     -0.0,
+     -0.0
+    ],
+    "sim_minus_lab_surface_mass_fraction": [
+     0.1187,
+     0.1781,
+     0.2097
+    ],
+    "lab_mass_minus_flow_fraction": [
+     0.0023,
+     0.0133,
+     0.0532
+    ],
+    "peak_error_pct": [
+     -2.7322,
+     -0.3495,
+     4.6604
+    ],
+    "lab_added_lag_s": [
+     1.2316,
+     1.3267,
+     1.585
+    ],
+    "sim_added_lag_s": [
+     3.6204,
+     3.7267,
+     4.1124
+    ],
+    "lab_added_variance_s2": [
+     1.0951,
+     1.6879,
+     2.0203
+    ],
+    "sim_added_variance_s2": [
+     5.527,
+     5.8883,
+     7.2192
+    ],
+    "lab_manhole_lag_over_full_shaft_residence": [
+     0.1072,
+     0.137,
+     0.1693
+    ],
+    "flow_routing_continuity_pct": [
+     0.1947,
+     0.2044,
+     0.2404
+    ],
+    "quality_routing_continuity_pct": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "surface_species_closure_pct": [
+     -0.0,
+     -0.0,
+     0.0
+    ]
+   }
+  },
+  "primary/LAGRANGIAN/LOCAL_INERTIAL": {
+   "passes": {
+    "donor": "12/12",
+    "partition": "0/12",
+    "nse": "0/12",
+    "peak": "12/12",
+    "lag": "0/12",
+    "variance": "0/12",
+    "balance": "12/12"
+   },
+   "min_mean_max": {
+    "nse": [
+     0.7035,
+     0.7634,
+     0.8281
+    ],
+    "sim_mass_minus_flow_fraction": [
+     -0.0,
+     -0.0,
+     -0.0
+    ],
+    "sim_minus_lab_surface_mass_fraction": [
+     0.1282,
+     0.1927,
+     0.2249
+    ],
+    "lab_mass_minus_flow_fraction": [
+     0.0023,
+     0.0133,
+     0.0532
+    ],
+    "peak_error_pct": [
+     -2.3836,
+     -0.1359,
+     4.8095
+    ],
+    "lab_added_lag_s": [
+     1.2316,
+     1.3267,
+     1.585
+    ],
+    "sim_added_lag_s": [
+     3.6221,
+     3.7278,
+     4.1092
+    ],
+    "lab_added_variance_s2": [
+     1.0951,
+     1.6879,
+     2.0203
+    ],
+    "sim_added_variance_s2": [
+     5.3562,
+     5.7184,
+     7.0808
+    ],
+    "lab_manhole_lag_over_full_shaft_residence": [
+     0.1081,
+     0.1381,
+     0.1701
+    ],
+    "flow_routing_continuity_pct": [
+     0.1947,
+     0.2044,
+     0.2404
+    ],
+    "quality_routing_continuity_pct": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "surface_species_closure_pct": [
+     -0.0,
+     0.0,
+     0.0
+    ]
+   }
+  },
+  "primary/LAGRANGIAN/FULL_SWE": {
+   "passes": {
+    "donor": "12/12",
+    "partition": "0/12",
+    "nse": "0/12",
+    "peak": "12/12",
+    "lag": "0/12",
+    "variance": "0/12",
+    "balance": "12/12"
+   },
+   "min_mean_max": {
+    "nse": [
+     0.7069,
+     0.7655,
+     0.8299
+    ],
+    "sim_mass_minus_flow_fraction": [
+     -0.0,
+     -0.0,
+     -0.0
+    ],
+    "sim_minus_lab_surface_mass_fraction": [
+     0.1187,
+     0.1781,
+     0.2097
+    ],
+    "lab_mass_minus_flow_fraction": [
+     0.0023,
+     0.0133,
+     0.0532
+    ],
+    "peak_error_pct": [
+     -2.5008,
+     -0.2048,
+     4.7729
+    ],
+    "lab_added_lag_s": [
+     1.2316,
+     1.3267,
+     1.585
+    ],
+    "sim_added_lag_s": [
+     3.6201,
+     3.7269,
+     4.1128
+    ],
+    "lab_added_variance_s2": [
+     1.0951,
+     1.6879,
+     2.0203
+    ],
+    "sim_added_variance_s2": [
+     5.4623,
+     5.8254,
+     7.1559
+    ],
+    "lab_manhole_lag_over_full_shaft_residence": [
+     0.1072,
+     0.137,
+     0.1693
+    ],
+    "flow_routing_continuity_pct": [
+     0.1947,
+     0.2044,
+     0.2404
+    ],
+    "quality_routing_continuity_pct": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "surface_species_closure_pct": [
+     -0.0,
+     -0.0,
+     0.0
+    ]
+   }
+  },
+  "flow_matched/LEGACY/LOCAL_INERTIAL": {
+   "passes": {
+    "donor": "12/12",
+    "partition": "10/12",
+    "nse": "0/12",
+    "peak": "12/12",
+    "lag": "0/12",
+    "variance": "0/12",
+    "balance": "12/12"
+   },
+   "min_mean_max": {
+    "nse": [
+     0.7807,
+     0.8224,
+     0.8731
+    ],
+    "sim_mass_minus_flow_fraction": [
+     -0.0,
+     -0.0,
+     0.0
+    ],
+    "sim_minus_lab_surface_mass_fraction": [
+     -0.0532,
+     -0.0132,
+     -0.0022
+    ],
+    "lab_mass_minus_flow_fraction": [
+     0.0023,
+     0.0133,
+     0.0532
+    ],
+    "peak_error_pct": [
+     -2.8196,
+     -0.4085,
+     4.3377
+    ],
+    "lab_added_lag_s": [
+     1.2316,
+     1.3267,
+     1.585
+    ],
+    "sim_added_lag_s": [
+     3.2763,
+     3.4137,
+     3.9502
+    ],
+    "lab_added_variance_s2": [
+     1.0951,
+     1.6879,
+     2.0203
+    ],
+    "sim_added_variance_s2": [
+     5.421,
+     5.8532,
+     7.6214
+    ],
+    "lab_manhole_lag_over_full_shaft_residence": [
+     0.1123,
+     0.1426,
+     0.1715
+    ],
+    "flow_routing_continuity_pct": [
+     0.1985,
+     0.2099,
+     0.2529
+    ],
+    "quality_routing_continuity_pct": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "surface_species_closure_pct": [
+     -0.0,
+     0.0,
+     0.0
+    ]
+   }
+  },
+  "flow_matched/LEGACY/FULL_SWE": {
+   "passes": {
+    "donor": "12/12",
+    "partition": "10/12",
+    "nse": "0/12",
+    "peak": "12/12",
+    "lag": "0/12",
+    "variance": "0/12",
+    "balance": "12/12"
+   },
+   "min_mean_max": {
+    "nse": [
+     0.7776,
+     0.8197,
+     0.8712
+    ],
+    "sim_mass_minus_flow_fraction": [
+     -0.0,
+     -0.0,
+     -0.0
+    ],
+    "sim_minus_lab_surface_mass_fraction": [
+     -0.0533,
+     -0.0133,
+     -0.0023
+    ],
+    "lab_mass_minus_flow_fraction": [
+     0.0023,
+     0.0133,
+     0.0532
+    ],
+    "peak_error_pct": [
+     -2.961,
+     -0.4846,
+     4.3237
+    ],
+    "lab_added_lag_s": [
+     1.2316,
+     1.3267,
+     1.585
+    ],
+    "sim_added_lag_s": [
+     3.3218,
+     3.4401,
+     3.9558
+    ],
+    "lab_added_variance_s2": [
+     1.0951,
+     1.6879,
+     2.0203
+    ],
+    "sim_added_variance_s2": [
+     5.5971,
+     5.9571,
+     7.6462
+    ],
+    "lab_manhole_lag_over_full_shaft_residence": [
+     0.1114,
+     0.1417,
+     0.171
+    ],
+    "flow_routing_continuity_pct": [
+     0.1997,
+     0.2112,
+     0.2538
+    ],
+    "quality_routing_continuity_pct": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "surface_species_closure_pct": [
+     -0.0,
+     -0.0,
+     0.0
+    ]
+   }
+  },
+  "flow_matched/EULERIAN_ARD/LOCAL_INERTIAL": {
+   "passes": {
+    "donor": "12/12",
+    "partition": "10/12",
+    "nse": "0/12",
+    "peak": "12/12",
+    "lag": "0/12",
+    "variance": "0/12",
+    "balance": "12/12"
+   },
+   "min_mean_max": {
+    "nse": [
+     0.7817,
+     0.8235,
+     0.8741
+    ],
+    "sim_mass_minus_flow_fraction": [
+     -0.0,
+     -0.0,
+     0.0
+    ],
+    "sim_minus_lab_surface_mass_fraction": [
+     -0.0532,
+     -0.0132,
+     -0.0022
+    ],
+    "lab_mass_minus_flow_fraction": [
+     0.0023,
+     0.0133,
+     0.0532
+    ],
+    "peak_error_pct": [
+     -1.9143,
+     0.0961,
+     4.8041
+    ],
+    "lab_added_lag_s": [
+     1.2316,
+     1.3267,
+     1.585
+    ],
+    "sim_added_lag_s": [
+     3.2111,
+     3.3511,
+     3.8916
+    ],
+    "lab_added_variance_s2": [
+     1.0951,
+     1.6879,
+     2.0203
+    ],
+    "sim_added_variance_s2": [
+     4.9266,
+     5.3565,
+     7.0428
+    ],
+    "lab_manhole_lag_over_full_shaft_residence": [
+     0.1123,
+     0.1426,
+     0.1715
+    ],
+    "flow_routing_continuity_pct": [
+     0.1985,
+     0.2099,
+     0.2529
+    ],
+    "quality_routing_continuity_pct": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "surface_species_closure_pct": [
+     -0.0,
+     0.0,
+     0.0
+    ]
+   }
+  },
+  "flow_matched/EULERIAN_ARD/FULL_SWE": {
+   "passes": {
+    "donor": "12/12",
+    "partition": "10/12",
+    "nse": "0/12",
+    "peak": "12/12",
+    "lag": "0/12",
+    "variance": "0/12",
+    "balance": "12/12"
+   },
+   "min_mean_max": {
+    "nse": [
+     0.7787,
+     0.8207,
+     0.8722
+    ],
+    "sim_mass_minus_flow_fraction": [
+     -0.0,
+     -0.0,
+     -0.0
+    ],
+    "sim_minus_lab_surface_mass_fraction": [
+     -0.0533,
+     -0.0133,
+     -0.0023
+    ],
+    "lab_mass_minus_flow_fraction": [
+     0.0023,
+     0.0133,
+     0.0532
+    ],
+    "peak_error_pct": [
+     -2.0442,
+     0.0254,
+     4.7918
+    ],
+    "lab_added_lag_s": [
+     1.2316,
+     1.3267,
+     1.585
+    ],
+    "sim_added_lag_s": [
+     3.2571,
+     3.3779,
+     3.8973
+    ],
+    "lab_added_variance_s2": [
+     1.0951,
+     1.6879,
+     2.0203
+    ],
+    "sim_added_variance_s2": [
+     5.1085,
+     5.4617,
+     7.0679
+    ],
+    "lab_manhole_lag_over_full_shaft_residence": [
+     0.1114,
+     0.1417,
+     0.171
+    ],
+    "flow_routing_continuity_pct": [
+     0.1997,
+     0.2112,
+     0.2538
+    ],
+    "quality_routing_continuity_pct": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "surface_species_closure_pct": [
+     -0.0,
+     -0.0,
+     0.0
+    ]
+   }
+  },
+  "flow_matched/LAGRANGIAN/LOCAL_INERTIAL": {
+   "passes": {
+    "donor": "12/12",
+    "partition": "10/12",
+    "nse": "0/12",
+    "peak": "12/12",
+    "lag": "0/12",
+    "variance": "0/12",
+    "balance": "12/12"
+   },
+   "min_mean_max": {
+    "nse": [
+     0.7814,
+     0.8232,
+     0.874
+    ],
+    "sim_mass_minus_flow_fraction": [
+     -0.0,
+     -0.0,
+     0.0
+    ],
+    "sim_minus_lab_surface_mass_fraction": [
+     -0.0532,
+     -0.0132,
+     -0.0022
+    ],
+    "lab_mass_minus_flow_fraction": [
+     0.0023,
+     0.0133,
+     0.0532
+    ],
+    "peak_error_pct": [
+     -1.8309,
+     0.155,
+     4.8712
+    ],
+    "lab_added_lag_s": [
+     1.2316,
+     1.3267,
+     1.585
+    ],
+    "sim_added_lag_s": [
+     3.2109,
+     3.3511,
+     3.8918
+    ],
+    "lab_added_variance_s2": [
+     1.0951,
+     1.6879,
+     2.0203
+    ],
+    "sim_added_variance_s2": [
+     4.9001,
+     5.3295,
+     7.0059
+    ],
+    "lab_manhole_lag_over_full_shaft_residence": [
+     0.1123,
+     0.1426,
+     0.1715
+    ],
+    "flow_routing_continuity_pct": [
+     0.1985,
+     0.2099,
+     0.2529
+    ],
+    "quality_routing_continuity_pct": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "surface_species_closure_pct": [
+     -0.0,
+     -0.0,
+     0.0
+    ]
+   }
+  },
+  "flow_matched/LAGRANGIAN/FULL_SWE": {
+   "passes": {
+    "donor": "12/12",
+    "partition": "10/12",
+    "nse": "0/12",
+    "peak": "12/12",
+    "lag": "0/12",
+    "variance": "0/12",
+    "balance": "12/12"
+   },
+   "min_mean_max": {
+    "nse": [
+     0.7783,
+     0.8205,
+     0.872
+    ],
+    "sim_mass_minus_flow_fraction": [
+     -0.0,
+     -0.0,
+     -0.0
+    ],
+    "sim_minus_lab_surface_mass_fraction": [
+     -0.0533,
+     -0.0133,
+     -0.0023
+    ],
+    "lab_mass_minus_flow_fraction": [
+     0.0023,
+     0.0133,
+     0.0532
+    ],
+    "peak_error_pct": [
+     -1.959,
+     0.0845,
+     4.8588
+    ],
+    "lab_added_lag_s": [
+     1.2316,
+     1.3267,
+     1.585
+    ],
+    "sim_added_lag_s": [
+     3.2569,
+     3.378,
+     3.8975
+    ],
+    "lab_added_variance_s2": [
+     1.0951,
+     1.6879,
+     2.0203
+    ],
+    "sim_added_variance_s2": [
+     5.0822,
+     5.4348,
+     7.031
+    ],
+    "lab_manhole_lag_over_full_shaft_residence": [
+     0.1114,
+     0.1417,
+     0.171
+    ],
+    "flow_routing_continuity_pct": [
+     0.1997,
+     0.2112,
+     0.2538
+    ],
+    "quality_routing_continuity_pct": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "surface_species_closure_pct": [
+     -0.0,
+     0.0,
+     0.0
+    ]
+   }
+  },
+  "junction_sensitivity/LEGACY/LOCAL_INERTIAL": {
+   "passes": {
+    "donor": "12/12",
+    "partition": "10/12",
+    "nse": "12/12",
+    "peak": "11/12",
+    "lag": "10/12",
+    "variance": "0/12",
+    "balance": "12/12"
+   },
+   "min_mean_max": {
+    "nse": [
+     0.985,
+     0.9954,
+     0.9981
+    ],
+    "sim_mass_minus_flow_fraction": [
+     -0.0,
+     0.0,
+     0.0
+    ],
+    "sim_minus_lab_surface_mass_fraction": [
+     -0.0563,
+     -0.0141,
+     -0.0022
+    ],
+    "lab_mass_minus_flow_fraction": [
+     0.0023,
+     0.0133,
+     0.0532
+    ],
+    "peak_error_pct": [
+     0.5809,
+     1.9706,
+     6.5308
+    ],
+    "lab_added_lag_s": [
+     1.2316,
+     1.3267,
+     1.585
+    ],
+    "sim_added_lag_s": [
+     1.0603,
+     1.1623,
+     1.2063
+    ],
+    "lab_added_variance_s2": [
+     1.0951,
+     1.6879,
+     2.0203
+    ],
+    "sim_added_variance_s2": [
+     0.4961,
+     0.6114,
+     0.7234
+    ],
+    "lab_manhole_lag_over_full_shaft_residence": [
+     0.1123,
+     0.1425,
+     0.1711
+    ],
+    "flow_routing_continuity_pct": [
+     -0.0599,
+     -0.0579,
+     -0.0516
+    ],
+    "quality_routing_continuity_pct": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "surface_species_closure_pct": [
+     -0.0,
+     0.0,
+     0.0
+    ]
+   }
+  }
+ }
+}
