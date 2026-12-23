@@ -1,0 +1,72 @@
+; Closure library: particle dissolution and kinetic sorption. Metric units.
+; Coefficients are illustrative, NOT calibrated.
+;
+; BULK (mg/L)  C_bg    background suspended solids
+;              P_free  free target particles
+;              C_dis   dissolved pollutant
+;              C_sorb  pollutant sorbed on background solids
+; WALL (mg/m2) BED     deposited background solids
+;              S_BED   deposited C_sorb
+; The three target species are mg of target equivalent.
+;
+; Invariants (mass = BULK*litres + WALL*reference area):
+;   solids: C_bg + BED
+;   target: P_free + C_dis + C_sorb + S_BED
+;
+; CLOSURE dissolution       dis = KDIS * P_free                          [mg/L/s]
+;   First-order release from the free particle, KDIS [1/s].
+; CLOSURE kinetic sorption  srp = KSORB * (KD*C_bg*C_dis - C_sorb)       [mg/L/s]
+;   Adsorption rate constant KSORB*KD*C_bg [1/s], desorption KSORB [1/s];
+;   KD linear partition coefficient [L per mg of solids]. Equilibrium:
+;   C_sorb = KD*C_bg*C_dis.
+; CLOSURE settling          Ks = WS / MAX(D, D_MIN)                      [1/s]
+;   Applied to C_bg and the pollutant it carries. Desorption from the bed is
+;   not modelled.
+[REACTION_OPTIONS]
+SOLVER RK5
+COUPLING FULL
+RATE_UNITS SEC
+WALL_GEOMETRY YES
+AREA_UNITS M2
+ATOL 1.0e-8
+RTOL 1.0e-6
+
+[REACTION_SPECIES]
+BULK C_bg MG
+BULK P_free MG
+BULK C_dis MG
+BULK C_sorb MG
+WALL BED MG
+WALL S_BED MG
+
+[REACTION_COEFFICIENTS]
+CONSTANT WS 5.0e-5         ; m/s
+CONSTANT D_MIN 0.01        ; m
+CONSTANT KDIS 1.0e-4       ; 1/s
+CONSTANT KSORB 1.0e-3      ; 1/s
+CONSTANT KD 5.0e-3         ; L/mg
+
+[REACTION_TERMS]
+Ks STEP(AV) * WS / MAX(D, D_MIN)
+area 1 / MAX(AV, 1.0e-12)
+dis KDIS * P_free
+srp KSORB * (KD * C_bg * C_dis - C_sorb)
+
+[REACTION_PIPES]
+RATE C_bg   -Ks * C_bg
+RATE BED    Ks * C_bg * area
+RATE P_free -dis
+RATE C_dis  dis - srp
+RATE C_sorb srp - Ks * C_sorb
+RATE S_BED  Ks * C_sorb * area
+
+[REACTION_TANKS]
+RATE C_bg   -Ks * C_bg
+RATE BED    Ks * C_bg * area
+RATE P_free -dis
+RATE C_dis  dis - srp
+RATE C_sorb srp - Ks * C_sorb
+RATE S_BED  Ks * C_sorb * area
+
+[REACTION_WALLS]
+NODE Pond 200              ; pond bed area, m2

@@ -1,0 +1,55 @@
+[TITLE]
+Conduit slopes edited in an open model (#354)
+
+[OPTIONS]
+FLOW_UNITS           CFS
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+END_DATE             01/01/2020
+END_TIME             01:00:00
+REPORT_STEP          00:05:00
+ROUTING_STEP         0:00:05
+
+[JUNCTIONS]
+;;Name  Elev   MaxDepth  InitDepth  SurDepth  Aponded
+J1      10     5         0          0         0
+J2      10     5         0          0         0
+J3      10     5         0          0         0
+J4      11     5         0          0         0
+
+[OUTFALLS]
+;;Name  Elev   Type      Gated
+O1      9      FREE      NO
+O2      9      FREE      NO
+O3      9      FREE      NO
+O4      8      FREE      NO
+
+[CONDUITS]
+;;Name  From  To    Length  N      InOffset  OutOffset
+C1      J1    O1    100     0.013  0         0
+C2      J2    O2    100     0.013  0         0
+C3      J4    J3    100     0.013  0         0
+C4      J3    O3    100     0.013  0         0
+
+[XSECTIONS]
+;;Link  Shape      Geom1  Geom2  Geom3  Geom4  Barrels
+C1      CIRCULAR   1.5    0      0      0      1
+C2      IRREGULAR  TR1    0      0      0      1
+C3      CIRCULAR   1.5    0      0      0      1
+C4      CIRCULAR   1.5    0      0      0      1
+
+[TRANSECTS]
+NC 0.03 0.03 0.03
+X1 TR1 4 0 10 0 0 0 0 0
+GR 5 0  0 1  0 9  5 10
+
+[DWF]
+;;Node  Constituent  Baseline
+J1      FLOW         2
+J2      FLOW         5
+J4      FLOW         2
+
+[REPORT]
+INPUT      YES
+LINKS      ALL

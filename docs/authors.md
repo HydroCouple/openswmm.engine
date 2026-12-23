@@ -4,38 +4,39 @@
 
 ---
 
-## Primary Authors
+This page mirrors the repository's [AUTHORS.md](https://github.com/HydroCouple/openswmm.engine/blob/develop/AUTHORS.md). Contributors are listed by GitHub username, and its lists are generated from the merged pull requests at each release, so please don't edit them by hand.
 
-**Caleb Buahin, Ph.D.** — Lead Developer & Maintainer
-*Formerly Research Engineer, U.S. Environmental Protection Agency, Office of Research and Development, Center for Environmental Solutions and Emergency Response*
+<!-- BEGIN GENERATED: roles -->
+## Lead developer
 
-**Scott Jeffers, Ph.D.** - Technical Support and Outreach
-*Scott single handedly converted the legacy SWMM documentation into the web format that you see here and has been a great resource in this open source effort*
+- Caleb Buahin ([@cbuahin](https://github.com/cbuahin))
 
-**Corinne Wiesner-Friedman, Ph.D.** — Developer & Documentation & Technical Reviewer
-*Formerly Research Engineer, U.S. Environmental Protection Agency, Office of Research and Development, Center for Environmental Solutions and Emergency Response*
+## Chief Scientist
+
+- Corinne Wiesner-Friedman ([@corinne-wf-home](https://github.com/corinne-wf-home))
+<!-- END GENERATED: roles -->
+
+## Contributors
+
+<!-- BEGIN GENERATED: contributors -->
+- [@ddspot](https://github.com/ddspot)
+- [@dickinsonre](https://github.com/dickinsonre)
+- [@gpt-cmdr](https://github.com/gpt-cmdr)
+- [@mathieudseguin](https://github.com/mathieudseguin)
+- [@scott-jeffers](https://github.com/scott-jeffers)
+<!-- END GENERATED: contributors -->
+
+Bug reports, reviews, verification cases, tutorials and discussions are celebrated with [HydroCouple badges](https://github.com/HydroCouple/openswmm.engine/blob/develop/BADGES.md) in the [contributors table](https://github.com/HydroCouple/community-recognition/blob/main/CONTRIBUTORS.md).
 
 ---
 
 ## Legacy Authors & Acknowledgements
 
-OpenSWMM builds on the foundational work of the EPA Storm Water Management Model (SWMM), originally developed by the U.S. Environmental Protection Agency. The contributions of the following individuals were instrumental in creating the SWMM platform from which OpenSWMM evolved:
+OpenSWMM builds on the foundational work of the EPA Storm Water Management Model (SWMM), originally developed by the U.S. Environmental Protection Agency. We acknowledge:
 
 - **Lewis A. Rossman, Ph.D.** — Primary developer and author of SWMM 5.x and its original user, application, and reference manuals. *Environmental Scientist Emeritus, U.S. EPA, Office of Research and Development, National Risk Management Research Laboratory.*
 
-- **Wayne C. Huber, Ph.D.** — Co-developer of the original SWMM (1971) and author of early documentation. *Oregon State University.*
-
-- **Larry A. Roesner, Ph.D.** — Contributor to early SWMM development. *Colorado State University.*
-
-- **Robert E. Dickinson** — Contributor to SWMM 5 review and testing. *Innovyze.*
-
 The original SWMM software was developed by the Water Supply and Water Resources Division of the U.S. EPA's National Risk Management Research Laboratory, Cincinnati, OH 45268. SWMM 5 was a complete rewrite funded by U.S. EPA under Contract No. EP-C-04-062. The original source code was released into the Public Domain.
-
----
-
-## Community Contributors
-
-OpenSWMM is a community-driven, open source initiative. The project welcomes contributions from researchers, practitioners, and developers worldwide. For a complete list of contributors, see the [project's contributor page](https://github.com/HydroCouple/OpenSWMMCore/graphs/contributors).
 
 ---
 
@@ -49,3 +50,9 @@ The legacy SWMM documentation was reviewed by Michelle Simon, Katherine Ratliff,
 
 - [ASCE Environmental and Water Resources Institute (EWRI)](https://www.asce.org/communities/institutes-and-technical-groups/environmental-and-water-resources-institute)
 - [Water Environment Federation (WEF)](https://www.wef.org/)
+
+---
+
+## AI assistance
+
+Parts of the engine were written with AI coding assistants (Anthropic's Claude and the GitHub Copilot coding agent), recorded in commit trailers. The assistants are not authors or contributors: the people who directed and reviewed the work are credited here and are responsible for it.

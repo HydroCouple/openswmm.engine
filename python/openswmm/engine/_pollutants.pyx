@@ -1,13 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Copyright 2026 Caleb Buahin
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """
 Pollutant access (Pythonic v1 surface)
 ======================================
 
 :author: Caleb Buahin
 :copyright: Copyright (c) 2026 Caleb Buahin
-:license: MIT
+:license: Apache-2.0
 
 The :class:`Pollutants` collection and :class:`Pollutant` wrapper
-mirror the shape of :doc:`nodes` / :doc:`links`.
+mirror the shape of :doc:`/guide/nodes` / :doc:`/guide/links`.
 
 .. code-block:: python
 
@@ -203,6 +219,25 @@ cdef class Pollutant:
     def dwf_conc(self, double value) -> None:
         _check_fresh(self)
         _check(swmm_pollutant_set_dwf_conc(_h(self._solver), self._index, value))
+
+    @property
+    def inflow_conc(self) -> float:
+        """Default concentration of direct ``[INFLOWS]`` FLOW inflows (pollutant units).
+
+        The ``[POLLUTANTS]`` Cinflow column: every FLOW inflow carries it unless
+        the node has its own CONCEN or MASS row for this pollutant, which
+        displaces it, as a DWF pollutant row displaces L{dwf_conc}. Settable
+        while the simulation is running; a negative value is refused.
+        """
+        _check_fresh(self)
+        cdef double v = 0.0
+        _check(swmm_pollutant_get_inflow_conc(_h(self._solver), self._index, &v))
+        return v
+
+    @inflow_conc.setter
+    def inflow_conc(self, double value) -> None:
+        _check_fresh(self)
+        _check(swmm_pollutant_set_inflow_conc(_h(self._solver), self._index, value))
 
     # ---- Snow-only flag --------------------------------------------
 

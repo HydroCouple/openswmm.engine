@@ -168,6 +168,41 @@ A street's full depth is whichever of the curb or the crown stands higher above
 the gutter — with a 2% slope over 20 ft the crown rises 0.4 ft, so the 0.5 ft
 curb governs.
 
+POLYGON boundaries
+------------------
+
+A ``POLYGON`` section is a closed chain of vertices, each joined to the
+next by a straight segment, or by a circular arc when its *bulge* is
+nonzero. The bulge is ``tan(sweep / 4)``, between -1 and 1, and a positive
+one turns counter-clockwise, as in DXF. ``from_boundary`` compiles the
+chain the way the engine does for a ``[XSECTIONS]`` POLYGON row and its
+``[CURVES]`` ``XPOLYGON`` entry, so its queries match the run:
+
+.. code-block:: python
+
+    from openswmm.engine import XSectionGeometry, validate_boundary
+
+    xs = [0.0, 3.0, 3.0, 0.0]
+    ys = [0.0, 0.0, 2.0, 2.0]
+    check = validate_boundary(xs, ys, bulge=[0.0, 0.5, 0.0, 0.0])
+    if not check:
+        raise ValueError(check.describe())
+    g = XSectionGeometry.from_boundary(xs, ys, [0.0, 0.5, 0.0, 0.0], units="SI")
+    g.full_depth, g.full_area, g.is_open
+
+:func:`validate_boundary` needs no engine and writes nothing. Its
+:class:`BoundaryCheck` carries the :class:`BoundaryCode` (``OK``,
+``TOO_FEW_POINTS``, ``SELF_INTERSECTING``, ``ZERO_AREA``, ``NON_FINITE``,
+``PIECES_EXHAUSTED``, ``NOT_MONOTONE``, ``BULGE_TOO_LARGE``,
+``MALFORMED_CURVE_ROW``, ``POOL_EXHAUSTED``), the offending vertex or
+segment (``element``, and ``partner`` for a crossing) and the Chebyshev
+pieces the compiler used of those it has; :func:`boundary_error_name`
+spells a code the way the engine's messages do. ``is_open=True`` compiles
+an open channel instead of a closed conduit, and ``scale`` multiplies every
+coordinate.
+Installing a boundary on a live link is :meth:`XSection.set_boundary`
+(:doc:`links`).
+
 ----
 
 From a link

@@ -1,0 +1,50 @@
+[TITLE]
+A curve out of sequence and a subcatchment outlet named like both a node and a subcatchment: legacy reports both, the curve first (benchmarks issue #7)
+
+[OPTIONS]
+FLOW_UNITS           CFS
+INFILTRATION         HORTON
+FLOW_ROUTING         KINWAVE
+START_DATE           01/01/2026
+START_TIME           00:00:00
+END_DATE             01/01/2026
+END_TIME             01:00:00
+
+[RAINGAGES]
+RG1  INTENSITY  1:00  1.0  TIMESERIES  TS1
+
+[SUBCATCHMENTS]
+S1  RG1  X   1  50  100  0.5  0
+X   RG1  J1  1  50  100  0.5  0
+
+[SUBAREAS]
+S1  0.01  0.1  0.05  0.05  25  OUTLET
+X   0.01  0.1  0.05  0.05  25  OUTLET
+
+[INFILTRATION]
+S1  3.0  0.5  4  7  0
+X   3.0  0.5  4  7  0
+
+[JUNCTIONS]
+J1  0  5
+X   0  5
+
+[OUTFALLS]
+O1  -1  FREE
+
+[CONDUITS]
+C1  J1  O1  100  0.013  0  0
+C2  X   O1  100  0.013  0  0
+
+[XSECTIONS]
+C1  CIRCULAR  1  0  0  0
+C2  CIRCULAR  1  0  0  0
+
+[CURVES]
+SC1  STORAGE  0  10
+SC1           2  20
+SC1           1  30
+
+[TIMESERIES]
+TS1  0:00  1.0
+TS1  1:00  0.0

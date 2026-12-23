@@ -10,8 +10,8 @@ Thank you for your interest in contributing to **openswmm.engine**! This documen
 2. [Repository & Technical Management](#2-repository--technical-management)
 3. [Succession & Delegation](#3-succession--delegation)
 4. [Licensing, Intellectual Property & CLA](#4-licensing-intellectual-property--cla)
-5. [Author Acknowledgment](#5-author-acknowledgment)
-6. [How to Cite openswmm.engine](#6-how-to-cite-openswmm.engine)
+5. [Attribution and Authorship](#5-attribution-and-authorship)
+6. [How to Cite openswmm.engine](#6-how-to-cite-openswmmengine)
 7. [Versioning Strategy](#7-versioning-strategy)
 8. [Deprecation & Backward Compatibility Policy](#8-deprecation--backward-compatibility-policy)
 9. [Branching Model](#9-branching-model)
@@ -43,7 +43,7 @@ openswmm.engine is a community-driven open source project. All contributors are 
 
 The Technical Manager is responsible for:
 
-- Maintaining the integrity and health of the `main`, `dev`, and `experimental` branches.
+- Maintaining the integrity and health of the `main`, `develop`, and `experimental` branches.
 - Setting and enforcing coding standards, testing requirements, and documentation guidelines.
 - Triaging issues and pull requests in a timely manner.
 - Making final decisions on merges, releases, and branch management.
@@ -65,7 +65,7 @@ The Technical Manager role is a single point of authority, which must be protect
 
 ## 4. Licensing, Intellectual Property & CLA
 
-openswmm.engine is released under the **MIT License**.
+openswmm.engine is released under the **Apache License, Version 2.0**. Attribution requirements are recorded in [NOTICE](./NOTICE), which also documents the USEPA SWMM material that resides in the public domain under 17 USC § 105.
 
 All contributors must sign the project **Contributor License Agreement (CLA)** before their pull request can be merged. The CLA is detailed in [CLA.md](./CLA.md). Key points:
 
@@ -83,21 +83,41 @@ The project uses [CLA Assistant](https://cla-assistant.io). When you open your f
 
 Once signed, the CLA covers all future contributions. You do not need to sign again.
 
-If your contribution includes third-party code or data, you are responsible for ensuring that the third-party license is compatible with MIT and that proper attribution is included in your submission.
+If your contribution includes third-party code or data, you are responsible for ensuring that the third-party license is compatible with the Apache License, Version 2.0 and that proper attribution is added to [NOTICE](./NOTICE).
 
-The full license text is available in [LICENSE](./LICENSE).
+The full license text is available in [LICENSE](./LICENSE), and required attribution notices in [NOTICE](./NOTICE).
 
 ---
 
-## 5. Author Acknowledgment
+## 5. Attribution and Authorship
 
-All contributors whose work is incorporated into openswmm.engine will be recognized in [AUTHORS.md](./AUTHORS.md).
+### AUTHORS.md
 
-- **Name, affiliation (if any), and scope of contribution** will be documented for each contributor.
-- The Technical Manager maintains `AUTHORS.md` and will update it at each release.
-- If you believe your contribution has been omitted or mis-described, please open an issue or contact the Technical Manager directly.
+[AUTHORS.md](./AUTHORS.md) lists everyone whose work has been merged into openswmm.engine, and acknowledges the EPA SWMM work it builds on. It is the attribution that Section 7 of the [CLA](./CLA.md) refers to.
 
-Contributors are encouraged to add themselves to `AUTHORS.md` as part of their pull request, subject to review and formatting consistency.
+- **It is generated, not edited.** At each release, the release manager regenerates its lists with the recognition bot (`python -m recognition authors`, in [HydroCouple/community-recognition](https://github.com/HydroCouple/community-recognition)). Please don't add yourself to it in your pull request: your merged pull request puts you there.
+- **People are listed by GitHub username.** A contributor is the author or a co-author of a merged pull request that is part of the release. No email addresses are recorded.
+- **Co-authors are credited through their commits.** If you adapt someone else's patch, or commit work another person did, end the commit message with a `Co-authored-by: Name <address>` line for them, using an address linked to their GitHub account (their `users.noreply.github.com` address keeps their personal address private). Like any contributor, they need a signed CLA.
+- **Roles** (Lead developer, Maintainers) come from [ROSTER.md](./ROSTER.md). [authors.toml](./authors.toml) records credit for earlier work merged under someone else's commit or outside a pull request.
+- **No one is removed** from AUTHORS.md on leaving the project or a role.
+- **Missing or wrong?** Open an issue, or contact the Technical Manager.
+
+Contributions that aren't commits, such as bug reports, reviews, verification cases, tutorials and discussions, are celebrated with [HydroCouple badges](./BADGES.md) in the [contributors table](https://github.com/HydroCouple/community-recognition/blob/main/CONTRIBUTORS.md). If you file an issue for someone else, put `Reported by: @their-handle` on its own line in the issue, so its badges go to them.
+
+### Publications and authorship
+
+Authorship of a paper about openswmm.engine is decided for that paper, using the criteria below, which follow the ICMJE recommendations and the CRediT contributor-role taxonomy. Being listed in AUTHORS.md, holding a badge or holding a role is neither required nor enough.
+
+An author meets all four:
+
+1. Made a substantial contribution to what the paper reports: designed or implemented a formulation, feature or subsystem the paper describes; built verification or benchmark work the paper presents; or produced findings that changed the engine in ways the paper reports.
+2. Drafted the manuscript or revised it critically.
+3. Approved the submitted version.
+4. Agrees to be accountable for their part of the work.
+
+On their own, reporting issues, reviewing pull requests, a small or build fix, maintaining the project, and funding or supervision don't meet the first criterion. People who helped in these ways are thanked by name in the Acknowledgments, with their permission.
+
+Once a paper's scope is set, the corresponding author lists everyone whose work falls within it, from the commit and issue record, and invites them. Invitees who take part in the writing and approve the manuscript are authors. The invitation states the rule for author order and names a person who is not an author of the paper to hear any question or disagreement about authorship. The paper carries a CRediT statement. Use of AI tools is disclosed in the paper; AI tools are never authors.
 
 ---
 
@@ -107,10 +127,10 @@ If you use openswmm.engine in published research, teaching materials, or enginee
 
 ### Recommended Citation Format
 
-Until a formal publication is available, please cite the software repository directly:
+Until a formal publication is available, please cite the version you used, as [CITATION.cff](./CITATION.cff) describes. GitHub's **Cite this repository** button gives the same citation in APA and BibTeX:
 
 ```
-Buahin, C. (2026). openswmm.engine [Computer software]. GitHub. https://github.com/cbuahin_github/openswmm.engine
+Buahin, C., & HydroCouple Developers. (2026). OpenSWMM Engine (Version X.Y.Z) [Computer software]. https://github.com/HydroCouple/openswmm.engine
 ```
 
 ### DOI & Archival
@@ -179,11 +199,11 @@ Experimental APIs (clearly marked as such) carry no backward compatibility guara
 | Branch                    | Purpose                                                                                    |
 |---------------------------|--------------------------------------------------------------------------------------------|
 | `main`                    | Stable, production-ready code. Only receives merges from release candidates.              |
-| `dev`                     | Integration branch for ongoing development. All feature and bug-fix branches target here. |
+| `develop`                     | Integration branch for ongoing development. All feature and bug-fix branches target here. |
 | `experimental/<name>`     | Sandboxed branches for exploratory or major formulation changes. See Section 15.          |
-| `bugfix/<issue-id>-desc`  | Short-lived branches forked from `dev` to address specific bug reports.                   |
-| `feature/<name>`          | Short-lived branches for minor feature additions, forked from `dev`.                       |
-| `release/<version>`       | Release preparation branches (alpha → beta → rc) cut from `dev`.                          |
+| `bugfix/<issue-id>-desc`  | Short-lived branches forked from `develop` to address specific bug reports.                   |
+| `feature/<name>`          | Short-lived branches for minor feature additions, forked from `develop`.                       |
+| `release/<version>`       | Release preparation branches (alpha → beta → rc) cut from `develop`.                          |
 
 ---
 
@@ -192,13 +212,13 @@ Experimental APIs (clearly marked as such) carry no backward compatibility guara
 For small, well-scoped bug fixes and minor improvements, follow this workflow:
 
 1. **Open or reference an issue.** Verify the bug is reproducible and link the relevant issue number in all subsequent commits and pull requests.
-2. **Fork the `dev` branch.** Name your branch `bugfix/<issue-id>-short-description` (e.g., `bugfix/42-overflow-in-routing`).
+2. **Fork the `develop` branch.** Name your branch `bugfix/<issue-id>-short-description` (e.g., `bugfix/42-overflow-in-routing`).
 3. **Write a failing unit test first.** The test must demonstrate the defect before the fix is applied.
 4. **Implement the minimal fix.** Touch only the code necessary to resolve the issue. Do not refactor adjacent code.
 5. **Ensure all regression tests pass.** If a regression test fails as a result of your change, you must either:
    - Fix the regression, **or**
    - Provide a written, technically justified explanation for why the regression failure is acceptable (included in the pull request description).
-6. **Submit a pull request** against `dev` following the process described in Section 11.
+6. **Submit a pull request** against `develop` following the process described in Section 11.
 
 ---
 
@@ -222,7 +242,7 @@ Self-approvals are not permitted. The PR author may not count toward the communi
 
 Before requesting review, confirm that your PR:
 
-- [ ] Targets the correct branch (`dev` for bug fixes and features; see Section 15 for experimental work)
+- [ ] Targets the correct branch (`develop` for bug fixes and features; see Section 15 for experimental work)
 - [ ] CLA signed — first-time contributors must sign the [CLA](./CLA.md) before the PR can be merged
 - [ ] Includes a clear description of what was changed and why
 - [ ] References any related issues (e.g., `Closes #42`)
@@ -230,13 +250,29 @@ Before requesting review, confirm that your PR:
 - [ ] All existing regression tests pass (or failures are documented and justified)
 - [ ] CI pipeline passes (see Section 12)
 - [ ] Documentation has been updated where applicable (Doxygen comments, README, etc.)
-- [ ] `AUTHORS.md` entry has been added or updated if this is your first contribution
+- [ ] Anyone whose work is in the PR but who isn't a commit author is credited with a `Co-authored-by` line (Section 5); `AUTHORS.md` itself is regenerated at release, so don't edit it
+- [ ] If the PR adds, changes or removes a public C function, struct or enum, the API change checklist below is complete
+
+### API Change Checklist
+
+The public C API (`include/openswmm/engine/*.h`) is consumed by the Python bindings in this repository and, through them, by the WebAssembly package (`openswmm.engine.wasm`), the MCP server (`openswmm.mcp`) and gymnasium. A new C function lands with its Python binding in the same PR: a C function without one fails the `contracts` job and every wheel job. For each new or changed function:
+
+1. **Header.** Declare it with `SWMM_ENGINE_API` and a Doxygen comment (Section 18). The catalog reads the `@brief` as the description, the units from the parameter text (for example "project flow units") and the lifecycle states from the engine parameter, for example `@param[in] engine Engine handle (OPENED or RUNNING state).`
+2. **Cython declaration.** Declare it in the module's `.pxd` (or the `.pyx` extern block). A function deliberately left unbound goes in `KNOWN_UNBOUND` in `python/scripts/api_drift_audit.py`, with the reason.
+3. **Binding and stub.** Wrap it in the `.pyx` and give the Python member a typed signature in the matching `.pyi`. Every stub member must be implemented.
+4. **Enums.** A new `typedef enum SWMM_*` needs its `IntEnum` mirror in `python/openswmm/engine/_enums.py` and `_enums.pyi`.
+5. **Catalog.** Regenerate `python/openswmm/engine/catalog.json` with `python python/scripts/gen_catalog.py`. A new public class must be reachable (a root or a property in `python/scripts/catalog_overrides.json`) or listed under `exclude_classes`. Review the effect of each new method that no rule derives and record it under `effects` (`read`, `write`, `structural` or `file`). A renamed or removed path needs a `renamed` or `removed` entry and a higher `revision`; the generator refuses a silent rename.
+6. **Structs passed by pointer.** A new `SWMM_*` struct that crosses the API by pointer must be added to `STRUCTS_OF_INTEREST` in `openswmm.engine.wasm/tools/gen_bindings.py`, so its layout is checked there. Say so in the PR description.
+7. **Tests.** A C++ unit test under `tests/unit/` and a Python test under `python/tests/`.
+8. **Changelog.** An entry under `[Unreleased]` in `CHANGELOG.md`.
+9. **Run the contract checks.** `python python/scripts/check_all.py` runs every check of the `contracts` job (the API reachability audit, catalog freshness and effect review, engine feature gaps, the stub surface and the contract tests). CI runs the same script. No compiled engine is needed, only `pytest`.
+10. **Downstream.** The `downstream` job runs the MCP, gymnasium and platform contract tests against bindings built from the PR. It also checks the WebAssembly package's `dev` branch against the PR's headers; that check is advisory, and when it fails the PR should say that the WebAssembly raw layer needs a re-sync. The MCP server reaches new catalog members without code changes, but its deny lists and docs may need an update.
 
 ### Merge Policy
 
 - Merges into `main` are performed exclusively by the Technical Manager at release time.
-- Squash merging is preferred for `bugfix` and `feature` branches to keep the `dev` history clean.
-- Merge commits are used when integrating `dev` into a `release` branch to preserve the full history.
+- Squash merging is preferred for `bugfix` and `feature` branches to keep the `develop` history clean.
+- Merge commits are used when integrating `develop` into a `release` branch to preserve the full history.
 
 ---
 
@@ -325,7 +361,7 @@ Accepted proposals are implemented in a dedicated `experimental/<name>` branch. 
 
 - Rigorous **unit tests** covering the new formulation's behavior across the expected parameter space.
 - **Regression tests** as described in Section 17.
-- Code must compile cleanly and not break the existing test suite on the `dev` branch.
+- Code must compile cleanly and not break the existing test suite on the `develop` branch.
 - Implementation notes and algorithm descriptions must be maintained in Doxygen-compatible documentation.
 
 ### Step 4 — Peer Review (Strongly Encouraged)
@@ -342,7 +378,7 @@ See Section 17 for full details. At minimum, the experimental implementation mus
 
 ### Step 6 — Documentation & References
 
-Before a major formulation change can be merged into `dev`, the following documentation must be complete:
+Before a major formulation change can be merged into `develop`, the following documentation must be complete:
 
 - **Doxygen comments** on all new and modified public APIs, structs, and functions.
 - **Inline citations** linking to peer-reviewed references where the formulation is derived from published work.
@@ -351,7 +387,7 @@ Before a major formulation change can be merged into `dev`, the following docume
 
 ---
 
-## 16. Conflict of Interest in Reviewscon
+## 16. Conflict of Interest in Reviews
 
 Scientific software reviews can intersect with contributors' professional interests. To protect the integrity of the review process:
 
@@ -417,7 +453,7 @@ Adding a third-party dependency increases the maintenance burden and risk surfac
 
 | Criterion                | Requirement                                                                                      |
 |--------------------------|--------------------------------------------------------------------------------------------------|
-| **License compatibility**| The dependency's license must be compatible with MIT (e.g., MIT, BSD, Apache 2.0). Copyleft licenses such as GPL are not permitted. |
+| **License compatibility**| The dependency's license must be compatible with the Apache License, Version 2.0 (e.g., Apache-2.0, MIT, BSD). Copyleft licenses such as GPL, and licenses incompatible with Apache-2.0 such as GPLv2-only, are not permitted. |
 | **Maintenance status**   | The dependency must be actively maintained with a responsive upstream community.                 |
 | **Stability**            | The dependency must have a stable, versioned API. Unpinned or volatile dependencies are not acceptable. |
 | **Binary footprint**     | Dependencies that substantially increase compiled binary size must be justified by proportional benefit. |

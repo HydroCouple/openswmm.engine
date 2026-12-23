@@ -1,0 +1,55 @@
+[TITLE]
+#281 (SWMM 5 Lean finding 14): a 3 ft CMP culvert mitered to a 2 % slope
+(inlet code 5) under a steady 60 cfs. Inlet control governs (Q/(A sqrt(D)) =
+4.90 > 4, submerged), so the upstream depth settles at HDS-5's headwater
+HW/D = c (Q/(A sqrt(D)))^2 + Y + 0.7 S = 1.876 -> 5.63 ft. With the slope term
++7.0 S it is 6.01 ft. The average and reported depths of J1 are the steady
+headwater (the Maximum column is the first step's filling spike).
+
+[OPTIONS]
+FLOW_UNITS           CFS
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2026
+START_TIME           00:00:00
+REPORT_START_DATE    01/01/2026
+REPORT_START_TIME    00:00:00
+END_DATE             01/01/2026
+END_TIME             03:00:00
+REPORT_STEP          00:05:00
+ROUTING_STEP         2
+RULE_STEP            00:00:00
+VARIABLE_STEP        0
+INERTIAL_DAMPING     PARTIAL
+NORMAL_FLOW_LIMITED  BOTH
+FORCE_MAIN_EQUATION  H-W
+MIN_SURFAREA         12.566
+
+[JUNCTIONS]
+;;Name  Elev  MaxDepth  InitDepth  SurDepth  Aponded
+J1      100   20        5.6        0         0
+
+[OUTFALLS]
+;;Name  Elev  Type  Gated
+O1      98    FREE  NO
+
+[CONDUITS]
+;;Name  FromNode  ToNode  Length  Roughness  InOffset  OutOffset  InitFlow  MaxFlow
+C1      J1        O1      100     0.013      0         0          0         0
+
+[XSECTIONS]
+;;Link  Shape     Geom1  Geom2  Geom3  Geom4  Barrels  Culvert
+C1      CIRCULAR  3      0      0      0      1        5
+
+[INFLOWS]
+;;Node  Constituent  TimeSeries  Type  Mfactor  Sfactor  Baseline
+J1      FLOW         TS1         FLOW  1.0      1.0
+
+[TIMESERIES]
+;;Name  Date  Time  Value
+TS1           0     60
+TS1           3     60
+
+[REPORT]
+INPUT  NO
+NODES  ALL
+LINKS  ALL

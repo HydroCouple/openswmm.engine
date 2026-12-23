@@ -1,0 +1,62 @@
+[TITLE]
+;;Transects renamed, removed and added in an opened model keep their conduits' references (#350).
+;;TR0 is used by no conduit; C1, C2 and C3 draw TR1, TR2 and TR3; C4 draws the SHAPE curve SH1.
+;;Lengthening makes the run's start read each conduit's roughness again.
+
+[OPTIONS]
+FLOW_UNITS           CFS
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+END_DATE             01/01/2020
+END_TIME             00:30:00
+REPORT_STEP          00:05:00
+ROUTING_STEP         0:00:05
+LENGTHENING_STEP     10
+
+[JUNCTIONS]
+J1      14         6         0          0         0
+
+[OUTFALLS]
+O1      12         FREE        NO
+O2      12         FREE        NO
+O3      12         FREE        NO
+O4      12         FREE        NO
+
+[CONDUITS]
+C1      J1    O1  100     0.013      0         0
+C2      J1    O2  100     0.013      0         0
+C3      J1    O3  100     0.013      0         0
+C4      J1    O4  100     0.013      0         0
+
+[XSECTIONS]
+C1      IRREGULAR  TR1        0      0      0      1
+C2      IRREGULAR  TR2        0      0      0      1
+C3      IRREGULAR  TR3        0      0      0      1
+C4      CUSTOM     2.0        SH1    0      0      1
+
+[TRANSECTS]
+NC 0.02 0.02 0.02
+X1 TR0 4 0 10 0 0 0 0 0
+GR 5 0  0 1  0 9  5 10
+NC 0.03 0.03 0.03
+X1 TR1 4 0 10 0 0 0 0 0
+GR 5 0  0 1  0 9  5 10
+NC 0.05 0.05 0.05
+X1 TR2 4 0 10 0 0 0 0 0
+GR 5 0  0 1  0 9  5 10
+NC 0.08 0.08 0.08
+X1 TR3 4 0 10 0 0 0 0 0
+GR 5 0  0 1  0 9  5 10
+
+[CURVES]
+SH1     SHAPE      0      1.0
+SH1                0.5    0.6
+SH1                1.0    0.2
+
+[DWF]
+J1      FLOW       20
+
+[REPORT]
+INPUT      YES
+LINKS      ALL

@@ -1,10 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Copyright 2026 Caleb Buahin
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """
 GeoPackage Access
 =================
 
 :author: Caleb Buahin
 :copyright: Copyright (c) 2026 Caleb Buahin
-:license: MIT
+:license: Apache-2.0
 
 Type stubs for :mod:`openswmm.engine._geopackage`.
 
@@ -17,11 +33,38 @@ with ``OPENSWMM_WITH_GEOPACKAGE=ON``.
 """
 
 from types import TracebackType
-from typing import Dict, List, Optional, Tuple, Type
+from typing import (Any, Dict, List, Literal, NamedTuple, Optional, Sequence, Tuple, Type,
+                    Union)
+
+from ._exceptions import GeoPackageError
 
 import numpy as np
 import numpy.typing as npt
 
+
+class ControlAction(NamedTuple):
+    """One setting a rule or an API call changed during a run."""
+
+    seq: int
+    elapsed_seconds: float
+    date: float
+    link_id: Optional[str]
+    source: str
+    rule_name: Optional[str]
+    kind: str
+    before: float
+    after: float
+
+class RunEvent(NamedTuple):
+    """One rule change made while a run went."""
+
+    seq: int
+    elapsed_seconds: float
+    date: float
+    call: str
+    rule_name: Optional[str]
+    rule_text_before: Optional[str]
+    rule_text_after: Optional[str]
 
 class GeoPackage:
     """GeoPackage database access for SWMM models, results, and observed data.
@@ -48,7 +91,7 @@ class GeoPackage:
 
         @param path: Path to the C{.gpkg} file.
         @type path: str
-        @raise RuntimeError: If the file cannot be opened.
+        @raise GeoPackageError: If the file cannot be opened.
         """
         ...
 
@@ -109,21 +152,23 @@ class GeoPackage:
     def begin(self) -> None:
         """Begin a transaction for bulk operations.
 
-        @raise RuntimeError: If the transaction cannot be started.
+        @raise LifecycleError: If a transaction is already active.
+        @raise GeoPackageError: If the transaction cannot be started.
         """
         ...
 
     def commit(self) -> None:
         """Commit the current transaction.
 
-        @raise RuntimeError: If the commit fails.
+        @raise LifecycleError: If no transaction is active.
+        @raise GeoPackageError: If the commit fails.
         """
         ...
 
     def rollback(self) -> None:
         """Roll back the current transaction.
 
-        @raise RuntimeError: If the rollback fails.
+        @raise GeoPackageError: If the rollback fails.
         """
         ...
 
@@ -242,6 +287,12 @@ class GeoPackage:
         @raise KeyError: If the summary record is not found.
         """
         ...
+    def control_actions(self, sim_id: str) -> List[ControlAction]:
+        """What rules and API calls set during a run, in the order they set it."""
+        ...
+    def run_events(self, sim_id: str) -> List[RunEvent]:
+        """The rule changes made during a run, in order."""
+        ...
 
     # ====================================================================
     # Write operations - observed data
@@ -273,7 +324,7 @@ class GeoPackage:
         @type units: str
         @return: Series ID (M{>= 0}).
         @rtype: int
-        @raise RuntimeError: If the series cannot be created.
+        @raise GeoPackageError: If the series cannot be created.
         """
         ...
 
@@ -292,7 +343,7 @@ class GeoPackage:
         @param flag: Quality flag (e.g. C{"A"}, C{"P"}), or C{""} for
             none.
         @type flag: str
-        @raise RuntimeError: If the write fails.
+        @raise GeoPackageError: If the write fails.
         """
         ...
 
@@ -321,7 +372,7 @@ class GeoPackage:
         @param flags: Optional list of quality-flag strings, one per
             timestamp.
         @type flags: Optional[List[str]]
-        @raise RuntimeError: If the bulk write fails.
+        @raise GeoPackageError: If the bulk write fails.
         @raise MemoryError: If the C string-pointer arrays cannot be
             allocated.
         """
@@ -385,7 +436,18 @@ class GeoPackage:
         @type sql: str
         @return: Double-precision result of the query.
         @rtype: float
-        @raise RuntimeError: If the query fails.
+        @raise GeoPackageError: If the query fails.
+        """
+        ...
+
+    def query_text(self, sql: str) -> str:
+        """Execute a read-only SQL query and return the first result as text.
+
+        @param sql: C{SELECT} query string.
+        @type sql: str
+        @return: Text of the first row's first column; C{""} for a NULL value.
+        @rtype: str
+        @raise GeoPackageError: If the query fails or returns no row.
         """
         ...
 
@@ -423,3 +485,415 @@ def is_registered() -> bool:
     @rtype: bool
     """
     ...
+
+
+# ====================================================================
+# Scenario and revision history (openswmm_scenario.h)
+# ====================================================================
+
+class HistoryError(GeoPackageError):
+    """A history call failed.
+
+    @ivar reason: Why, as one word: C{not_found}, C{ambiguous}, C{dirty},
+        C{no_working_copy}, C{exists}, C{invalid}, C{corrupt}, C{conflict},
+        C{model} or C{error}.
+    """
+
+    reason: str
+
+    def __init__(self, reason: str, message: str) -> None: ...
+
+
+class HistoryStatus(NamedTuple):
+    """The working copy against the revision it started from; from ``History.status()``."""
+    scenario: str
+    base_revision_id: str
+    base_model_hash: str
+    model_hash: str
+    has_working_copy: bool
+    dirty: bool
+    objects: int
+    added: int
+    removed: int
+    modified: int
+    moved: int
+    renamed: int
+
+
+class HistoryRef(NamedTuple):
+    """A scenario or milestone; from ``History.refs()``."""
+    name: str
+    kind: str
+    revision_id: str
+    description: Optional[str]
+    created_at: str
+    updated_at: str
+
+
+class HistoryChange(NamedTuple):
+    """One change between two states of the project; from ``History.compare()``."""
+    object_kind: str
+    object_id: str
+    change: str
+    table_name: Optional[str]
+    column_name: Optional[str]
+    old_value: Optional[str]
+    new_value: Optional[str]
+    renamed_from: Optional[str]
+    extent: Optional[Tuple[float, float, float, float]]
+    display_units: bool
+
+
+class Revision(NamedTuple):
+    """One revision of the history; from ``History.log()``."""
+    revision_id: str
+    snapshot_id: str
+    model_hash: str
+    kind: str
+    message: Optional[str]
+    author: Optional[str]
+    agent_session: Optional[str]
+    app: Optional[str]
+    created_at: str
+    rebased_from: Optional[str]
+    parents: List[str]
+    scenarios: List[str]
+    milestones: List[str]
+    runs: List[str]
+
+
+class JournalEntry(NamedTuple):
+    """One entry of the intent journal; from ``History.journal()``."""
+    session_id: str
+    seq: int
+    at: str
+    actor: str
+    agent_session: Optional[str]
+    description: str
+    object_refs: Optional[str]
+    undone: bool
+    revision_id: Optional[str]
+
+
+class Attachment(NamedTuple):
+    """Content kept with a revision under a kind; from ``History.attachments()``."""
+    revision_id: str
+    kind: str
+    content: str
+    created_at: str
+    actor: str
+
+
+class PatchInfo(NamedTuple):
+    """A patch file's header and block counts; from ``inspect_patch()``. Absent text is ``""``."""
+    patch_id: str
+    title: str
+    author: str
+    agent: str
+    created: str
+    source: str
+    from_revision: str
+    from_model: str
+    to_revision: str
+    to_model: str
+    schema: str
+    units: str
+    crs: str
+    omitted: str
+    verified: bool
+    hash_version: int
+    changes: int
+    added: int
+    removed: int
+    modified: int
+    renamed: int
+    moved: int
+    replaced: int
+
+
+class PatchChange(NamedTuple):
+    """One change of a patch checked or applied against a model; in ``PatchReport.changes``."""
+    block: int
+    object_kind: str
+    object_id: str
+    target_id: Optional[str]
+    change: str
+    table_name: Optional[str]
+    column_name: Optional[str]
+    key: Optional[str]
+    expected: Optional[str]
+    target: Optional[str]
+    patch: Optional[str]
+    status: str
+    reason: Optional[str]
+    action: Optional[str]
+    written: Optional[str]
+    extent: Optional[Tuple[float, float, float, float]]
+
+
+class PatchReport(NamedTuple):
+    """What checking or applying a patch did; from ``History.check_patch()``,
+    ``History.apply_patch()`` and ``apply_patch_to_inp()``."""
+    patch_id: str
+    title: str
+    clean: int
+    already: int
+    conflicts: int
+    skipped: int
+    resolved: int
+    overwritten: int
+    written: int
+    applied: bool
+    refused: Optional[str]
+    applied_in: Optional[str]
+    revision_id: Optional[str]
+    error: Optional[str]
+    warnings: List[str]
+    model_errors: List[str]
+    model_warnings: List[str]
+    changes: List[PatchChange]
+
+
+class MergeConflict(NamedTuple):
+    """One conflict of a merge; in ``MergeResult.conflicts``."""
+    seq: int
+    object_kind: str
+    object_id: str
+    table_name: Optional[str]
+    column_name: Optional[str]
+    key: Optional[str]
+    ancestor: Optional[str]
+    ours: Optional[str]
+    theirs: Optional[str]
+    reason: Optional[str]
+    choice: Optional[str]
+    value: Optional[str]
+    can_take: bool
+    can_value: bool
+
+
+class MergeResult(NamedTuple):
+    """The merge in progress; from ``History.merge()`` and ``History.resolve()``."""
+    ours: str
+    theirs: str
+    ancestor: str
+    started_at: str
+    actor: str
+    open: int
+    written: bool
+    refused: Optional[str]
+    conflicts: List[MergeConflict]
+    report: PatchReport
+
+
+class UpdateChange(NamedTuple):
+    """One change of a scenario's update; in ``UpdateScenario.changes``."""
+    object_kind: str
+    object_id: str
+    table_name: Optional[str]
+    column_name: Optional[str]
+    key: Optional[str]
+    ancestor: Optional[str]
+    source: Optional[str]
+    scenario: Optional[str]
+    status: str
+    reason: Optional[str]
+    choice: Optional[str]
+    value: Optional[str]
+    can_keep: bool
+    can_take: bool
+    can_value: bool
+
+
+class UpdateScenario(NamedTuple):
+    """What an update did to one scenario; in ``UpdateResult.scenarios``."""
+    name: str
+    built_on: Optional[str]
+    outcome: str
+    revision_id: Optional[str]
+    reason: Optional[str]
+    changes: List[UpdateChange]
+
+
+class UpdateResult(NamedTuple):
+    """The outcome of ``History.update_from()``."""
+    batch: Optional[str]
+    scenarios: List[UpdateScenario]
+
+
+class History:
+    """Scenarios, revisions and the edit journal of one GeoPackage project.
+
+    A thin layer over the C{swmm_scn_*} calls of C{openswmm_scenario.h}.
+    Every C{ref} argument takes a scenario or milestone name, a revision ID
+    or a unique prefix of one (four characters or more), or a run ID.
+    """
+
+    def __init__(self, gpkg: GeoPackage) -> None:
+        """Use the history of an open project."""
+        ...
+
+    def enable(self) -> None:
+        """Create the history tables; harmless when they exist."""
+        ...
+
+    def adopt(self) -> int:
+        """Turn the saved model and the runs of an older file into revisions; return how many."""
+        ...
+
+    def status(self) -> HistoryStatus:
+        """The working copy against the revision it started from."""
+        ...
+
+    def commit(self, message: Optional[str], author: str,
+               agent_session: Optional[str] = None, app: Optional[str] = None) -> str:
+        """Record the working copy as a revision; return its ID (the base's when nothing changed)."""
+        ...
+
+    def switch(self, ref: str, on_dirty: Literal["refuse", "park", "discard"] = "refuse",
+               author: Optional[str] = None, agent_session: Optional[str] = None,
+               app: Optional[str] = None) -> None:
+        """Make a revision the working copy, and its scenario current; parked changes are by
+        the author named, else by the newest uncommitted journal entry's."""
+        ...
+
+    def revert(self, ref: str, message: Optional[str], author: str,
+               agent_session: Optional[str] = None, app: Optional[str] = None) -> str:
+        """Undo a revision as a new revision of kind revert; return its ID (the base's when
+        the working copy holds none of its changes)."""
+        ...
+
+    def create(self, name: str, from_ref: Optional[str] = None,
+               description: Optional[str] = None) -> None:
+        """Start a scenario."""
+        ...
+
+    def tag(self, name: str, ref: Optional[str] = None, note: Optional[str] = None) -> None:
+        """Name a revision with a milestone that never moves."""
+        ...
+
+    def refs(self) -> List[HistoryRef]:
+        """Scenarios and milestones, by name."""
+        ...
+
+    def compare(self, from_ref: Optional[str] = None,
+                to_ref: Optional[str] = None) -> List[HistoryChange]:
+        """What changed between two refs; C{None} means the base and the working copy."""
+        ...
+
+    def log(self, ref: Optional[str] = None) -> List[Revision]:
+        """A revision and its ancestors, newest first."""
+        ...
+
+    def run_revision(self, simulation_id: str) -> Optional[str]:
+        """The revision a run used, or C{None} for a run of a file without history."""
+        ...
+
+    def journal_append(self, session: str, description: str, author: str,
+                       object_refs: Optional[List[Dict[str, str]]] = None,
+                       agent_session: Optional[str] = None, app: Optional[str] = None) -> None:
+        """Record one edit in the journal of uncommitted changes."""
+        ...
+
+    def journal_undo(self, session: str) -> int:
+        """Flag the newest standing entry of a session as undone; return its number or 0."""
+        ...
+
+    def journal_redo(self, session: str) -> int:
+        """Clear the undone flag of the oldest undone entry; return its number or 0."""
+        ...
+
+    def journal_draft(self) -> str:
+        """A commit message drafted from the standing uncommitted entries."""
+        ...
+
+    def journal(self, revision_id: Optional[str] = None) -> List[JournalEntry]:
+        """The journal entries of a revision, or the uncommitted ones (C{None})."""
+        ...
+
+    def patch_text(self, from_ref: Optional[str] = None, to_ref: Optional[str] = None,
+                   kinds: Optional[List[str]] = None, ids: Optional[List[str]] = None,
+                   title: Optional[str] = None, author: Optional[str] = None,
+                   agent_session: Optional[str] = None, app: Optional[str] = None) -> str:
+        """The patch from one state of the project to another, as text."""
+        ...
+
+    def patch_create(self, path: str, from_ref: Optional[str] = None,
+                     to_ref: Optional[str] = None, kinds: Optional[List[str]] = None,
+                     ids: Optional[List[str]] = None, title: Optional[str] = None,
+                     author: Optional[str] = None, agent_session: Optional[str] = None,
+                     app: Optional[str] = None) -> None:
+        """Write the patch from one state of the project to another."""
+        ...
+
+    def export_inp(self, path: str, ref: Optional[str] = None) -> None:
+        """Write a revision's model, or the working copy, as an .inp file."""
+        ...
+
+    def export_prov(self, path: str, simulation_id: Optional[str] = None) -> None:
+        """Write a W3C PROV-JSON document: a run's, or the head revision's lineage."""
+        ...
+
+    def check_patch(self, path: str, mode: str = "strict", reverse: bool = False,
+                    id_map: Optional[str] = None,
+                    resolutions: Optional[Dict[int, Any]] = None) -> PatchReport:
+        """Classify every change of a patch against the working copy; write nothing."""
+        ...
+
+    def apply_patch(self, path: str, mode: str = "strict", reverse: bool = False,
+                    id_map: Optional[str] = None, commit: bool = False,
+                    message: Optional[str] = None, author: Optional[str] = None,
+                    agent_session: Optional[str] = None, app: Optional[str] = None,
+                    resolutions: Optional[Dict[int, Any]] = None) -> PatchReport:
+        """Apply a patch to the working copy; a refused apply returns its report."""
+        ...
+
+    def merge(self, theirs: Optional[str] = None) -> Optional[MergeResult]:
+        """Combine another revision into the working copy (a three-way merge), or report
+        the merge in progress; ``None`` when there is nothing to combine."""
+        ...
+
+    def resolve(self, conflict: int, choice: Any) -> MergeResult:
+        """Answer one conflict of the merge in progress: ``"ours"``, ``"theirs"`` or
+        ``("value", text)``."""
+        ...
+
+    def update_from(self, source: str = "Baseline",
+                    targets: Union[None, str, Sequence[str]] = None, *,
+                    method: str = "rebase", revisions: Optional[Sequence[str]] = None,
+                    include_children: bool = False, dry_run: bool = False,
+                    message: Optional[str] = None, author: Optional[str] = None,
+                    agent_session: Optional[str] = None, app: Optional[str] = None,
+                    resolutions: Optional[Dict[Tuple[str, int], Any]] = None) -> UpdateResult:
+        """Carry a source's revisions into the scenarios built on it, by ``"rebase"`` or
+        ``"merge"``; a scenario with a conflict left is reported and left as it is."""
+        ...
+
+    def update_undo(self, batch: Optional[str] = None) -> None:
+        """Put every scenario of an update (``None``: the newest not undone) back."""
+        ...
+
+    def attach(self, kind: str, content: str, author: str, ref: Optional[str] = None,
+               agent_session: Optional[str] = None, app: Optional[str] = None) -> None:
+        """Keep content with a revision under a kind, replacing what it had under that kind."""
+        ...
+
+    def attachments(self, ref: Optional[str] = None,
+                    kind: Optional[str] = None) -> List[Attachment]:
+        """A revision's attachments, by kind; ``kind`` picks one."""
+        ...
+
+
+def apply_patch_to_inp(inp_in: str, path: str, inp_out: Optional[str] = None,
+                       mode: str = "strict", reverse: bool = False,
+                       id_map: Optional[str] = None,
+                       resolutions: Optional[Dict[int, Any]] = None) -> PatchReport:
+    """Apply a patch to a model kept as an .inp file; the old file is kept as .orig."""
+    ...
+
+
+def inspect_patch(path: str) -> PatchInfo:
+    """Read a patch file without a model: its header, whether its patch-id
+    verifies, and its blocks by change."""
+    ...
+

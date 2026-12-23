@@ -1,0 +1,282 @@
+[TITLE]
+Issue #7 (EPA SWMM #206): two identical catchments, CN 86 and 87, drying time 1 day, no
+;;evaporation, 10 mm/h for the whole of day 1 and again for the whole of day 8 (the
+;;reporter's model). The CN 87 catchment's soil fills in the first storm and its 5 mm of
+;;depression storage stays ponded, so with the SWMM 5 rule its inter-event time never
+;;advanced and the second storm infiltrated nothing.
+;;Shared by test_infiltration.cpp (6.0) and test_solver_cn_interevent.cpp (5.3.0).
+
+[OPTIONS]
+;;Option             Value
+FLOW_UNITS           CMS
+INFILTRATION         CURVE_NUMBER
+FLOW_ROUTING         DYNWAVE
+LINK_OFFSETS         ELEVATION
+MIN_SLOPE            0
+ALLOW_PONDING        NO
+SKIP_STEADY_STATE    YES
+
+START_DATE           07/22/1967
+START_TIME           00:00:00
+REPORT_START_DATE    07/22/1967
+REPORT_START_TIME    00:00:00
+END_DATE             08/05/1967
+END_TIME             00:00:00
+SWEEP_START          01/01
+SWEEP_END            12/31
+DRY_DAYS             0
+REPORT_STEP          00:15:00
+WET_STEP             00:15:00
+DRY_STEP             00:15:00
+ROUTING_STEP         900
+RULE_STEP            00:00:00
+
+INERTIAL_DAMPING     PARTIAL
+NORMAL_FLOW_LIMITED  BOTH
+FORCE_MAIN_EQUATION  H-W
+SURCHARGE_METHOD     Slot
+VARIABLE_STEP        0
+LENGTHENING_STEP     0
+MIN_SURFAREA         0
+MAX_TRIALS           8
+HEAD_TOLERANCE       0.0015
+SYS_FLOW_TOL         5
+LAT_FLOW_TOL         5
+MINIMUM_STEP         0.5
+THREADS              1
+
+[EVAPORATION]
+;;Data Source    Parameters
+;;-------------- ----------------
+CONSTANT         0
+DRY_ONLY         NO
+
+[RAINGAGES]
+;;Name           Format    Interval SCF      Source    
+;;-------------- --------- -------- -------- ----------
+RG1              INTENSITY 0:15     1.0      TIMESERIES CNTEST2         
+
+[SUBCATCHMENTS]
+;;Name           Rain Gage        Outlet           Area     %Imperv  Width    %Slope   CurbLen  SnowPack        
+;;-------------- ---------------- ---------------- -------- -------- -------- -------- -------- ----------------
+DryT010-CN86     RG1              OF-DryT010-CN86  1        1        100      1        0                        
+DryT010-CN87     RG1              OF-DryT010-CN87  1        1        100      1        0                        
+
+[SUBAREAS]
+;;Subcatchment   N-Imperv   N-Perv     S-Imperv   S-Perv     PctZero    RouteTo    PctRouted 
+;;-------------- ---------- ---------- ---------- ---------- ---------- ---------- ----------
+DryT010-CN86     0.013      0.25       2          5          0          OUTLET    
+DryT010-CN87     0.013      0.25       2          5          0          OUTLET    
+
+[INFILTRATION]
+;;Subcatchment   Param1     Param2     Param3     Param4     Param5    
+;;-------------- ---------- ---------- ---------- ---------- ----------
+DryT010-CN86     86         0.5        1.0        0          0         
+DryT010-CN87     87         0.5        1.0        0          0         
+
+[OUTFALLS]
+;;Name           Elevation  Type       Stage Data       Gated    Route To        
+;;-------------- ---------- ---------- ---------------- -------- ----------------
+OF-DryT010-CN86  0          FREE                        NO                       
+OF-DryT010-CN87  0          FREE                        NO                       
+
+[TIMESERIES]
+;;Name           Time(h)    Value(mm/h)
+CNTEST2                   0 10
+CNTEST2                0.25 10
+CNTEST2                 0.5 10
+CNTEST2                0.75 10
+CNTEST2                   1 10
+CNTEST2                1.25 10
+CNTEST2                 1.5 10
+CNTEST2                1.75 10
+CNTEST2                   2 10
+CNTEST2                2.25 10
+CNTEST2                 2.5 10
+CNTEST2                2.75 10
+CNTEST2                   3 10
+CNTEST2                3.25 10
+CNTEST2                 3.5 10
+CNTEST2                3.75 10
+CNTEST2                   4 10
+CNTEST2                4.25 10
+CNTEST2                 4.5 10
+CNTEST2                4.75 10
+CNTEST2                   5 10
+CNTEST2                5.25 10
+CNTEST2                 5.5 10
+CNTEST2                5.75 10
+CNTEST2                   6 10
+CNTEST2                6.25 10
+CNTEST2                 6.5 10
+CNTEST2                6.75 10
+CNTEST2                   7 10
+CNTEST2                7.25 10
+CNTEST2                 7.5 10
+CNTEST2                7.75 10
+CNTEST2                   8 10
+CNTEST2                8.25 10
+CNTEST2                 8.5 10
+CNTEST2                8.75 10
+CNTEST2                   9 10
+CNTEST2                9.25 10
+CNTEST2                 9.5 10
+CNTEST2                9.75 10
+CNTEST2                  10 10
+CNTEST2               10.25 10
+CNTEST2                10.5 10
+CNTEST2               10.75 10
+CNTEST2                  11 10
+CNTEST2               11.25 10
+CNTEST2                11.5 10
+CNTEST2               11.75 10
+CNTEST2                  12 10
+CNTEST2               12.25 10
+CNTEST2                12.5 10
+CNTEST2               12.75 10
+CNTEST2                  13 10
+CNTEST2               13.25 10
+CNTEST2                13.5 10
+CNTEST2               13.75 10
+CNTEST2                  14 10
+CNTEST2               14.25 10
+CNTEST2                14.5 10
+CNTEST2               14.75 10
+CNTEST2                  15 10
+CNTEST2               15.25 10
+CNTEST2                15.5 10
+CNTEST2               15.75 10
+CNTEST2                  16 10
+CNTEST2               16.25 10
+CNTEST2                16.5 10
+CNTEST2               16.75 10
+CNTEST2                  17 10
+CNTEST2               17.25 10
+CNTEST2                17.5 10
+CNTEST2               17.75 10
+CNTEST2                  18 10
+CNTEST2               18.25 10
+CNTEST2                18.5 10
+CNTEST2               18.75 10
+CNTEST2                  19 10
+CNTEST2               19.25 10
+CNTEST2                19.5 10
+CNTEST2               19.75 10
+CNTEST2                  20 10
+CNTEST2               20.25 10
+CNTEST2                20.5 10
+CNTEST2               20.75 10
+CNTEST2                  21 10
+CNTEST2               21.25 10
+CNTEST2                21.5 10
+CNTEST2               21.75 10
+CNTEST2                  22 10
+CNTEST2               22.25 10
+CNTEST2                22.5 10
+CNTEST2               22.75 10
+CNTEST2                  23 10
+CNTEST2               23.25 10
+CNTEST2                23.5 10
+CNTEST2               23.75 10
+CNTEST2                 168 10
+CNTEST2              168.25 10
+CNTEST2               168.5 10
+CNTEST2              168.75 10
+CNTEST2                 169 10
+CNTEST2              169.25 10
+CNTEST2               169.5 10
+CNTEST2              169.75 10
+CNTEST2                 170 10
+CNTEST2              170.25 10
+CNTEST2               170.5 10
+CNTEST2              170.75 10
+CNTEST2                 171 10
+CNTEST2              171.25 10
+CNTEST2               171.5 10
+CNTEST2              171.75 10
+CNTEST2                 172 10
+CNTEST2              172.25 10
+CNTEST2               172.5 10
+CNTEST2              172.75 10
+CNTEST2                 173 10
+CNTEST2              173.25 10
+CNTEST2               173.5 10
+CNTEST2              173.75 10
+CNTEST2                 174 10
+CNTEST2              174.25 10
+CNTEST2               174.5 10
+CNTEST2              174.75 10
+CNTEST2                 175 10
+CNTEST2              175.25 10
+CNTEST2               175.5 10
+CNTEST2              175.75 10
+CNTEST2                 176 10
+CNTEST2              176.25 10
+CNTEST2               176.5 10
+CNTEST2              176.75 10
+CNTEST2                 177 10
+CNTEST2              177.25 10
+CNTEST2               177.5 10
+CNTEST2              177.75 10
+CNTEST2                 178 10
+CNTEST2              178.25 10
+CNTEST2               178.5 10
+CNTEST2              178.75 10
+CNTEST2                 179 10
+CNTEST2              179.25 10
+CNTEST2               179.5 10
+CNTEST2              179.75 10
+CNTEST2                 180 10
+CNTEST2              180.25 10
+CNTEST2               180.5 10
+CNTEST2              180.75 10
+CNTEST2                 181 10
+CNTEST2              181.25 10
+CNTEST2               181.5 10
+CNTEST2              181.75 10
+CNTEST2                 182 10
+CNTEST2              182.25 10
+CNTEST2               182.5 10
+CNTEST2              182.75 10
+CNTEST2                 183 10
+CNTEST2              183.25 10
+CNTEST2               183.5 10
+CNTEST2              183.75 10
+CNTEST2                 184 10
+CNTEST2              184.25 10
+CNTEST2               184.5 10
+CNTEST2              184.75 10
+CNTEST2                 185 10
+CNTEST2              185.25 10
+CNTEST2               185.5 10
+CNTEST2              185.75 10
+CNTEST2                 186 10
+CNTEST2              186.25 10
+CNTEST2               186.5 10
+CNTEST2              186.75 10
+CNTEST2                 187 10
+CNTEST2              187.25 10
+CNTEST2               187.5 10
+CNTEST2              187.75 10
+CNTEST2                 188 10
+CNTEST2              188.25 10
+CNTEST2               188.5 10
+CNTEST2              188.75 10
+CNTEST2                 189 10
+CNTEST2              189.25 10
+CNTEST2               189.5 10
+CNTEST2              189.75 10
+CNTEST2                 190 10
+CNTEST2              190.25 10
+CNTEST2               190.5 10
+CNTEST2              190.75 10
+CNTEST2                 191 10
+CNTEST2              191.25 10
+CNTEST2               191.5 10
+CNTEST2              191.75 10
+
+[REPORT]
+INPUT      NO
+SUBCATCHMENTS ALL
+NODES NONE
+LINKS NONE

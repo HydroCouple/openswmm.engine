@@ -11,7 +11,9 @@ import numpy as np
 
 # Skip all tests if GeoPackage not built
 try:
-    from openswmm.engine._geopackage import GeoPackage, register, is_registered
+    from openswmm.engine._geopackage import (
+        GeoPackage, GeoPackageError, register, is_registered,
+    )
 except ImportError:  # pragma: no cover - environment dependent
     raise unittest.SkipTest(
         "GeoPackage bindings not available (build with -DOPENSWMM_WITH_GEOPACKAGE=ON)"
@@ -211,6 +213,13 @@ class TestAdHocQueries(GeoPackageCase):
         gpkg = self.gpkg_with_schema()
         v = gpkg.query_double("SELECT 3.14159")
         self.assertAlmostEqual(v, 3.14159, delta=1e-4)
+
+    def test_query_text(self):
+        gpkg = self.gpkg_with_schema()
+        self.assertEqual(gpkg.query_text("SELECT 'six; seven'"), "six; seven")
+        self.assertEqual(gpkg.query_text("SELECT NULL"), "")
+        with self.assertRaises(GeoPackageError):
+            gpkg.query_text("SELECT 1 WHERE 0")
 
 
 # ============================================================================

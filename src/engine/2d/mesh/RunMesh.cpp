@@ -1,0 +1,436 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * @file RunMesh.cpp
+ * @brief Run mesh of a refinement forest over an authored mesh (see RunMesh.hpp).
+ */
+#include "RunMesh.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <limits>
+#include <numeric>
+#include <queue>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+#include "../data/BoundaryData.hpp"
+#include "MeshBuilder.hpp"
+#include "VertexReconstruction.hpp"
+
+namespace openswmm::twoD {
+
+namespace {
+
+std::string cellName(int c) {
+    return "run cell " + std::to_string(c);
+}
+
+/// Whether (px, py) lies in the triangle (ax, ay), (bx, by), (cx, cy), either orientation, to a
+/// relative tolerance of the triangle's area.
+bool insideTriangle(double px, double py, double ax, double ay, double bx, double by, double cx,
+                    double cy) noexcept {
+    const double area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
+    if (area == 0.0)
+        return false;
+    const double s = 1.0 / area;
+    const double w0 = ((bx - px) * (cy - py) - (cx - px) * (by - py)) * s;
+    const double w1 = ((cx - px) * (ay - py) - (ax - px) * (cy - py)) * s;
+    const double w2 = 1.0 - w0 - w1;
+    const double tol = -1e-9;
+    return w0 >= tol && w1 >= tol && w2 >= tol;
+}
+
+} // namespace
+
+std::vector<std::uint8_t> pinnedAuthoredCells(const MeshData& a, const BoundaryData* b,
+                                              std::span<const int> extra) {
+    const int n = a.n_cells();
+    if (a.tri_area.size() != static_cast<std::size_t>(n) ||
+        a.cell_nbr.size() < static_cast<std::size_t>(n) * kMaxCellVerts)
+        throw std::invalid_argument("pinnedAuthoredCells: the authored mesh has no topology");
+    std::vector<std::uint8_t> out(static_cast<std::size_t>(n), 0);
+    for (int c = 0; c < n; ++c) {
+        auto& pin = out[static_cast<std::size_t>(c)];
+        const auto ci = static_cast<std::size_t>(c);
+        if (a.tri_coupled_node[ci] >= 0 || !a.tri_coupled_node_name[ci].empty())
+            pin = 1;
+        const int nv = a.cell_vertex_count(c);
+        for (int k = 0; k < nv; ++k) {
+            const int slot = c * kMaxCellVerts + k;
+            const auto si = static_cast<std::size_t>(slot);
+            if (a.cell_neighbour(c, k) < 0)
+                pin = 1;
+            if (a.edge_conveyance[si] != 1.0)
+                pin = 1;
+            if (b && slot < b->size()) {
+                if (b->edge_bc_type[si] != static_cast<int8_t>(BoundaryType::WALL))
+                    pin = 1;
+                if (b->edge_wall_drag[si] != 0.0)
+                    pin = 1;
+            }
+            const auto v = static_cast<std::size_t>(a.cell_vertex(c, k));
+            if (a.vert_coupled_node[v] >= 0 || !a.vert_coupled_node_name[v].empty())
+                pin = 1;
+        }
+    }
+    for (const auto& row : a.tri_couplings)
+        if (row.tri >= 0 && row.tri < n)
+            out[static_cast<std::size_t>(row.tri)] = 1;
+    for (const auto& row : a.subcatch_cells)
+        if (row.cell >= 0 && row.cell < n)
+            out[static_cast<std::size_t>(row.cell)] = 1;
+    for (const int c : extra)
+        if (c >= 0 && c < n)
+            out[static_cast<std::size_t>(c)] = 1;
+    return out;
+}
+
+namespace {
+
+/// Order the run cells by the first authored cell each covers. [2D_TRIANGLES] is required to be
+/// in the tree's closure order (closureMismatch), so with nothing coarsened the leaf order is the
+/// authored order already; under coarsening this keeps the run order aligned with it, a coarse
+/// cell sitting where its first authored cell was.
+void orderByFirstAuthored(LeafMesh& lm, CellOverlaps& ov) {
+    const int nc = static_cast<int>(lm.tri.size() / 3);
+    std::vector<int> key(static_cast<std::size_t>(nc), std::numeric_limits<int>::max());
+    for (int c = 0; c < nc; ++c)
+        for (int e = ov.offset[static_cast<std::size_t>(c)];
+             e < ov.offset[static_cast<std::size_t>(c) + 1]; ++e)
+            key[static_cast<std::size_t>(c)] = std::min(key[static_cast<std::size_t>(c)],
+                                                        ov.authored[static_cast<std::size_t>(e)]);
+    std::vector<int> order(static_cast<std::size_t>(nc));
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [&](int x, int y) {
+        return key[static_cast<std::size_t>(x)] < key[static_cast<std::size_t>(y)];
+    });
+    LeafMesh pl;
+    pl.vx = std::move(lm.vx);
+    pl.vy = std::move(lm.vy);
+    pl.vz = std::move(lm.vz);
+    pl.leaf_vertex = std::move(lm.leaf_vertex);
+    pl.tri.reserve(lm.tri.size());
+    pl.base_cell.reserve(lm.base_cell.size());
+    pl.node.reserve(lm.node.size());
+    pl.level.reserve(lm.level.size());
+    pl.green.reserve(lm.green.size());
+    CellOverlaps po;
+    po.offset.reserve(ov.offset.size());
+    po.authored.reserve(ov.authored.size());
+    po.fraction.reserve(ov.fraction.size());
+    po.offset.push_back(0);
+    for (const int o : order) {
+        const auto oi = static_cast<std::size_t>(o);
+        for (int k = 0; k < 3; ++k)
+            pl.tri.push_back(lm.tri[oi * 3 + static_cast<std::size_t>(k)]);
+        pl.base_cell.push_back(lm.base_cell[oi]);
+        pl.node.push_back(lm.node[oi]);
+        pl.level.push_back(lm.level[oi]);
+        pl.green.push_back(lm.green[oi]);
+        for (int e = ov.offset[oi]; e < ov.offset[oi + 1]; ++e) {
+            po.authored.push_back(ov.authored[static_cast<std::size_t>(e)]);
+            po.fraction.push_back(ov.fraction[static_cast<std::size_t>(e)]);
+        }
+        po.offset.push_back(static_cast<int>(po.authored.size()));
+    }
+    lm = std::move(pl);
+    ov = std::move(po);
+}
+
+} // namespace
+
+RunMesh buildRunMesh(const RefinementForest& f, const MeshData& a,
+                     std::span<const std::uint8_t> pinned_a) {
+    const int na = a.n_cells();
+    if (!f.attached())
+        throw std::invalid_argument("RunMesh: the forest is not attached to an authored mesh");
+    if (f.vertexCount() != a.n_vertices())
+        throw std::invalid_argument("RunMesh: the forest has " + std::to_string(f.vertexCount()) +
+                                    " vertices, the authored mesh " +
+                                    std::to_string(a.n_vertices()));
+    if (a.tri_area.size() != static_cast<std::size_t>(na) ||
+        a.tri_cx.size() != static_cast<std::size_t>(na))
+        throw std::invalid_argument("RunMesh: the authored mesh has no topology");
+    if (pinned_a.size() != static_cast<std::size_t>(na))
+        throw std::invalid_argument("RunMesh: one pinned flag per authored cell is required");
+    for (int c = 0; c < na; ++c)
+        if (a.cell_vertex_count(c) != 3)
+            throw std::invalid_argument("RunMesh: the authored mesh has a quad (cell " +
+                                        std::to_string(c) + ")");
+
+    RunMesh r;
+    r.leaf = f.leafMesh();
+    r.overlaps = f.overlaps(r.leaf);
+    if (r.overlaps.offset.size() != r.leaf.tri.size() / 3 + 1)
+        throw std::logic_error("RunMesh: overlaps do not match the leaf mesh");
+    orderByFirstAuthored(r.leaf, r.overlaps);
+    const LeafMesh& lm = r.leaf;
+    const CellOverlaps& ov = r.overlaps;
+    const int nc = static_cast<int>(lm.tri.size() / 3);
+
+    // Leaf-mesh vertex -> forest (= authored) vertex.
+    std::vector<int> forest_of_leaf(lm.vx.size(), -1);
+    for (int v = 0; v < f.vertexCount(); ++v) {
+        const int to = lm.leaf_vertex[static_cast<std::size_t>(v)];
+        if (to >= 0)
+            forest_of_leaf[static_cast<std::size_t>(to)] = v;
+    }
+
+    MeshData& m = r.mesh;
+    // Vertices: every authored vertex, at its id.
+    m.resize_vertices(a.n_vertices());
+    m.vx = a.vx;
+    m.vy = a.vy;
+    m.vz = a.vz;
+    m.vtag = a.vtag;
+    m.vert_coupled_node = a.vert_coupled_node;
+    m.vert_coupled_node_name = a.vert_coupled_node_name;
+    m.vert_coupling_cd = a.vert_coupling_cd;
+    m.vert_coupling_cd_set = a.vert_coupling_cd_set;
+    m.vert_coupling_area = a.vert_coupling_area;
+    m.vert_coupling_area_set = a.vert_coupling_area_set;
+
+    // Cells: the leaves and green halves, in the order of their first authored cell.
+    m.resize_triangles(nc);
+    r.level.resize(static_cast<std::size_t>(nc));
+    r.pinned.assign(static_cast<std::size_t>(nc), 0);
+    r.cells_of_node.assign(static_cast<std::size_t>(f.nodeCount()), {-1, -1});
+    bool identity = nc == na;
+    for (int c = 0; c < nc; ++c) {
+        const auto ci = static_cast<std::size_t>(c);
+        const int v0 = forest_of_leaf[static_cast<std::size_t>(lm.tri[ci * 3])];
+        const int v1 = forest_of_leaf[static_cast<std::size_t>(lm.tri[ci * 3 + 1])];
+        const int v2 = forest_of_leaf[static_cast<std::size_t>(lm.tri[ci * 3 + 2])];
+        m.set_triangle(c, v0, v1, v2);
+        r.level[ci] = lm.green[ci] ? static_cast<std::int8_t>(-(lm.level[ci] + 1)) : lm.level[ci];
+        auto& cells = r.cells_of_node[static_cast<std::size_t>(lm.node[ci])];
+        (cells[0] < 0 ? cells[0] : cells[1]) = c;
+        if (identity &&
+            (a.cell_vertex(c, 0) != v0 || a.cell_vertex(c, 1) != v1 || a.cell_vertex(c, 2) != v2))
+            identity = false;
+
+        const int e0 = ov.offset[ci], e1 = ov.offset[ci + 1];
+        for (int e = e0; e < e1; ++e)
+            if (pinned_a[static_cast<std::size_t>(ov.authored[static_cast<std::size_t>(e)])])
+                r.pinned[ci] = 1;
+
+        if (e1 - e0 == 1 && ov.fraction[static_cast<std::size_t>(e0)] == 1.0) {
+            // One authored cell is this run cell: every column copied as it is.
+            const auto ai = static_cast<std::size_t>(ov.authored[static_cast<std::size_t>(e0)]);
+            m.mannings_n[ci] = a.mannings_n[ai];
+            m.tri_init_depth[ci] = a.tri_init_depth[ai];
+            if (std::isfinite(a.tri_init_hgl[ai]))
+                m.tri_init_hgl.set(ci, a.tri_init_hgl[ai]);
+            m.tri_init_u.set(ci, a.tri_init_u[ai]);
+            m.tri_init_v.set(ci, a.tri_init_v[ai]);
+            m.tri_tag.set(ci, a.tri_tag[ai]);
+            m.tri_coupled_node[ci] = a.tri_coupled_node[ai];
+            m.tri_coupled_node_name.set(ci, a.tri_coupled_node_name[ai]);
+            m.tri_coupling_cd[ci] = a.tri_coupling_cd[ai];
+            m.tri_coupling_area[ci] = a.tri_coupling_area[ai];
+            for (int k = 0; k < kMaxCellVerts; ++k)
+                m.edge_conveyance[ci * kMaxCellVerts + static_cast<std::size_t>(k)] =
+                    a.edge_conveyance[ai * kMaxCellVerts + static_cast<std::size_t>(k)];
+            continue;
+        }
+        // A coarse cell: its authored cells must agree where the value is not additive.
+        const auto a0 = static_cast<std::size_t>(ov.authored[static_cast<std::size_t>(e0)]);
+        double area = 0.0, depth = 0.0, u = 0.0, v = 0.0, hgl = 0.0, hgl_area = 0.0;
+        for (int e = e0; e < e1; ++e) {
+            const auto ai = static_cast<std::size_t>(ov.authored[static_cast<std::size_t>(e)]);
+            const double w = ov.fraction[static_cast<std::size_t>(e)] * a.tri_area[ai];
+            if (a.mannings_n[ai] != a.mannings_n[a0])
+                throw std::invalid_argument(cellName(c) + " covers authored cells " +
+                                            std::to_string(a0) + " and " + std::to_string(ai) +
+                                            " with different Manning n");
+            if (a.tri_tag[ai] != a.tri_tag[a0])
+                throw std::invalid_argument(cellName(c) + " covers authored cells " +
+                                            std::to_string(a0) + " and " + std::to_string(ai) +
+                                            " with different tags");
+            if (a.tri_coupled_node[ai] >= 0 || !a.tri_coupled_node_name[ai].empty())
+                throw std::invalid_argument(cellName(c) + " covers coupled authored cell " +
+                                            std::to_string(ai));
+            for (int k = 0; k < 3; ++k)
+                if (a.edge_conveyance[ai * kMaxCellVerts + static_cast<std::size_t>(k)] != 1.0)
+                    throw std::invalid_argument(cellName(c) + " covers authored cell " +
+                                                std::to_string(ai) +
+                                                ", which has an edge conveyance factor");
+            area += w;
+            depth += w * a.tri_init_depth[ai];
+            u += w * a.tri_init_u[ai];
+            v += w * a.tri_init_v[ai];
+            if (std::isfinite(a.tri_init_hgl[ai])) {
+                hgl += w * a.tri_init_hgl[ai];
+                hgl_area += w;
+            }
+        }
+        m.mannings_n[ci] = a.mannings_n[a0];
+        m.tri_tag.set(ci, a.tri_tag[a0]);
+        m.tri_init_depth[ci] = area > 0.0 ? depth / area : 0.0;
+        m.tri_init_u.set(ci, area > 0.0 ? u / area : 0.0);
+        m.tri_init_v.set(ci, area > 0.0 ? v / area : 0.0);
+        if (hgl_area > 0.0)
+            m.tri_init_hgl.set(ci, hgl / hgl_area);
+    }
+    r.identity = identity;
+
+    // Authored cell -> the run cell holding its centroid; the overlaps say which run cells
+    // touch it, the point test picks the one (a cut cell lies in two halves by area).
+    r.run_of_authored.assign(static_cast<std::size_t>(na), -1);
+    std::vector<double> best(static_cast<std::size_t>(na), -1.0);
+    for (int c = 0; c < nc; ++c) {
+        const auto ci = static_cast<std::size_t>(c);
+        const int v0 = m.cell_vertex(c, 0), v1 = m.cell_vertex(c, 1), v2 = m.cell_vertex(c, 2);
+        for (int e = ov.offset[ci]; e < ov.offset[ci + 1]; ++e) {
+            const int ac = ov.authored[static_cast<std::size_t>(e)];
+            const auto ai = static_cast<std::size_t>(ac);
+            const double fr = ov.fraction[static_cast<std::size_t>(e)];
+            const bool inside = insideTriangle(
+                a.tri_cx[ai], a.tri_cy[ai], m.vx[static_cast<std::size_t>(v0)],
+                m.vy[static_cast<std::size_t>(v0)], m.vx[static_cast<std::size_t>(v1)],
+                m.vy[static_cast<std::size_t>(v1)], m.vx[static_cast<std::size_t>(v2)],
+                m.vy[static_cast<std::size_t>(v2)]);
+            const double score = inside ? 2.0 + fr : fr;
+            if (score > best[ai]) {
+                best[ai] = score;
+                r.run_of_authored[ai] = c;
+            }
+        }
+    }
+    for (int ac = 0; ac < na; ++ac)
+        if (r.run_of_authored[static_cast<std::size_t>(ac)] < 0)
+            throw std::logic_error("RunMesh: authored cell " + std::to_string(ac) +
+                                   " is under no run cell");
+
+    // Rows keyed by cell: remapped through the covering run cell (they sit on pinned cells).
+    m.tri_couplings = a.tri_couplings;
+    for (auto& row : m.tri_couplings)
+        if (row.tri >= 0 && row.tri < na)
+            row.tri = r.run_of_authored[static_cast<std::size_t>(row.tri)];
+    m.subcatch_cells = a.subcatch_cells;
+    for (auto& row : m.subcatch_cells)
+        if (row.cell >= 0 && row.cell < na)
+            row.cell = r.run_of_authored[static_cast<std::size_t>(row.cell)];
+    m.refine_base = a.refine_base;
+    m.refine_split = a.refine_split;
+
+    buildMeshTopology(m);
+    if (const std::string why = validateMesh(m); !why.empty())
+        throw std::invalid_argument("RunMesh: " + why);
+    buildVertexStencils(m);
+    return r;
+}
+
+bool familyMayCoarsen(const RefinementForest& f, const RunMesh& run, const MeshData& a, int parent,
+                      int min_level, std::string* why) {
+    const auto fail = [&](const std::string& what) {
+        if (why)
+            *why = what;
+        return false;
+    };
+    if (parent < 0 || parent >= f.nodeCount() || f.isLeaf(parent))
+        return fail("not a split node");
+    const int first = f.firstChild(parent);
+    if (first < 0)
+        return fail("no children");
+    for (int c = 0; c < 4; ++c)
+        if (!f.isLeaf(first + c))
+            return fail("a child is split");
+    if (f.level(parent) < min_level)
+        return fail("the parent is below AMR_MIN_LEVEL");
+    const auto cellsOf = [&](int node) {
+        return run.cells_of_node[static_cast<std::size_t>(node)];
+    };
+    for (int c = 0; c < 4; ++c)
+        for (const int cell : cellsOf(first + c))
+            if (cell >= 0 && run.pinned[static_cast<std::size_t>(cell)])
+                return fail("a child is pinned");
+    for (int k = 0; k < 3; ++k) {
+        const int o = f.leafAcross(parent, k);
+        if (o < 0)
+            continue;
+        for (const int cell : cellsOf(o))
+            if (cell >= 0 && run.pinned[static_cast<std::size_t>(cell)])
+                return fail("the neighbor across edge " + std::to_string(k) +
+                            " is pinned and would lose its green split");
+    }
+    int a0 = -1;
+    for (int c = 0; c < 4; ++c)
+        for (const int cell : cellsOf(first + c)) {
+            if (cell < 0)
+                continue;
+            const auto ci = static_cast<std::size_t>(cell);
+            for (int e = run.overlaps.offset[ci]; e < run.overlaps.offset[ci + 1]; ++e) {
+                const int ac = run.overlaps.authored[static_cast<std::size_t>(e)];
+                if (a0 < 0) {
+                    a0 = ac;
+                    continue;
+                }
+                const auto ai = static_cast<std::size_t>(ac), bi = static_cast<std::size_t>(a0);
+                if (a.mannings_n[ai] != a.mannings_n[bi])
+                    return fail("the children differ in Manning n");
+                if (a.tri_tag[ai] != a.tri_tag[bi])
+                    return fail("the children differ in tag");
+            }
+        }
+    if (why)
+        why->clear();
+    return true;
+}
+
+std::vector<std::uint8_t> haloByDistance(const MeshData& mesh, std::span<const std::uint8_t> front,
+                                         double reach) {
+    const int nc = mesh.n_cells();
+    std::vector<std::uint8_t> in(static_cast<std::size_t>(nc), 0);
+    // near[c]: the distance from the front to the side of c the wave enters by; the front and
+    // its first ring start at zero.
+    std::vector<double> near(static_cast<std::size_t>(nc), std::numeric_limits<double>::infinity());
+    using Item = std::pair<double, int>;
+    std::priority_queue<Item, std::vector<Item>, std::greater<Item>> heap;
+    for (int c = 0; c < nc; ++c) {
+        if (c >= static_cast<int>(front.size()) || !front[static_cast<std::size_t>(c)])
+            continue;
+        in[static_cast<std::size_t>(c)] = 1;
+        near[static_cast<std::size_t>(c)] = 0.0;
+        heap.emplace(0.0, c);
+        for (int k = 0; k < mesh.cell_vertex_count(c); ++k) {
+            const int nb = mesh.cell_neighbour(c, k);
+            if (nb < 0)
+                continue;
+            const auto unb = static_cast<std::size_t>(nb);
+            if (!in[unb]) {
+                in[unb] = 1;
+                near[unb] = 0.0;
+                heap.emplace(0.0, nb);
+            }
+        }
+    }
+    if (!(reach > 0.0))
+        return in;
+    while (!heap.empty()) {
+        const auto [d, c] = heap.top();
+        heap.pop();
+        const auto uc = static_cast<std::size_t>(c);
+        if (d > near[uc])
+            continue; // a shorter way to c was found after this entry was queued
+        const double through = d + std::sqrt(mesh.tri_area[uc]);
+        if (through > reach)
+            continue;
+        for (int k = 0; k < mesh.cell_vertex_count(c); ++k) {
+            const int nb = mesh.cell_neighbour(c, k);
+            if (nb < 0)
+                continue;
+            const auto unb = static_cast<std::size_t>(nb);
+            if (through < near[unb]) {
+                near[unb] = through;
+                in[unb] = 1;
+                heap.emplace(through, nb);
+            }
+        }
+    }
+    return in;
+}
+
+} // namespace openswmm::twoD

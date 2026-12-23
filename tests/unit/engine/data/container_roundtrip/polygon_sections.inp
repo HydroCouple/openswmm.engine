@@ -1,0 +1,54 @@
+[TITLE]
+Container round-trip fixture: POLYGON cross sections. C1 is a closed 1.2 m circle drawn as
+four quarter arcs (bulge tan(pi/8)); C2 is an open channel drawn at twice its size with a
+scale of 0.5. A container must keep the shape, the scale, the open flag, the curve's
+XPOLYGON type and the bulge of every arc.
+
+[OPTIONS]
+FLOW_UNITS           LPS
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+END_DATE             01/01/2020
+END_TIME             00:30:00
+REPORT_STEP          00:05:00
+ROUTING_STEP         0:00:05
+
+[JUNCTIONS]
+;;Name  Elevation  MaxDepth  InitDepth  SurDepth  Aponded
+J1      14         3         0          0         0
+J2      13         3         0          0         0
+
+[OUTFALLS]
+;;Name  Elevation  Type  Stage  Gated
+O1      12         FREE        NO
+
+[CONDUITS]
+;;Name  From  To  Length  Roughness  InOffset  OutOffset
+C1      J1    J2  50      0.013      0         0
+C2      J2    O1  50      0.013      0         0
+
+[XSECTIONS]
+;;Link  Shape    Scale  Open  Geom3  Geom4  Barrels  Curve
+C1      POLYGON  1.0    0     0      0      1        PCIRC
+C2      POLYGON  0.5    1     0      0      1        PCHAN
+
+[DWF]
+;;Node  Constituent  Baseline
+J1      FLOW         20
+
+[CURVES]
+;;Name  Type      X     Y    Bulge
+PCIRC   XPOLYGON  0.6   0    0.41421356237309503
+PCIRC             0     0.6  0.41421356237309503
+PCIRC             -0.6  0    0.41421356237309503
+PCIRC             0     -0.6 0.41421356237309503
+PCHAN   XPOLYGON  -2.4  4.8
+PCHAN             -2.4  0
+PCHAN             2.4   0
+PCHAN             2.4   4.8
+
+[COORDINATES]
+J1  0    0
+J2  50   0
+O1  100  0

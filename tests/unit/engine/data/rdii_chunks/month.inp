@@ -1,0 +1,69 @@
+[TITLE]
+#279 (SWMM 5 Lean finding 23): a rain chunk takes the month the rain fell in.
+One triangle, T 0.5 h, K 1, R 1.0 in January and 0.5 in February; a 15-minute gage rains 1.0 in/hr
+from Jan 31 23:30 to Feb 1 00:30 (0.5 in in each month) on 100 acres. By hand
+(1.0 x 0.5 + 0.5 x 0.5) x 100 / 12 = 6.250 acre-ft; the chunk from 23:45 to 00:00 took February's R.
+
+[OPTIONS]
+FLOW_UNITS           CFS
+INFILTRATION         HORTON
+FLOW_ROUTING         KINWAVE
+START_DATE           01/31/2026
+START_TIME           22:00:00
+REPORT_START_DATE    01/31/2026
+REPORT_START_TIME    22:00:00
+END_DATE             02/01/2026
+END_TIME             06:00:00
+SWEEP_START          01/01
+SWEEP_END            12/31
+DRY_DAYS             0
+REPORT_STEP          00:15:00
+WET_STEP             00:15:00
+DRY_STEP             01:00:00
+ROUTING_STEP         60
+ALLOW_PONDING        NO
+SKIP_STEADY_STATE    NO
+
+[RAINGAGES]
+;;Name  Format     Interval  SCF  Source
+RG1     INTENSITY  0:15      1.0  TIMESERIES TS1
+
+[HYDROGRAPHS]
+;;Hydrograph  Rain Gage/Month  Response  R    T     K    Dmax  Drecov  Dinit
+UH1           RG1
+UH1           JAN              Short     1.0  0.5   1    0     0       0
+UH1           FEB              Short     0.5  0.5   1    0     0       0
+
+[JUNCTIONS]
+;;Name  Elev  MaxDepth  InitDepth  SurDepth  Aponded
+J1      10    10        0          0         0
+
+[OUTFALLS]
+;;Name  Elev  Type  Gated
+OUT1    0     FREE  NO
+
+[CONDUITS]
+;;Name  FromNode  ToNode  Length  Roughness  InOffset  OutOffset  InitFlow  MaxFlow
+C1      J1        OUT1    400     0.013      0         0          0         0
+
+[XSECTIONS]
+;;Link  Shape     Geom1  Geom2  Geom3  Geom4  Barrels
+C1      CIRCULAR  6      0      0      0      1
+
+[RDII]
+;;Node  UnitHydrograph  SewerArea
+J1      UH1             100
+
+[TIMESERIES]
+;;Name  Date        Time   Value
+TS1     01/31/2026  23:00  0
+TS1     01/31/2026  23:30  1.0
+TS1     01/31/2026  23:45  1.0
+TS1     02/01/2026  00:00  1.0
+TS1     02/01/2026  00:15  1.0
+TS1     02/01/2026  00:30  0
+
+[REPORT]
+INPUT  NO
+NODES  ALL
+LINKS  ALL

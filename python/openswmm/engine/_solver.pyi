@@ -1,15 +1,34 @@
+
+from ._coupling import Coupling
+from ._groundwater import Groundwater
+# SPDX-License-Identifier: Apache-2.0
+#
+# Copyright 2026 Caleb Buahin
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """
 Engine Lifecycle (Pythonic v1 surface)
 ======================================
 
 :author: Caleb Buahin
 :copyright: Copyright (c) 2026 Caleb Buahin
-:license: MIT
+:license: Apache-2.0
 
 Type stubs for :mod:`openswmm.engine._solver`.
 """
 
-from collections.abc import MutableMapping, MutableSequence
+from collections.abc import MutableMapping, MutableSequence, Sequence
 from datetime import datetime, timedelta
 from os import PathLike
 from typing import TYPE_CHECKING, Any, Callable, Iterator, NamedTuple, Optional, Union
@@ -17,23 +36,33 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator, NamedTuple, Optional,
 from ._enums import EngineState, FlowUnits
 
 if TYPE_CHECKING:
+    from ._split import SplitParticipant, MaterialSplitParticipant
+    from ._passive_exchange import PassiveExchange
+    from ._results import Results
     # Imports for type-checking only — avoids cycles at runtime because the
     # collection modules import Solver themselves.
     from ._2d import Surface2D
     from ._climate import Climate
+    from ._checkpoint import Checkpoints
+    from ._snow import Snow
     from ._controls import Controls
     from ._edit import ModelEditor
     from ._forcing import Forcing
     from ._gages import Gages
-    from ._hotstart import SaveSchedule
+    from ._heat import Heat
+    from ._hotstart import RestartSettings, SaveSchedule
     from ._infrastructure import Infrastructure
     from ._inflows import Inflows
+    from ._initial_quality import InitialQuality
     from ._links import Links
     from ._massbalance import MassBalance
     from ._nodes import Nodes
     from ._pollutants import Pollutants
+    from ._process_components import ProcessComponents
     from ._quality import Quality
+    from ._reactions import Reactions
     from ._spatial import Spatial
+    from ._water_age import WaterAge
     from ._statistics import Statistics
     from ._subcatchments import Aquifers, Snowpacks, Subcatchments
     from ._tables import Patterns, Tables
@@ -171,6 +200,70 @@ class EventsView(MutableSequence[Event]):
 # ---------------------------------------------------------------------------
 
 
+class BackendInfo(NamedTuple):
+    """Whether a compute backend is usable on this machine; from ``backend_info()``."""
+    usable: bool
+    device_name: str
+    device_mem_bytes: int
+    reason: str
+
+
+class GpuDevice(NamedTuple):
+    """One device a GPU backend's plugin can run on; from ``gpu_devices()``."""
+    index: int  # type: ignore[assignment]  # hides tuple.index()
+    usable: bool
+    name: str
+    mem_bytes: int
+    compute: str
+    pci_bus_id: str
+    reason: str
+
+
+class InputError(NamedTuple):
+    """One error recorded while opening a model, with the input row it was found at
+    (``section == ""`` and ``line == 0`` when it has none)."""
+    message: str
+    section: str
+    line: int
+
+
+def backend_info(solver: int, backend: str) -> BackendInfo:
+    """Whether a compute backend is installed and usable on this machine, without a model."""
+    ...
+
+
+def gpu_set_device(index: int) -> None:
+    """Choose the GPU device this process's device backends run on; -1 for each backend's first.
+    Process-wide; ``OPENSWMM_GPU_DEVICE`` overrides it."""
+    ...
+
+
+def gpu_device() -> int:
+    """The GPU device index this process asks for; -1 for each backend's first device."""
+    ...
+
+
+def gpu_devices(backend: str) -> list[GpuDevice]:
+    """The devices a backend's plugin (OMP, CUDA, HIP or SYCL) sees; empty when it is not
+    installed or sees none."""
+    ...
+
+
+def gpu_active_device(backend: str) -> int:
+    """The device a backend's plugin runs on in this process, or -1 before any run started it."""
+    ...
+
+
+def abi_tag() -> str:
+    """Return the immutable C ABI identity of the engine loaded by these bindings.
+
+    Compare it with a native host's engine identity before sharing handles.
+    This query creates no solver and is valid before opening a model.
+    The wheel's ``openswmm/engine/_abi.json`` records its expected build identity.
+    """
+    ...
+
+
 def run(
     inp: _PathLike,
     rpt: Optional[_PathLike] = None,
@@ -187,11 +280,14 @@ def run_with_callback(
     inp: _PathLike,
     rpt: Optional[_PathLike] = None,
     out: Optional[_PathLike] = None,
-    callback: Optional[Callable[[float], None]] = None,
+    callback: Optional[Callable[[float], Optional[bool]]] = None,
     *,
     plugin_lib: Optional[_PathLike] = None,
 ) -> None:
-    """Run a SWMM simulation with an optional progress callback. Raises
+    """Run a SWMM simulation with an optional progress callback; the GIL is
+    released while the engine runs. A callback that returns ``False`` cancels
+    the run at its next step: the accepted steps are finalized and reported,
+    and :class:`EngineError` with ``ErrorCode.CANCELLED`` is raised. Raises
     :class:`EngineError` on failure."""
     ...
 
@@ -200,6 +296,9 @@ def run_with_callback(
 # Solver
 # ---------------------------------------------------------------------------
 
+
+from ._transport import Transport, ThreadInfo, EffectiveThreads, TransportCell
+from ._enums import TransportDomain, TransportClass, InpProfile
 
 class Solver:
     """SWMM engine lifecycle manager.
@@ -216,6 +315,18 @@ class Solver:
                 if elapsed >= timedelta(hours=24):
                     break
     """
+    def write_staged(self, final_path: _PathLike, mapper: Callable[[str, int], _PathLike | None]) -> None: ...
+    def write_compat(self, path: _PathLike, profile: InpProfile) -> None: ...
+
+    def fv_device_supported(self) -> tuple[bool, str]: ...
+    @property
+    def thread_info(self) -> ThreadInfo: ...
+    def effective_threads(self, requested: int = ...) -> EffectiveThreads: ...
+    @property
+    def transport_matrix(self) -> dict[TransportDomain, dict[TransportClass, TransportCell]]: ...
+    @property
+    def transport(self) -> Transport: ...
+
 
     def __init__(
         self,
@@ -227,13 +338,70 @@ class Solver:
     ) -> None: ...
 
     # ------------- Lifecycle (raise on failure) -------------
+    @staticmethod
+    def from_handle(address: int, *, owns: bool = False) -> Solver:
+        """Wrap a host's engine; borrowed unless ``owns``, usable only on this thread."""
+        ...
     def create(self) -> None: ...
     def set_lenient_open(self, on: bool = ...) -> None: ...
     def open(self, plugin_lib: Optional[_PathLike] = None) -> None: ...
+    def open_metadata(self) -> None: ...
+    def open_simulation_period(self) -> None:
+        """Open the configured model only as far as its simulation period.
+
+        A metadata open (see :meth:`open_metadata`) that leaves out the 2D
+        mesh and every row that addresses its cells: the built-in reader
+        skips the mesh sections and the per-cell ones, and a
+        ``[2D_MESH_FILE]`` is not read, so a large 2D model opens in a
+        fraction of the time and memory. The start and end times are the
+        ones :meth:`open_metadata` gives. Other answers can differ: there is
+        no 2D mesh, the ``[GW_*]`` rows are not checked, heat overrides
+        scoped ``CELL2D`` or ``MESH_TAG`` are dropped, and a mesh or cell row
+        a full open would refuse is not detected. Close and open normally
+        before initializing a simulation.
+
+        :raises EngineError: On C API failure (specific subclass per code).
+        """
+        ...
     def initialize(self) -> None: ...
     def start(self, save_results: bool = True) -> None: ...
+    def set_run_actor(
+        self, author: str, agent_session: Optional[str] = ..., app: Optional[str] = ...
+    ) -> None:
+        """Name who starts this run; a GeoPackage results file records them."""
+        ...
+    def set_run_controller(
+        self,
+        name: str,
+        version: Optional[str] = ...,
+        digest: Optional[str] = ...,
+        uri: Optional[str] = ...,
+    ) -> None:
+        """Name what drives this run; a GeoPackage results file records it."""
+        ...
+    def set_run_writers(
+        self,
+        output_writer: str,
+        report_writer: Optional[str] = ...,
+        path: Optional[_PathLike] = ...,
+    ) -> None:
+        """Also write this run's results and report with plugin writers, for this run only."""
+        ...
+    def open_results(self, *, surface: Optional[_PathLike] = ..., live: bool = ...) -> "Results":
+        """Open independent results after end(); live=True opens only 1D output."""
+        ...
+    def advance_to(self, seconds: float) -> timedelta: ...
+    @property
+    def coupling(self) -> Coupling: ...
+    @property
+    def groundwater2d(self) -> Groundwater: ...
     def step(self) -> timedelta: ...
     def stride(self, n_steps: int) -> timedelta: ...
+    def request_cancel(self) -> None:
+        """Ask the running simulation to stop at its next step: that ``step()``, ``stride()`` or
+        ``advance_to()`` raises ``EngineError`` with ``ErrorCode.CANCELLED`` and the engine stays
+        running, so ``end()`` finalizes normally. May be called from another thread."""
+        ...
     def end(self) -> None: ...
     def report(self) -> None: ...
     def close(self) -> None: ...
@@ -253,6 +421,8 @@ class Solver:
     def handle(self) -> int: ...
     @property
     def open_errors(self) -> list[str]: ...
+    @property
+    def open_error_locations(self) -> list[InputError]: ...
     @property
     def open_warnings(self) -> list[str]: ...
     @property
@@ -329,6 +499,9 @@ class Solver:
     def userflags(self) -> UserFlags: ...
     @property
     def events(self) -> EventsView: ...
+    def frozen_ground_rows(self, mesh: bool = ...) -> dict[str, tuple[float, ...]]: ...
+    def set_frozen_ground(self, name: str, values: Sequence[float], mesh: bool = ...) -> None: ...
+    def remove_frozen_ground(self, name: str, mesh: bool = ...) -> None: ...
 
     # ------------- Collection accessors (typed) -------------
     @property
@@ -358,11 +531,25 @@ class Solver:
     @property
     def climate(self) -> "Climate": ...
     @property
+    def checkpoints(self) -> "Checkpoints": ...
+    @property
+    def snow(self) -> "Snow": ...
+    @property
     def infrastructure(self) -> "Infrastructure": ...
     @property
     def spatial(self) -> "Spatial": ...
     @property
     def quality(self) -> "Quality": ...
+    @property
+    def initial_quality(self) -> "InitialQuality": ...
+    @property
+    def reactions(self) -> "Reactions": ...
+    @property
+    def heat(self) -> "Heat": ...
+    @property
+    def water_age(self) -> "WaterAge": ...
+    @property
+    def process_components(self) -> "ProcessComponents": ...
     @property
     def statistics(self) -> "Statistics": ...
     @property
@@ -372,12 +559,28 @@ class Solver:
     @property
     def save_schedule(self) -> "SaveSchedule": ...
     @property
+    def restart(self) -> "RestartSettings": ...
+    @property
     def surface2d(self) -> "Surface2D": ...
 
     # ------------- Model write -------------
     def write(self, path: _PathLike) -> None: ...
     def write_with_plugin(self, path: _PathLike, output_plugin_id: str = ...) -> None: ...
     def write_geopackage(self, path: _PathLike, crs: Optional[str] = ...) -> None: ...
+
+    # ------------- [PLUGINS] rows -------------
+    def plugins_count(self) -> int:
+        """Number of ``[PLUGINS]`` rows on the engine."""
+        ...
+    def plugin_get(self, idx: int) -> tuple[str, str]:
+        """One ``[PLUGINS]`` row by index: ``(path_or_id, args)``, args space-joined."""
+        ...
+    def plugin_set(self, path_or_id: str, args: str = "") -> None:
+        """Add a ``[PLUGINS]`` row, or replace the args of the row with this path or id."""
+        ...
+    def plugin_remove(self, path_or_id: str) -> None:
+        """Remove the ``[PLUGINS]`` row with this path or id; nothing when there is none."""
+        ...
 
     # ------------- Runoff interface file -------------
     def open_runoff_interface_write(self, path: _PathLike) -> None: ...
@@ -387,6 +590,13 @@ class Solver:
     def close_runoff_interface(self) -> None: ...
 
     # ------------- Callbacks -------------
+    @property
+    def split(self) -> SplitParticipant: ...
+    @property
+    def material_split(self) -> MaterialSplitParticipant: ...
+    @property
+    def passive_exchange(self) -> PassiveExchange: ...
+    def set_phase_callback(self, callback: Callable[[int, float, float], None] | None) -> None: ...
     def set_step_begin_callback(
         self, callback: Optional[Callable[[float, float], None]]
     ) -> None: ...
@@ -397,11 +607,14 @@ class Solver:
         self, callback: Optional[Callable[[int, str], None]]
     ) -> None: ...
     def set_progress_callback(
-        self, callback: Optional[Callable[[float], None]]
+        self, callback: Optional[Callable[[float], Optional[bool]]]
     ) -> None:
         """Register a progress callback receiving the elapsed fraction [0, 1].
 
-        @param callback: ``(elapsed_frac: float) -> None`` or ``None`` to clear.
+        @param callback: ``(elapsed_frac: float) -> bool | None`` or ``None``
+            to clear. Returning ``False`` requests a cancel: the next step
+            raises :class:`EngineError` with ``ErrorCode.CANCELLED`` (see
+            :meth:`request_cancel`).
         """
         ...
 

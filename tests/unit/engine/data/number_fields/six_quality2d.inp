@@ -1,0 +1,94 @@
+[TITLE]
+P9b sweep deck (benchmarks #10): [2D_COVERAGES], [2D_LOADINGS], [2D_CURB_LENGTH]
+;; Template: tests/unit/engine/test_2d_surface_quality.cpp (SurfaceQuality2D_S7.RoundTripAndGrammar)
+
+[OPTIONS]
+FLOW_UNITS           CFS
+FLOW_ROUTING         DYNWAVE
+INFILTRATION         HORTON
+START_DATE           01/01/2026
+START_TIME           00:00:00
+END_DATE             01/01/2026
+END_TIME             03:00:00
+REPORT_STEP          00:05:00
+WET_STEP             00:05:00
+DRY_STEP             00:05:00
+ROUTING_STEP         5
+DRY_DAYS             5
+ALLOW_PONDING        NO
+
+[RAINGAGES]
+RG1  INTENSITY 1:00 1.0 TIMESERIES TS1
+
+[TIMESERIES]
+TS1  01/01/2026 00:00 0.0
+TS1  01/01/2026 01:00 0.0
+
+[JUNCTIONS]
+J1 0.0 1.0 0 0 0
+
+[OUTFALLS]
+O1 -0.5 FREE NO
+
+[CONDUITS]
+C1 J1 O1 30.0 0.013 0 0 0
+
+[XSECTIONS]
+C1 CIRCULAR 0.3 0 0 0 1
+
+[POLLUTANTS]
+TSS  MG/L  0  0  0  0  NO  *  0.0  0  0
+
+[LANDUSES]
+LU1  0  0  0
+LU2  0  0  0
+
+[BUILDUP]
+LU1  TSS  POW  100  2  1  AREA
+LU2  TSS  POW  50  1  1  CURB
+
+[WASHOFF]
+LU1  TSS  EXP  0.1  1.0  0  0
+LU2  TSS  EXP  0.1  1.0  0  0
+
+[2D_OPTIONS]
+INTEGRATOR EXPLICIT
+LTS_TIERS 1
+MAX_TIMESTEP 5
+DRY_DEPTH 0.001
+COUPLING_CD 0.7
+REPORT_2D NO
+RAINFALL_MODE SYSTEM
+
+[2D_VERTICES]
+ 0.0  0.0 -10.0
+10.0  0.0 -10.0
+10.0 10.0 -10.0
+ 0.0 10.0 -10.0
+
+[2D_TRIANGLES]
+;;V1 V2 V3 N INIT_DEPTH TAG
+0 1 2 0.03 0.5 pan
+0 2 3 0.03 0.5 pan
+
+[2D_VERTEX_NODE_MAP]
+0 O1 0.7 1.0
+
+[2D_COVERAGES]
+;;Scope    LandUse Percent [LandUse Percent ...]
+*          LU1  60  LU2  25
+TAG pan    LU1  70  LU2  30
+CELL 2     LU1  10  LU2  90
+
+[2D_LOADINGS]
+*  TSS  12.5
+CELL 1  TSS  3
+
+[2D_CURB_LENGTH]
+;;Scope    Length
+*          30
+TAG pan    40
+CELL 2     45
+
+[REPORT]
+INPUT NO

@@ -1,0 +1,66 @@
+;; Reported Max Depth under [REPORT] AVERAGES. A 1-minute report step over 10 s routing steps, so a
+;; period's average depth differs from the depth at its end, in SI units and with only J1 and J3
+;; reported. The .out stores each period's average, and the Node Depth Summary's Reported Max Depth
+;; is the largest of those, as legacy output_saveAvgResults takes it. OpenSWMM 6.0 took the depth
+;; interpolated to the report time instead; legacy multiplied the average (already in report units)
+;; by UCF(LENGTH) again, so SI depths read 0.3048 of the average, and indexed the averages of the
+;; reported nodes by node index, reading past them when a node was not reported.
+;; Used by test_mc_report_parity.cpp.
+[TITLE]
+Reported maximum depth under AVERAGES
+
+[OPTIONS]
+FLOW_UNITS           CMS
+INFILTRATION         HORTON
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2026
+START_TIME           00:00:00
+REPORT_START_DATE    01/01/2026
+REPORT_START_TIME    00:00:00
+END_DATE             01/01/2026
+END_TIME             02:00:00
+REPORT_STEP          00:01:00
+WET_STEP             00:05:00
+DRY_STEP             01:00:00
+ROUTING_STEP         10
+ALLOW_PONDING        NO
+
+[JUNCTIONS]
+;;Name  Elev  MaxDepth  InitDepth  SurDepth  Aponded
+J1      10.0  3.0       0          0         0
+J2      9.5   3.0       0          0         0
+J3      9.0   3.0       0          0         0
+
+[OUTFALLS]
+;;Name  Elev  Type  Gated
+O1      8.5   FREE  NO
+
+[CONDUITS]
+;;Name  From  To  Length  N      Z1  Z2
+C1      J1    J2  100     0.013  0   0
+C2      J2    J3  100     0.013  0   0
+C3      J3    O1  100     0.013  0   0
+
+[XSECTIONS]
+;;Link  Shape     G1   G2  G3  G4  Barrels
+C1      CIRCULAR  0.6  0   0   0   1
+C2      CIRCULAR  0.6  0   0   0   1
+C3      CIRCULAR  0.6  0   0   0   1
+
+[INFLOWS]
+;;Node  Constituent  Tseries  Type  Mfactor  Sfactor
+J1      FLOW         Hydro    FLOW  1.0      1.0
+
+[TIMESERIES]
+Hydro  0:00  0
+Hydro  0:20  0.4
+Hydro  0:40  0.1
+Hydro  1:00  0.5
+Hydro  1:30  0
+Hydro  2:00  0
+
+[REPORT]
+INPUT     NO
+AVERAGES  YES
+NODES     J1 J3
+LINKS     ALL

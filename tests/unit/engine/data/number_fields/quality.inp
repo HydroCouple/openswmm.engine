@@ -1,0 +1,88 @@
+[TITLE]
+Benchmarks #10 field sweep: every field of [POLLUTANTS], [LANDUSES], [COVERAGES], [LOADINGS], [BUILDUP], [WASHOFF] and [TREATMENT]
+
+[OPTIONS]
+FLOW_UNITS           CFS
+INFILTRATION         HORTON
+FLOW_ROUTING         KINWAVE
+START_DATE           01/04/2020
+START_TIME           00:00:00
+END_DATE             01/05/2020
+END_TIME             00:00:00
+REPORT_STEP          01:00:00
+WET_STEP             00:15:00
+DRY_STEP             01:00:00
+ROUTING_STEP         0:01:00
+DRY_DAYS             5
+
+[RAINGAGES]
+G1   INTENSITY   1:00   1.0   TIMESERIES   R1
+
+[SUBCATCHMENTS]
+S1   G1   J1   10   50   500   0.5   200
+S2   G1   J2   5    30   300   1.0   100
+
+[SUBAREAS]
+S1   0.01   0.1   0.05   0.05   25   OUTLET
+S2   0.01   0.1   0.05   0.05   25   OUTLET
+
+[INFILTRATION]
+S1   3   0.5   4   7   0
+S2   3   0.5   4   7   0
+
+[JUNCTIONS]
+J1   100   10   0   0   0
+J2   99    10   0   0   0
+
+[OUTFALLS]
+O1   95   FREE   NO
+
+[CONDUITS]
+C1   J1   J2   400   0.013   0   0   0   0
+C2   J2   O1   400   0.013   0   0   0   0
+
+[XSECTIONS]
+C1   CIRCULAR   2   0   0   0   1
+C2   CIRCULAR   2   0   0   0   1
+
+[POLLUTANTS]
+TSS   MG/L   1   2   3   0.5   NO    *     0     4   5   1   6
+BOD   UG/L   1   2   3   0.5   YES   TSS   0.2   4   5
+NIT   #/L    0   0   0   0
+
+[LANDUSES]
+RES   7   0.5   2
+COM
+
+[COVERAGES]
+S1   RES   60   COM   40
+S2   COM   100
+
+[LOADINGS]
+S1   TSS   2.5   BOD   1.5
+
+[BUILDUP]
+RES   TSS   POW    10   0.5   2   AREA
+RES   BOD   EXP    5    0.3   0   CURB
+COM   TSS   SAT    20   0     5   AREA
+COM   BOD   EXT    3    1.5   BU  AREA
+RES   NIT   NONE
+
+[WASHOFF]
+RES   TSS   EXP    0.1   1.5   10   20
+RES   BOD   RC     2     1.2
+COM   TSS   EMC    10    0     0    0
+COM   BOD   NONE
+
+[TREATMENT]
+J1   TSS   R = 0.3 * DT / DT
+J1   BOD   C = BOD * exp(-0.1*HRT)
+J2   TSS   R = 0.5 * R_BOD
+J2   BOD   C = BOD * (1 - 0.01*FLOW/(AREA+1)) + 0*DEPTH
+
+[TIMESERIES]
+R1    0:00    0
+R1    2:00    0.5
+R1    4:00    0
+BU    0:00    1
+BU    24:00   2

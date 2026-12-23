@@ -1,0 +1,65 @@
+;; Issue #32: a street inlet's capture node far above its rim. One P_BAR-50 grate on a 100 ft street
+;; with a 2 cfs dry weather flow captures into MH1, a 1 ft deep junction draining through a 0.25 ft
+;; pipe (test_inlet_capture.cpp streetModel, undersized trunk). The capture node never floods, so
+;; MH1 rises to about 9.6 ft, 8.6 ft over its rim. A junction's volume curve stops at its rim (its
+;; full volume is 0), while the dynamic wave depth update stores MIN_SURFAREA per foot there; left
+;; unbooked, that water read as +2.8 % routing continuity in both engines (EPA's dae725b1 build:
+;; 2.804 %). It is now booked as the capture node's volume: -0.21 % (EPA SWMM 5.2.4, which floods MH1
+;; and returns the overflow: -0.49 %). Used by test_inlet_submergence.cpp.
+[OPTIONS]
+FLOW_UNITS           CFS
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2026
+START_TIME           00:00:00
+END_DATE             01/01/2026
+END_TIME             00:30:00
+REPORT_STEP          00:01:00
+ROUTING_STEP         1
+ALLOW_PONDING        NO
+
+[JUNCTIONS]
+;;Name  Elev   MaxDepth
+ST_UP   100.0  1.0
+MH1      90.0  1.0
+ST_MID   99.5  1.0
+
+[OUTFALLS]
+;;Name  Elev   Type  Gated
+OUT_ST   99.0  FREE  NO
+OUT_MH   88.0  FREE  NO
+
+[CONDUITS]
+;;Name  From    To      Length  N      Z1  Z2
+C_ST1   ST_UP   ST_MID  50.0    0.016  0   0
+C_ST2   ST_MID  OUT_ST  50.0    0.016  0   0
+C_MH    MH1     OUT_MH  50.0    0.014  0   0
+
+[XSECTIONS]
+;;Link  Shape     G1        G2  G3  G4  Barrels
+C_ST1   STREET    StreetA
+C_ST2   STREET    StreetA
+C_MH    CIRCULAR  0.25       0   0   0   1
+
+[STREETS]
+;;Name  Tcrown  Hcurb  Sx  nRoad  Hdep  Wdep  Sides
+StreetA 20.0    0.5    4   0.016  0     0     1
+
+[INLETS]
+;;Name  Type   Length  Width  GrateType
+Grate1  GRATE  2.0     2.0    P_BAR-50
+
+[INLET_USAGE]
+;;Conduit  Inlet   Node  #Inlets  %Clog  Qmax  aLocal  wLocal  Placement
+C_ST1      Grate1  MH1   1        0      0     0       0       ON_GRADE
+
+[DWF]
+;;Node  Param  Value
+ST_UP   FLOW   2.0
+
+[COORDINATES]
+;;Node  X      Y
+ST_UP     0.0   0.0
+ST_MID   50.0   0.0
+OUT_ST  100.0   0.0
+MH1      50.0 -50.0
+OUT_MH  100.0 -50.0

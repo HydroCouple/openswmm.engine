@@ -109,13 +109,16 @@ Polyline + polygon geometry
 
     verts = s.spatial.link_vertices("C1")       # (n, 2) float64
     poly  = s.spatial.subcatchment_polygon("S1") # (n, 2) float64
+    foot  = s.spatial.storage_polygon("SU1")     # (n, 2) float64; empty when none
 
     # Replace.
     s.spatial.set_link_vertices("C1", new_verts)
     s.spatial.set_subcatchment_polygon("S1", new_poly)
+    s.spatial.set_storage_polygon("SU1", new_foot)   # an empty array removes it
 
-Both arrays are column-stacked ``(x, y)`` pairs; reshape with NumPy as
-needed.
+All arrays are column-stacked ``(x, y)`` pairs; reshape with NumPy as
+needed. A storage unit's footprint is the ``[Polygons]`` ring drawn for the
+node; ``set_storage_polygon`` refuses a node that is not a storage unit.
 
 ----
 

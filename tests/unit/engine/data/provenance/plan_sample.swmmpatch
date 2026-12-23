@@ -1,0 +1,27 @@
+SWMMPATCH 1
+patch-id:  3f9c0e...
+title:     Upsize trunk sewer J12 to OF1
+author:    Caleb Buahin
+created:   2026-12-16T20:41:00Z
+source:    ExampleCity.gpkg
+from:      rev 8a1d40...  model 51c0a2...
+to:        rev c27e19...  model 9be4f7...
+schema:    1.3.0  hash-version 1
+units:     US  crs EPSG:2229
+changes:   4
+
+@ link C14 modify
+  links.xsect_geom1    4 -> 6
+  conduits.roughness   0.013 -> 0.012
+# Bulk edit: upsize trunk (SWMMVis journal)
+
+@ node J12 modify
+  nodes.invert_elev    102.5 -> 101.75
+
+@ node J12A add
+  nodes  node_type=JUNCTION invert_elev=101.2 max_depth=12 init_depth=0
+  geom   POINT (6431205.2 1843310.7)
+
+@ curve PUMP_A replace
+  - (0 0) (2 1.5) (4 2.6) (6 3.1)
+  + (0 0) (2 1.6) (4 2.8) (6 3.3) (8 3.5)

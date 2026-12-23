@@ -1,0 +1,101 @@
+; Reduced sediment and particle fate, configuration only. Not calibrated.
+;
+; BULK (mg/L):  C_bg   background suspended solids
+;               P_free free target particles      P_het  target on background solids
+;               C_dis  dissolved pollutant        C_sorb sorbed on background solids
+;               (all four P/C species are mg of target equivalent per litre)
+; WALL (mg/m2): BED    deposited background solids
+;               PH_BED deposited P_het            S_BED  deposited C_sorb
+;               X_bf   biofilm biomass
+;
+; Conserved by the reaction terms (mass = BULK*litres + WALL*reference area):
+;   solids: C_bg + BED
+;   target: P_free + P_het + C_dis + C_sorb + PH_BED + S_BED
+; X_bf is separate from both: it takes no solids, and detached biomass is not tracked.
+;
+; WALL geometry: AV is wetted wall area per litre of water (m2/L).
+;   A BULK rate F*AV [mg/L/s] pairs with a WALL rate -F [mg/m2/s]; the engine
+;   scales WALL rates by wetted/reference area, which closes the balance.
+;   Settling is written per litre (S), so the WALL gain is S/AV.
+;   Settling uses the local depth D (m). Pipe erosion is excess-shear on the
+;   shear velocity US (m/s); the pond has no US, so its bed does not erode.
+;   Biofilm detachment is constant first order.
+[REACTION_OPTIONS]
+SOLVER RK5
+COUPLING FULL
+RATE_UNITS SEC
+WALL_GEOMETRY YES
+AREA_UNITS M2
+ATOL 1.0e-8
+RTOL 1.0e-6
+
+[REACTION_SPECIES]
+BULK C_bg MG
+BULK P_free MG
+BULK P_het MG
+BULK C_dis MG
+BULK C_sorb MG
+WALL BED MG
+WALL PH_BED MG
+WALL S_BED MG
+WALL X_bf MG
+
+[REACTION_COEFFICIENTS]
+CONSTANT D_MIN 0.01        ; floor on the settling depth, m
+CONSTANT WS 5.0e-5         ; settling velocity of background solids and aggregates, m/s
+CONSTANT KERO 2.0e-5       ; erosion of each bed store at twice the critical shear, 1/s
+PARAMETER US_C 0.06        ; critical shear velocity for erosion, m/s (C3 overridden below)
+CONSTANT ALPHA 0.1         ; attachment efficiency, -
+CONSTANT BETA 1.0e-12      ; collision kernel, m3/s
+CONSTANT RHO_BG 2650       ; background particle density, kg/m3
+CONSTANT D_BG 2.0e-5       ; background particle diameter, m
+CONSTANT KBR 1.0e-4        ; aggregate breakup, 1/s
+CONSTANT KDIS 2.0e-5       ; release from P_free, 1/s
+CONSTANT KSORB 1.0e-3      ; approach to sorption equilibrium, 1/s
+CONSTANT KD 5.0e-3         ; linear partition coefficient, L per mg of solids
+CONSTANT MU 2.0e-5         ; biofilm growth, 1/s
+CONSTANT XMAX 5000         ; biofilm carrying capacity, mg/m2
+CONSTANT KDET 2.0e-6       ; biofilm detachment, 1/s
+
+[REACTION_TERMS]
+; Number concentration, particles/m3. 1.0e-3 converts C_bg from mg/L to kg/m3;
+; the divisor is the mass of one sphere, kg.
+N_bg 1.0e-3 * C_bg / (RHO_BG * 3.14159265358979 / 6 * D_BG^3)
+Kf ALPHA * BETA * N_bg                 ; 1/s
+ks STEP(AV) * WS / MAX(D, D_MIN)       ; 1/s, zero without wetted area
+ke KERO * MAX((US / US_C)^2 - 1, 0)    ; 1/s, pipes only
+area 1 / MAX(AV, 1.0e-12)              ; litres of water per m2 of wall
+het Kf * P_free - KBR * P_het          ; mg/L/s
+dis KDIS * P_free                      ; mg/L/s
+srp KSORB * (KD * C_bg * C_dis - C_sorb)
+
+[REACTION_PIPES]
+RATE C_bg   -ks * C_bg + ke * BED * AV
+RATE BED    ks * C_bg * area - ke * BED
+RATE P_free -het - dis
+RATE P_het  het - ks * P_het + ke * PH_BED * AV
+RATE PH_BED ks * P_het * area - ke * PH_BED
+RATE C_dis  dis - srp
+RATE C_sorb srp - ks * C_sorb + ke * S_BED * AV
+RATE S_BED  ks * C_sorb * area - ke * S_BED
+RATE X_bf   MU * X_bf * (1 - X_bf / XMAX) - KDET * X_bf
+
+[REACTION_TANKS]
+RATE C_bg   -ks * C_bg
+RATE BED    ks * C_bg * area
+RATE P_free -het - dis
+RATE P_het  het - ks * P_het
+RATE PH_BED ks * P_het * area
+RATE C_dis  dis - srp
+RATE C_sorb srp - ks * C_sorb
+RATE S_BED  ks * C_sorb * area
+RATE X_bf   MU * X_bf * (1 - X_bf / XMAX) - KDET * X_bf
+
+[REACTION_PARAMETERS]
+LINK C3 US_C 0.09
+
+[REACTION_WALLS]
+NODE Pond 200              ; pond bed area, m2
+
+[REACTION_QUALITY]
+GLOBAL X_bf 100

@@ -1,0 +1,83 @@
+; Closure library: heteroaggregation (number form, shear collision kernel) and
+; breakup. Metric units. Coefficients are illustrative, NOT calibrated.
+;
+; BULK (mg/L)  C_bg    background suspended solids
+;              P_free  free target particles
+;              P_het   target particles attached to background solids
+; WALL (mg/m2) BED     deposited background solids
+;              PH_BED  deposited P_het
+;
+; Invariants (mass = BULK*litres + WALL*reference area):
+;   solids: C_bg + BED
+;   target: P_free + P_het + PH_BED
+; The target mass carried by an aggregate is not counted in C_bg.
+;
+; CLOSURE background number concentration                                [1/m3]
+;   Nbg = 1.0e-3*C_bg / (RHO_BG * pi/6 * D_BG^3)
+;   C_bg mg/L = g/m3, so 1.0e-3*C_bg is kg/m3; RHO_BG [kg/m3], D_BG [m].
+; CLOSURE shear rate        G = SQRT(US^3 / (KAPPA * D * NU))            [1/s]
+;   US shear velocity [m/s], D depth [m], NU kinematic viscosity [m2/s].
+; CLOSURE collision kernel  BETA = B_BR + B_DS + 4/3*(R_T+R_BG)^3 * G    [m3/s]
+;   B_BR Brownian and B_DS differential-settling kernels [m3/s], radii [m].
+; CLOSURE aggregation       Kf = ALPHA * BETA * Nbg                      [1/s]
+;   ALPHA attachment efficiency [-]. Breakup returns P_het at K_BRK [1/s].
+;   Tanks have no US: their kernel is B_BR + B_DS only.
+; CLOSURE settling          Ks = WS / MAX(D, D_MIN)                      [1/s]
+;   Applied to C_bg and P_het; free target particles do not settle.
+[REACTION_OPTIONS]
+SOLVER RK5
+COUPLING FULL
+RATE_UNITS SEC
+WALL_GEOMETRY YES
+AREA_UNITS M2
+ATOL 1.0e-8
+RTOL 1.0e-6
+
+[REACTION_SPECIES]
+BULK C_bg MG
+BULK P_free MG
+BULK P_het MG
+WALL BED MG
+WALL PH_BED MG
+
+[REACTION_COEFFICIENTS]
+CONSTANT WS 5.0e-5         ; m/s
+CONSTANT D_MIN 0.01        ; m
+CONSTANT RHO_BG 2650       ; kg/m3
+CONSTANT D_BG 2.0e-5       ; m
+CONSTANT R_T 5.0e-7        ; target particle radius, m
+CONSTANT R_BG 1.0e-5       ; background particle radius (D_BG/2), m
+CONSTANT B_BR 6.0e-17      ; m3/s
+CONSTANT B_DS 1.0e-13      ; m3/s
+CONSTANT KAPPA 0.41        ; von Karman
+CONSTANT NU 1.0e-6         ; m2/s
+CONSTANT ALPHA 0.1         ; -
+CONSTANT K_BRK 1.0e-4      ; 1/s
+
+[REACTION_TERMS]
+Ks STEP(AV) * WS / MAX(D, D_MIN)
+area 1 / MAX(AV, 1.0e-12)
+Nbg 1.0e-3 * C_bg / (RHO_BG * 3.14159265358979 / 6 * D_BG^3)
+G SQRT(US^3 / (KAPPA * MAX(D, D_MIN) * NU))
+BETA B_BR + B_DS + 4 / 3 * (R_T + R_BG)^3 * G
+Kf ALPHA * BETA * Nbg
+Kf_still ALPHA * (B_BR + B_DS) * Nbg
+het Kf * P_free - K_BRK * P_het                    ; mg/L/s, pipes
+het_still Kf_still * P_free - K_BRK * P_het        ; mg/L/s, tanks
+
+[REACTION_PIPES]
+RATE C_bg   -Ks * C_bg
+RATE BED    Ks * C_bg * area
+RATE P_free -het
+RATE P_het  het - Ks * P_het
+RATE PH_BED Ks * P_het * area
+
+[REACTION_TANKS]
+RATE C_bg   -Ks * C_bg
+RATE BED    Ks * C_bg * area
+RATE P_free -het_still
+RATE P_het  het_still - Ks * P_het
+RATE PH_BED Ks * P_het * area
+
+[REACTION_WALLS]
+NODE Pond 200              ; pond bed area, m2

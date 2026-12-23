@@ -1,0 +1,8 @@
+[
+  {"kind": "curve", "id": "PC1", "change": "modified", "table": "curves", "column": "points", "old": "2", "new": "3"},
+  {"kind": "rule", "id": "#order", "change": "modified", "table": "control_rules", "column": "rows", "old": "2", "new": "3"},
+  {"kind": "rule", "id": "PUMP_HIGH", "change": "added"},
+  {"kind": "rule", "id": "PUMP_ON", "change": "modified", "table": "control_rules", "column": "text", "new": "@@ -1,4 +1,4 @@\n RULE PUMP_ON\n-IF NODE ST1 DEPTH > 4\n+IF NODE ST1 DEPTH > 4.5\n THEN PUMP P1 STATUS = ON\n PRIORITY 1\n"},
+  {"kind": "section", "id": "AQUIFERS", "change": "modified", "table": "model_supplement", "column": "text", "new": "@@ -1,3 +1,3 @@\n-AQ1              0.5 0.14999999999999999 0.29999999999999999 5 10 15 0.34999999999999998 0 0.002 0 10 0.29999999999999999 MPAT            \n+AQ1              0.45000000000000001 0.14999999999999999 0.29999999999999999 5 10 15 0.34999999999999998 0 0.002 0 10 0.29999999999999999 MPAT            \n AQ2              0.40000000000000002 0.12 0.25 2.5 8 12 0.29999999999999999 0 0.001 1 11 0.25\n \n"},
+  {"kind": "timeseries", "id": "TS_IN", "change": "modified", "table": "input_timeseries", "column": "points", "old": "3", "new": "3"}
+]
