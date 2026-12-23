@@ -334,6 +334,10 @@ module: EPA SWMM 5 reports the same 14.655 % quality routing error for a
 `[POLLUTANTS]` row with the equivalent `Kdecay` in this tank. It is kept
 because the dynamic wave solution is held bit-identical to legacy.
 
+The engine warns at start-up, by name, for every storage unit whose curve
+area at full depth is below the floor under `DYNWAVE`. LID storage nodes
+are not warned about; they keep their own layered water budget.
+
 To model a reacting storage unit smaller than the floor, set
 `MIN_SURFAREA` in `[OPTIONS]` to no more than the unit's smallest surface
 area (project area units). The example above then closes to 0.13 % at a 10 s
