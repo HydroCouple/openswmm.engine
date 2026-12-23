@@ -331,18 +331,35 @@ retry /host/vcpkg/bootstrap-vcpkg.sh -disableMetrics
   --x-no-default-features \
   --x-feature 2d \
   --x-feature gpu
+
+# The manylinux x86_64 wheels also carry the CUDA plugin, when the caller names a
+# CUDA release (deployment.yml does). It is built here, once per container, from
+# a second configure of this project with this container's compiler and flags,
+# because the engine refuses a plugin built otherwise (cmake/GpuContract.cmake).
+# Compiling needs the CUDA compiler, not a GPU. The wheel builds install the
+# staged files beside the engine (python/CMakeLists.txt).
+if [ -n "${OPENSWMM_WHEEL_CUDA_VERSION:-}" ] && [ "$(uname -m)" = x86_64 ] && ! command -v apk >/dev/null 2>&1; then
+  /opt/python/cp312-cp312/bin/pip install --quiet ninja 'Cython>=3.0.12' numpy
+  # As the wheel builds have them (`environment` below).
+  export VCPKG_ROOT=/host/vcpkg CMAKE_POLICY_VERSION_MINIMUM=3.5
+  /opt/python/cp312-cp312/bin/python /project/scripts/build_wheel_cuda_plugin.py \
+    --cuda-version "$OPENSWMM_WHEEL_CUDA_VERSION" --stage "$OPENSWMM_WHEEL_GPU_PLUGIN_DIR"
+fi
 """
 before-build = "pip install ninja"
+# The CUDA plugin links the NVIDIA driver library, which belongs to the user's
+# driver installation and must never be copied into a wheel.
+repair-wheel-command = "auditwheel repair --exclude libcuda.so.1 -w {dest_dir} {wheel}"
 # VCPKG_FORCE_SYSTEM_BINARIES also has to be set for the wheel BUILD phase, not
 # just before-all: python/CMakeLists.txt auto-loads the vcpkg toolchain (manifest
 # mode) from VCPKG_ROOT, so vcpkg re-runs compiler-hash detection during the
 # build and would again reach for its glibc-only bundled ninja on musllinux.
 # cibuildwheel has no per-libc environment hook, so it is set for all Linux
 # images; it is benign on manylinux (system cmake/ninja are equally valid there).
-environment  = { VCPKG_ROOT = "/host/vcpkg", CMAKE_POLICY_VERSION_MINIMUM = "3.5", VCPKG_FORCE_SYSTEM_BINARIES = "1" }
+environment  = { VCPKG_ROOT = "/host/vcpkg", CMAKE_POLICY_VERSION_MINIMUM = "3.5", VCPKG_FORCE_SYSTEM_BINARIES = "1", OPENSWMM_WHEEL_GPU_PLUGIN_DIR = "/opt/openswmm-gpu-plugins" }
 # Forward GHA cache creds + vcpkg binary cache config + the vcpkg ref pin into
 # the container.
-environment-pass = ["ACTIONS_CACHE_URL", "ACTIONS_RUNTIME_TOKEN", "VCPKG_BINARY_SOURCES", "VCPKG_REF"]
+environment-pass = ["ACTIONS_CACHE_URL", "ACTIONS_RUNTIME_TOKEN", "VCPKG_BINARY_SOURCES", "VCPKG_REF", "OPENSWMM_WHEEL_CUDA_VERSION"]
 
 [tool.cibuildwheel.macos]
 # OpenMP on macOS:

@@ -64,6 +64,8 @@
 #include <cassert>
 #include <vector>
 #include "../hydraulics/TimestepController.hpp"
+#include "../hydraulics/TopoSort.hpp"
+#include "../input/InputReader.hpp"
 #include "../input/PostParseResolver.hpp"
 #ifdef OPENSWMM_HAS_2D
 #include "../2d/gw/GwTransportSections.hpp"        // U4
@@ -191,6 +193,8 @@ SWMMEngine::SWMMEngine()
     ctx_.state = EngineState::CREATED;
 #ifdef OPENSWMM_HAS_2D
     wire2DModelIO();
+#else
+    ctx_.twod_io.options = &options_2d_;
 #endif
 }
 
@@ -341,6 +345,87 @@ SWMMEngine::~SWMMEngine() {
 }
 
 // ============================================================================
+// Selected result and report writers
+// ============================================================================
+
+bool SWMMEngine::addSelectedWriter(bool report, const std::string& id, std::string target,
+                                   const std::string& inp_path) {
+    auto* info = plugins_.find_component(id);
+    if (!info || (report ? !info->has_report() : !info->has_output()))
+        return false;
+    std::string extension;
+    for (const auto& filter : info->file_filters()) {
+        if (filter.role != (report ? PluginRole::REPORT_WRITE : PluginRole::OUTPUT_WRITE))
+            continue;
+        if (!filter.patterns.empty()) {
+            extension = filter.patterns.front();
+            if (extension.starts_with("*"))
+                extension.erase(0, 1);
+            break;
+        }
+    }
+    auto input = io::utf8_path(inp_path);
+    if (target.empty()) {
+        auto dest = input;
+        dest.replace_extension(extension);
+        target = io::path_utf8(dest);
+    } else if (io::utf8_path(target).is_relative())
+        target = io::path_utf8(input.parent_path() / io::utf8_path(target));
+    // A native deck must never be overwritten by a plugin selected for results.
+    if (io::utf8_path(target).lexically_normal() == input.lexically_normal() &&
+        input.extension() != extension)
+        return false;
+    if (report) {
+        auto* writer = info->create_report_plugin();
+        if (!writer)
+            return false;
+        plugins_.add_report_plugin(writer, {target}, info);
+    } else {
+        auto* writer = info->create_output_plugin();
+        if (!writer)
+            return false;
+        plugins_.add_output_plugin(writer, {target}, info);
+    }
+    selected_writer_[report ? 1 : 0] = true;
+    return true;
+}
+
+int SWMMEngine::setRunWriters(const char* output_writer, const char* report_writer,
+                              const char* path) noexcept {
+    if ((ctx_.state != EngineState::OPENED && ctx_.state != EngineState::INITIALIZED) ||
+        metadata_only_)
+        return SWMM_ERR_LIFECYCLE;
+    // A refusal leaves the engine as it was, so the run can go on without these writers; the
+    // reason is still read through swmm_get_last_error_msg().
+    const auto refuse = [this](const std::string& why) {
+        ctx_.error_message = why;
+        return SWMM_ERR_PLUGIN;
+    };
+    try {
+        const std::string target = path ? path : "";
+        const char* ids[2] = {output_writer, report_writer};
+        for (int role = 0; role < 2; ++role) {
+            if (!ids[role] || !ids[role][0])
+                continue;
+            auto* info = plugins_.find_component(ids[role]);
+            if (!info || (role == 1 ? !info->has_report() : !info->has_output()))
+                return refuse(std::string(ids[role]) + " is not a " +
+                              (role == 1 ? "report" : "results") + " writer");
+        }
+        for (int role = 0; role < 2; ++role) {
+            // A role the model, or an earlier call, gave a writer keeps it.
+            if (!ids[role] || !ids[role][0] || selected_writer_[role])
+                continue;
+            if (!addSelectedWriter(role == 1, ids[role], target, ctx_.inp_file_path))
+                return refuse("The selected output/report writer or destination is unavailable");
+        }
+        return SWMM_OK;
+    } catch (const std::exception& e) {
+        return refuse(e.what());
+    }
+}
+
+// ============================================================================
 // open()
 // ============================================================================
 
@@ -359,6 +444,7 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
 #endif
     ctx_.reset();
     ctx_.run_id = newRunId();
+    selected_writer_[0] = selected_writer_[1] = false;
     metadata_only_ = metadata_only;
 #ifdef OPENSWMM_HAS_2D
     // Router-owned mesh/options/rows outlive ctx_.reset(). Replace the whole
@@ -373,6 +459,8 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
     wq_pollut_dists_.clear();
     wq_conc_prev_.clear();
     if (wq_csv_.is_open()) wq_csv_.close();
+#else
+    options_2d_ = twoD::SolverOptions2D{};
 #endif
 
     // Zero the load-phase accumulators so a process that opens several models
@@ -491,14 +579,30 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
         perf::ScopedTimer _pt(perf::sec_open_prescan2d);
         twoD::prescan2DUnitsHeader(inp_path, surface_router_.options());
     }
+#else
+    // Without the 2D module the reader still takes [2D_OPTIONS] into options_2d_ (#318).
+    if (auto* dip = dynamic_cast<DefaultInputPlugin*>(input_plugin))
+        dip->registerContextSections(ctx_);
 #endif
 
     {
         perf::ScopedTimer _pt(perf::sec_open_read);
         if (input_plugin->read(inp_path ? inp_path : "", ctx_) != 0) {
+            // A refused 2D mesh row fails the read, lenient or not (owner, 2026-12-14): the
+            // report lists every row the read refused at its line, as a failing open does below
+            // (benchmarks #10 P9b). A file that cannot be read has no such rows.
+            if (!ctx_.errors.empty()) {
+                input::InputReader::locate_row_errors(ctx_, inp_path ? inp_path : "");
+                input::InputReader::read_error_rows(ctx_, inp_path ? inp_path : "");
+                write_open_failure_report();
+            }
+            // A container reader keeps its reason to itself; the .inp reader has set it.
+            if (ctx_.error_message.empty())
+                ctx_.error_message = input_plugin->last_error_message();
             return ctx_.error_code != 0 ? ctx_.error_code : SWMM_ERR_PARSE;
         }
     }
+    const std::size_t n_read_errors = ctx_.errors.size();
 
 #ifdef OPENSWMM_HAS_2D
     // If [2D_MESH_FILE] was present, load the external mesh file now.
@@ -514,13 +618,13 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
             const bool lenient = lenient_open_ && !metadata_only_;
             const twoD::SolverOptions2D options_before =
                 lenient ? surface_router_.options() : twoD::SolverOptions2D{};
-            std::string err = twoD::load2DMeshExternalFile(
+            std::vector<std::string> errs = twoD::load2DMeshExternalFile(
                 surface_router_.mesh(), surface_router_.options(), surface_router_.pendingBCRows(),
                 surface_router_.pendingEdgeConveyanceRows(), &surface_router_.infil(), mf, base_dir,
                 &ctx_.warnings, &surface_router_.pendingInitialQualityRows(),
                 &surface_router_.pendingInitialBedQualityRows(),
-                &surface_router_.pendingBoundaryQualityRows());
-            if (!err.empty()) {
+                &surface_router_.pendingBoundaryQualityRows(), &ctx_);
+            if (!errs.empty()) {
                 if (lenient) {
                     // A missing/unreadable external mesh must not make the
                     // whole model unopenable in an editor — discard any
@@ -535,11 +639,11 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
                     surface_router_.pendingInitialBedQualityRows().clear();
                     surface_router_.pendingBoundaryQualityRows().clear();
                     surface_router_.options() = options_before;
-                    ctx_.errors.push_back(err);
+                    ctx_.errors.insert(ctx_.errors.end(), errs.begin(), errs.end());
                 } else {
                     ctx_.error_code = SWMM_ERR_PARSE;
-                    ctx_.error_message = err;
-                    ctx_.errors.push_back(err);
+                    ctx_.error_message = errs.front();
+                    ctx_.errors.insert(ctx_.errors.end(), errs.begin(), errs.end());
                     write_open_failure_report();
                     return SWMM_ERR_PARSE;
                 }
@@ -615,7 +719,10 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
         for (const auto& spec : ctx_.process_component_specs)
             if (spec.id == "org.hydrocouple.openswmm.reactions")
                 reactions_registered = true;
-        transport::applyEmbeddedReactionSections(ctx_, reactions_registered, errs);
+        // An embedded row's error is reported at its .inp row (benchmarks #10 P9b slice d2):
+        // (section, line) of each error in errs, index-parallel (missing: no row).
+        std::vector<std::pair<std::string, int>> err_rows;
+        transport::applyEmbeddedReactionSections(ctx_, reactions_registered, errs, &err_rows);
 
         // E5a: [TRANSPORT_BOUNDARIES]/[TRANSPORT_SOURCES] rows reference MSX
         // species by NAME, and the reactions component may apply before OR
@@ -641,11 +748,15 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
         }
 
         if (!errs.empty()) {
-            for (const auto& e : errs)
-                ctx_.errors.push_back(e);
+            err_rows.resize(errs.size());
+            for (std::size_t i = 0; i < errs.size(); ++i)
+                ctx_.push_error_at(errs[i], err_rows[i].first, err_rows[i].second);
             if (!lenient_open_ || metadata_only_) {
                 ctx_.error_code = SWMM_ERR_PARSE;
                 ctx_.error_message = errs.front();
+                // The report gives each located error its row, as the final gate does.
+                input::InputReader::locate_row_errors(ctx_, inp_path ? inp_path : "");
+                input::InputReader::read_error_rows(ctx_, inp_path ? inp_path : "");
                 write_open_failure_report();
                 return SWMM_ERR_PARSE;
             }
@@ -822,12 +933,13 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
     // "authored but inert" warning is emitted here so it reaches the report
     // whether or not the run proceeds.
     {
-        // The period open has no mesh to check the rows' cells and tags against.
-        auto gw_errs = skip_2d_mesh ? std::vector<std::string>{}
-                                    : twoD::resolveGwTransport(ctx_, surface_router_.mesh(),
-                                                               surface_router_.gwTransport());
-        for (auto& e : gw_errs)
-            ctx_.errors.push_back(std::move(e));
+        // The period open has no mesh to check the rows' cells and tags against. A bad name in
+        // a row initialize() reads is listed here at its row, as legacy reads them (benchmarks
+        // #10 P9b c-names).
+        if (!skip_2d_mesh) {
+            twoD::resolveGwTransport(ctx_, surface_router_.mesh(), surface_router_.gwTransport());
+            surface_router_.checkRowNames(ctx_);
+        }
         // [2D_SUBCATCHMENT_CELL_MAP]: subcatchments delivering straight to cells, and the `*`
         // outlet each of them needs. The period open skips the mesh sections, rows included.
         if (!skip_2d_mesh)
@@ -866,6 +978,36 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
                                   " has outlet *, which needs the 2D module.");
 #endif
 
+    // Legacy checks every [CONTROLS] line in its second pass and reports one error per bad
+    // line, so the rules are checked here, with the other input (E3.3, benchmarks issue #7);
+    // initialize() parses them again for the run.
+    if (ctx_.control_rules.count() > 0) {
+        controls::ControlEngine check;
+        std::vector<controls::ParseError> bad;
+        const auto& blocks = ctx_.control_rules.rule_text;
+        const auto& block_lines = ctx_.control_rule_lines;
+        for (std::size_t b = 0; b < blocks.size(); ++b) {
+            bad.clear();
+            check.parseRuleText(blocks[b], ctx_, &bad);
+            for (const auto& pe : bad) {
+                int line = 0;
+                if (b < block_lines.size() && pe.line >= 1 &&
+                    static_cast<std::size_t>(pe.line) <= block_lines[b].size())
+                    line = block_lines[b][static_cast<std::size_t>(pe.line) - 1];
+                ctx_.error_locations.resize(ctx_.errors.size());
+                ctx_.errors.push_back(
+                    format_error(pe.code > 0 ? pe.code : ERR_CONTROL_RULE, pe.token));
+                ctx_.error_locations.push_back({"CONTROLS", line, line > 0});
+            }
+        }
+    }
+    ctx_.control_rule_lines.clear();
+
+    // Legacy stops after its first pass on a duplicate ID or an [OPTIONS] error, so
+    // nothing found after it is reported (E3.3, benchmarks issue #7).
+    if (ctx_.input_first_pass_failed)
+        ctx_.errors.resize(n_read_errors);
+
     // Project-level sanity checks + step-clamp warnings (legacy project_validate:
     // WARNING 01/06/07). Must run before the fatal gate below so any warnings it
     // records reach the report. legacy swmm_open returns after input errors
@@ -873,7 +1015,18 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
     if (ctx_.errors.empty()) {
         perf::ScopedTimer _pt(perf::sec_open_validate);
         validate_project();
+    } else {
+        // Input errors are reported in file order, one per row (E3.3, benchmarks issue #7):
+        // find the rows of the errors raised after reading.
+        input::InputReader::locate_row_errors(ctx_, inp_path ? inp_path : "");
+        input::InputReader::read_error_rows(ctx_, inp_path ? inp_path : "");
     }
+    ctx_.validation_errors.clear();
+    // Rain-file errors legacy raises at swmm_start (rain_open), so only once input and
+    // validation are clean; a missing climate file (ERROR 337, validation) comes first.
+    if (ctx_.errors.empty())
+        ctx_.errors.insert(ctx_.errors.end(), ctx_.start_errors.begin(), ctx_.start_errors.end());
+    ctx_.start_errors.clear();
 
     // Post-parse validation errors accumulated during resolution (e.g.
     // ERR_TRANSECT_MANNING 227 for a zero channel Manning's n) are fatal:
@@ -926,49 +1079,13 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
         const auto id = ioOption(report ? "IO_REPORT_WRITER" : "IO_OUTPUT_WRITER");
         if (id.empty() || id == "BUILTIN")
             return true;
-        auto* info = plugins_.find_component(id);
-        if (!info || (report ? !info->has_report() : !info->has_output()))
-            return false;
-        std::string extension;
-        for (const auto& filter : info->file_filters()) {
-            if (filter.role != (report ? PluginRole::REPORT_WRITE : PluginRole::OUTPUT_WRITE))
-                continue;
-            if (!filter.patterns.empty()) {
-                extension = filter.patterns.front();
-                if (extension.starts_with("*"))
-                    extension.erase(0, 1);
-                break;
-            }
-        }
         std::string target = ioOption(report ? "IO_REPORT_PATH" : "IO_OUTPUT_PATH");
         if (single) {
             target = ioOption("IO_OUTPUT_PATH");
             if (target.empty())
                 target = ioOption("IO_REPORT_PATH");
         }
-        auto input = io::utf8_path(inp_path ? inp_path : "");
-        if (target.empty()) {
-            auto dest = input;
-            dest.replace_extension(extension);
-            target = io::path_utf8(dest);
-        } else if (io::utf8_path(target).is_relative())
-            target = io::path_utf8(input.parent_path() / io::utf8_path(target));
-        // A native deck must never be overwritten by a plugin selected for results.
-        if (io::utf8_path(target).lexically_normal() == input.lexically_normal() &&
-            input.extension() != extension)
-            return false;
-        if (report) {
-            auto* writer = info->create_report_plugin();
-            if (!writer)
-                return false;
-            plugins_.add_report_plugin(writer, {target}, info);
-        } else {
-            auto* writer = info->create_output_plugin();
-            if (!writer)
-                return false;
-            plugins_.add_output_plugin(writer, {target}, info);
-        }
-        return true;
+        return addSelectedWriter(report, id, target, inp_path ? inp_path : "");
     };
     if (!selectedWriter(false) || !selectedWriter(true)) {
         set_error(SWMM_ERR_PLUGIN,
@@ -1378,6 +1495,13 @@ int SWMMEngine::initialize() noexcept {
     // per-node/per-link loops over ctx_. Closed out just before init_modules(),
     // which is broken into its own four legs.
     const auto _pt_state0 = perf::now();
+
+    // An edit in an opened model never reverses a conduit it makes adverse, and an editing host
+    // may have undone the open's reversals: reverse them now, as the open of the saved model
+    // would, so the run routes the model the file describes (#358). Before the link state is
+    // seeded from each conduit's (reversed) initial flow and the solvers read the conduit ends;
+    // nothing on a model as opened.
+    input::reverse_adverse_conduits(ctx_);
 
     // Apply initial depths/flows from input (all defaults already in NodeData etc.)
     // reset_state() applies init_depth to depth/old_depth/head but volumes need
@@ -2641,6 +2765,8 @@ int SWMMEngine::advanceTo(double seconds, double* actual) noexcept {
 }
 
 int SWMMEngine::step(double* elapsed_time) noexcept {
+    if (cancel_requested_.exchange(false, std::memory_order_relaxed))
+        return SWMM_ERR_CANCELLED;
     if (split_ && split_->material_pair && split_->material_pair->transporting)
         return SWMM_ERR_LIFECYCLE;
 #ifdef OPENSWMM_HAS_2D
@@ -3509,6 +3635,10 @@ void SWMMEngine::stepRunoff(double dt_routing) {
                         cs.has_minmax = true;
                         cs.last_temp_doy = doy;
                         climate::updateTempTimes(cs, doy);
+                        // legacy setTemp: a new day's extremes enter the Hargreaves
+                        // moving average once (updateTempMoveAve, climate.c:1168).
+                        if (cs.evap_method == climate::EvapMethod::TEMPERATURE)
+                            climate::pushDailyTemperature(cs, tmin, tmax);
                         // #14: the night runs from this day's maximum to the
                         // NEXT day's minimum at its sunrise, the morning from
                         // the previous day's maximum at its hour. Without a
@@ -3539,7 +3669,8 @@ void SWMMEngine::stepRunoff(double dt_routing) {
         }
 
         // A2a'. Climate temperature forcing — applied before
-        // updateDailyClimate so Hargreaves/gamma/ea use the forced value.
+        // updateDailyClimate so gamma/ea use the forced value. Hargreaves
+        // uses the climate file's daily extremes, as legacy's does.
         // An OVERRIDE prescription replaces the data-source value (and
         // bypasses monthly adjustments by design); ADD augments it. The
         // source/default base (temperature_src) is resolved fresh each step so
@@ -3574,7 +3705,9 @@ void SWMMEngine::stepRunoff(double dt_routing) {
             if (abs_time >= ctx_.climate_state.next_evap_date)
                 ctx_.climate_state.evap_rate =
                     ctx_.climate_state.next_evap_rate / ucf::Ucf[ucf::EVAPRATE][unit_sys];
-            ctx_.climate_state.evap_rate += ctx_.climate_state.adjust_evap[mon];
+            // Floored at zero like climate::updateDailyClimate (#292).
+            ctx_.climate_state.evap_rate =
+                std::max(0.0, ctx_.climate_state.evap_rate + ctx_.climate_state.adjust_evap[mon]);
         } else if (ctx_.climate_state.evap_method == climate::EvapMethod::PAN &&
                    climate_file_.isOpen()) {
             // Pan evaporation from climate file × monthly pan coefficient
@@ -3583,7 +3716,8 @@ void SWMMEngine::stepRunoff(double dt_routing) {
                 // rec.evap is in user units (in/day US, mm/day SI)
                 ctx_.climate_state.evap_rate = rec.evap / ucf::Ucf[ucf::EVAPRATE][unit_sys];
                 ctx_.climate_state.evap_rate *= ctx_.options.pan_coeff[mon];
-                ctx_.climate_state.evap_rate += ctx_.climate_state.adjust_evap[mon];
+                ctx_.climate_state.evap_rate = std::max(
+                    0.0, ctx_.climate_state.evap_rate + ctx_.climate_state.adjust_evap[mon]);
             }
         }
         // legacy climate_setState ends by advancing NextEvapDate past the
@@ -4124,8 +4258,8 @@ void SWMMEngine::stepRunoff(double dt_routing) {
             // cadence, on the runoff calendar (dry days, sweep season).
             if (surface_router_.surfaceQuality().active()) {
                 surface_router_.ensureHostSurface(twoD::ISurfaceSolver::kHostAll);
-                surface_router_.surfaceQuality().step(
-                    ctx_, surface_router_.mesh(), surface_router_.state(), dt_runoff,
+                surface_router_.stepSurfaceQuality(
+                    ctx_, dt_runoff,
                     datetime::addSeconds(ctx_.options.start_date, old_runoff_time_), is_raining);
                 // Plan R1.1: the washoff wrote the cell rows and consumed (zeroed) the runoff
                 // volumes on the host; a device backend takes both at the next advance.
@@ -5760,8 +5894,12 @@ void SWMMEngine::stepRouting(double dt_routing) {
     //      (|NewRoutingTime - NewRuleTime| < 1).
     const bool rule_time_reached =
         ctx_.options.rule_step <= 0.0 || std::fabs(ctx_.elapsed_ms - new_rule_time_ms_) < 1.0;
-    controls_.evaluate(ctx_, routing_date, dt_routing, rule_time_reached);
+    {
+        perf::ProcessTimer t_controls(perf::ProcessPhase::step_controls);
+        controls_.evaluate(ctx_, routing_date, dt_routing, rule_time_reached);
+    }
     // Apply setting transitions: move setting toward target_setting
+    perf::ProcessTimer t_settings(perf::ProcessPhase::step_settings);
     for (int j = 0; j < ctx_.n_links(); ++j) {
         auto uj = static_cast<std::size_t>(j);
         double target = ctx_.links.target_setting[uj];
@@ -5800,13 +5938,17 @@ void SWMMEngine::stepRouting(double dt_routing) {
             }
         }
     }
+    t_settings.stop();
 
     // B2. Compute all inflow sources into decomposed arrays, then assemble.
     //     Each source writes to its own per-node buffer; assembleLateralInflows()
     //     sums them all into nodes.lat_flow[] for the routing solver.
     ctx_.nodes.clearInflowSources();
 
-    inflow_.computeAll(ctx_, routing_date, dt_routing);
+    {
+        perf::ProcessTimer t_inflows(perf::ProcessPhase::step_inflows);
+        inflow_.computeAll(ctx_, routing_date, dt_routing);
+    }
     // BW-MSX: this step's species washoff joins the external species loads
     // (msx_ext_mass_in, re-zeroed by computeAll) that the ARD engine, the
     // legacy MSX dispatch and LARD consume later in the step.
@@ -5833,6 +5975,7 @@ void SWMMEngine::stepRouting(double dt_routing) {
         if (rdii_iface_file_.isOpen() && !rdii_iface_file_.isWriting()) {
             rdii_iface_file_.applyFlows(ctx_, routing_date);
         } else {
+            perf::ProcessTimer t_rdii(perf::ProcessPhase::step_rdii);
             rdii_.applyRdiiInflows(ctx_, routing_secs);
         }
     }
@@ -5919,8 +6062,15 @@ void SWMMEngine::stepRouting(double dt_routing) {
     const auto& nc_idx = hydstruct_.nonConduitIndices();
     auto& dw = router_.dwSolver();
     std::exception_ptr split_error;
-    auto non_conduit_fn = [this, &nc_idx, &dw, &split_error](SimulationContext& ctx, double dt,
-                                                             int step) {
+    // With no LID cells and no Richards column on any storage node, lidnode::active is false
+    // for every node and lidnode::exchangePorts returns the flow it is given, so the callback
+    // skips those calls. Read once per step: the cells are built at initialization.
+    const auto& lid_states = ctx_.node_subtypes.storages.lid_state;
+    const bool any_lid_node = std::any_of(lid_states.begin(), lid_states.end(), [](const auto& s) {
+        return !s.cells.empty() || s.richards;
+    });
+    auto non_conduit_fn = [this, &nc_idx, &dw, &split_error, any_lid_node](SimulationContext& ctx,
+                                                                           double dt, int step) {
         if (split_error)
             return;
         auto& links = ctx.links;
@@ -5957,7 +6107,8 @@ void SWMMEngine::stepRouting(double dt_routing) {
                 // Surface ponding can be perched above an unsaturated profile.
                 // Each ordinary structure sees the head at its own layer port.
                 const int a = links.node1[uj], b = links.node2[uj];
-                if (a >= 0 && b >= 0 && (lidnode::active(ctx, a) || lidnode::active(ctx, b))) {
+                if (any_lid_node && a >= 0 && b >= 0 &&
+                    (lidnode::active(ctx, a) || lidnode::active(ctx, b))) {
                     const double da = ctx.nodes.depth[a], db = ctx.nodes.depth[b];
                     const double ha = ctx.nodes.head[a], hb = ctx.nodes.head[b];
                     const double va = ctx.nodes.old_volume[a], vb = ctx.nodes.old_volume[b];
@@ -6002,7 +6153,8 @@ void SWMMEngine::stepRouting(double dt_routing) {
                 links.dqdh[uj] = 0.0;
 
             const double before_port = links.flow[uj];
-            links.flow[uj] = lidnode::exchangePorts(ctx, j, before_port, dt);
+            if (any_lid_node)
+                links.flow[uj] = lidnode::exchangePorts(ctx, j, before_port, dt);
             if (before_port != 0.0 && links.flow[uj] != before_port)
                 links.dqdh[uj] *= links.flow[uj] / before_port;
 
@@ -6063,6 +6215,7 @@ void SWMMEngine::stepRouting(double dt_routing) {
             surface_router_.computeCouplingConductances(ctx_, gs);
             for (const auto& [gn, gv] : gs) {
                 dw.nodeSumDqdh(gn) += gv;
+                dw.nodeCouplingDqdh(gn) += gv;
                 if (dw.tracksPressureStep())
                     dw.nodeSumDqdhReg(gn) += std::fabs(gv);
             }
@@ -6076,6 +6229,7 @@ void SWMMEngine::stepRouting(double dt_routing) {
                 splitExchange(SWMM_SPLIT_CONDUCTANCE, dt, &gs);
                 for (const auto& [node, value] : gs) {
                     dw.nodeSumDqdh(node) += value;
+                    dw.nodeCouplingDqdh(node) += value;
                     if (dw.tracksPressureStep())
                         dw.nodeSumDqdhReg(node) += std::fabs(value);
                 }
@@ -6466,6 +6620,12 @@ static int perObjectThreads(const SimulationContext& ctx, int n) noexcept {
     return threadinfo::perObjectThreads(ctx.options.num_threads, n);
 }
 
+bool SWMMEngine::openCrownOverflowIsLoss(int node) const noexcept {
+    const auto un = static_cast<std::size_t>(node);
+    return router_.openCrownJunction(node) &&
+           !(ctx_.nodeMayPond(un) && ctx_.nodes.ponded_area[un] > 0.0);
+}
+
 void SWMMEngine::accumulateNodeRoutingTotals(double half_step) noexcept {
     // legacy massbal_updateRoutingTotals (massbal.c:581-595). An outfall, or a
     // non-storage node with no links, passes its inflow straight out.
@@ -6485,7 +6645,8 @@ void SWMMEngine::accumulateNodeRoutingTotals(double half_step) noexcept {
             ctx_.nodes.stat_total_outflow_vol[uj] += ctx_.nodes.outflow[uj] * half_step;
             // Same rule as the routing ledger (updateRoutingMassBalance).
             if (router_.fvNative() ? !router_.fvNodeKeepsOverflow(j)
-                                   : ctx_.nodes.volume[uj] <= ctx_.nodes.full_volume[uj])
+                                   : ctx_.nodes.volume[uj] <= ctx_.nodes.full_volume[uj] ||
+                                         openCrownOverflowIsLoss(j))
                 ctx_.nodes.stat_total_outflow_vol[uj] += ctx_.nodes.overflow[uj] * half_step;
         }
     }
@@ -6551,8 +6712,13 @@ void SWMMEngine::updateStatistics(double dt_routing) noexcept {
         // the crown of its highest conduit (a storage unit only if it has a
         // surcharge depth).
         if (ctx_.nodes.type[uj] != NodeType::OUTFALL) {
-            if (ctx_.nodes.volume[uj] > ctx_.nodes.full_volume[uj] ||
-                ctx_.nodes.overflow[uj] > 0.0) {
+            // Issue #272: a junction an open channel joins holds water above the channel's crown
+            // as volume; it is ponded only above its full depth (legacy stats.c).
+            const bool ponded = router_.openCrownJunction(j)
+                                    ? ctx_.nodeMayPond(uj) && ctx_.nodes.ponded_area[uj] > 0.0 &&
+                                          cur_depth > ctx_.nodes.full_depth[uj]
+                                    : ctx_.nodes.volume[uj] > ctx_.nodes.full_volume[uj];
+            if (ponded || ctx_.nodes.overflow[uj] > 0.0) {
                 ctx_.nodes.stat_time_flooded[uj] += dt_routing;
                 ctx_.nodes.stat_vol_flooded[uj] += ctx_.nodes.overflow[uj] * dt_routing;
             }
@@ -7002,6 +7168,15 @@ void SWMMEngine::updateRoutingMassBalance(double dt_routing) noexcept {
                 if (sc >= 0 && sc < ctx_.n_subcatches() && !ownsSpatialSource(sc) && q_in > 0.0) {
                     auto usc = static_cast<std::size_t>(sc);
                     ctx_.subcatches.outfall_runon_vol[usc] += q_in * dt_routing;
+                    // Its pollutant mass goes with it (legacy removeOutflows:
+                    // Outfall[k].wRouted[p] += Node.newQual[p] * v).
+                    auto& wq = ctx_.subcatches.outfall_runon_qual;
+                    for (int p = 0; p < np; ++p) {
+                        const auto k = usc * np + static_cast<std::size_t>(p);
+                        const auto c = uj * np + static_cast<std::size_t>(p);
+                        if (k < wq.size() && c < ctx_.nodes.conc.size())
+                            wq[k] += q_in * dt_routing * ctx_.nodes.conc[c];
+                    }
                     // A4: water returning from an outfall carries that
                     // node's age. Without it the run-on age is divided by a
                     // rate this volume contributed to but its age did not.
@@ -7144,8 +7319,12 @@ void SWMMEngine::updateRoutingMassBalance(double dt_routing) noexcept {
             const double full_vol = (ctx_.options.routing_model == RoutingModel::FV)
                                         ? ctx_.nodes.full_volume[uj]
                                         : ctx_.nodes.rpt_full_volume[uj];
+            // Issue #272: a junction an open channel joins keeps the water above the channel's
+            // crown as volume, so its overflow is a loss whenever it cannot pond (legacy
+            // node_overflowIsLoss).
             const bool is_loss = router_.fvNative() ? !router_.fvNodeKeepsOverflow(j)
-                                                    : ctx_.nodes.volume[uj] <= full_vol;
+                                                    : ctx_.nodes.volume[uj] <= full_vol ||
+                                                          openCrownOverflowIsLoss(j);
             if (ctx_.nodes.overflow[uj] > 0.0 && is_loss) {
                 quality_outflow = ctx_.nodes.overflow[uj];
                 quality_flooding = true;
@@ -7435,10 +7614,13 @@ void SWMMEngine::computeFinalStorage() noexcept {
     ctx_.mass_balance.routing_final_storage = 0.0;
     for (int j = 0; j < n_nodes; ++j)
         ctx_.mass_balance.routing_final_storage += final_store_terms_[static_cast<std::size_t>(j)];
-    for (int j = 0; j < ctx_.n_links(); ++j) {
-        auto uj = static_cast<std::size_t>(j);
-        ctx_.mass_balance.routing_final_storage += ctx_.links.volume[uj];
-    }
+    // Steady Flow routing stores nothing in its links at the close (legacy
+    // massbal_getStorage skips them there, though massbal_open counts them).
+    if (ctx_.options.routing_model != RoutingModel::STEADY)
+        for (int j = 0; j < ctx_.n_links(); ++j) {
+            auto uj = static_cast<std::size_t>(j);
+            ctx_.mass_balance.routing_final_storage += ctx_.links.volume[uj];
+        }
 
     // B8a. Final stored pollutant mass — the closing term of the quality
     //      ledger, mirroring the opening term recorded in initMassBalance().
@@ -7447,6 +7629,7 @@ void SWMMEngine::computeFinalStorage() noexcept {
     //      Legacy: massbal_getStoredMass().
     {
         const int np = ctx_.n_pollutants();
+        const bool steady = ctx_.options.routing_model == RoutingModel::STEADY;
         for (int p = 0; p < np; ++p) {
             const auto up = static_cast<std::size_t>(p);
             if (up >= ctx_.mass_balance.qual_routing_final.size())
@@ -7465,7 +7648,8 @@ void SWMMEngine::computeFinalStorage() noexcept {
                 if (idx < ctx_.nodes.conc.size())
                     m += ctx_.nodes.conc[idx] * volume + lidnode::heldMass(ctx_, j, p);
             }
-            for (int j = 0; j < ctx_.n_links(); ++j) {
+            // Not the links' mass under Steady Flow routing, as at the opening.
+            for (int j = 0; j < ctx_.n_links() && !steady; ++j) {
                 const auto uj = static_cast<std::size_t>(j);
                 const auto idx = uj * static_cast<std::size_t>(np) + up;
                 if (idx < ctx_.links.conc.size())
@@ -9320,6 +9504,7 @@ void SWMMEngine::fillSurfaceSnapshot(SimulationSnapshot& snap) const noexcept {
         snap.surface_cell_nv = msh.cell_nv;
     else
         snap.surface_cell_nv.clear();
+    snap.surface_level = surface_router_.amrPublishedLevel();
     snap.surface_depth = st.depth;
     snap.surface_head = st.head;
     // Report-time blend (the 2D analogue of the 1D old/new interpolation):
@@ -11486,6 +11671,150 @@ void SWMMEngine::tracePhase(int phase, double start, double duration) noexcept {
 void SWMMEngine::validate_project() noexcept {
     auto& opt = ctx_.options;
 
+    // Errors the resolver held for validation (E3.3, benchmarks issue #7), at legacy's stage.
+    const auto report_held = [this](SimulationContext::ValidationStage stage) {
+        for (const auto& [s, msg] : ctx_.validation_errors)
+            if (s == stage)
+                ctx_.errors.push_back(msg);
+    };
+    // Legacy project_validate checks the curves and time series first (table_validate).
+    report_held(SimulationContext::ValidationStage::TABLES);
+
+    // ERROR 337: legacy climate_validate opens a [TEMPERATURE] FILE before it validates the
+    // subcatchments, and refuses the run when it cannot (climate_openFile). v6 opened it only at
+    // start and ran on without climate data (benchmarks issue #6). Same path as the start-time open.
+    if (!opt.temp_file.empty()) {
+        const std::string& path =
+            !opt.temp_file.absolute.empty() ? opt.temp_file.absolute : opt.temp_file.original;
+        if (std::FILE* f = io::fopen_utf8(path, "r"))
+            std::fclose(f);
+        else
+            ctx_.errors.push_back(format_error(ERR_CLIMATE_FILE_OPEN, path));
+    }
+
+    // ERROR 181: legacy climate_validate (climate.c:851-858) refuses a snowmelt ATI weight or
+    // negative melt ratio outside 0 to 1, and a latitude not inside +/-89.99 degrees.
+    if (opt.snow_ati_wt < 0.0 || opt.snow_ati_wt > 1.0 || opt.snow_nrg_ratio < 0.0 ||
+        opt.snow_nrg_ratio > 1.0)
+        ctx_.errors.push_back(format_error(ERR_SNOWMELT_PARAMS, ""));
+    if (opt.snow_lat <= -89.99 || opt.snow_lat >= 89.99)
+        ctx_.errors.push_back(format_error(ERR_SNOWMELT_PARAMS, ""));
+
+    // Legacy lid_validate (lid.c validateLidProc, validateLidGroup), on the deck's values (the
+    // checks are unit-free). Each LID: no type is ERROR 183, a layer its type needs is ERROR 184,
+    // and a layer whose values do not make one is ERROR 185 (benchmarks #10). A NODE LID is this
+    // engine's own, checked as its rows are read.
+    const auto& lc = ctx_.lid_controls;
+    const auto lid_error = [this](const std::string& lid, const char* why) {
+        ctx_.errors.push_back(format_error(ERR_LID_PARAMS, lid + why));
+    };
+    const auto void_fraction = [](double ratio) { return ratio / (ratio + 1.0); };
+    for (std::size_t j = 0; j < static_cast<std::size_t>(lc.count()); ++j) {
+        if (j >= lc.lid_type.size() || j >= lc.surface.size() || j >= lc.soil.size() ||
+            j >= lc.pavement.size() || j >= lc.storage.size() || j >= lc.drain.size() ||
+            j >= lc.drainmat.size() || lc.lid_type[j] == "NODE")
+            continue;
+        const std::string& id = lc.names[j];
+        const std::string& type = lc.lid_type[j];
+        const auto& surface = lc.surface[j]; // thickness, veg. fraction, roughness, slope %, ...
+        const auto& soil = lc.soil[j];       // thickness, porosity, field cap., wilt point, Ksat,
+                                             // Ksat slope, suction
+        const auto& pave = lc.pavement[j];   // thickness, void ratio, imperv. fraction, Ksat, ...
+        const auto& storage = lc.storage[j]; // thickness, void ratio, ...
+        const auto& drain = lc.drain[j];     // coeff, expon, offset, delay, open head, close head
+        if (type.empty()) {
+            ctx_.errors.push_back(format_error(ERR_LID_TYPE, id));
+            continue;
+        }
+        const bool layer_missing =
+            ((type == "BC" || type == "RG" || type == "GR") && soil[0] <= 0.0) ||
+            (type == "GR" && lc.drainmat[j][0] <= 0.0) || (type == "PP" && pave[0] <= 0.0) ||
+            (type == "IT" && storage[0] <= 0.0);
+        if (layer_missing) {
+            ctx_.errors.push_back(format_error(ERR_LID_LAYER, id));
+            continue;
+        }
+        if (type == "PP" && (pave[0] <= 0.0 || pave[3] <= 0.0 || void_fraction(pave[1]) <= 0.0 ||
+                             void_fraction(pave[1]) > 1.0 || pave[2] > 1.0))
+            lid_error(id, " - check pavement layer parameters");
+        if (soil[0] > 0.0 && (soil[1] <= 0.0 || soil[2] >= soil[1] || soil[3] >= soil[2] ||
+                              soil[4] <= 0.0 || soil[5] < 0.0))
+            lid_error(id, " - check soil layer parameters");
+        if (storage[0] > 0.0 &&
+            (void_fraction(storage[1]) <= 0.0 || void_fraction(storage[1]) > 1.0))
+            lid_error(id, " - check storage layer parameters");
+        if (drain[4] > 0.0 && drain[4] <= drain[5])
+            lid_error(id, " - invalid drain open/closed heads");
+        if (type == "VS" && (surface[2] * surface[3] / 100.0 <= 0.0 || surface[0] == 0.0))
+            lid_error(id, " - check swale surface parameters");
+    }
+
+    // Then each subcatchment's LID units, last row first (addLidUnit prepends): a soil layer
+    // whose Green-Ampt parameters legacy refuses with the unit's initial saturation, or a swale
+    // with no width, is ERROR 185 (validateLidGroup; its check of the subcatchment's own
+    // Green-Ampt parameters cannot fail, as [INFILTRATION] refused them). Then ERROR 187 / 188:
+    // units covering more than the subcatchment's area, or capturing more than all of its
+    // impervious or pervious runoff; v6 ran them. Sums as legacy forms them: units in ft2.
+    {
+        const auto n_sub = static_cast<std::size_t>(ctx_.n_subcatches());
+        const double ucf_len = ucf::UCF(ucf::LENGTH, opt);
+        const double ucf_area = ucf::UCF(ucf::LANDAREA, opt);
+        const auto& u = ctx_.lid_usage;
+        std::vector<std::vector<std::size_t>> units(n_sub);
+        for (int r = u.count() - 1; r >= 0; --r) {
+            const auto ur = static_cast<std::size_t>(r);
+            const auto s = static_cast<std::size_t>(u.subcatch_index[ur]);
+            if (s < n_sub)
+                units[s].push_back(ur);
+        }
+        for (std::size_t s = 0; s < n_sub; ++s) {
+            if (units[s].empty())
+                continue;
+            double lid_ft2 = 0.0, from_imperv = 0.0, from_perv = 0.0;
+            for (const std::size_t ur : units[s]) {
+                lid_ft2 += u.area[ur] / (ucf_len * ucf_len) * u.number[ur];
+                from_imperv += u.from_imperv[ur] / 100.0;
+                from_perv += ur < u.from_perv.size() ? u.from_perv[ur] / 100.0 : 0.0;
+                const auto k = static_cast<std::size_t>(u.lid_index[ur]);
+                if (k >= lc.soil.size() || k >= lc.lid_type.size())
+                    continue;
+                const auto& soil = lc.soil[k];
+                if (soil[0] > 0.0) {
+                    const double imd = (soil[1] - soil[3]) * (1.0 - u.init_sat[ur] / 100.0);
+                    if (soil[6] < 0.0 || soil[4] <= 0.0 || imd < 0.0 || imd > 1.0)
+                        lid_error(lc.names[k], " - check soil layer parameters");
+                }
+                if (lc.lid_type[k] == "VS" && u.width[ur] <= 0.0)
+                    lid_error(lc.names[k], " - invalid swale width");
+            }
+            const std::string& name = ctx_.subcatch_names.name_of(static_cast<int>(s));
+            if (lid_ft2 > 1.001 * (ctx_.subcatches.area[s] / ucf_area))
+                ctx_.errors.push_back(format_error(ERR_LID_AREAS, name));
+            if (from_imperv > 1.001 || from_perv > 1.001)
+                ctx_.errors.push_back(format_error(ERR_LID_CAPTURE_AREA, name));
+        }
+    }
+
+    // ERROR 109: legacy gwater_validateAquifer (gwater.c:378-389) refuses an aquifer whose
+    // values do not make one, or whose evaporation pattern is not MONTHLY (benchmarks #10).
+    // Unit-free, so on the deck's values. v6 checked a different set, and only at start.
+    const auto& aq = ctx_.aquifers;
+    for (std::size_t a = 0; a < static_cast<std::size_t>(aq.count()); ++a) {
+        const double por = aq.porosity[a];
+        const double wp = aq.wilting_point[a];
+        const double fc = aq.field_capacity[a];
+        const double umc = aq.upper_moist[a];
+        const int pat =
+            aq.upper_evap_pat[a].empty() ? -1 : ctx_.patterns.find(aq.upper_evap_pat[a]);
+        if (por <= 0.0 || fc >= por || wp >= fc || aq.conductivity[a] <= 0.0 ||
+            aq.conduct_slope[a] < 0.0 || aq.tension_slope[a] < 0.0 || aq.upper_evap[a] < 0.0 ||
+            aq.lower_evap[a] < 0.0 || aq.water_table_elev[a] < aq.bottom_elev[a] || umc > por ||
+            umc < wp)
+            ctx_.errors.push_back(format_error(ERR_AQUIFER_PARAMS, aq.names[a]));
+        if (pat >= 0 && ctx_.patterns.types[static_cast<std::size_t>(pat)] != 0)
+            ctx_.errors.push_back(format_error(ERR_AQUIFER_PARAMS, aq.names[a]));
+    }
+
     // WARNING 01: wet-weather routing step reduced to a rain gage's recording
     // interval (legacy gage_validate / gage.c). Progressively clamp WetStep to
     // the smallest gage interval it exceeds, warning per gage.
@@ -11504,6 +11833,18 @@ void SWMMEngine::validate_project() noexcept {
         if (!name.empty() && ctx_.node_names.find(name) >= 0 && ctx_.subcatch_names.find(name) >= 0)
             ctx_.errors.push_back(
                 format_error(ERR_SUBCATCH_OUTLET, ctx_.subcatch_names.name_of(s)));
+        // ERROR 110: then gwater_validate (gwater.c:405-415), a ground surface below the
+        // water table, the row's own or else its aquifer's (benchmarks #10).
+        const auto& sc = ctx_.subcatches;
+        const int a = us < sc.gw_aquifer.size() ? sc.gw_aquifer[us] : -1;
+        if (a >= 0 && a < aq.count() && us < sc.gw_wt_elev.size()) {
+            const double wt = sc.gw_wt_elev[us] != constants::MISSING
+                                  ? sc.gw_wt_elev[us]
+                                  : aq.water_table_elev[static_cast<std::size_t>(a)];
+            if (sc.gw_surf_elev[us] < wt)
+                ctx_.errors.push_back(
+                    format_error(ERR_GROUND_ELEV, ctx_.subcatch_names.name_of(s)));
+        }
     }
 
     // WARNING 110 (issue #124): land use coverages adding to more than 100 %.
@@ -11568,6 +11909,79 @@ void SWMMEngine::validate_project() noexcept {
             ctx_.warnings.push_back(
                 format_warning(WARN_WET_STEP_REDUCED, ctx_.gage_names.name_of(g)));
         }
+    }
+
+    // ERROR 182: legacy snow_validateSnowmelt (snow.c:266-290), after the gages: a snow pack
+    // whose minimum melt coefficient is above its maximum or whose free water fraction is not 0
+    // to 1 on any surface, whose plowable fraction is not 0 to 1, or whose removal fractions sum
+    // above 1.01 (benchmarks #10). Unit-free, so on the deck's values.
+    const auto& sp = ctx_.snowpacks;
+    for (std::size_t j = 0; j < static_cast<std::size_t>(sp.count()); ++j) {
+        if (j >= sp.plowable.size() || j >= sp.impervious.size() || j >= sp.pervious.size() ||
+            j >= sp.removal.size())
+            continue;
+        bool bad = false;
+        for (const auto* surface : {&sp.plowable[j], &sp.impervious[j], &sp.pervious[j]}) {
+            const auto& x = *surface; // Cmin Cmax Tbase FWF SD0 FW0 SNN0/SD100
+            bad = bad || x[0] > x[1] || x[3] < 0.0 || x[3] > 1.0;
+        }
+        bad = bad || sp.plowable[j][6] < 0.0 || sp.plowable[j][6] > 1.0;
+        double removed = 0.0;
+        for (int k = 1; k <= 5; ++k)
+            removed += sp.removal[j][static_cast<std::size_t>(k)];
+        if (bad || removed > 1.01)
+            ctx_.errors.push_back(format_error(ERR_SNOWPACK_PARAMS, sp.names[j]));
+    }
+
+    // Legacy link_validate checks, in link order (project_validate runs them after the gages):
+    // ERROR 119 for a force main whose C-factor or roughness height (Geom2) is not positive
+    // (conduit_validate, link.c:1060-1064), and ERROR 122 for a pump whose startup depth is not
+    // above its shutoff depth (pump_validate, link.c:1521-1522). v6 reported neither. Then
+    // ERROR 111 and 113 for a conduit whose length or roughness is not positive (link.c:1068-1071;
+    // an IRREGULAR or STREET conduit takes its roughness from its transect or street).
+    for (int j = 0; j < ctx_.n_links(); ++j) {
+        const auto uj = static_cast<std::size_t>(j);
+        if (ctx_.links.type[uj] == LinkType::CONDUIT &&
+            ctx_.links.xsect_shape[uj] == XsectShape::FORCE_MAIN &&
+            ctx_.links.xsect_r_bot[uj] <= 0.0)
+            ctx_.errors.push_back(format_error(ERR_XSECT, ctx_.link_names.name_of(j)));
+        const int cr =
+            ctx_.links.type[uj] == LinkType::CONDUIT ? ctx_.link_subtypes.conduit_row(j) : -1;
+        if (cr >= 0) {
+            const auto ucr = static_cast<std::size_t>(cr);
+            const XsectShape shape = ctx_.links.xsect_shape[uj];
+            if (ctx_.link_subtypes.conduits.length[ucr] <= 0.0)
+                ctx_.errors.push_back(format_error(ERR_LENGTH, ctx_.link_names.name_of(j)));
+            if (shape != XsectShape::IRREGULAR && shape != XsectShape::STREET_XSECT &&
+                ctx_.link_subtypes.conduits.roughness[ucr] <= 0.0)
+                ctx_.errors.push_back(format_error(ERR_ROUGHNESS, ctx_.link_names.name_of(j)));
+        }
+        const int pr = ctx_.links.type[uj] == LinkType::PUMP ? ctx_.link_subtypes.pump_row(j) : -1;
+        if (pr >= 0) {
+            const auto up = static_cast<std::size_t>(pr);
+            const double on = ctx_.link_subtypes.pumps.startup[up];
+            if (on > 0.0 && on <= ctx_.link_subtypes.pumps.shutoff[up])
+                ctx_.errors.push_back(format_error(ERR_PUMP_LIMITS, ctx_.link_names.name_of(j)));
+        }
+    }
+    // Then the rest of link_validate (ERROR 143) and node_validate (ERROR 138, 136 and 137).
+    report_held(SimulationContext::ValidationStage::LINKS);
+    report_held(SimulationContext::ValidationStage::NODES);
+
+    // Legacy node_validate (node.c) ends with ERROR 205 for a junction StorageArea under any
+    // routing but DYNWAVE. v6's finite-volume solver models one too, so FV is accepted, but
+    // without an above-rim pressure allowance (SurDepth). v6 refused both only at start, with
+    // no error code in the report (owner 2026-12-06).
+    for (int i = 0; i < ctx_.n_nodes(); ++i) {
+        const auto ui = static_cast<std::size_t>(i);
+        if (ui >= ctx_.nodes.storage_area.size() || !(ctx_.nodes.storage_area[ui] > 0.0))
+            continue;
+        if (opt.routing_model != RoutingModel::DYNWAVE && opt.routing_model != RoutingModel::FV)
+            ctx_.errors.push_back(
+                format_error(ERR_KEYWORD, "Junction StorageArea requires DYNWAVE or FV"));
+        else if (opt.routing_model == RoutingModel::FV && ctx_.nodes.sur_depth[ui] > 0.0)
+            ctx_.errors.push_back(
+                format_error(ERR_KEYWORD, "Junction StorageArea with SurDepth requires DYNWAVE"));
     }
 
     // WARNING 06: dry-weather step increased to the wet-weather step (legacy
@@ -11826,15 +12240,37 @@ void SWMMEngine::initHydraulics() noexcept {
     // build-from-wide. See docs/relational/RELATIONAL_NODE_REFACTOR_PLAN.md.
     ctx_.node_subtypes.rebuild_index(ctx_.nodes.count());
 
+    // ERROR 131 (benchmarks issue #5): legacy toposort_sortLinks finds a routing
+    // loop when routing opens and lists each cycle (findCycles); routing_open
+    // then returns, so none of the layout checks below runs. Router::init sorts
+    // the links, and so flags a loop, only for kinematic wave and steady flow.
+    const bool routing_loop = !ctx_.options.ignore_routing && router_.hasCycle();
+    if (routing_loop) {
+        std::string msg = format_error(ERR_LOOP, "");
+        for (const auto& cycle :
+             toposort::findCycles(ctx_.links.node1.data(), ctx_.links.node2.data(), ctx_.n_links(),
+                                  ctx_.n_nodes())) {
+            for (std::size_t i = 0; i < cycle.size(); ++i) {
+                if (i % 5 == 0)
+                    msg += "\n";
+                msg += "  " + ctx_.link_names.names()[static_cast<std::size_t>(cycle[i])];
+                if (i + 1 < cycle.size())
+                    msg += "  -->";
+            }
+        }
+        ctx_.errors.push_back(msg);
+        set_error(SWMM_ERR_PARSE, ctx_.errors.back().c_str());
+    }
+
     // Gap #83: Outfall connectivity + no-outlets validation
     // Gap #84: Conduit adverse slope (non-DW) + regulator from non-storage
     //
-    // Legacy runs all of these, and the routing-loop check below, only from
+    // Legacy runs all of these, and the routing-loop check above, only from
     // routing_open (flowrout_init and toposort_sortLinks), which swmm_start
     // calls only when DoRouting (swmm5.c:743, 760). With IGNORE_ROUTING YES
     // none of them runs: 3525-nodes, a KINWAVE deck with adverse conduits,
     // runs in legacy and failed here with ERROR 115.
-    if (!ctx_.options.ignore_routing) {
+    if (!ctx_.options.ignore_routing && !routing_loop) {
         int n_nl = ctx_.n_nodes();
         int n_ll = ctx_.n_links();
         std::vector<int> n_in(static_cast<std::size_t>(n_nl), 0);
@@ -11969,12 +12405,6 @@ void SWMMEngine::initHydraulics() noexcept {
         // non-storage nodes in practice, so we suppress this check to match legacy output.
     }
 
-    // Gap #44: detect routing loop — matching legacy ERR_LOOP in toposort.c
-    if (!ctx_.options.ignore_routing && router_.hasCycle()) {
-        set_error(SWMM_ERR_PARSE, "Routing loop detected: network contains a cycle that cannot "
-                                  "be topologically sorted (KW/STEADY routing only).");
-    }
-
 #ifdef OPENSWMM_HAS_2D
     // 1a. Initialize optional 2D surface routing module.
     //     Builds mesh topology, vertex stencils, resolves coupling maps,
@@ -11993,7 +12423,27 @@ void SWMMEngine::initHydraulics() noexcept {
                            surface_router_.checkpoint_owned_initialization_};
         if (split_ && split_->spatial_sources)
             surface_router_.checkpoint_owned_initialization_ = true;
+        {
+            // #386: a run that keeps engine checkpoints runs the mesh as authored, so AMR
+            // DYNAMIC stands down before the router attaches it: a checkpoint session, a hot
+            // start or [RESTART] source that carries the checkpoint, and what start() records
+            // with one (wants_native_hotstart, read here before the groundwater solver exists).
+            const auto& o = surface_router_.options();
+            const auto& aquifer = surface_router_.aquiferConfig();
+            const bool gw = o.groundwater < 0 ? !aquifer.empty() : o.groundwater > 0;
+            const bool date_native = ctx_.options.heat_transport ||
+                                     !ctx_.frozen_ground.rows.empty() ||
+                                     (gw && aquifer.options.independent_clock);
+            surface_router_.amr_checkpointed_ =
+                checkpoint_session_initializing_ || !pending_hotstart_checkpoint_.empty() ||
+                (!ctx_.restart.record_file.empty() &&
+                 (ctx_.restart.record_continuation || date_native)) ||
+                (date_native && !ctx_.files.hotstart_saves.empty());
+        }
         surface_router_.initialize(ctx_);
+        // Under AMR DYNAMIC the router's mesh() is the authored mesh from here on, while the run
+        // mesh changes size at each adapt: the report, the writers and the API read the former.
+        ctx_.twod_io.mesh = &surface_router_.mesh();
         // Runoff mapped to cells ([2D_SUBCATCHMENT_CELL_MAP]) has no other destination.
         if (!surface_router_.mesh().subcatch_cells.empty()) {
             if (!surface_router_.isActive() || ctx_.options.ignore_2d)
@@ -12184,13 +12634,14 @@ void SWMMEngine::initHydraulics() noexcept {
 
     // Initialize routing time-step histogram bins (log-scale from RouteStep
     // down to MinRouteStep, matching legacy stats.c stats_open). For DYNWAVE
-    // legacy runs stats_open after dynwave_validate, which clamps
-    // MinRouteStep = min(MinRouteStep, RouteStep) then >= MINTIMESTEP.
+    // legacy runs stats_open after dynwave_validate, which rounds MinRouteStep
+    // up to a whole millisecond (#283) and clamps it to min(MinRouteStep,
+    // RouteStep) then >= MINTIMESTEP.
     {
         double hist_min_step = ctx_.options.min_routing_step;
         if (rm == RouteModel::DYNWAVE || rm == RouteModel::FV) {
-            hist_min_step = std::max(std::min(hist_min_step, ctx_.options.routing_step),
-                                     constants::MIN_TIMESTEP);
+            hist_min_step = hydraulics::TimestepController::effective_minimum_step(
+                ctx_.options, ctx_.options.routing_step);
         }
         ctx_.routing_stats.init_histogram(ctx_.options.routing_step, hist_min_step);
     }
@@ -12226,12 +12677,17 @@ void SWMMEngine::initHydraulics() noexcept {
                 for (int k = 0; k < 3; ++k) {
                     // Legacy rdii.c:873: a zero base time means the UH does
                     // not exist for this month/term — skipped entirely, no
-                    // rsum contribution. Legacy checks ONLY tPeak < 0; a
-                    // recession constant K < 0 (tBase < tPeak) is accepted
-                    // (e.g. simple-two-pump-model CHES_47_SEP Short K=-0.42).
+                    // rsum contribution.
                     if (uh.tBase[m][k] == 0.0)
                         continue;
-                    if (!time_err && uh.tPeak[m][k] < 0.0) {
+                    // A base time short of the peak (K < 0 with R > 0) cuts
+                    // the triangle off on its rising limb and loses -K of the
+                    // unit volume; K = 0 (a vertical fall at the peak) still
+                    // carries the whole volume and stays accepted (#293). EPA
+                    // SWMM 5.2.4 checked only tPeak < 0 and ran
+                    // simple-two-pump-model's CHES_47_SEP Short K = -0.42.
+                    if (!time_err && (uh.tPeak[m][k] < 0.0 ||
+                                      (uh.r[m][k] > 0.0 && uh.tBase[m][k] < uh.tPeak[m][k]))) {
                         ctx_.errors.push_back(format_error(ERR_UNITHYD_TIMES, uh_name));
                         set_error(SWMM_ERR_PARSE, ctx_.errors.back().c_str());
                         time_err = true;
@@ -12752,7 +13208,7 @@ void SWMMEngine::initHydrology() noexcept {
             if (!climate_file_.open(climate_path, ctx_.options.temp_file_start, us,
                                     ctx_.options.temp_units)) {
                 ctx_.warnings.push_back("[TEMPERATURE] climate file '" + climate_path +
-                                        "' could not be opened or its format was not recognised — "
+                                        "' could not be opened or its format was not recognized — "
                                         "no climate data will be applied");
             }
             // A FILE start date shifts which file day each simulation day
@@ -12974,6 +13430,16 @@ void SWMMEngine::initHydrology() noexcept {
                     ctx_.errors.push_back(format_error(ERR_LID_PARAMS, lname));
                     set_error(SWMM_ERR_PARSE, ctx_.errors.back().c_str());
                 }
+            }
+            // Rooftop disconnection: its only outlet is the surface flow
+            // alpha = PHI / roughness * sqrt(slope), and it can never
+            // overflow, so roughness 0 (alpha 0) holds every drop on the
+            // roof with no message (#291). The other types read roughness
+            // 0 as immediate overflow and keep it.
+            if (uj < ctx_.lid_controls.surface.size() && ctx_.lid_controls.lid_type[uj] == "RD" &&
+                ctx_.lid_controls.surface[uj][2] <= 0.0) {
+                ctx_.errors.push_back(format_error(ERR_LID_PARAMS, lname));
+                set_error(SWMM_ERR_PARSE, ctx_.errors.back().c_str());
             }
         }
     }
@@ -13565,6 +14031,31 @@ void SWMMEngine::assembleRunon() noexcept {
             double vol = ctx_.subcatches.outfall_runon_vol[ui];
             if (vol > 0.0) {
                 add_runon(i, vol / dt_prev);
+                // The returned water's pollutant load joins the run-on load
+                // and is booked as wet deposition (legacy
+                // runoff_getOutfallRunon, runoff.c:510-518: w = wRouted *
+                // LperFT3, newQual += w / tStep, DEPOSITION_LOAD += w * mcf).
+                // Without it the subcatchment mixed the returned water at
+                // zero concentration (benchmarks kembla's pump outfalls).
+                const int np_r = ctx_.n_pollutants();
+                auto& wq = ctx_.subcatches.outfall_runon_qual;
+                if (np_r > 0 && ctx_.subcatches.area[ui] > 0.0) {
+                    const auto mcf = pollutantSurfaceMcf(ctx_);
+                    auto& wet = ctx_.mass_balance.qual_wet_deposition;
+                    for (int p = 0; p < np_r; ++p) {
+                        const auto up = static_cast<std::size_t>(p);
+                        const auto k = ui * static_cast<std::size_t>(np_r) + up;
+                        if (k >= wq.size() || k >= ctx_.subcatches.runon_qual_rate.size())
+                            continue;
+                        const double w = wq[k] * ucf::FT3_TO_L;
+                        ctx_.subcatches.runon_qual_rate[k] += w / dt_prev;
+                        if (up < wet.size() && up < mcf.size())
+                            wet[up] += w * mcf[up];
+                    }
+                }
+                const auto row = ui * static_cast<std::size_t>(np_r > 0 ? np_r : 0);
+                for (int p = 0; p < np_r && row + static_cast<std::size_t>(p) < wq.size(); ++p)
+                    wq[row + static_cast<std::size_t>(p)] = 0.0;
                 auto& wo = ctx_.water_age_state.subcatch_outfall_age_vol;
                 if (ctx_.options.water_age && ui < wo.size() &&
                     ui < ctx_.water_age_state.subcatch_runon_age_vol_in.size()) {
@@ -14107,14 +14598,19 @@ double SWMMEngine::reportedNodeVolume(int i, double depth, double volume) const 
     // ponding reports 0, the convention below.
     if (const double base = router_.fvPondBase(i); base > 0.0)
         return volume > base ? volume - base : 0.0;
-    double fd = ctx_.nodes.full_depth[ui];
-    if (!(fd > 0.0))
-        return 0.0;
+    // A junction with no full depth (MaxDepth 0 and no link to set it from a crown) still ponds;
+    // returning 0 for it here dropped its pond from Final Stored Volume (#239).
+    const double fd = ctx_.nodes.full_depth[ui];
 
     // A street inlet's capture node rises above its rim without flooding (#32)
     // and the dynamic wave books the water above the rim in its volume
     // (DWSolver::commitNodeDepthState, legacy setNodeDepth).
     if (depth > fd && ui < ctx_.inlet_capture_node.size() && ctx_.inlet_capture_node[ui] != 0)
+        return volume;
+
+    // A junction an open channel joins holds the water above the channel's crown, and the dynamic
+    // wave books it in its volume (DWSolver::commitNodeDepthState, legacy setNodeDepth, #272).
+    if (router_.openCrownJunction(i))
         return volume;
 
     // A PONDING node holds real water above its rim, and both solvers write
@@ -14142,7 +14638,8 @@ double SWMMEngine::reportedNodeVolume(int i, double depth, double volume) const 
     // the cells' water and read as a continuity error proportional to
     // junction count — measured −0.005 % per junction on a 120-junction
     // chain, one MIN_SURFAREA·depth per node.)
-
+    if (!(fd > 0.0))
+        return 0.0;
     return ctx_.nodes.rpt_full_volume[ui] * (depth / fd);
 }
 
@@ -14175,6 +14672,7 @@ void SWMMEngine::initMassBalance() noexcept {
     // depth-derived volume is not in legacy's newVolume).
     {
         const int np = ctx_.n_pollutants();
+        const bool steady = ctx_.options.routing_model == RoutingModel::STEADY;
         for (int p = 0; p < np; ++p) {
             const auto up = static_cast<std::size_t>(p);
             if (up >= ctx_.mass_balance.qual_routing_init.size())
@@ -14186,7 +14684,8 @@ void SWMMEngine::initMassBalance() noexcept {
                     m += ctx_.nodes.conc[idx] * reportedNodeVolume(j) +
                          lidnode::heldMass(ctx_, j, p);
             }
-            for (int j = 0; j < ctx_.n_links(); ++j) {
+            // massbal_getStoredMass leaves the links out under Steady Flow routing.
+            for (int j = 0; j < ctx_.n_links() && !steady; ++j) {
                 const auto uj = static_cast<std::size_t>(j);
                 const auto idx = uj * static_cast<std::size_t>(np) + up;
                 if (idx < ctx_.links.conc.size())

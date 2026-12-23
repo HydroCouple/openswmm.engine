@@ -34,6 +34,7 @@
 #include "../data/StorageGeometry.hpp"
 #include "../edit/VirtualJunctionOps.hpp"
 #include "../hydraulics/Node.hpp"
+#include "../input/PostParseResolver.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -201,6 +202,8 @@ SWMM_ENGINE_API int swmm_node_set_invert_elev(SWMM_Engine engine, int idx, doubl
     CHECK_INDEX(idx >= 0 && idx < ctx.n_nodes());
     ctx.nodes.invert_elev[static_cast<std::size_t>(idx)] =
         to_internal(ctx, openswmm::ucf::LENGTH, elev); // units
+    // The conduits ending here have a new drop (#354).
+    openswmm::input::refresh_node_conduit_slopes(ctx, idx);
     return SWMM_OK;
 }
 
@@ -209,8 +212,7 @@ SWMM_ENGINE_API int swmm_node_set_max_depth(SWMM_Engine engine, int idx, double 
     auto& ctx = to_engine(engine)->context();
     CHECK_GEOMETRY(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.n_nodes());
-    ctx.nodes.full_depth[static_cast<std::size_t>(idx)] =
-        to_internal(ctx, openswmm::ucf::LENGTH, depth); // units
+    ctx.nodes.set_full_depth(idx, to_internal(ctx, openswmm::ucf::LENGTH, depth)); // units
     return SWMM_OK;
 }
 
@@ -918,15 +920,16 @@ SWMM_ENGINE_API int swmm_node_set_storage_seep_rate(SWMM_Engine engine, int idx,
     CHECK_INDEX(idx >= 0 && idx < ctx.n_nodes());
     if (!(rate >= 0.0))
         return SWMM_ERR_BADPARAM;
+    // Only a storage unit seeps: any other node refuses the rate rather than drop the value.
     const int r = ctx.node_subtypes.storage_row(idx);
-    if (r >= 0) {
-        auto& S = ctx.node_subtypes.storages;
-        const auto ur = static_cast<std::size_t>(r);
-        S.exfil_suction[ur] = 0.0;
-        S.exfil_ksat[ur] = rate;
-        S.exfil_imd[ur] = 0.0;
-        S.seep_rate[ur] = rate;
-    }
+    if (r < 0)
+        return SWMM_ERR_BADPARAM;
+    auto& S = ctx.node_subtypes.storages;
+    const auto ur = static_cast<std::size_t>(r);
+    S.exfil_suction[ur] = 0.0;
+    S.exfil_ksat[ur] = rate;
+    S.exfil_imd[ur] = 0.0;
+    S.seep_rate[ur] = rate;
     return SWMM_OK;
 }
 

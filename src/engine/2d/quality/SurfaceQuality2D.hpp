@@ -105,17 +105,20 @@ struct SqScopeKey {
 struct CoverageRow2D {
     SqScopeKey key;
     std::vector<std::pair<std::string, double>> uses; ///< (land use, percent)
+    int line = 0; ///< the row's .inp line, 0 when it came from no .inp row
 };
 /// `[2D_LOADINGS]` — initial buildup, user mass per unit land area.
 struct LoadingRow2D {
     SqScopeKey key;
     std::string species;
     double value = 0.0;
+    int line = 0; ///< the row's .inp line, 0 when it came from no .inp row
 };
 /// `[2D_CURB_LENGTH]` — curb length per cell, project length units.
 struct CurbRow2D {
     SqScopeKey key;
     double length = 0.0;
+    int line = 0; ///< the row's .inp line, 0 when it came from no .inp row
 };
 
 /**

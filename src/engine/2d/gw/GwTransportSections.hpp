@@ -203,14 +203,15 @@ int nearestCell(const MeshData& mesh, double x, double y);
  * (relative to the .inp).
  *
  * - Argument ctx (in,out): Matching prepared species registry, series names, input path and
- * model tables; logically read by this resolver.
+ * model tables; receives the errors.
  * - Argument mesh (in): Final cell count/tags/centroids/local vertex counts, stable and
  * consistently sized.
  * - Argument gw (in,out): Authoring rows; invalidates caches, loads external initial quality and
  * updates XY source cell assignments while preserving authored location fields.
- * @return All collected file/grammar/cell/tag/species/series/duplicate-source/sign diagnostics;
- * empty when these checks succeed. Does not guarantee complete runtime thermal/native profile
- * qualification.
+ * Pushes every file/grammar/cell/tag/species/series/duplicate-source/sign diagnostic to
+ * ctx.errors; none when these checks succeed. A bad cell, tag, species or series is ERROR 209
+ * naming it at its row's .inp line (benchmarks #10 P9b c-names); the others have no line. Does
+ * not guarantee complete runtime thermal/native profile qualification.
  * @note Resolves sidecar relative to INP directory; comma/semicolon/tab become separators.
  * Removes previous non-LAYER file rows marked -2, ignores malformed physical first line as
  * header, appends other valid rows while collecting errors. LAYER rows lack that marker and are
@@ -220,8 +221,7 @@ int nearestCell(const MeshData& mesh, double x, double y);
  * advance time. Errors may coexist with loaded/ resolved mutations; allocation/file exceptions
  * can propagate. Exclusive authoring/resolve access.
  */
-std::vector<std::string> resolveGwTransport(SimulationContext& ctx, const MeshData& mesh,
-                                            GwTransportData& gw);
+void resolveGwTransport(SimulationContext& ctx, const MeshData& mesh, GwTransportData& gw);
 
 /**
  * @brief The single "authored but no kernel" run-time warning (U4's contract). Empty when

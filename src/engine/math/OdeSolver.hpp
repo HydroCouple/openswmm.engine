@@ -119,6 +119,18 @@ template <typename F>
 int integrateCallable(double* y, int n, double x1, double x2, double eps, double h1, F&& derivs);
 
 /**
+ * @brief integrateCallable() whose error control looks only at the first n_err components.
+ *
+ * Components n_err..n-1 are passive: integrated with the same Cash-Karp stages but excluded from
+ * the local-error norm and the step-size control, so the first n_err components take exactly the
+ * steps, and the same arithmetic, an n_err-component system would (#274: cumulative fluxes ride
+ * along with the groundwater state). Requires 1 <= n_err <= n, else ODE_TOO_MANY.
+ */
+template <typename F>
+int integrateCallable(double* y, int n, int n_err, double x1, double x2, double eps, double h1,
+                      F&& derivs);
+
+/**
  * @brief integrateCallable() for one equation, with the solver state in locals.
  * @note Evaluates the same Cash-Karp expressions in the same order as
  * integrate() with n == 1, so results are bit-identical; it only avoids the

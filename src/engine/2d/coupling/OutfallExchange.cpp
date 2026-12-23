@@ -28,13 +28,16 @@ namespace openswmm::twoD {
  * @param[in] cps Stable resolved coupling order, with valid outfall node/cell/vertex indices.
  * @param[in,out] ctx Prepared engine graph. Clears/replaces surface_outfall_link_limit; incident
  * links determine equal conservative per-link withdrawal shares.
- * @throws std::runtime_error An outfall has no donor cells or no incident hydraulic link.
+ * @throws std::runtime_error An outfall has no donor cells.
  * @throws std::out_of_range Some invalid resolved cell/node indices hit guarded vector accesses;
  * other geometry indices are unchecked and must already be valid.
  * @note Clears prior reservations/window/tailwater state, builds each point's 1/users(cell)
  * donor shares and radius-connected SPREAD set, then initializes native limits to infinity.
- * Allocations can throw after partial reset. Does not transfer water or quality. Requires
- * exclusive context/owner access and matching topology for all future prepare/apply calls.
+ * An outfall with no incident link (CouplingPoint::discharge_only) is kept: it discharges its
+ * net inflow and never withdraws, so prepare() reserves nothing for it and leaves its native
+ * limit at zero. Allocations can throw after partial reset. Does not transfer water or
+ * quality. Requires exclusive context/owner access and matching topology for all future
+ * prepare/apply calls.
  */
 void OutfallExchange::initialize(const MeshData& mesh, const std::vector<CouplingPoint>& cps,
                                  SimulationContext& ctx) {
@@ -55,6 +58,12 @@ void OutfallExchange::initialize(const MeshData& mesh, const std::vector<Couplin
     listed_.assign(ctx.n_nodes(), 0);
     std::vector<int> users(mesh.n_cells(), 0);
     std::vector<char> seen;
+    for (int j = 0; j < ctx.n_links(); ++j) {
+        if (ctx.links.node1[j] >= 0)
+            ++degree_[ctx.links.node1[j]];
+        if (ctx.links.node2[j] >= 0)
+            ++degree_[ctx.links.node2[j]];
+    }
     for (std::size_t k = 0; k < cps.size(); ++k) {
         const auto& cp = cps[k];
         if (!cp.is_outfall)
@@ -70,8 +79,11 @@ void OutfallExchange::initialize(const MeshData& mesh, const std::vector<Couplin
                 p.cells.push_back(mesh.vert_stencil_idx[j]);
         if (p.cells.empty())
             throw std::runtime_error("2D outfall has no donor cells.");
+        // Only an outfall that can withdraw (one with a link) shares a cell's
+        // donor water; a discharge-only point leaves the others' shares whole.
         for (int c : p.cells) {
-            ++users.at(c);
+            if (degree_[p.node] > 0)
+                ++users.at(c);
             p.area += mesh.tri_area[c];
         }
         node_area_.at(p.node) += p.area;
@@ -118,18 +130,9 @@ void OutfallExchange::initialize(const MeshData& mesh, const std::vector<Couplin
     if (points_.empty())
         return;
     pending_.assign(mesh.n_cells(), 0.0);
-    for (int j = 0; j < ctx.n_links(); ++j) {
-        if (ctx.links.node1[j] >= 0)
-            ++degree_[ctx.links.node1[j]];
-        if (ctx.links.node2[j] >= 0)
-            ++degree_[ctx.links.node2[j]];
-    }
-    for (auto& p : points_) {
+    for (auto& p : points_)
         for (int c : p.cells)
-            p.fraction.push_back(1.0 / users[c]);
-        if (degree_[p.node] == 0)
-            throw std::runtime_error("2D outfall has no incident hydraulic link.");
-    }
+            p.fraction.push_back(degree_[p.node] > 0 ? 1.0 / users[c] : 0.0);
     ctx.surface_outfall_link_limit.assign(ctx.n_nodes(), std::numeric_limits<double>::infinity());
 }
 
@@ -141,9 +144,10 @@ void OutfallExchange::initialize(const MeshData& mesh, const std::vector<Couplin
  * @param[in] dt Finite positive step s; nonpositive/NaN returns leaving prior reservation state.
  * @note Mesh reference is a retained unused interface argument. Replaces per-point/per-node
  * volume reservations from max(0,state.volume), sets prepared interval/flag when points exist,
- * and divides withdrawal rate across incident links. Does not remove water or reserve native
- * mass separately. Requires initialized shapes and exclusive owner/context access; no allocation
- * or global rollback.
+ * and divides withdrawal rate across incident links. A node with no incident link reserves
+ * nothing and keeps a zero limit: it can only discharge. Does not remove water or reserve
+ * native mass separately. Requires initialized shapes and exclusive owner/context access; no
+ * allocation or global rollback.
  */
 void OutfallExchange::prepare(const MeshData&, const SurfaceStateData& state,
                               const SolverOptions2D& opts, SimulationContext& ctx, double dt) {
@@ -159,6 +163,10 @@ void OutfallExchange::prepare(const MeshData&, const SurfaceStateData& state,
     }
     for (auto& p : points_) {
         p.total = 0;
+        if (degree_[p.node] == 0) {
+            std::fill(p.reserved.begin(), p.reserved.end(), 0.0);
+            continue;
+        }
         for (std::size_t j = 0; j < p.cells.size(); ++j) {
             p.reserved[j] = std::max(0.0, state.volume[p.cells[j]]) * p.fraction[j];
             p.total += p.reserved[j];
@@ -218,6 +226,13 @@ bool OutfallExchange::apply(const MeshData& mesh, SurfaceStateData& state,
     for (const auto& p : points_) {
         const double node_volume =
             (ctx.nodes.inflow[p.node] - ctx.nodes.outflow[p.node]) * opts.flow_1d_to_2d * dt;
+        // A discharge-only outfall (no incident link) has nothing to carry
+        // surface water into: a negative net (a negative lateral) is not
+        // drawn from the mesh; the 1D books it at its boundary as before.
+        if (node_volume < 0 && degree_[p.node] == 0) {
+            OPENSWMM_RUNOFF_PROFILE_COUNT(outfall_zero_volume);
+            continue;
+        }
         const double node_weight = node_volume < 0 ? node_reserved_[p.node] : node_area_[p.node];
         const double point_weight = node_volume < 0 ? p.total : p.area;
         if (node_volume < 0 && -node_volume > node_weight + 1e-10 * std::max(1.0, node_weight))
@@ -450,7 +465,8 @@ void OutfallExchange::validateCheckpoint(const SolverOptions2D& opts,
         if (prepared_dt_ > 0) {
             if (std::isinf(limits[p.node]))
                 limits[p.node] = 0;
-            limits[p.node] += total / prepared_dt_ / degree_[p.node] / opts.flow_1d_to_2d;
+            if (degree_[p.node] > 0) // a discharge-only node keeps a zero limit
+                limits[p.node] += total / prepared_dt_ / degree_[p.node] / opts.flow_1d_to_2d;
         }
     }
     if (reserved != node_reserved_ || (!points_.empty() && limits != saved_limits))

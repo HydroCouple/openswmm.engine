@@ -388,24 +388,37 @@ OPENSWMM_KERNEL_FN void faceSide(const Arrays& A, int face, int cell, int node, 
     }
 
     // TPA pressurized side: a cell side follows its own flag; a node ghost follows the interior
-    // cell's flag only when the node is sealed; a closed-end mirror follows the interior cell.
+    // cell's flag when the node is sealed or its head stands above the face's crown; a closed-end
+    // mirror follows the interior cell. A flagged cell full at its centre whose head at the face is
+    // below the crown, beside a part-full cell or a vented node, shows its free-surface section,
+    // so both sides meet on one area-head relation (ExplicitFvSolver::faceSide).
     bool tpa_side = false;
+    bool free_side = false;
     if (A.tpa) {
+        const bool below_crown = eta - zstar < gf.y_full;
         if (cell >= 0) {
             tpa_side = tpaCell(A, cell);
+            if (tpa_side && below_crown && A.cell_h[cell] >= A.geom[gi].y_full) {
+                if (node >= 0) {
+                    free_side = A.node_sur_depth[node] <= 0.0;
+                } else {
+                    const int nb = (A.face_cl[face] == cell) ? A.face_cr[face] : A.face_cl[face];
+                    free_side = nb >= 0 && !tpaCell(A, nb);
+                }
+            }
         } else {
             const int other2 = (A.face_cl[face] >= 0) ? A.face_cl[face] : A.face_cr[face];
             if (other2 >= 0) {
                 const bool interior_tpa = tpaCell(A, other2);
                 if (node >= 0) {
-                    tpa_side = interior_tpa && A.node_sur_depth[node] > 0.0;
+                    tpa_side = interior_tpa && (A.node_sur_depth[node] > 0.0 || !below_crown);
                 } else {
                     tpa_side = interior_tpa;
                 }
             }
         }
     }
-    if (tpa_side) {
+    if (tpa_side && !free_side) {
         i1_raw = k::tpaI1OfDepth(A.geom[gi], eta - z_side);
         const double h_star_t = eta - zstar; // signed; no clamp
         double a_t = k::tpaAreaOfDepth(gf, h_star_t);
@@ -420,7 +433,9 @@ OPENSWMM_KERNEL_FN void faceSide(const Arrays& A, int face, int cell, int node, 
         return;
     }
 
-    if (cell >= 0 && h_raw > k::kDryDepth) {
+    if (free_side) {
+        i1_raw = k::tpaI1OfDepth(A.geom[gi], eta - z_side); // the cell's own TPA moment
+    } else if (cell >= 0 && h_raw > k::kDryDepth) {
         i1_raw = A.cell_i1[uc_cached]; // first order: every cell side is centred
     } else {
         i1_raw = 0.0;
@@ -431,7 +446,7 @@ OPENSWMM_KERNEL_FN void faceSide(const Arrays& A, int face, int cell, int node, 
         out = k::FaceState{};
         return;
     }
-    if (centred && gfi == gi && h_star == h_raw) {
+    if (centred && gfi == gi && h_star == h_raw && !free_side) {
         out.a = A.cell_ah[uc_cached];
         out.u = u;
         out.q = out.a * u;
@@ -475,6 +490,8 @@ OPENSWMM_KERNEL_FN void faceFlux(const Arrays& A, int f, bool mass_only) noexcep
                              A.cell_u[interior]
                        : 0.0;
 
+    // Whether the ghost is built from the node's own head (faceSide's node_head_ghost).
+    bool own_head = nd >= 0 && (cl < 0 || cr < 0);
     if (nd >= 0 && A.node_pass[nd] && algebraicActive(A, nd)) {
         const int nb2 = A.node_face_ptr[nd];
         const int ne2 = A.node_face_ptr[nd + 1];
@@ -490,6 +507,8 @@ OPENSWMM_KERNEL_FN void faceFlux(const Arrays& A, int f, bool mass_only) noexcep
             uof = of;
             s_far = A.node_face_sign[p2];
             oc = faceCell(A, uof);
+            if (oc >= 0)
+                own_head = false;
         }
         if (oc >= 0 && s_this != 0.0 && s_far != 0.0) {
             const double odir = (A.face_cl[uof] >= 0) ? static_cast<double>(A.face_dir_l[uof])
@@ -502,6 +521,12 @@ OPENSWMM_KERNEL_FN void faceFlux(const Arrays& A, int f, bool mass_only) noexcep
     double i1l = 0.0, i1r = 0.0, zdummy = 0.0;
     faceSide(A, f, cl, nd, zstar, A.face_dir_l[f], u_int, L, i1l, zdummy, false);
     faceSide(A, f, cr, nd, zstar, A.face_dir_r[f], u_int, R, i1r, zdummy, false);
+    if (own_head) {
+        if (cl < 0)
+            k::ghostKeepsDischarge(L, R, -1.0);
+        else
+            k::ghostKeepsDischarge(R, L, 1.0);
+    }
 
     if (mass_only) {
         double mass = k::riemannMassFlux(L, R);
@@ -632,7 +657,14 @@ OPENSWMM_KERNEL_FN void relaxOneNode(const Arrays& A, int n, double dt) noexcept
         return;
 
     const double as = A.node_surf_area[n];
-    const double dh = dt * (sum_f + q_lat) / (as + dt * resist);
+    double dh = dt * (sum_f + q_lat) / (as + dt * resist);
+    // A node that cannot pond stops rising at its ceiling and spills the rest
+    // (ExplicitFvSolver::relaxOneNode).
+    const double full = A.node_full_depth[n];
+    if (dh > 0.0 && full > 0.0 && !A.node_can_pond[n]) {
+        const double ceiling = A.node_invert[n] + full + A.node_sur_depth[n];
+        dh = std::min(dh, std::max(0.0, ceiling - h0));
+    }
     if (dh == 0.0)
         return;
 
@@ -946,6 +978,7 @@ OPENSWMM_KERNEL_FN void positivityCell(const Arrays& A, int c, double dt) noexce
 
 /// Outflow of one node through its faces, then its scale.
 OPENSWMM_KERNEL_FN void positivityNode(const Arrays& A, int n, double dt) noexcept {
+    A.pond_refused[n] = 0.0;
     double out = 0.0;
     for (int p = A.node_face_ptr[n]; p < A.node_face_ptr[n + 1]; ++p) {
         const int f = A.node_face_sorted[p];
@@ -973,6 +1006,8 @@ OPENSWMM_KERNEL_FN void positivityNode(const Arrays& A, int n, double dt) noexce
         return;
     }
     A.out_node[n] = k::positivityScale(A.node_volume[n] - pondBase(A, n), out, dt);
+    if (A.out_node[n] < 1.0 && pondBase(A, n) > 0.0)
+        A.pond_refused[n] = (1.0 - A.out_node[n]) * out * dt; // see nodeUpdate
 }
 
 /// Last face loop: the identical scaled flux updates both incident volumes.
@@ -1023,16 +1058,23 @@ OPENSWMM_KERNEL_FN double injectDivertedLateral(const Arrays& A, int c, double a
 
 /// ExplicitFvSolver::frictionFor.
 OPENSWMM_KERNEL_FN double frictionFor(const FvGeometry& g, double roughness, double rough_factor,
-                                      double q, double u, double h, double dt, double r) noexcept {
+                                      double q, double u, double a, double h, double dt,
+                                      double r) noexcept {
+    // Above a closed conduit's crown the slot stores water but carries none: Sf is the conveyance
+    // velocity's, q / a_crown, and acts over the whole area, as the pressure gradient does, so a
+    // pressurized reach falls at Sf(q / a_crown) whatever the slot width (benchmarks issue #2).
+    const bool slot = !g.is_open && a > g.a_crown;
+    const double uc = slot ? q / g.a_crown : u;
     if (g.xs.type == static_cast<int>(XSectShape::FORCE_MAIN) && h >= g.y_full) {
         const double absu = std::fabs(u);
         if (absu <= 0.0)
             return q;
-        const double sf = (roughness < 1.0) ? hydkernels::fricSlopeDW(u, r, roughness)
-                                            : hydkernels::fricSlopeHW(u, r, roughness);
+        const double sf = (roughness < 1.0) ? hydkernels::fricSlopeDW(uc, r, roughness)
+                                            : hydkernels::fricSlopeHW(uc, r, roughness);
         return q / (1.0 + dt * k::kGravity * sf / absu);
     }
-    return k::frictionUpdate(q, u, r, dt, rough_factor);
+    // frictionUpdate's sink is rf*|u|*q/R^(4/3); g*a*Sf(uc) is u = uc * a / a_crown.
+    return k::frictionUpdate(q, slot ? uc * (a / g.a_crown) : u, r, dt, rough_factor);
 }
 
 /// One cell of ExplicitFvSolver::updateCells.
@@ -1093,7 +1135,7 @@ OPENSWMM_KERNEL_FN void updateCell(const Arrays& A, int c, double dt) noexcept {
     }
     const double u = q_new / a_new;
     q_new = frictionFor(g, A.conduit_roughness[A.cell_conduit[c]],
-                        A.conduit_rough_factor[A.cell_conduit[c]], q_new, u,
+                        A.conduit_rough_factor[A.cell_conduit[c]], q_new, u, a_new,
                         tpa_cell ? g.y_full : h_new, dt, radius);
     if (k_loss > 0.0)
         q_new = k::localLossUpdate(q_new, u, k_loss, dx, dt);
@@ -1368,6 +1410,13 @@ OPENSWMM_KERNEL_FN void nodeUpdate(const Arrays& A, int n, double dt) noexcept {
     const double v_floor = pondBase(A, n);
     if (vol < v_floor)
         vol = v_floor;
+    // A spent pond returns to the algebraic path (ExplicitFvSolver::updateNodes).
+    if (A.pond_refused[n] > 0.0 && vol - A.pond_refused[n] < v_floor &&
+        A.node_carry[n] + vol - v_floor <= A.node_vfull[n]) {
+        A.node_carry[n] += vol - v_floor;
+        A.node_volume[n] = std::max(0.0, A.node_carry[n]);
+        return;
+    }
 
     double depth = nodeDepthFromVolume(A, n, vol);
     applyNodeCapacity(A, n, v_prev, vol, depth);

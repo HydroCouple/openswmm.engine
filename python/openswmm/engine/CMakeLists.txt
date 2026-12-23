@@ -39,6 +39,7 @@ set(_engine_modules
     _output_reader
     _output2d
     _trace
+    _particle_tracking
     _spatial
     _forcing
     _climate

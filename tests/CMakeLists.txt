@@ -166,6 +166,21 @@ if(OPENSWMM_BUILD_UNIT_TESTS)
     add_test(NAME test_legacy_solver_xsect_error_names_link
         COMMAND $<TARGET_FILE:test_solver_xsect_error_names_link>
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
+    add_test(NAME test_legacy_solver_controls
+        COMMAND $<TARGET_FILE:test_solver_controls>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
+    add_test(NAME test_legacy_solver_minimum_step
+        COMMAND $<TARGET_FILE:test_solver_minimum_step>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
+    add_test(NAME test_legacy_solver_culvert_inlet
+        COMMAND $<TARGET_FILE:test_solver_culvert_inlet>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
+    add_test(NAME test_legacy_solver_grate_splash_over
+        COMMAND $<TARGET_FILE:test_solver_grate_splash_over>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
+    add_test(NAME test_legacy_solver_storage_seepage
+        COMMAND $<TARGET_FILE:test_solver_storage_seepage>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
     add_test(NAME test_legacy_solver_size_code_overrides
         COMMAND $<TARGET_FILE:test_solver_size_code_overrides>
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
@@ -223,6 +238,12 @@ if(OPENSWMM_BUILD_UNIT_TESTS)
     add_test(NAME test_legacy_solver_report_stats_lists
         COMMAND $<TARGET_FILE:test_solver_report_stats_lists>
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
+    add_test(NAME test_legacy_solver_washoff_buildup_guard
+        COMMAND $<TARGET_FILE:test_solver_washoff_buildup_guard>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
+    add_test(NAME test_legacy_solver_rdii_chunks
+        COMMAND $<TARGET_FILE:test_solver_rdii_chunks>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
     # NOT the data directory: this one reads "./data/gage_scalefactor.inp",
     # so its working directory is the PARENT of the others'.
     add_test(NAME test_legacy_gage_scalefactor
@@ -245,6 +266,11 @@ if(OPENSWMM_BUILD_UNIT_TESTS)
         test_legacy_solver_xsect_lookup_out_of_range
         test_legacy_solver_transect_x1_layouts
         test_legacy_solver_xsect_error_names_link
+        test_legacy_solver_controls
+        test_legacy_solver_minimum_step
+        test_legacy_solver_culvert_inlet
+        test_legacy_solver_grate_splash_over
+        test_legacy_solver_storage_seepage
         test_legacy_solver_size_code_overrides
         test_legacy_solver_slot_area_monotonic
         test_legacy_solver_slot_rapid_fill
@@ -264,6 +290,8 @@ if(OPENSWMM_BUILD_UNIT_TESTS)
         test_legacy_solver_pollut_inflow_concen
         test_legacy_solver_report_wide_numbers
         test_legacy_solver_report_stats_lists
+        test_legacy_solver_washoff_buildup_guard
+        test_legacy_solver_rdii_chunks
         test_legacy_gage_scalefactor
         test_legacy_output
         PROPERTIES LABELS "unit"

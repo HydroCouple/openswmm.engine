@@ -297,15 +297,22 @@ TEST(BackendSafety, DevicesAreListedAndTheChosenOneAnswersForTheBackend) {
 TEST(BackendSafety, RequiredCapabilitiesFollowTheModel) {
     SolverOptions2D o;
     o.momentum = Momentum2D::LOCAL_INERTIAL;
-    EXPECT_EQ(requiredSurfaceCapabilities(o, false, false), OPENSWMM_GPU_CAP_LOCAL_INERTIAL);
-    EXPECT_EQ(requiredSurfaceCapabilities(o, true, true), OPENSWMM_GPU_CAP_LOCAL_INERTIAL |
-                                                              OPENSWMM_GPU_CAP_QUADS |
-                                                              OPENSWMM_GPU_CAP_TRANSPORT_LI);
+    // LTS_TIERS 4 and LTS_WINDOW_ALIGN YES by default (2026-12-16): every tiered first-order
+    // model needs the aligned cycle.
+    const std::uint64_t align = OPENSWMM_GPU_CAP_WINDOW_ALIGN;
+    EXPECT_EQ(requiredSurfaceCapabilities(o, false, false),
+              OPENSWMM_GPU_CAP_LOCAL_INERTIAL | align);
+    EXPECT_EQ(requiredSurfaceCapabilities(o, true, true),
+              OPENSWMM_GPU_CAP_LOCAL_INERTIAL | OPENSWMM_GPU_CAP_QUADS |
+                  OPENSWMM_GPU_CAP_TRANSPORT_LI | align);
     o.front_rebuild = 1;
     EXPECT_EQ(requiredSurfaceCapabilities(o, false, false),
-              OPENSWMM_GPU_CAP_LOCAL_INERTIAL | OPENSWMM_GPU_CAP_FRONT_REBUILD);
+              OPENSWMM_GPU_CAP_LOCAL_INERTIAL | OPENSWMM_GPU_CAP_FRONT_REBUILD | align);
     o.momentum = Momentum2D::DIFFUSIVE_WAVE;
     o.front_rebuild = -1;
+    EXPECT_EQ(requiredSurfaceCapabilities(o, false, true),
+              OPENSWMM_GPU_CAP_DIFFUSIVE_WAVE | OPENSWMM_GPU_CAP_TRANSPORT_DW | align);
+    o.lts_window_align = 0;
     EXPECT_EQ(requiredSurfaceCapabilities(o, false, true),
               OPENSWMM_GPU_CAP_DIFFUSIVE_WAVE | OPENSWMM_GPU_CAP_TRANSPORT_DW);
     o.momentum = Momentum2D::FULL_SWE;

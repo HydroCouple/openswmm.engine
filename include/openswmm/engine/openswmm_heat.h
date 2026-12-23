@@ -182,8 +182,8 @@ SWMM_ENGINE_API void swmm_heat_snapshot_destroy(SWMM_HeatSnapshot snapshot);
  * climate adjustments, climate/snow/UEB, heat (including 2D thermal/GW
  * authoring), shared site state, process-component registrations and the ARD
  * transport settings (openswmm_transport.h: dispersion, cell spacing,
- * detailed output, conduit-dispersion, boundary and source rows). It owns
- * no engine; restore requires the same editable engine used to create it.
+ * detailed output, conduit-dispersion, boundary and source rows) and the
+ * [2D_RAINFALL] rows. It owns no engine; restore requires the same editable engine used to create it.
  * The snapshot is reusable for Undo and Redo. */
 typedef void* SWMM_ConfigSnapshot;
 /**

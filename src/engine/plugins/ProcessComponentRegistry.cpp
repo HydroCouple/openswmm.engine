@@ -93,8 +93,12 @@ bool looks_like_library(const std::string& id) {
 std::string parse_component_config_stream(std::istream& in, const std::string& label,
                                           ComponentConfigSections& out) {
     std::vector<std::string>* current = nullptr;
+    std::vector<int>* current_lines = nullptr;
+    out.lines.resize(out.sections.size());
     std::string raw;
+    int line_no = 0;
     while (std::getline(in, raw)) {
+        ++line_no;
         const std::string line = strip_comment(raw);
         if (line.empty())
             continue;
@@ -111,13 +115,16 @@ std::string parse_component_config_stream(std::istream& in, const std::string& l
                        "component files cannot register components (no "
                        "recursion; TRANSPORT_IO_PLUGIN_CONFIG_PLAN §3.3).";
             out.sections.emplace_back(tag, std::vector<std::string>{});
+            out.lines.emplace_back();
             current = &out.sections.back().second;
+            current_lines = &out.lines.back();
             continue;
         }
         if (current == nullptr)
             return "Component config '" + label +
                    "' has content before its first [SECTION] header.";
         current->push_back(line);
+        current_lines->push_back(line_no);
     }
     return {};
 }
@@ -240,7 +247,7 @@ std::vector<std::string> resolve_process_components(SimulationContext& ctx,
                 if (spec.config_path.empty())
                     throw std::runtime_error("missing config= hosting document");
                 const auto path = std::filesystem::absolute(io::utf8_path(base_dir) /
-                                                            io::utf8_path(spec.config_path));
+                                                            io::utf8_path(spec.read_path()));
                 std::ifstream file(path);
                 if (!file)
                     throw std::runtime_error("cannot read " + io::path_utf8(path));
@@ -280,7 +287,7 @@ std::vector<std::string> resolve_process_components(SimulationContext& ctx,
             continue;
         }
         ComponentConfigSections config;
-        const std::string err = read_component_config(spec.config_path, base_dir, config);
+        const std::string err = read_component_config(spec.read_path(), base_dir, config);
         if (!err.empty()) {
             errors.push_back(err);
             continue;
@@ -288,6 +295,7 @@ std::vector<std::string> resolve_process_components(SimulationContext& ctx,
         // IO3: remember where the config was actually read from so a
         // save-as can copy the file alongside the written .inp.
         spec.resolved_config_path = config.source_path;
+        config.name = spec.config_path;
         entry->apply(ctx, spec, config, errors);
     }
     return errors;

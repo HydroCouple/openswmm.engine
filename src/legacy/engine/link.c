@@ -2066,7 +2066,7 @@ double orifice_evalFullFlow(int j, int k, double head) {
  */
 double orifice_getFlow(int j, int k, double h1, double h2, double hcrest, double hcrown,
                        double hmidpt, double yOpen) {
-    double head, f, q, ratio;
+    double head, f, q;
 
     if (Orifice[k].type == BOTTOM_ORIFICE) {
         if (h1 <= hcrest) {
@@ -2083,14 +2083,8 @@ double orifice_getFlow(int j, int k, double h1, double h2, double hcrest, double
         if (f < 1.0) {
             q = Orifice[k].cWeir * pow(f, 1.5);
             Link[j].dqdh = 1.5 * q / (f * Orifice[k].hCrit);
-            if (h2 > hcrest) {
-                ratio = (h2 - hcrest) / (h1 - hcrest);
-                if (ratio >= 1.0) {
-                    Link[j].dqdh = 0.0;
-                    return 0.0;
-                }
-                q *= pow((1.0 - pow(ratio, 1.5)), 0.385);
-            }
+            // The head is already h1 - h2 when the tailwater stands above the crest; EPA SWMM
+            // 5.2.4 also multiplied by Villemonte's factor, counting the tailwater twice (#282).
             return q;
         }
         return orifice_evalFullFlow(j, k, head);
@@ -2354,6 +2348,7 @@ double weir_getInflow(int j) {
     double y;      // water depth in weir (ft)
     double dir;    // direction multiplier
     double ratio;
+    int wType;                     // effective weir type (a partly open V-notch is a trapezoid)
     double weirPower[] = {1.5,     // transverse weir
                           5. / 3., // side flow weir
                           2.5,     // v-notch weir
@@ -2437,10 +2432,14 @@ double weir_getInflow(int j) {
     //     and end sections (q2) of weir
     weir_getFlow(j, k, head, dir, Link[j].hasFlapGate, &q1, &q2);
 
-    // --- apply Villemonte eqn. to correct for submergence
+    // --- apply Villemonte eqn. to correct for submergence; the center of a
+    //     partly open V-notch is the trapezoid's rectangle, power 1.5 (#288)
     if (h2 > hcrest) {
+        wType = Weir[k].type;
+        if (wType == VNOTCH_WEIR && Link[j].setting < 1.0)
+            wType = TRAPEZOIDAL_WEIR;
         ratio = (h2 - hcrest) / (h1 - hcrest);
-        q1 *= pow((1.0 - pow(ratio, weirPower[Weir[k].type])), 0.385);
+        q1 *= pow((1.0 - pow(ratio, weirPower[wType])), 0.385);
         if (q2 > 0.0)
             q2 *= pow((1.0 - pow(ratio, weirPower[VNOTCH_WEIR])), 0.385);
     }
@@ -2718,7 +2717,7 @@ int outlet_readParams(int j, int k, char* tok[], int ntoks) {
     x[5] = NODE_DEPTH;       //default is depth-based
     s = strtok(tok[4], "/"); //parse token for
     s = strtok(NULL, "/");   //  qualifier term
-    if (strcomp(s, w_HEAD))
+    if (s != NULL && strcomp(s, w_HEAD))
         x[5] = NODE_HEAD; //check if its "HEAD"
 
     // --- get params. for functional outlet device

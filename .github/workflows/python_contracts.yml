@@ -21,13 +21,11 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: python -m pip install pytest
-      - name: Check native API reachability
-        run: python python/scripts/api_drift_audit.py --strict
-      - name: Check generated catalog freshness
-        run: python python/scripts/gen_catalog.py --check
-      - name: Check enums, stubs and Cython contracts
-        working-directory: python
-        run: python -m pytest tests/test_api_coverage.py tests/test_enum_drift.py tests/test_solver_pxd_attrs.py tests/test_catalog.py -q
+      # The same script contributors run before a pull request (CONTRIBUTING.md,
+      # API change checklist): API reachability, catalog freshness, engine feature
+      # gaps, the stub surface and the contract tests.
+      - name: Check the Python API contracts
+        run: python python/scripts/check_all.py
 
   minimal-build:
     name: Python without optional features
@@ -87,6 +85,9 @@ jobs:
     # job runs their catalog contract tests on bindings built from this commit, so a
     # catalog change that breaks them fails here rather than after a release. The
     # platform's runners drive the Solver directly, so its engine tests run here too.
+    # The WebAssembly package's generator gates also run against this commit's headers
+    # and bindings, as advisory steps: a red one means its raw layer needs a re-sync,
+    # not that this commit is wrong.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -105,9 +106,27 @@ jobs:
           repository: HydroCouple/hydrocouple.platform
           ref: dev
           path: downstream/hydrocouple.platform
+      - uses: actions/checkout@v5
+        with:
+          repository: HydroCouple/openswmm.engine.wasm
+          ref: dev
+          path: downstream/openswmm.engine.wasm
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      # Text only, so they run before the build; neither can fail the job.
+      - name: WebAssembly raw layer against this commit's headers (advisory)
+        continue-on-error: true
+        working-directory: downstream/openswmm.engine.wasm
+        run: >-
+          python tools/gen_bindings.py --check --engine-root "$GITHUB_WORKSPACE"
+          || { echo "::warning title=WebAssembly drift::openswmm.engine.wasm@dev needs a raw-layer re-sync for this commit's C API"; exit 1; }
+      - name: WebAssembly covers every C function Python calls (advisory)
+        continue-on-error: true
+        working-directory: downstream/openswmm.engine.wasm
+        run: >-
+          python tools/check_python_parity.py --engine-root "$GITHUB_WORKSPACE"
+          || { echo "::warning title=WebAssembly drift::openswmm.engine.wasm@dev lacks C functions this commit's Python bindings call"; exit 1; }
       - run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libhdf5-dev
       - run: python -m pip install 'cmake>=4.3' ninja 'Cython>=3.0.12' numpy pytest
       # HDF5 model I/O is on because the platform's twin keeps its state in an HDF5 restart

@@ -97,7 +97,7 @@
  * \def MAXODES
  * \brief Maximum number of ODE's to be solved
  */
-#define MAXODES 4 // Max. # ODE's to be solved
+#define MAXODES 6 // Max. # ODE's to be solved
 
 /*!
  * \def NA

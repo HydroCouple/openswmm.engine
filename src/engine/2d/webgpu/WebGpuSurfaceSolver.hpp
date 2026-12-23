@@ -63,11 +63,16 @@ struct SolverOptions2D;
 namespace openswmm::twoD::webgpu {
 
 /// Capability bits the WebGPU marcher implements (the factory's gate, as for the Kokkos plugin).
+/// LTS_WINDOW_ALIGN is accepted, not implemented: like the Metal face offload, this marcher keeps
+/// the global tail steps where the CPU marcher runs the window-aligned cycle (X3 plan, R13:
+/// the browser gate decks pin the key NO), so the default YES does not send every first-order
+/// LTS model to the CPU marcher.
 inline constexpr std::uint64_t kWebGpuSurfaceCapabilities =
     OPENSWMM_GPU_CAP_LOCAL_INERTIAL | OPENSWMM_GPU_CAP_DIFFUSIVE_WAVE | OPENSWMM_GPU_CAP_FULL_SWE |
     OPENSWMM_GPU_CAP_SWE_ORDER2 | OPENSWMM_GPU_CAP_SWE_HANCOCK | OPENSWMM_GPU_CAP_QUADS |
     OPENSWMM_GPU_CAP_FRONT_REBUILD | OPENSWMM_GPU_CAP_MOMENTUM_PHYSICS |
-    OPENSWMM_GPU_CAP_TRANSPORT_LI | OPENSWMM_GPU_CAP_TRANSPORT_DW | OPENSWMM_GPU_CAP_TRANSPORT_SWE;
+    OPENSWMM_GPU_CAP_TRANSPORT_LI | OPENSWMM_GPU_CAP_TRANSPORT_DW | OPENSWMM_GPU_CAP_TRANSPORT_SWE |
+    OPENSWMM_GPU_CAP_WINDOW_ALIGN;
 
 /**
  * @brief Name the option settings the WebGPU marcher does not implement yet.
@@ -123,6 +128,12 @@ public:
     /// Per junction point, the exchanged volume of the last advance (m3, exact; + 2D to 1D).
     const std::vector<double>& last_coupling_exchange() const noexcept override { return exch_; }
     double last_coupling_interval() const noexcept override { return exch_span_; }
+    /// Per 1D node, the spill the law asked for beyond the pond budget in the last advance (#357).
+    const std::vector<double>& last_spill_withheld() const noexcept override {
+        return spill_withheld_;
+    }
+    /// Per 1D node, the spill the law asked for in the last advance (#357).
+    const std::vector<double>& last_spill_asked() const noexcept override { return spill_asked_; }
     /// FULL_SWE: the cell velocity from the cell momentum read back with the last advance.
     bool publishMomentumVelocity() override;
     RunStats run_stats() const noexcept override;
@@ -131,7 +142,7 @@ public:
 private:
     void uploadVolumes();      ///< state.volume → device integer units; reconstruct
     void hostClosure();        ///< head/depth from state.volume (the engine's FP64 closure)
-    bool pushForcings();       ///< resolve held rates (f32); true when they changed
+    bool pushForcings();       ///< resolve forcing columns whose epoch moved; true if any changed
     bool refreshConveyance();  ///< changed face factors → device; true if any changed
     void publish(double span); ///< device → state (volume, head, depth, flux)
     void foldRoundLedgers();   ///< applied-source ledgers read back → additive receipts
@@ -167,6 +178,14 @@ private:
     std::vector<double> upload_carry_;     ///< per cell: host-edit rounding carried (units)
     std::vector<std::uint32_t> pins_;      ///< nc
     std::vector<std::uint32_t> pub_cells_; ///< volume and ledgers, lo | hi pairs (8·nc)
+    /// P4 prep epochs: the forcing epoch each column (rain | coupling | evap | infil) was last
+    /// resolved at, the conveyance epoch last scanned at, the cached sink flag per column, the
+    /// columns that changed this advance (bit k) and the OPENSWMM_2D_EPOCH_CHECK switch.
+    std::uint64_t forcing_seen_[4] = {~0ull, ~0ull, ~0ull, ~0ull};
+    std::uint64_t conveyance_seen_ = ~0ull;
+    bool sink_col_[4] = {false, false, false, false};
+    std::uint32_t forcing_dirty_ = 0;
+    bool epoch_check_ = false;
     /// The round's ledger list: per workgroup the three 64-bit totals (6 words), then five
     /// words per listed cell (cell, infiltration lo | hi, coupling lo | hi).
     std::vector<std::uint32_t> led_list_;
@@ -196,9 +215,14 @@ private:
     std::vector<float> cp_drive_;          ///< per point: 1D head, 1D depth, equalize factor
     std::vector<std::uint32_t> cp_budget_; ///< per node slot: spill budget units (lo | hi)
     std::vector<std::uint32_t> pub_cp_u_;  ///< exchanged units per point read back (lo | hi)
-    std::vector<double> exch_;             ///< per point: m3 exchanged in the last advance
-    double exch_span_ = 0.0;               ///< the advance exch_ covers (s)
-    void pushNodeState();                  ///< held 1D node state → cp_drive_, cp_budget_
+    /// #357: per node slot, the units the law asked for and the budget withheld, read back
+    /// (asked lo | asked hi | withheld lo | withheld hi).
+    std::vector<std::uint32_t> pub_cp_n_;
+    std::vector<double> exch_;           ///< per point: m3 exchanged in the last advance
+    std::vector<double> spill_asked_;    ///< per 1D node: m3 the law asked for, last advance
+    std::vector<double> spill_withheld_; ///< per 1D node: m3 the budget withheld, last advance
+    double exch_span_ = 0.0;             ///< the advance exch_ covers (s)
+    void pushNodeState();                ///< held 1D node state → cp_drive_, cp_budget_
 
     // Transport rows (WebGpuKernels.hpp kSp* regions; f32 mass). The router edits the rows
     // between advances (aging, decay, reactions, washoff), so they cross both ways each advance.
@@ -228,6 +252,8 @@ private:
         /// Cycles recorded, finishes recorded with the rebuild chain, finishes that waited a
         /// round for it.
         long cycles = 0, finish_chains = 0, finish_waits = 0;
+        /// P4 prep epochs: forcing columns resolved (of 4 per advance) and conveyance scans run.
+        long forcing_cols = 0, conveyance_scans = 0;
     } perf_; ///< OPENSWMM_PERF summary at finalize
 
     double span_ = 0.0;

@@ -630,6 +630,104 @@ TEST_F(GeoPackageMesh2DTest, OptionsRoundTripFloodingMomentumBackend) {
     EXPECT_DOUBLE_EQ(opts_in_.coupling_blowout_duration, 21600.0);
 }
 
+// #318: the [2D_OPTIONS] keys the options table does not carry travel in the model supplement.
+// Every build reads them back through the one [2D_OPTIONS] parser and saves the same text.
+TEST_F(GeoPackageMesh2DTest, SupplementOptionsRoundTripInEveryBuild) {
+    makeUnitSquareMesh();
+    opts_.dispersion = 0.25;
+    opts_.front_rebuild = 1;
+    opts_.lazy_source_landing = 1;
+    opts_.infil_memory = 0;
+    opts_.theta_reference_step = 30.0;
+    opts_.heat_model_authored = true; // TRANSPORT_ONLY
+    opts_.heat_surface = 0;
+    opts_.heat_surface_authored = true;
+    opts_.heat_radiative = 1;
+    opts_.heat_radiative_authored = true;
+    opts_.bed_heat_model = 1;
+    opts_.bed_heat_authored = true;
+    auto supplement = [&] {
+        auto db = open_database(db_path_, SQLITE_OPEN_READONLY);
+        auto stmt =
+            prepare(db.get(), "SELECT sections FROM model_supplement WHERE simulation_id=?");
+        bind_text(stmt.get(), 1, kSimId);
+        return sqlite3_step(stmt.get()) == SQLITE_ROW ? column_text(stmt.get(), 0) : std::string();
+    };
+
+    auto ctx = build_ctx_out();
+    {
+        auto db = create_db();
+        write_model(db.get(), ctx, kSimId);
+    }
+    const std::string written = supplement();
+    for (const char* key : {"DISPERSION", "FRONT_REBUILD", "LAZY_SOURCE_LANDING", "INFIL_MEMORY",
+                            "THETA_REFERENCE_STEP", "INTEGRATOR", "HEAT_MODEL",
+                            "HEAT_SURFACE_EXCHANGE", "HEAT_RADIATIVE_EXCHANGE", "BED_HEAT_MODEL"})
+        EXPECT_NE(written.find(std::string("\n") + key + " "), std::string::npos) << key;
+
+    auto ctx_in = build_ctx_in();
+    {
+        auto db = open_database(db_path_, SQLITE_OPEN_READONLY);
+        ASSERT_EQ(read_model(db.get(), ctx_in, kSimId, ""), 0);
+    }
+    for (const auto& w : ctx_in.warnings)
+        EXPECT_EQ(w.find("[2D_OPTIONS]"), std::string::npos) << w;
+    EXPECT_DOUBLE_EQ(opts_in_.dispersion, 0.25);
+    EXPECT_EQ(opts_in_.front_rebuild, 1);
+    EXPECT_EQ(opts_in_.lazy_source_landing, 1);
+    EXPECT_EQ(opts_in_.infil_memory, 0);
+    EXPECT_DOUBLE_EQ(opts_in_.theta_reference_step, 30.0);
+    EXPECT_TRUE(opts_in_.heat_model_authored);
+    EXPECT_FALSE(opts_in_.coupled_heat);
+    EXPECT_EQ(opts_in_.heat_surface, 0);
+    EXPECT_EQ(opts_in_.heat_radiative, 1);
+    EXPECT_EQ(opts_in_.bed_heat_model, 1);
+
+    // Saved again from what was read, the supplement is the same text.
+    remove_db_files();
+    {
+        auto db = create_db();
+        write_model(db.get(), ctx_in, kSimId);
+    }
+    EXPECT_EQ(supplement(), written);
+}
+
+// #318: the options table's 2D_ rows go through the [2D_OPTIONS] parser, so a GeoPackage follows
+// the .inp file's rules. A retired CVODE/ARKODE key warns and is ignored, a word the key does not
+// take fails the read, and the writer's NONE and LOST spellings of "unset" stay unset.
+TEST_F(GeoPackageMesh2DTest, OptionRowsReadThroughTheInpParser) {
+    makeUnitSquareMesh();
+    auto ctx = build_ctx_out();
+    {
+        auto db = create_db();
+        write_model(db.get(), ctx, kSimId);
+        exec(db.get(), "INSERT INTO options (simulation_id, key, value) "
+                       "VALUES ('run_1', '2D_MIN_TIMESTEP', '0.01')");
+    }
+    {
+        auto ctx_in = build_ctx_in();
+        auto db = open_database(db_path_, SQLITE_OPEN_READONLY);
+        ASSERT_EQ(read_model(db.get(), ctx_in, kSimId, ""), 0)
+            << (ctx_in.errors.empty() ? "" : ctx_in.errors.back());
+        bool warned = false;
+        for (const auto& w : ctx_in.warnings)
+            warned = warned || w.find("MIN_TIMESTEP") != std::string::npos;
+        EXPECT_TRUE(warned);
+        EXPECT_TRUE(opts_in_.infil_default_method.empty()); // saved as NONE
+        EXPECT_TRUE(opts_in_.infil_destination.empty());    // saved as LOST
+    }
+    {
+        auto db = open_database(db_path_, SQLITE_OPEN_READWRITE);
+        exec(db.get(), "UPDATE options SET value = 'SIDEWAYS' "
+                       "WHERE simulation_id = 'run_1' AND key = '2D_BACKEND'");
+    }
+    auto ctx_in = build_ctx_in();
+    auto db = open_database(db_path_, SQLITE_OPEN_READONLY);
+    EXPECT_EQ(read_model(db.get(), ctx_in, kSimId, ""), -1);
+    ASSERT_FALSE(ctx_in.errors.empty());
+    EXPECT_NE(ctx_in.errors.back().find("2D_BACKEND"), std::string::npos) << ctx_in.errors.back();
+}
+
 // ---------------------------------------------------------------------------
 // Post-initialize save: mesh in SI is un-scaled back to authored units
 // ---------------------------------------------------------------------------

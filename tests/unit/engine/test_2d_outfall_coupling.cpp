@@ -40,6 +40,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -119,18 +121,21 @@ struct RunResult {
     bool ok = false;
     std::vector<std::string> warnings;
     int n_tri = 0;
-    double peak_depth = 0.0;    // max per-cell 2D depth over the run (m)
-    double cont_2d = 0.0;       // 2D surface continuity error (fraction)
-    double cont_routing = 0.0;  // 1D routing continuity error (fraction)
-    double outfall_in = 0.0;    // 2D ledger: 1D→2D outfall discharge (m³)
-    double outfall_out = 0.0;   // 2D ledger: 2D→pipe withdrawal (m³, ~0 here)
-    double gw_cont = 0.0;       // aquifer continuity error (fraction)
-    double gw_infil = 0.0;      // aquifer ledger: infiltration received (m³)
-    double gw_storage = 0.0;    // aquifer ledger: final storage (m³)
-    double final_surface = 0.0; // 2D ledger: final surface storage (m³)
-    double to_2d = 0.0;         // 2D ledger: junction spill onto the mesh (m³)
-    double to_1d = 0.0;         // 2D ledger: mesh drain into junctions (m³)
-    double gw_node = 0.0;       // aquifer ledger: net to 1D nodes through their beds (m³)
+    double peak_depth = 0.0;         // max per-cell 2D depth over the run (m)
+    double cont_2d = 0.0;            // 2D surface continuity error (fraction)
+    double cont_routing = 0.0;       // 1D routing continuity error (fraction)
+    double outfall_in = 0.0;         // 2D ledger: 1D→2D outfall discharge (m³)
+    double outfall_out = 0.0;        // 2D ledger: 2D→pipe withdrawal (m³, ~0 here)
+    double gw_cont = 0.0;            // aquifer continuity error (fraction)
+    double gw_infil = 0.0;           // aquifer ledger: infiltration received (m³)
+    double gw_storage = 0.0;         // aquifer ledger: final storage (m³)
+    double final_surface = 0.0;      // 2D ledger: final surface storage (m³)
+    double to_2d = 0.0;              // 2D ledger: junction spill onto the mesh (m³)
+    double to_1d = 0.0;              // 2D ledger: mesh drain into junctions (m³)
+    double gw_node = 0.0;            // aquifer ledger: net to 1D nodes through their beds (m³)
+    double routing_outflow_m3 = 0.0; // 1D ledger: cumulative outfall discharge (m³)
+    double tracked_depth = 0.0;      // peak depth (m) of the node named to run_outfall_model
+    double peak_conc = 0.0;          // peak cell concentration of species 0 (native units)
 };
 
 /**
@@ -144,10 +149,13 @@ struct RunResult {
  * @param[in] dir Existing writable artifact directory; this helper does not create it.
  * @param[in] model Complete model text, default build_outfall_model; overwrites fixed
  *     outfall_coupling artifacts.
+ * @param[in] tracked_node Optional node ID whose peak depth over the run is returned in
+ *     tracked_depth; an unknown ID is ignored.
  * @return Owned result; ok=false on open/init/inactive/start refusal, otherwise true even after a
  *     step error.
  */
-RunResult run_outfall_model(const fs::path& dir, const std::string& model = build_outfall_model()) {
+RunResult run_outfall_model(const fs::path& dir, const std::string& model = build_outfall_model(),
+                            const char* tracked_node = nullptr) {
     RunResult r;
     const fs::path inp = dir / "outfall_coupling.inp";
     const fs::path rpt = dir / "outfall_coupling.rpt";
@@ -186,6 +194,10 @@ RunResult run_outfall_model(const fs::path& dir, const std::string& model = buil
     }
 
     std::vector<double> depths(static_cast<std::size_t>(r.n_tri));
+    const int tracked = tracked_node ? swmm_node_index(eng, tracked_node) : -1;
+    int n_species = 0;
+    swmm_2d_species_count(eng, &n_species);
+    std::vector<double> conc(static_cast<std::size_t>(n_species > 0 ? r.n_tri : 0));
     double elapsed = 0.0;
     bool step_failed = false;
     while (true) {
@@ -199,11 +211,26 @@ RunResult run_outfall_model(const fs::path& dir, const std::string& model = buil
             for (double d : depths)
                 r.peak_depth = std::max(r.peak_depth, d);
         }
+        if (tracked >= 0) {
+            double d = 0.0;
+            if (swmm_node_get_depth(eng, tracked, &d) == SWMM_OK)
+                r.tracked_depth = std::max(r.tracked_depth, d);
+        }
+        if (n_species > 0 &&
+            swmm_2d_get_cell_conc(eng, 0, conc.data(), r.n_tri, nullptr) == SWMM_OK) {
+            for (double c : conc)
+                r.peak_conc = std::max(r.peak_conc, c);
+        }
     }
 
     swmm_engine_end(eng);
     swmm_2d_get_continuity_error(eng, &r.cont_2d);
     swmm_get_routing_continuity_error(eng, &r.cont_routing);
+    {
+        double ft3 = 0.0; // the routing ledger is kept in ft3 whatever the project units
+        swmm_get_routing_total(eng, SWMM_ROUTING_OUTFLOW, &ft3);
+        r.routing_outflow_m3 = ft3 * 0.028316846592;
+    }
 
     // 2D ledger terms (outfall_in proves the discharge actually reached 2D).
     double init_s = 0, final_s = 0, rain = 0, c12 = 0, c21 = 0, ofin = 0, ofout = 0, bin = 0,
@@ -227,6 +254,74 @@ RunResult run_outfall_model(const fs::path& dir, const std::string& model = buil
     return r;
 }
 
+/**
+ * @brief Deck for an outfall with no incident hydraulic link.
+ *
+ * Starts from build_outfall_model: J1-C1-O1 stays as the network's outlet but receives no inflow
+ * and O1 is not mapped; outfall O2 has no link, is mapped at the centroid of triangle 1 and is fed
+ * by an [INFLOWS] baseline and, optionally, a 1 ha impervious subcatchment under 36 mm/h.
+ *
+ * @param[in] routing FLOW_ROUTING value (DYNWAVE or FV).
+ * @param[in] o2_baseline [INFLOWS] baseline at O2 (m3/s); negative is a withdrawal at the boundary.
+ * @param[in] with_subcatchment Add the rain gage, time series and subcatchment draining to O2.
+ * @param[in] initial_depth Initial depth (m) of both mesh cells; 0 leaves them dry.
+ * @param[in] tss_mg_l Positive: declare pollutant TSS and give the O2 baseline this
+ *     concentration (mg/L); 0 declares no pollutant.
+ * @return Owned deck text.
+ * @throws std::runtime_error A base-deck fragment it rewrites is missing.
+ */
+std::string build_linkless_outfall_model(const std::string& routing, double o2_baseline,
+                                         bool with_subcatchment, double initial_depth,
+                                         double tss_mg_l = 0.0) {
+    std::string model = build_outfall_model();
+    auto replace_once = [&model](const std::string& from, const std::string& to) {
+        const auto at = model.find(from);
+        if (at == std::string::npos)
+            throw std::runtime_error("base outfall deck lacks: " + from);
+        model.replace(at, from.size(), to);
+    };
+    replace_once("FLOW_ROUTING         DYNWAVE", "FLOW_ROUTING         " + routing);
+    replace_once("O1      0.0   FREE  NO\n", "O1      0.0   FREE  NO\nO2      0.0   FREE  NO\n");
+    {
+        std::ostringstream row;
+        row << "O2      FLOW         \"\"       FLOW  1.0      1.0      " << std::setprecision(6)
+            << o2_baseline << "\n";
+        if (tss_mg_l > 0.0)
+            row << "O2      TSS          \"\"       CONCEN  1.0    1.0      " << tss_mg_l << "\n";
+        replace_once("J1      FLOW         \"\"       FLOW  1.0      1.0      0.05\n", row.str());
+    }
+    if (tss_mg_l > 0.0)
+        replace_once(
+            "[INFLOWS]\n",
+            "[POLLUTANTS]\n"
+            ";;Name  Units  Crain  Cgw  Crdii  Kdecay  SnowOnly  CoPollut  CoFrac  Cdwf  Cinit\n"
+            "TSS     MG/L   0      0    0      0       NO        *         0       0     0\n"
+            "\n[INFLOWS]\n");
+    replace_once("[2D_VERTEX_NODE_MAP]\n;;Vertex  Node  Cd   Area\n0         O1    0.7  2.5\n",
+                 "[2D_TRIANGLE_NODE_MAP]\n;;Tri  Node  Cd   Area\n1      O2    0.7  2.5\n");
+    if (initial_depth > 0.0) {
+        std::ostringstream rows;
+        rows << "0     1   2   0.03  " << initial_depth << "\n0     2   3   0.03  " << initial_depth
+             << "\n";
+        replace_once("0     1   2   0.03\n0     2   3   0.03\n", rows.str());
+    }
+    if (with_subcatchment)
+        model += "\n[RAINGAGES]\n"
+                 ";;Name  Format     Interval  SCF  Source\n"
+                 "RG      INTENSITY  1:00      1.0  TIMESERIES TS\n"
+                 "\n[TIMESERIES]\n"
+                 "TS  0:00  36\n"
+                 "TS  2:00  36\n"
+                 "\n[SUBCATCHMENTS]\n"
+                 ";;Name  Gage  Outlet  Area  %Imperv  Width  Slope  CurbLen\n"
+                 "S1      RG    O2      1     100      100    1      0\n"
+                 "\n[SUBAREAS]\n"
+                 "S1  0.01  0.1  0  0  0  OUTLET\n"
+                 "\n[INFILTRATION]\n"
+                 "S1  3  0.5  4  7  0\n";
+    return model;
+}
+
 } // namespace
 
 class OutfallCoupling2DTest : public ::testing::Test {
@@ -247,8 +342,9 @@ protected:
 };
 
 // Disconnected outfalls may remain in imported models and auto-generated maps.
-// Ignore all of their coupling rows, with one named warning per node, without
-// diluting a valid outfall's donor reservation or changing its hydraulic run.
+// They stay coupled one way (discharge only), with one named warning per node;
+// an unfed one exchanges nothing, so it neither dilutes a valid outfall's donor
+// reservation nor changes its hydraulic run.
 TEST_F(OutfallCoupling2DTest, DisconnectedOutfallMappingsWarnOnceAndDoNotChangeValidExchange) {
     const auto baseline = run_outfall_model(dir_);
     ASSERT_TRUE(baseline.ok);
@@ -274,10 +370,12 @@ TEST_F(OutfallCoupling2DTest, DisconnectedOutfallMappingsWarnOnceAndDoNotChangeV
         ASSERT_EQ(result.n_tri, baseline.n_tri);
         int warnings = 0;
         for (const auto& warning : result.warnings) {
-            if (warning.find("2D coupling ignored for outfall 'UNCONNECTED'") == std::string::npos)
+            if (warning.find("outfall 'UNCONNECTED' has no incident hydraulic link") ==
+                std::string::npos)
                 continue;
             ++warnings;
-            EXPECT_NE(warning.find("no incident hydraulic link"), std::string::npos);
+            EXPECT_NE(warning.find("one-way"), std::string::npos);
+            EXPECT_EQ(warning.find("ignored"), std::string::npos);
         }
         EXPECT_EQ(warnings, 1);
         if (mapping == "only_disconnected") {
@@ -291,6 +389,90 @@ TEST_F(OutfallCoupling2DTest, DisconnectedOutfallMappingsWarnOnceAndDoNotChangeV
             EXPECT_DOUBLE_EQ(result.cont_2d, baseline.cont_2d);
             EXPECT_DOUBLE_EQ(result.cont_routing, baseline.cont_routing);
         }
+    }
+}
+
+// An outfall with no incident link, fed by a subcatchment and an [INFLOWS] baseline,
+// delivers that inflow onto its mapped cell: the 2D ledger's outfall_in equals the
+// 1D routing outflow, nothing is withdrawn, both ledgers close, and the one warning
+// names a one-way coupling. Before 2026-12 the mapping was ignored and the runoff
+// left the model as 1D external outflow without ever reaching the mesh.
+TEST_F(OutfallCoupling2DTest, LinklessOutfallDischargesItsInflowOntoTheMesh) {
+    for (const std::string routing : {"DYNWAVE", "FV"}) {
+        SCOPED_TRACE(routing);
+        const auto case_dir = dir_ / ("linkless_" + routing);
+        fs::create_directories(case_dir);
+        const auto r = run_outfall_model(
+            case_dir, build_linkless_outfall_model(routing, 0.02, true, 0.0), "O2");
+        ASSERT_TRUE(r.ok) << "a linkless coupled outfall must not abort the run";
+        int one_way = 0;
+        for (const auto& warning : r.warnings) {
+            EXPECT_EQ(warning.find("coupling ignored for outfall"), std::string::npos) << warning;
+            if (warning.find("outfall 'O2' has no incident hydraulic link") != std::string::npos)
+                ++one_way;
+        }
+        EXPECT_EQ(one_way, 1);
+        // 0.02 m3/s for 1800 s plus about 24.7 m3 of runoff: all of it on the mesh.
+        EXPECT_GT(r.outfall_in, 50.0) << "the outfall's inflow did not reach the mesh";
+        EXPECT_NEAR(r.outfall_in, r.routing_outflow_m3, 1e-6 * r.routing_outflow_m3)
+            << "the mesh received a different volume from what the 1D booked at the outfall";
+        EXPECT_DOUBLE_EQ(r.outfall_out, 0.0);
+        EXPECT_GT(r.peak_depth, 0.05);
+        EXPECT_LT(std::abs(r.cont_2d), 0.05) << "2D continuity: " << r.cont_2d;
+        EXPECT_LT(std::abs(r.cont_routing), 0.05) << "routing continuity: " << r.cont_routing;
+    }
+}
+
+// The surface is not a linkless outfall's tailwater and cannot drain into it: with a
+// metre of water standing on its cell the outfall still reports a zero depth, still
+// delivers its inflow, and the withdrawal ledger stays at zero.
+TEST_F(OutfallCoupling2DTest, LinklessOutfallTakesNoTailwaterAndNeverWithdraws) {
+    for (const std::string routing : {"DYNWAVE", "FV"}) {
+        SCOPED_TRACE(routing);
+        const auto case_dir = dir_ / ("linkless_wet_" + routing);
+        fs::create_directories(case_dir);
+        const auto r = run_outfall_model(
+            case_dir, build_linkless_outfall_model(routing, 0.02, false, 1.0), "O2");
+        ASSERT_TRUE(r.ok);
+        EXPECT_GT(r.peak_depth, 0.9);
+        EXPECT_LT(r.tracked_depth, 1e-9) << "the wet mesh became the linkless outfall's tailwater";
+        EXPECT_GT(r.outfall_in, 30.0);
+        EXPECT_NEAR(r.outfall_in, r.routing_outflow_m3, 1e-6 * r.routing_outflow_m3);
+        EXPECT_DOUBLE_EQ(r.outfall_out, 0.0);
+        EXPECT_LT(std::abs(r.cont_2d), 0.05) << "2D continuity: " << r.cont_2d;
+    }
+}
+
+// A negative inflow at a linkless coupled outfall has no link to carry mesh water into
+// the network: it is not drawn from the mesh, and the run does not abort.
+TEST_F(OutfallCoupling2DTest, LinklessOutfallNegativeInflowIsNotDrawnFromTheMesh) {
+    for (const std::string routing : {"DYNWAVE", "FV"}) {
+        SCOPED_TRACE(routing);
+        const auto case_dir = dir_ / ("linkless_negative_" + routing);
+        fs::create_directories(case_dir);
+        const auto r = run_outfall_model(
+            case_dir, build_linkless_outfall_model(routing, -0.01, false, 1.0), "O2");
+        ASSERT_TRUE(r.ok) << "a negative lateral at a discharge-only outfall must not abort";
+        EXPECT_DOUBLE_EQ(r.outfall_in, 0.0);
+        EXPECT_DOUBLE_EQ(r.outfall_out, 0.0);
+        EXPECT_LT(std::abs(r.cont_2d), 0.05) << "2D continuity: " << r.cont_2d;
+    }
+}
+
+// The delivered water carries the outfall's mixed concentration, as a pipe discharge
+// does: a 100 mg/L baseline at a linkless outfall puts water of about 100 mg/L on its
+// cell (the cell readout runs about 2% high in both routings while the cell fills).
+TEST_F(OutfallCoupling2DTest, LinklessOutfallCarriesItsPollutantOntoTheMesh) {
+    for (const std::string routing : {"DYNWAVE", "FV"}) {
+        SCOPED_TRACE(routing);
+        const auto case_dir = dir_ / ("linkless_tss_" + routing);
+        fs::create_directories(case_dir);
+        const auto r = run_outfall_model(
+            case_dir, build_linkless_outfall_model(routing, 0.02, false, 0.0, 100.0), "O2");
+        ASSERT_TRUE(r.ok);
+        EXPECT_GT(r.outfall_in, 30.0);
+        EXPECT_NEAR(r.peak_conc, 100.0, 10.0) << "the outfall's pollutant did not reach its cell";
+        EXPECT_LT(std::abs(r.cont_2d), 0.05) << "2D continuity: " << r.cont_2d;
     }
 }
 

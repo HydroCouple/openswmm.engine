@@ -9,7 +9,13 @@
 
 add_executable(openswmm
     main.cpp
+    scenario_cli.cpp
 )
+
+# The engine takes UTF-8 paths. This makes UTF-8 the process's code page, so argv holds it too.
+if(MSVC)
+    target_sources(openswmm PRIVATE openswmm.manifest)
+endif()
 
 target_link_libraries(openswmm
     PRIVATE

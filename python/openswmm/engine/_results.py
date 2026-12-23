@@ -491,7 +491,9 @@ class SurfaceResults:
               + np.rint((values - whole) * (scale * 1e6)).astype(np.int64))
         times = np.datetime64(match[2], 'us') + us.astype('timedelta64[us]')
         offset = times != times.astype('datetime64[s]')
-        return times - np.where(offset, np.timedelta64(1000, 'us'), np.timedelta64(0, 'us'))
+        period_times: NDArray[Any] = (
+            times - np.where(offset, np.timedelta64(1000, 'us'), np.timedelta64(0, 'us')))
+        return period_times
 
     @property
     def mesh(self) -> ResultMesh:

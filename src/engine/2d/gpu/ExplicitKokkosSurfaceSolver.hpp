@@ -245,6 +245,15 @@ public:
      * @return Seconds, set when the exchange is copied back at publication; zero before.
      */
     double last_coupling_interval() const noexcept override { return exch_span_; }
+    /// Per 1D node, the spill the law asked for beyond the pond budget over the published
+    /// advance (#357); copied back with the exchange.
+    const std::vector<double>& last_spill_withheld() const noexcept override {
+        return spill_withheld_host_;
+    }
+    /// Per 1D node, the spill the law asked for over the published advance (#357).
+    const std::vector<double>& last_spill_asked() const noexcept override {
+        return spill_asked_host_;
+    }
     /**
      * @brief Snapshot accumulated Kokkos marcher work and active-tier telemetry.
      * @return Value snapshot of cumulative substeps/face work, last duration, telemetry-sample
@@ -394,6 +403,10 @@ private:
     IView d_cells_compact_, d_edges_compact_; ///< per-tier segments
     IView d_scratch_;                         ///< seed flags scratch (nt)
     IView d_edge_scratch_;                    ///< edge compaction scratch (ne), plan S6
+    /// Order 2: the vertices keyed by the finest tier among the active cells that reach them, in
+    /// per-tier segments (B3); a substep refits the bounds of the first `due` segments only.
+    IView d_verts_compact_;
+    IView d_vert_key_, d_vert_scratch_; ///< that key and the vertex compaction scratch (nv)
     IView d_front_pack_; ///< the compact front-edge pack: 6 ints per candidate edge (plan S6)
     IView d_front_fix_;  ///< (cell, tier) pairs the front pull-down lowered
     std::vector<int> front_tier_host_, front_fix_host_; ///< host side of the front pull-down
@@ -426,9 +439,13 @@ private:
     DView d_node_sealed_;    ///< 1 while the node's sealed lid holds (no exchange), else 0
     DView d_node_pond_area_; ///< COUPLING_EQUALIZE 1D area per node (m²)
     DView d_exch_, d_node_drawn_;
+    /// #357: per node this advance, the spill the law asked for and the budget withheld (m³, at
+    /// the stage weight of a second-order step); zeroed with d_node_drawn_, read back with exch.
+    DView d_node_spill_asked_, d_node_spill_withheld_;
     DView d_node_head_, d_node_depth_, d_node_volume_;
     DView d_node_invert_, d_node_fulldepth_;
     std::vector<double> exch_host_;
+    std::vector<double> spill_asked_host_, spill_withheld_host_;
     double exch_span_ = 0.0; ///< advance span exch_host_ covers (s)
 
     // ---- transport rows (species, age, temperature) -------------------------
@@ -469,6 +486,8 @@ private:
     // ---- host mirrors / control -------------------------------------------
     std::array<int, 9> tier_off_{};  ///< cells_compact_ segment offsets
     std::array<int, 9> ftier_off_{}; ///< edges_compact_ segment offsets
+    std::array<int, 9> vtier_off_{}; ///< verts_compact_ segment offsets (order 2)
+    bool verts_identity_ = false;    ///< one tier, most cells active: no verts_compact_
     int n_active_ = 0;
     double dt0_ = 0.0;
     int K_ = 1;
@@ -489,6 +508,14 @@ private:
     bool front_rebuild_ = false; ///< widened halo and breach-triggered rebuild
     bool front_breach_ = false;  ///< a wetting front reached the halo's outer ring
     double h_on_front_ = 0.0;    ///< activation depth the breach test uses, m
+    /// LTS_WINDOW_ALIGN YES (SolverOptions2D::lts_window_align): a window that holds no macro
+    /// cycle at dt0_ runs ONE tiered cycle of 2^j substeps in place of the global tail steps, and
+    /// syncAndRebuild assigns the tiers against that cycle's base (== serial marcher, X3-P3/P4).
+    bool lts_window_align_ = false;
+    double align_span_ = 0.0;      ///< the advance's window, s: the aligned rebuild's span
+    bool rebuild_aligned_ = false; ///< the last rebuild assigned the tiers against the window
+    int align_j_ = 0;              ///< the halvings the aligned rebuild assigned the tiers for
+    long align_cliffs_ = 0;        ///< RunStats::align_cliffs
     /// HANCOCK with LTS_TIERS > 1: a cell's increments are fitted once per ITS interval, over
     /// its own step, and a face scales a coarser side's increment to the face's time lag
     /// (runMacroCycle, swe::hancockLagFactor). False at one tier (== serial hk_tiered_).
@@ -525,6 +552,10 @@ private:
     std::vector<double> fold_out_host_, pin_coupling_host_;
     /// The state arrays hold pending applied values: the next fold uploads them whole.
     bool host_applied_dirty_ = true;
+    /// The device may hold applied depths no reader has drained: set by whatever fires sources,
+    /// cleared by the drain in ensureHost, so repeated host reads between advances cost nothing
+    /// (#411). Conservative: it may be set over a ledger of zeros.
+    bool applied_host_stale_ = true;
     bool cum_host_stale_ = false, memory_host_stale_ = false, subcatch_host_stale_ = false;
     /// Size each mirror to its bound vector, uploading the host contents on a shape change.
     void syncLedgerMirrors();
@@ -671,6 +702,13 @@ public:
      */
     void syncAndRebuild(double t);
     /**
+     * @brief Whether the advance runs window-aligned cycles (ExplicitInertialSolver::windowAligned
+     * less the configurations a plugin never serves, plus the Metal face offload).
+     * @return LTS_WINDOW_ALIGN YES at first order with more than one tier, without momentum
+     * physics or the Metal face offload.
+     */
+    bool windowAligned() const noexcept;
+    /**
      * @brief Tighten the current base duration against active-cell CFL limits.
      * @note Reads active device depths/optional Perot speed with existing tiers, min-reduces the
      * current CFL requirement divided by 2^tier, and only decreases dt0_. No active cells
@@ -781,9 +819,10 @@ public:
      * gradients.
      */
     void computeLimitedGradientsSwe();
-    /// The velocity bounds at each vertex over the wet active cells that reach it, a function of
-    /// the state alone (the first half of computeLimitedGradientsSwe()).
-    void computeVertexBoundsSwe();
+    /// The velocity bounds at a vertex over the wet active cells that reach it, a function of the
+    /// state alone (the first half of computeLimitedGradientsSwe()), for the vertices keyed to the
+    /// first `tiers` tiers by compactByTier: every vertex a cell of those tiers has.
+    void computeVertexBoundsSwe(int tiers);
     /**
      * @brief The limited gradients of the compact active cells [lo, hi) from the current vertex
      * bounds: every active cell, or one tier's cells at the start of their interval under
@@ -847,9 +886,11 @@ public:
      * @brief Refresh each active cell's largest face surface slope for the DIFFUSIVE_WAVE step
      * bound.
      * @note Mirrors ExplicitInertialSolver::refreshDiffusiveSlopes; inactive cells keep their
-     * previous value, which no reduction reads.
+     * previous value, which no reduction reads. Over the compact active list when `compact`
+     * (between rebuilds), otherwise over every cell with the active test (inside a rebuild, whose
+     * compact list is still the previous one).
      */
-    void refreshDiffusiveSlopes();
+    void refreshDiffusiveSlopes(bool compact);
     /**
      * @brief Fire one device cell tier or a global tail selection.
      * @param[in] tier Valid tier index [0,K_), called k in the definition; unchecked.

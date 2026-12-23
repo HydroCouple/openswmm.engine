@@ -29,14 +29,19 @@
 
 #include <algorithm>
 #include <cctype>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "../../../core/ErrorCodes.hpp"
 #include "../../../core/FileIO.hpp" // issue #7: UTF-8 paths on Windows
 #include "../../../core/SimulationContext.hpp"
+#include "../../../input/InputParseUtils.hpp"
+#include "../../../plugins/ComponentRowErrors.hpp"
 #include "../../../plugins/ProcessComponentRegistry.hpp"
 
 namespace openswmm::transport {
@@ -80,19 +85,44 @@ std::string upper(std::string s) {
 }
 
 /**
- * @brief Parse a non-negative double; false if the token is not fully numeric.
+ * @brief Parse a double; false if the token is not fully numeric.
  *
- * @details Parse one complete numeric token with strtod.
+ * @details Parse one complete numeric token; hexadecimal is refused, as on every other reader
+ * (input::parse_double_strict, benchmarks #10).
  * @param[in] tok Nonempty numeric text, full consumption required.
- * @param[out] out Parsed scalar even on false; no unit conversion.
- * @return True for complete parse, including NaN/inf and finite under/overflow outcomes accepted
- * by strtod. Does not inspect errno/range; caller branches apply sign policy, not generic finite
- * validation.
+ * @param[out] out Parsed scalar; unchanged when the token is not a number. No unit conversion.
+ * @return True for complete parse, including NaN/inf. Caller branches apply sign policy, not
+ * generic finite validation.
  */
 bool parse_value(const std::string& tok, double& out) {
-    char* end = nullptr;
-    out = std::strtod(tok.c_str(), &end);
-    return end != nullptr && *end == '\0' && end != tok.c_str();
+    return !tok.empty() && input::parse_double_strict(tok, out);
+}
+
+/// Legacy's error @p code naming @p tok in [@p section]: v6's words @p what after the tag
+/// (input::token_error; benchmarks #10 P9b slice d4).
+std::string tokErr(int code, const std::string& tok, const std::string& section,
+                   const std::string& what) {
+    return input::token_error(code, tok, "[" + section + "] " + what);
+}
+
+/// ERROR 203 (too few items) in [@p section]: the row's form after the tag.
+std::string itemsErr(const std::string& section, const std::string& form) {
+    return input::token_error(ERR_ITEMS, "", "[" + section + "] expects " + form);
+}
+
+/**
+ * @brief Legacy's error @p code naming @p tok for boundary or source row @p row of [@p section]:
+ *     with the .ard file and the row's line when it has one (owner D-1, benchmarks #10 P9b
+ *     slice d4); a v6 text (@p code 0) keeps its words after the section tag.
+ */
+std::string rowError(const SimulationContext& ctx, const ArdTransportRow& row, const char* section,
+                     int code, const std::string& tok, const std::string& what) {
+    std::string err =
+        code != 0 ? tokErr(code, tok, section, what) : "[" + std::string(section) + "] " + what;
+    const auto& file = ctx.ard_config.config_file;
+    if (row.line > 0 && !file.empty())
+        err = input::file_row_error(std::move(err), section, file, row.line);
+    return err;
 }
 
 /**
@@ -103,8 +133,9 @@ bool parse_value(const std::string& tok, double& out) {
  * @param[in] config TRANSPORT_OPTIONS, CONDUIT_DISPERSION, TRANSPORT_BOUNDARIES and
  * TRANSPORT_SOURCES sections plus source_path for relative diagnostic-output path resolution;
  * read synchronously.
- * @param[in,out] errors Appends syntax/name/range diagnostics; newly added errors reset
- * ard_config, but already applied shared fv scheme/limiter options are not restored.
+ * @param[in,out] errors Appends syntax/name/range diagnostics in file order (legacy's code where a
+ * token is at fault, the .ard file and line in the text); newly added errors reset ard_config,
+ * but shared fv scheme/limiter options already applied by an accepted row are not restored.
  * @note Parses OFF/FISCHER/display-length²/s dispersion, positive display TARGET_DX, scalar
  * scheme/ limiter and detail path. Boundaries need nonnegative constant or named series,
  * distributed sources permit signed extraction; species/series binding deferred. STORAGE_MIXING
@@ -118,94 +149,121 @@ void applyArdSections(SimulationContext& ctx, const components::ComponentConfigS
                       std::vector<std::string>& errors) {
     // Reset wholesale so a reopened model never inherits stale rows.
     ctx.ard_config = ArdConfigData{};
+    ctx.ard_config.config_file = config.name;
 
     const std::size_t errors_before = errors.size();
 
+    // Each row's error is placed at its row, legacy's code where a token is at fault; they are
+    // appended in file order before the check below (benchmarks #10 P9b slice d4). A row's value
+    // is read before its extra tokens, and nothing is assigned until the row has passed both.
+    components::RowErrors rows(config, nullptr);
+
     for (const auto& sec : config.sections) {
         const std::string& tag = sec.first;
+        const auto si = static_cast<std::size_t>(&sec - config.sections.data());
+        rows.section(tag, si < config.lines.size() ? &config.lines[si] : nullptr);
 
         if (tag == "TRANSPORT_OPTIONS") {
             for (const auto& line : sec.second) {
+                rows.row(sec.second, line);
                 const auto toks = tokenize(line);
                 if (toks.empty())
                     continue;
+                if (toks.size() < 2) {
+                    rows.push(itemsErr(tag, "<key> <value>"));
+                    continue;
+                }
                 const std::string key = upper(toks[0]);
                 if (key == "DISPERSION") {
-                    if (toks.size() != 2) {
-                        errors.push_back("[TRANSPORT_OPTIONS] DISPERSION expects exactly "
-                                         "one argument (OFF | FISCHER | value): '" +
-                                         line + "'.");
+                    const std::string val = upper(toks[1]);
+                    ArdDispersionMode mode = ArdDispersionMode::VALUE;
+                    double d = 0.0;
+                    if (val == "OFF") {
+                        mode = ArdDispersionMode::OFF;
+                    } else if (val == "FISCHER") {
+                        mode = ArdDispersionMode::FISCHER;
+                    } else if (!parse_value(toks[1], d) || d < 0.0) {
+                        rows.push(tokErr(ERR_NUMBER, toks[1], tag,
+                                         "DISPERSION (OFF, FISCHER or a non-negative coefficient, "
+                                         "display units, len²/s)"));
                         continue;
                     }
-                    const std::string val = upper(toks[1]);
-                    if (val == "OFF") {
-                        ctx.ard_config.dispersion_mode = ArdDispersionMode::OFF;
-                    } else if (val == "FISCHER") {
-                        ctx.ard_config.dispersion_mode = ArdDispersionMode::FISCHER;
-                    } else {
-                        double d = 0.0;
-                        if (!parse_value(toks[1], d) || d < 0.0) {
-                            errors.push_back("[TRANSPORT_OPTIONS] DISPERSION '" + toks[1] +
-                                             "' is not OFF, FISCHER, or a non-negative "
-                                             "coefficient (display units, len²/s).");
-                            continue;
-                        }
-                        ctx.ard_config.dispersion_mode = ArdDispersionMode::VALUE;
-                        ctx.ard_config.dispersion_value = d;
+                    if (toks.size() != 2) {
+                        rows.push("[TRANSPORT_OPTIONS] DISPERSION expects exactly "
+                                  "one argument (OFF | FISCHER | value): '" +
+                                  line + "'.");
+                        continue;
                     }
+                    ctx.ard_config.dispersion_mode = mode;
+                    if (mode == ArdDispersionMode::VALUE)
+                        ctx.ard_config.dispersion_value = d;
                 } else if (key == "SCALAR_SCHEME") {
                     // E5a: aliases of the internal FV transport config
                     // (plan §4). model.ard wins over [OPTIONS] FV_* — the
                     // component applies after the options parse.
-                    if (toks.size() != 2) {
-                        errors.push_back("[TRANSPORT_OPTIONS] SCALAR_SCHEME expects "
-                                         "UPWIND | MUSCL | QUICKEST_ULTIMATE.");
-                        continue;
-                    }
                     const std::string v = upper(toks[1]);
-                    ctx.ard_config.sets_scalar_scheme = true; // IO3c
+                    fv::ScalarScheme scheme = fv::ScalarScheme::UPWIND;
                     if (v == "UPWIND")
-                        ctx.options.fv.scalar_scheme = fv::ScalarScheme::UPWIND;
+                        scheme = fv::ScalarScheme::UPWIND;
                     else if (v == "MUSCL")
-                        ctx.options.fv.scalar_scheme = fv::ScalarScheme::MUSCL;
+                        scheme = fv::ScalarScheme::MUSCL;
                     else if (v == "QUICKEST_ULTIMATE")
-                        ctx.options.fv.scalar_scheme = fv::ScalarScheme::QUICKEST_ULTIMATE;
-                    else
-                        errors.push_back("[TRANSPORT_OPTIONS] SCALAR_SCHEME '" + toks[1] +
-                                         "' is not UPWIND, MUSCL, or QUICKEST_ULTIMATE.");
-                } else if (key == "LIMITER") {
-                    if (toks.size() != 2) {
-                        errors.push_back("[TRANSPORT_OPTIONS] LIMITER expects MINMOD | "
-                                         "VANLEER | SUPERBEE.");
+                        scheme = fv::ScalarScheme::QUICKEST_ULTIMATE;
+                    else {
+                        rows.push(tokErr(ERR_KEYWORD, toks[1], tag,
+                                         "SCALAR_SCHEME (UPWIND|MUSCL|QUICKEST_ULTIMATE)"));
                         continue;
                     }
+                    if (toks.size() != 2) {
+                        rows.push("[TRANSPORT_OPTIONS] SCALAR_SCHEME expects "
+                                  "UPWIND | MUSCL | QUICKEST_ULTIMATE.");
+                        continue;
+                    }
+                    ctx.ard_config.sets_scalar_scheme = true; // IO3c
+                    ctx.options.fv.scalar_scheme = scheme;
+                } else if (key == "LIMITER") {
                     const std::string v = upper(toks[1]);
-                    ctx.ard_config.sets_limiter = true; // IO3c
+                    fv::Limiter limiter = fv::Limiter::MINMOD;
                     if (v == "MINMOD")
-                        ctx.options.fv.limiter = fv::Limiter::MINMOD;
+                        limiter = fv::Limiter::MINMOD;
                     else if (v == "VANLEER")
-                        ctx.options.fv.limiter = fv::Limiter::VANLEER;
+                        limiter = fv::Limiter::VANLEER;
                     else if (v == "SUPERBEE")
-                        ctx.options.fv.limiter = fv::Limiter::SUPERBEE;
-                    else
-                        errors.push_back("[TRANSPORT_OPTIONS] LIMITER '" + toks[1] +
-                                         "' is not MINMOD, VANLEER, or SUPERBEE.");
+                        limiter = fv::Limiter::SUPERBEE;
+                    else {
+                        rows.push(
+                            tokErr(ERR_KEYWORD, toks[1], tag, "LIMITER (MINMOD|VANLEER|SUPERBEE)"));
+                        continue;
+                    }
+                    if (toks.size() != 2) {
+                        rows.push("[TRANSPORT_OPTIONS] LIMITER expects MINMOD | "
+                                  "VANLEER | SUPERBEE.");
+                        continue;
+                    }
+                    ctx.ard_config.sets_limiter = true; // IO3c
+                    ctx.options.fv.limiter = limiter;
                 } else if (key == "TARGET_DX") {
                     // E5b: the plan §8 open item resolved — transport-mesh
                     // cell length under non-FV hydraulics (display units).
                     // Under FLOW_ROUTING FV the engine warns and ignores it
                     // (the solver mesh governs).
                     double v = 0.0;
-                    if (toks.size() != 2 || !parse_value(toks[1], v) || v <= 0.0) {
-                        errors.push_back("[TRANSPORT_OPTIONS] TARGET_DX expects a "
-                                         "positive cell length (display length units).");
+                    if (!parse_value(toks[1], v) || !(v > 0.0)) {
+                        rows.push(tokErr(ERR_NUMBER, toks[1], tag,
+                                         "TARGET_DX (a positive cell length, display length "
+                                         "units)"));
+                        continue;
+                    }
+                    if (toks.size() != 2) {
+                        rows.push("[TRANSPORT_OPTIONS] TARGET_DX expects a "
+                                  "positive cell length (display length units).");
                         continue;
                     }
                     ctx.ard_config.target_dx = v;
                 } else if (key == "DETAILED_OUTPUT") {
                     if (toks.size() != 2) {
-                        errors.push_back("[TRANSPORT_OPTIONS] DETAILED_OUTPUT expects "
-                                         "one path argument.");
+                        rows.push("[TRANSPORT_OPTIONS] DETAILED_OUTPUT expects "
+                                  "one path argument.");
                         continue;
                     }
                     // Relative paths resolve against the CONFIG file's own
@@ -224,36 +282,41 @@ void applyArdSections(SimulationContext& ctx, const components::ComponentConfigS
                     }
                     ctx.ard_config.detailed_output_path = openswmm::io::path_utf8(p);
                 } else {
-                    errors.push_back("[TRANSPORT_OPTIONS] unknown key '" + toks[0] +
-                                     "' (E5b recognizes: DISPERSION, SCALAR_SCHEME, "
-                                     "LIMITER, TARGET_DX, DETAILED_OUTPUT).");
+                    rows.push(tokErr(ERR_KEYWORD, toks[0], tag,
+                                     "key (DISPERSION|SCALAR_SCHEME|LIMITER|TARGET_DX|"
+                                     "DETAILED_OUTPUT)"));
                 }
             }
         } else if (tag == "CONDUIT_DISPERSION") {
             for (const auto& line : sec.second) {
+                rows.row(sec.second, line);
                 const auto toks = tokenize(line);
-                if (toks.size() != 2) {
-                    errors.push_back("[CONDUIT_DISPERSION] expects '<conduit_name> "
-                                     "<value>': '" +
-                                     line + "'.");
+                if (toks.size() < 2) {
+                    rows.push(itemsErr(tag, "<conduit> <value>"));
                     continue;
                 }
                 const int link = ctx.link_names.find(toks[0]);
                 if (link < 0) {
-                    errors.push_back("[CONDUIT_DISPERSION] unknown conduit '" + toks[0] + "'.");
+                    rows.push(tokErr(ERR_NAME, toks[0], tag, "conduit"));
                     continue;
                 }
                 if (ctx.link_subtypes.conduit_row(link) < 0) {
-                    errors.push_back("[CONDUIT_DISPERSION] link '" + toks[0] +
-                                     "' is not a conduit — dispersion applies to conduits "
-                                     "only (structures are zero-volume passthrough).");
+                    rows.push("[CONDUIT_DISPERSION] link '" + toks[0] +
+                              "' is not a conduit — dispersion applies to conduits "
+                              "only (structures are zero-volume passthrough).");
                     continue;
                 }
                 double d = 0.0;
                 if (!parse_value(toks[1], d) || d < 0.0) {
-                    errors.push_back("[CONDUIT_DISPERSION] '" + toks[0] + "': value '" + toks[1] +
-                                     "' is not a non-negative coefficient "
-                                     "(display units, len²/s).");
+                    rows.push(tokErr(ERR_NUMBER, toks[1], tag,
+                                     toks[0] + " (a non-negative coefficient, display units, "
+                                               "len²/s)"));
+                    continue;
+                }
+                if (toks.size() != 2) {
+                    rows.push("[CONDUIT_DISPERSION] expects '<conduit_name> "
+                              "<value>': '" +
+                              line + "'.");
                     continue;
                 }
                 bool dup = false;
@@ -263,8 +326,7 @@ void applyArdSections(SimulationContext& ctx, const components::ComponentConfigS
                         break;
                     }
                 if (dup) {
-                    errors.push_back("[CONDUIT_DISPERSION] duplicate row for conduit '" + toks[0] +
-                                     "'.");
+                    rows.push("[CONDUIT_DISPERSION] duplicate row for conduit '" + toks[0] + "'.");
                     continue;
                 }
                 ctx.ard_config.conduit_disp_link.push_back(link);
@@ -274,19 +336,21 @@ void applyArdSections(SimulationContext& ctx, const components::ComponentConfigS
             // E5a. Rows are stored RAW — species are resolved after every
             // component has applied (order-independence w.r.t. the reactions
             // component; see resolveArdTransportRows). Syntax and numerics
-            // are validated here, where the row text is at hand.
+            // are validated here, where the row text is at hand; each row
+            // keeps its line for the names' errors at the open.
             const bool is_bc = (tag == "TRANSPORT_BOUNDARIES");
             for (const auto& line : sec.second) {
+                rows.row(sec.second, line);
                 const auto toks = tokenize(line);
-                if (toks.size() != 4) {
-                    errors.push_back("[" + tag + "] expects '<" +
-                                     std::string(is_bc ? "node" : "conduit") +
-                                     "> <species> VALUE <v> | TIMESERIES <name>': '" + line + "'.");
+                if (toks.size() < 4) {
+                    rows.push(itemsErr(tag, "<" + std::string(is_bc ? "node" : "conduit") +
+                                                "> <species> VALUE <v> | TIMESERIES <name>"));
                     continue;
                 }
                 ArdTransportRow row;
                 row.element = toks[0];
                 row.species = toks[1];
+                row.line = rows.line();
                 const std::string mode = upper(toks[2]);
                 if (mode == "VALUE") {
                     double v = 0.0;
@@ -295,9 +359,9 @@ void applyArdSections(SimulationContext& ctx, const components::ComponentConfigS
                     // zero is extraction (D-NS1) and is accepted here, then
                     // warned once in resolveArdTransportRows.
                     if (!parse_value(toks[3], v) || (is_bc && v < 0.0)) {
-                        errors.push_back(
-                            "[" + tag + "] '" + toks[0] + "': VALUE '" + toks[3] +
-                            (is_bc ? "' is not a non-negative number." : "' is not a number."));
+                        rows.push(tokErr(ERR_NUMBER, toks[3], tag,
+                                         is_bc ? "VALUE (a non-negative concentration)"
+                                               : "VALUE (a mass rate)"));
                         continue;
                     }
                     row.value = v;
@@ -305,24 +369,31 @@ void applyArdSections(SimulationContext& ctx, const components::ComponentConfigS
                     row.is_ts = true;
                     row.ts_name = toks[3];
                 } else {
-                    errors.push_back("[" + tag + "] '" + toks[0] + "': mode '" + toks[2] +
-                                     "' is not VALUE or TIMESERIES.");
+                    rows.push(tokErr(ERR_KEYWORD, toks[2], tag, "mode (VALUE|TIMESERIES)"));
+                    continue;
+                }
+                if (toks.size() != 4) {
+                    rows.push("[" + tag + "] expects '<" + std::string(is_bc ? "node" : "conduit") +
+                              "> <species> VALUE <v> | TIMESERIES <name>': '" + line + "'.");
                     continue;
                 }
                 (is_bc ? ctx.ard_config.boundary_rows : ctx.ard_config.source_rows)
                     .push_back(std::move(row));
             }
         } else if (tag == "STORAGE_MIXING") {
-            errors.push_back("[STORAGE_MIXING] arrives with plan phase E2b (Eulerian ARD "
-                             "plan) — not yet implemented.");
+            rows.push_at({}, 0,
+                         "[STORAGE_MIXING] arrives with plan phase E2b (Eulerian ARD "
+                         "plan) — not yet implemented.");
         } else {
-            errors.push_back("model.ard: unknown section [" + tag +
+            rows.push_at({}, 0,
+                         "model.ard: unknown section [" + tag +
                              "] (E5a recognizes: [TRANSPORT_OPTIONS] "
                              "[CONDUIT_DISPERSION] [TRANSPORT_BOUNDARIES] "
                              "[TRANSPORT_SOURCES]).");
         }
     }
 
+    rows.flush(errors);
     if (errors.size() != errors_before) {
         ctx.ard_config = ArdConfigData{}; // never half-apply
         return;
@@ -403,8 +474,9 @@ bool ardBoundariesNeedExternalVolumes(const SimulationContext& ctx) {
  * @param[in,out] ctx Final native node/conduit names and reaction species/series registry;
  * clears dense BC/source arrays, binds accepted unique element/species tuples and sets
  * transport_rows_resolved true at normal return, even with appended errors.
- * @param[in,out] errors Appends unknown element/species/series or duplicate errors; preserves
- * prior entries.
+ * @param[in,out] errors Appends unknown element/species/series (legacy ERROR 209) or duplicate
+ * errors in file order, at each row's .ard file and line when it has one; preserves prior
+ * entries.
  * @note Unconfigured/no rows marks resolved and returns. Pollutant target refused; native
  * species lookup does not itself reject WALL profile. Sources require conduits; constant source
  * mass/s divided by kLitersPerFt3 into native concentration*ft3/s, signed extraction warns.
@@ -428,6 +500,16 @@ void resolveArdTransportRows(SimulationContext& ctx, std::vector<std::string>& e
         return;
     }
 
+    // Each error with its row's line: boundaries resolve before sources, the errors are given
+    // in file order (rows the API added, line 0, last). A name no object has is legacy's ERROR
+    // 209 naming it, at the row's section, file and line (benchmarks #10 P9b slice d4).
+    std::vector<std::pair<int, std::string>> found;
+    const auto fail = [&](const ArdTransportRow& row, const char* sec, int code,
+                          const std::string& tok, const std::string& what) {
+        found.emplace_back(row.line > 0 ? row.line : INT_MAX,
+                           rowError(ctx, row, sec, code, tok, what));
+    };
+
     // Species must be MSX: pollutants keep their full legacy loading
     // surface ([INFLOWS] CONCEN/MASS, DWF, RDII, washoff) and allowing them
     // here would create a silent double-count question E5a refuses to have.
@@ -436,30 +518,28 @@ void resolveArdTransportRows(SimulationContext& ctx, std::vector<std::string>& e
         if (s >= 0)
             return s;
         if (ctx.species_registry.find(row.species) >= 0) {
-            errors.push_back(std::string("[") + sec + "] '" + row.element + "': '" + row.species +
-                             "' is a pollutant — pollutant loading uses "
-                             "the legacy pathways ([INFLOWS], DWF, washoff); transport "
-                             "boundaries/sources apply to MSX species only (E5a).");
+            fail(row, sec, 0, {},
+                 "'" + row.element + "': '" + row.species +
+                     "' is a pollutant — pollutant loading uses "
+                     "the legacy pathways ([INFLOWS], DWF, washoff); transport "
+                     "boundaries/sources apply to MSX species only (E5a).");
         } else {
-            errors.push_back(std::string("[") + sec + "] '" + row.element + "': unknown species '" +
-                             row.species +
-                             "' — declare it in the reactions component's "
-                             "[REACTION_SPECIES].");
+            fail(row, sec, ERR_NAME, row.species,
+                 "species (declare it in the reactions component's [REACTION_SPECIES])");
         }
         return -1;
     };
     const auto resolve_ts = [&](const ArdTransportRow& row, const char* sec) -> int {
         const int t = ctx.tables.find_by_kind(row.ts_name, true);
         if (t < 0)
-            errors.push_back(std::string("[") + sec + "] '" + row.element +
-                             "': unknown timeseries '" + row.ts_name + "'.");
+            fail(row, sec, ERR_NAME, row.ts_name, "TIMESERIES (a [TIMESERIES])");
         return t;
     };
 
     for (const auto& row : cfg.boundary_rows) {
         const int nd = ctx.node_names.find(row.element);
         if (nd < 0) {
-            errors.push_back("[TRANSPORT_BOUNDARIES] unknown node '" + row.element + "'.");
+            fail(row, "TRANSPORT_BOUNDARIES", ERR_NAME, row.element, "node");
             continue;
         }
         const int s = resolve_species(row, "TRANSPORT_BOUNDARIES");
@@ -471,8 +551,8 @@ void resolveArdTransportRows(SimulationContext& ctx, std::vector<std::string>& e
         bool dup = false;
         for (std::size_t i = 0; i < cfg.bc_node.size(); ++i)
             if (cfg.bc_node[i] == nd && cfg.bc_msx[i] == s) {
-                errors.push_back("[TRANSPORT_BOUNDARIES] duplicate row for node '" + row.element +
-                                 "' species '" + row.species + "'.");
+                fail(row, "TRANSPORT_BOUNDARIES", 0, {},
+                     "duplicate row for node '" + row.element + "' species '" + row.species + "'.");
                 dup = true;
                 break;
             }
@@ -486,10 +566,15 @@ void resolveArdTransportRows(SimulationContext& ctx, std::vector<std::string>& e
 
     for (const auto& row : cfg.source_rows) {
         const int link = ctx.link_names.find(row.element);
-        if (link < 0 || ctx.link_subtypes.conduit_row(link) < 0) {
-            errors.push_back("[TRANSPORT_SOURCES] '" + row.element +
-                             "' is not a conduit — distributed sources apply to "
-                             "conduits.");
+        if (link < 0) {
+            fail(row, "TRANSPORT_SOURCES", ERR_NAME, row.element, "conduit");
+            continue;
+        }
+        if (ctx.link_subtypes.conduit_row(link) < 0) {
+            fail(row, "TRANSPORT_SOURCES", 0, {},
+                 "'" + row.element +
+                     "' is not a conduit — distributed sources apply to "
+                     "conduits.");
             continue;
         }
         const int s = resolve_species(row, "TRANSPORT_SOURCES");
@@ -501,8 +586,9 @@ void resolveArdTransportRows(SimulationContext& ctx, std::vector<std::string>& e
         bool dup = false;
         for (std::size_t i = 0; i < cfg.src_link.size(); ++i)
             if (cfg.src_link[i] == link && cfg.src_msx[i] == s) {
-                errors.push_back("[TRANSPORT_SOURCES] duplicate row for conduit '" + row.element +
-                                 "' species '" + row.species + "'.");
+                fail(row, "TRANSPORT_SOURCES", 0, {},
+                     "duplicate row for conduit '" + row.element + "' species '" + row.species +
+                         "'.");
                 dup = true;
                 break;
             }
@@ -528,6 +614,11 @@ void resolveArdTransportRows(SimulationContext& ctx, std::vector<std::string>& e
         cfg.src_value.push_back(row.value / ucf::FT3_TO_L_EXACT);
         cfg.src_ts.push_back(row.is_ts ? ts : -1);
     }
+
+    std::stable_sort(found.begin(), found.end(),
+                     [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (auto& f : found)
+        errors.push_back(std::move(f.second));
 
     // Resolution ran; fatality of any errors pushed above is the caller's
     // decision (the strict-vs-lenient open path).

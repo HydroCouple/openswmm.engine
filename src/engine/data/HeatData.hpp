@@ -374,6 +374,10 @@ struct HeatConfigData {
     /// Empty on every model that does not use them.
     HeatOverrideData overrides;
 
+    /// The .heat file as the .inp names it, for a per-element row's error at the open; empty when
+    /// the configuration came from the API (benchmarks #10 P9b slice d3).
+    std::string config_file;
+
     /// `[SOLAR_RADIATION]` — only consulted under `ShortwaveMode::COMPUTED`
     /// (plan §2.5, phase H6a).
     SolarConfig solar;

@@ -1,0 +1,49 @@
+[TITLE]
+#293 (SWMM 5 Lean finding 27): RDII unit hydrograph UH1 Short with R 0.5, T 1 h, K 0.
+K = 0 is a right triangle with a vertical fall at the peak: it carries the whole unit volume and runs.
+
+[OPTIONS]
+FLOW_UNITS           CFS
+INFILTRATION         HORTON
+FLOW_ROUTING         KINWAVE
+LINK_OFFSETS         DEPTH
+START_DATE           01/01/2020
+START_TIME           00:00:00
+END_DATE             01/01/2020
+END_TIME             12:00:00
+REPORT_STEP          00:15:00
+WET_STEP             00:05:00
+DRY_STEP             01:00:00
+ROUTING_STEP         300
+
+[RAINGAGES]
+RG1     INTENSITY  1:00      1.0  TIMESERIES  TS1
+
+[HYDROGRAPHS]
+;;Name  Gage/Month  Response  R    T    K    Dmax  Drecov  Dinit
+UH1     RG1
+UH1     All         Short     0.5  1.0  0  0     0       0
+
+[JUNCTIONS]
+J1       2     5         0          0         0
+
+[OUTFALLS]
+O1       0     FREE         NO
+
+[CONDUITS]
+C1       J1    O1   400     0.01    0   0    0     0
+
+[XSECTIONS]
+C1       CIRCULAR  1.0    0      0      0      1
+
+[RDII]
+;;Node  UnitHydrograph  SewerArea
+J1      UH1             10
+
+[TIMESERIES]
+TS1     0:00  1.0
+TS1     1:00  1.0
+TS1     2:00  0.0
+
+[REPORT]
+NODES ALL

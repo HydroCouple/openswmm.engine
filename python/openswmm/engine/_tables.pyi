@@ -7,7 +7,7 @@ from typing import Any, Iterable, Union
 import numpy as np
 from numpy.typing import NDArray
 
-from ._enums import PatternType, TableType
+from ._enums import PatternType, SeriesQuantity, TableType
 from ._solver import Solver
 
 
@@ -32,6 +32,8 @@ class TimeSeries(_PointTable):
     @property
     def relative_info(self) -> tuple[int, float]: ...
     def set_relative_info(self, count: int, anchor: float) -> None: ...
+    @property
+    def quantity(self) -> SeriesQuantity: ...
 
     points: NDArray[Any]  # structured: (time: datetime64[s], value: float64)
 

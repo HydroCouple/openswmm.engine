@@ -542,6 +542,15 @@ constexpr double kSInvGuard = 1.0e-9;
 /// Steps of the scans that find the peak of S and check monotonicity.
 constexpr int kSScan = 128;
 
+// The pool holds the most a section can pack: every piece slot used, each piece with its four
+// forward fields padded to kMaxChebCoeff, its two derivative series and its inverse, then every
+// A(S) and critical-depth segment at kSInvDeg. So no number of pieces, the inverse rescue's
+// splits included, can exhaust it (error 9) or cost a segment its fit.
+static_assert(kMaxPieces * (4 * kMaxChebCoeff + 2 * (kMaxChebCoeff - 1) + kInvFitDeg) +
+                      (kMaxSSegs + kMaxPieces) * kSInvDeg <=
+                  kMaxPoolCoeff,
+              "the coefficient pool must hold a section at every capacity limit");
+
 /// A forward quantity on one piece (S, or critical flow), fitted over
 /// [u0, u1] of the piece's u from kSFwdDeg exact samples. The invert piece
 /// holds g = (S / ref)^(1/q) instead: there S ~ u^q is not analytic in u, g is.
@@ -1229,6 +1238,67 @@ int compile(ChebSection& out, const BElem* elems, int n, bool is_open) {
     // series the inverse is fitted against.
     for (int p = 0; p < n_build; ++p)
         fitPieceInverse(build[p]);
+
+    // ---- rescue: split a piece whose inverse did not compile ---------------
+    // fitPieceInverse leaves n_u = 0 where its fit misses: a branch point of
+    // u(A) just outside the piece (a straight edge whose width would close a
+    // little below or above it), a root map that does not straighten the
+    // singular end, or both ends singular. chebYofA then runs Newton on every
+    // call (#367). Halving the piece doubles the branch point's distance
+    // relative to the half that keeps it, resolves the other half outright,
+    // and leaves a singular end in one half only, so spare slots are spent
+    // here as the refinement pass spends them on degree. A piece whose split
+    // fails, or that finds no slot left, is left to Newton.
+    {
+        bool stuck[kMaxPieces]{};
+        while (n_build < kMaxPieces) {
+            int at = 0;
+            while (at < n_build && (build[at].n_u > 0 || stuck[at]))
+                ++at;
+            if (at == n_build)
+                break;
+
+            const RawPiece& src = build[at];
+            const double mid = 0.5 * (src.y_lo + src.y_hi);
+            RawPiece lo{}, hi{};
+            bool ok = mid - src.y_lo > 1.0e-13 * out.y_full;
+            if (ok) {
+                lo.y_lo = src.y_lo;
+                lo.y_hi = mid;
+                lo.exp_lo = src.exp_lo;
+                lo.exp_hi = 1.0; // the midpoint is generic
+                lo.inv_span = 1.0 / (mid - src.y_lo);
+                hi.y_lo = mid;
+                hi.y_hi = src.y_hi;
+                hi.exp_lo = 1.0;
+                hi.exp_hi = src.exp_hi;
+                hi.inv_span = 1.0 / (src.y_hi - mid);
+                fitPiece(lo, elems, n);
+                fitPiece(hi, elems, n);
+                ok = pieceIsMonotone(lo) && pieceIsMonotone(hi);
+            }
+            if (ok) {
+                lo.a_lo = (at == 0) ? 0.0 : chebEval(lo.c_a, lo.n_a, 0.0);
+                lo.a_hi = chebEval(lo.c_a, lo.n_a, 1.0);
+                hi.a_lo = chebEval(hi.c_a, hi.n_a, 0.0);
+                hi.a_hi = chebEval(hi.c_a, hi.n_a, 1.0);
+                fitPieceInverse(lo);
+                fitPieceInverse(hi);
+            }
+            if (!ok) {
+                stuck[at] = true;
+                continue;
+            }
+            for (int p = n_build; p > at + 1; --p) {
+                build[p] = build[p - 1];
+                stuck[p] = stuck[p - 1];
+            }
+            build[at] = lo;
+            build[at + 1] = hi;
+            stuck[at] = stuck[at + 1] = false;
+            ++n_build;
+        }
+    }
 
     // ---- pack: RawPiece[] -> ChebSection::piece[]/coef[] -------------------
     //

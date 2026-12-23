@@ -1,0 +1,27 @@
+[TITLE]
+A curve out of sequence beside a cross section of an unknown shape: legacy validates the curve only once the input reads cleanly (benchmarks issue #7)
+
+[OPTIONS]
+FLOW_UNITS           CFS
+FLOW_ROUTING         KINWAVE
+START_DATE           01/01/2026
+START_TIME           00:00:00
+END_DATE             01/01/2026
+END_TIME             01:00:00
+
+[JUNCTIONS]
+J1  0  5
+
+[OUTFALLS]
+O1  -1  FREE
+
+[CONDUITS]
+C1  J1  O1  100  0.013  0  0
+
+[XSECTIONS]
+C1  BOGUS  1  0  0  0
+
+[CURVES]
+SC1  STORAGE  0  10
+SC1           2  20
+SC1           1  30

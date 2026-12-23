@@ -91,6 +91,23 @@ double TimestepController::compute_next(const SimulationContext& ctx, double dt_
 }
 
 // ============================================================================
+// effective_minimum_step
+// ============================================================================
+
+double TimestepController::effective_minimum_step(const SimulationOptions& opt,
+                                                  double fixed_step) noexcept {
+    // MINIMUM_STEP rounded up to a whole millisecond, then clamped as legacy
+    // dynwave_validate does: min(MinRouteStep, RouteStep), then >= MINTIMESTEP.
+    // Routing steps are rounded down to whole milliseconds, so a minimum
+    // between two milliseconds (0.0015 s) was honored once and then cut to the
+    // lower one on every later step (issue #283). The slack keeps a whole
+    // millisecond typed as 1.001 from rounding up to 1.002 when 1000 * 1.001
+    // lands an ulp above 1001.
+    const double whole_ms = std::ceil(1000.0 * opt.min_routing_step - 1e-9) / 1000.0;
+    return std::max(std::min(whole_ms, fixed_step), constants::MIN_TIMESTEP);
+}
+
+// ============================================================================
 // advance
 // ============================================================================
 

@@ -75,6 +75,7 @@ bool split_kv(const std::string& tok, std::string& key, std::string& val) {
  */
 void handle_process_components(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.empty())
             continue;

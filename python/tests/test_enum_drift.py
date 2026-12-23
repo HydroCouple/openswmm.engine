@@ -8,14 +8,17 @@ _spec = importlib.util.spec_from_file_location("_binding_enums", Path(__file__).
 _enums = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_enums)
 
-MAPPING = {'EvapPreviewStatus': 'SWMM_EVAP_PREVIEW_', 'Heat2DValue': 'SWMM_HEAT_2D_', 'RunoffTotal': 'SWMM_RUNOFF_', 'RoutingTotal': 'SWMM_ROUTING_', 'RefType': 'SWMM_REF_', 'FilePathRole': 'SWMM_FILE_', 'ForcingType': 'SWMM_FORCE_', 'EvapType': 'SWMM_EVAP_', 'TempSource': 'SWMM_TEMP_', 'WindType': 'SWMM_WIND_', 'HumidityType': 'SWMM_HUMIDITY_', 'HumidityVar': 'SWMM_HUMIDITY_', 'HeatElemKind': 'SWMM_HEAT_ELEM_', 'InpProfile': 'SWMM_INP_PROFILE_', 'TransportDispersionMode': 'SWMM_DISPERSION_', 'HeatSedimentParam': 'SWMM_HEAT_SED_', 'HeatAttr': 'SWMM_HEAT_ATTR_', 'HeatOverrideScope': 'SWMM_HEAT_SCOPE_', 'UnitSystem': 'SWMM_'}
+MAPPING = {'EvapPreviewStatus': 'SWMM_EVAP_PREVIEW_', 'Heat2DValue': 'SWMM_HEAT_2D_', 'RunoffTotal': 'SWMM_RUNOFF_', 'RoutingTotal': 'SWMM_ROUTING_', 'RefType': 'SWMM_REF_', 'FilePathRole': 'SWMM_FILE_', 'ForcingType': 'SWMM_FORCE_', 'EvapType': 'SWMM_EVAP_', 'TempSource': 'SWMM_TEMP_', 'WindType': 'SWMM_WIND_', 'HumidityType': 'SWMM_HUMIDITY_', 'HumidityVar': 'SWMM_HUMIDITY_', 'HeatElemKind': 'SWMM_HEAT_ELEM_', 'InpProfile': 'SWMM_INP_PROFILE_', 'TransportDispersionMode': 'SWMM_DISPERSION_', 'HeatSedimentParam': 'SWMM_HEAT_SED_', 'HeatAttr': 'SWMM_HEAT_ATTR_', 'HeatOverrideScope': 'SWMM_HEAT_SCOPE_', 'UnitSystem': 'SWMM_',
+           # Anonymous enums (``typedef enum { ... } SWMM_X;``).
+           'UnitsChangeMode': 'SWMM_UNITS_', 'UnitsChangeDetailKind': 'SWMM_UNITS_DETAIL_'}
 
 @pytest.mark.parametrize("name,prefix", MAPPING.items())
 def test_native_enum_members(name, prefix):
     headers = Path(__file__).resolve().parents[2] / "include/openswmm/engine"
     text = "\n".join(p.read_text() for p in headers.glob("*.h"))
     text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-    match = re.search(r"typedef enum SWMM_" + name + r"\s*\{(.*?)\}", text, re.S)
+    match = re.search(r"typedef enum SWMM_" + name + r"\s*\{(.*?)\}", text, re.S) \
+        or re.search(r"typedef enum\s*\{([^}]*)\}\s*SWMM_" + name + r"\s*;", text, re.S)
     assert match, name
     values = re.findall(r"\b(" + prefix + r"\w+)\s*=\s*(-?\d+)", match[1])
     assert values, name

@@ -39,11 +39,13 @@
 #include "openswmm_api_common.hpp"
 #include <charconv>
 #include "InpWriter.hpp"
+#include "InputPluginPreload.hpp"
 #include "DateTime.hpp"
 #include "charconv_compat.hpp"
 #include "../input/Tokenizer.hpp"
 #include "../input/InputParseUtils.hpp"
 #include "../input/PostParseResolver.hpp"
+#include "../edit/UnitsChange.hpp"
 #include "../../../include/openswmm/engine/openswmm_model.h"
 #include "../../../include/openswmm/engine/openswmm_hotstart.h"
 #include "../../../include/openswmm/plugin_sdk/IInputPlugin.hpp"
@@ -58,6 +60,7 @@
 #endif
 
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 
 namespace {
@@ -326,6 +329,27 @@ double time_seconds_strict(const std::string& v) {
 
 } // anonymous
 
+int openswmm::preloadInputPlugin(SWMM_Engine engine, const char* plugin_id,
+                                 const std::vector<std::string>& args) {
+    CHECK_HANDLE(engine);
+    auto& plugins = to_engine(engine)->plugin_factory();
+    if (!plugins.input_plugins().empty())
+        return SWMM_ERR_LIFECYCLE;
+    openswmm::IPluginComponentInfo* info =
+        plugin_id && plugin_id[0] ? plugins.find_component(plugin_id) : nullptr;
+    if (!info)
+        return SWMM_ERR_BADPARAM;
+    openswmm::IInputPlugin* reader = info->has_input() ? info->create_input_plugin() : nullptr;
+    if (!reader)
+        return SWMM_ERR_PLUGIN;
+    if (reader->initialize(args, info) != 0) {
+        delete reader;
+        return SWMM_ERR_PLUGIN;
+    }
+    plugins.add_input_plugin(reader);
+    return SWMM_OK;
+}
+
 extern "C" {
 
 // ============================================================================
@@ -397,6 +421,15 @@ SWMM_ENGINE_API int swmm_finalize_model(SWMM_Engine engine) {
     // the programmatically-built model is missing the derived state the router
     // and computational modules depend on.
     openswmm::input::resolve_cross_references(ctx);
+    // An opened deck reports the checks legacy runs in project_validate when it validates (E3.3,
+    // benchmarks issue #7); a built model has no such stage, so they fail it here as before.
+    for (auto& held : ctx.validation_errors)
+        ctx.errors.push_back(std::move(held.second));
+    ctx.validation_errors.clear();
+    // An opened deck reports the rain-file errors when its run starts (benchmarks issue #6); a
+    // built model has no such stage, so they fail the initialization below as before.
+    ctx.errors.insert(ctx.errors.end(), ctx.start_errors.begin(), ctx.start_errors.end());
+    ctx.start_errors.clear();
 
     // Run the same runtime initialization as swmm_engine_initialize(): initial
     // node volumes / link flows plus computational-module and forcing-array
@@ -1229,6 +1262,8 @@ const char* const kStandardOptionKeys[] = {
     "COMPATIBILITY",
     "VIRTUAL_JUNCTION_MOMENTUM",
     "THREADS",
+    "RECORD_MODULATED_CONTROLS",
+    "MODULATED_CONTROL_TOLERANCE",
 };
 
 } // namespace
@@ -1718,6 +1753,12 @@ SWMM_ENGINE_API int swmm_options_get(SWMM_Engine engine, const char* key, char* 
     // System / Performance
     else if (k == "THREADS")
         val = fmt_full(opt.num_threads);
+
+    // Control actions kept with a run in a GeoPackage
+    else if (k == "RECORD_MODULATED_CONTROLS")
+        val = opt.record_modulated_controls ? "YES" : "NO";
+    else if (k == "MODULATED_CONTROL_TOLERANCE")
+        val = fmt_full(opt.modulated_control_tolerance);
 
     else
         return SWMM_ERR_BADPARAM;
@@ -2225,6 +2266,21 @@ SWMM_ENGINE_API int swmm_options_set(SWMM_Engine engine, const char* key, const 
             opt.min_slope = stod_strict(v);
         else if (k == "THREADS")
             opt.num_threads = stoi_strict(v);
+        else if (k == "RECORD_MODULATED_CONTROLS") {
+            // Same grammar as the [OPTIONS] parser; any other word is refused.
+            const std::string vu = upper_copy(v);
+            if (vu == "YES" || vu == "TRUE" || vu == "ON" || vu == "1")
+                opt.record_modulated_controls = true;
+            else if (vu == "NO" || vu == "FALSE" || vu == "OFF" || vu == "0")
+                opt.record_modulated_controls = false;
+            else
+                return SWMM_ERR_BADPARAM;
+        } else if (k == "MODULATED_CONTROL_TOLERANCE") {
+            const double tolerance = stod_strict(v);
+            if (tolerance < 0.0)
+                return SWMM_ERR_BADPARAM;
+            opt.modulated_control_tolerance = tolerance;
+        }
 
         // Explicit finite-volume solver. Same value grammar as the [OPTIONS]
         // parser, so a value round-trips between the file and this API unchanged.
@@ -2421,6 +2477,72 @@ SWMM_ENGINE_API int swmm_options_set(SWMM_Engine engine, const char* key, const 
         return SWMM_ERR_BADPARAM;
     }
 
+    return SWMM_OK;
+}
+
+// ============================================================================
+// Flow-units change (edit/UnitsChange.cpp)
+// ============================================================================
+
+namespace {
+/// Copy @p text into a caller buffer; false when the buffer is too small (nothing written).
+bool copyDetailText(const std::string& text, char* buf, int buflen) {
+    if (!buf)
+        return true;
+    if (buflen <= 0 || text.size() + 1 > static_cast<std::size_t>(buflen))
+        return false;
+    std::memcpy(buf, text.c_str(), text.size() + 1);
+    return true;
+}
+} // namespace
+
+SWMM_ENGINE_API int swmm_model_change_flow_units(SWMM_Engine engine, int new_flow_units, int mode,
+                                                 int dry_run, SWMM_UnitsChangeSummary* summary) {
+    CHECK_HANDLE(engine);
+    if (summary)
+        *summary = SWMM_UnitsChangeSummary{};
+    if (new_flow_units < 0 || new_flow_units > static_cast<int>(openswmm::FlowUnits::MLD))
+        return SWMM_ERR_BADPARAM;
+    if (mode != SWMM_UNITS_KEEP_VALUES && mode != SWMM_UNITS_CONVERT_VALUES)
+        return SWMM_ERR_BADPARAM;
+    auto* eng = to_engine(engine);
+    CHECK_EDITABLE(eng->context());
+    openswmm::edit::units::Summary s;
+    const int rc = openswmm::edit::units::changeFlowUnits(
+        *eng, static_cast<openswmm::FlowUnits>(new_flow_units),
+        static_cast<openswmm::edit::units::Mode>(mode), dry_run != 0, s, eng->unitsChangeDetails());
+    if (summary) {
+        summary->blocked = s.blocked;
+        summary->values_changed = s.values_changed;
+        summary->sections_changed = s.sections_changed;
+        summary->rules_changed = s.rules_changed;
+        summary->review_items = s.review_items;
+        summary->reloaded = s.reloaded;
+    }
+    return rc;
+}
+
+SWMM_ENGINE_API int swmm_model_units_change_detail_count(SWMM_Engine engine) {
+    if (!engine)
+        return 0;
+    return static_cast<int>(to_engine(engine)->unitsChangeDetails().size());
+}
+
+SWMM_ENGINE_API int swmm_model_units_change_detail(SWMM_Engine engine, int index, int* kind,
+                                                   int* count, char* subject, int subject_len,
+                                                   char* before, int before_len, char* after,
+                                                   int after_len) {
+    CHECK_HANDLE(engine);
+    const auto& rows = to_engine(engine)->unitsChangeDetails();
+    CHECK_INDEX(index >= 0 && static_cast<std::size_t>(index) < rows.size());
+    const auto& d = rows[static_cast<std::size_t>(index)];
+    if (!copyDetailText(d.subject, subject, subject_len) ||
+        !copyDetailText(d.before, before, before_len) || !copyDetailText(d.after, after, after_len))
+        return SWMM_ERR_BUFSIZE;
+    if (kind)
+        *kind = d.kind;
+    if (count)
+        *count = d.count;
     return SWMM_OK;
 }
 

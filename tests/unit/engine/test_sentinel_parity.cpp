@@ -37,10 +37,12 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include <openswmm/engine/openswmm_climate.h>
 #include <openswmm/engine/openswmm_engine.h>
@@ -382,17 +384,15 @@ TEST(SentinelParityRegulators, EveryTypeOnItsOwnShapeOpens) {
 
 // A row whose Geom1 is 0 on an allowed shape: the [XSECTIONS] handler reports
 // the cross section (ERROR 119, legacy's only message, since it stops reading
-// there) and the shape check, which sees no dimension, adds ERROR 143. v6
-// reports every error it finds, so both are expected.
-TEST(SentinelParityRegulators, Geom1ZeroOnAnAllowedShapeReportsBoth) {
+// there). The shape check (ERROR 143) is a validation check, which legacy and
+// v6 run only on clean input (E3.3, benchmarks issue #7).
+TEST(SentinelParityRegulators, Geom1ZeroOnAnAllowedShapeReportsOnlyTheCrossSection) {
     std::string rpt;
     EXPECT_NE(run_model("sentinel_regulator_geom1_zero", rpt), SWMM_OK);
     EXPECT_TRUE(contains(
-        rpt, "ERROR 119: invalid cross section for Link W_TR (Geom1 0 in [XSECTIONS] must be > 0)"))
+        rpt, "ERROR 119: invalid cross section for Link W_TR in [XSECTIONS] (Geom1 0 must be > 0)"))
         << rpt;
-    EXPECT_TRUE(contains(rpt, "ERROR 143: Regulator W_TR has invalid cross-section shape.")) << rpt;
-    for (const char* link : {"OR_C", "OR_R", "W_SF", "W_VN", "W_TZ", "W_RD"})
-        EXPECT_FALSE(contains(rpt, std::string("Regulator ") + link)) << link << "\n" << rpt;
+    EXPECT_FALSE(contains(rpt, "ERROR 143: Regulator")) << rpt;
 }
 
 // The programmatic builder reaches the same check through swmm_finalize_model,
@@ -624,4 +624,273 @@ TEST(SentinelParityOptions, ReportStepEqualToRoutingStepRuns) {
     std::string rpt;
     EXPECT_EQ(run_model("sentinel_report_step_equal", rpt), SWMM_OK) << rpt;
     EXPECT_FALSE(contains(rpt, "ERROR")) << rpt;
+}
+
+// ---------------------------------------------------------------------------
+// [LID_CONTROLS] (#291, SWMM 5 Lean finding 12): a rooftop disconnection's only
+// outlet is its surface flow (alpha = PHI / roughness * sqrt(slope)) and it can
+// never overflow, so a surface roughness of 0 held every drop on the roof with
+// no message. Both engines now refuse it as ERROR 185 naming the LID; the
+// other LID types keep roughness 0 as immediate overflow.
+// ---------------------------------------------------------------------------
+TEST(SentinelParityLid, RoofDisconnectionRoughnessZeroIs185) {
+    // The check runs at initialize (LID parameter validation), after a clean
+    // open, so the verdict is the report's ERROR line, as for the other
+    // initialize-time sentinels.
+    std::string rpt;
+    (void)run_model("sentinel_lid_roof_rough0", rpt);
+    EXPECT_TRUE(contains(rpt, "ERROR 185: invalid parameter value for LID RD1")) << rpt;
+}
+
+TEST(SentinelParityLid, RoofDisconnectionWithRoughnessDrains) {
+    std::string rpt;
+    EXPECT_EQ(run_model("sentinel_lid_roof_rough01", rpt), SWMM_OK) << rpt;
+    EXPECT_FALSE(contains(rpt, "ERROR")) << rpt;
+}
+
+// ---------------------------------------------------------------------------
+// #278 (SWMM 5 Lean finding 24): the time of day lives on a circle, so the
+// equality window of a CLOCKTIME premise wraps round midnight. The deck's 7 s
+// grid lands at 23:59:59 and 00:00:06 either side of midnight; the rule fires
+// on the pre-midnight step (OFF) and its ELSE turns the pump back ON on the
+// next. Before the fix neither step matched and the day had no action.
+// ---------------------------------------------------------------------------
+TEST(SentinelParityControls, ClockTimeMidnightRuleFiresJustBeforeMidnight) {
+    std::string rpt;
+    ASSERT_EQ(run_model("sentinel_controls_clocktime_midnight", rpt), SWMM_OK) << rpt;
+    EXPECT_TRUE(contains(rpt, "23:59:59 Link P1 setting changed to   0.00 by Control MIDNIGHT"))
+        << rpt;
+    EXPECT_TRUE(contains(rpt, "00:00:06 Link P1 setting changed to   1.00 by Control MIDNIGHT"))
+        << rpt;
+}
+
+// ---------------------------------------------------------------------------
+// #277 (SWMM 5 Lean finding 15): under RULE_STEP 5 min a TIME = 0:06:00
+// premise lies between two rule evaluations; it fires at the nearer one
+// (0:05:00). Before the fix the window was half the 60 s routing step and the
+// rule never fired.
+// ---------------------------------------------------------------------------
+TEST(SentinelParityControls, TimePremiseBetweenRuleEvaluationsFiresAtTheNearerOne) {
+    std::string rpt;
+    ASSERT_EQ(run_model("sentinel_controls_time_between_rule_steps", rpt), SWMM_OK) << rpt;
+    EXPECT_TRUE(contains(rpt, "00:05:00 Link P1 setting changed to   0.00 by Control SIXMIN"))
+        << rpt;
+}
+
+// Run a deck to its end and return one node's final depth (project units), or
+// -1 when the run fails.
+static double final_node_depth(const std::string& stem, const char* node) {
+    const std::string inp = stem + ".inp", rpt = stem + ".rpt", out = stem + ".out";
+    SWMM_Engine e = swmm_engine_create();
+    double depth = -1.0;
+    if (swmm_engine_open(e, inp.c_str(), rpt.c_str(), out.c_str(), nullptr) == SWMM_OK &&
+        swmm_engine_initialize(e) == SWMM_OK && swmm_engine_start(e, 1) == SWMM_OK) {
+        double elapsed = 0.0;
+        while (swmm_engine_step(e, &elapsed) == SWMM_OK && elapsed > 0.0) {
+        }
+        const int idx = swmm_node_index(e, node);
+        if (idx >= 0)
+            swmm_node_get_depth(e, idx, &depth);
+        swmm_engine_end(e);
+    }
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+    return depth;
+}
+
+// ---------------------------------------------------------------------------
+// #276 (SWMM 5 Lean finding 17): a PID orifice holds a storage at 6 ft under
+// RULE_STEP 5 min. The controller now integrates over the rule step and holds
+// 6.000 ft; before the fix it used the 10 s routing step and the pond stood at
+// 4.69 ft after 12 h, still rising.
+// ---------------------------------------------------------------------------
+TEST(SentinelParityControls, PidUnderRuleStepHoldsThePondAtItsTarget) {
+    const double depth = final_node_depth("pid_pond_rule_step_05", "STOR1");
+    EXPECT_NEAR(depth, 6.0, 0.05) << depth;
+}
+
+// ---------------------------------------------------------------------------
+// #283 (SWMM 5 Lean finding 7): MINIMUM_STEP is honored as written. Routing
+// steps are rounded down to whole milliseconds, so a minimum between two
+// milliseconds (0.0015 s) was honored on the first step and then cut to
+// 0.001 s on every later one (4995 of 4997 steps on a Courant-limited deck),
+// and a whole millisecond typed as 1.001 s was cut to 1.000 s whenever
+// 1000 * 1.001 landed an ulp below 1001 (57 of 60). The minimum is now
+// rounded up to a whole millisecond before the clamp and the floor tolerates
+// an ulp.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct StepSweep {
+    long steps = 0;
+    long below = 0;
+    double shortest = 1e9;
+};
+
+// Every routing step of a run but the last, which only lands on the end of
+// the simulation and is not held to the minimum.
+StepSweep sweep_steps(const std::string& stem, double min_step) {
+    const std::string inp = stem + ".inp", rpt = stem + ".rpt", out = stem + ".out";
+    SWMM_Engine e = swmm_engine_create();
+    StepSweep s;
+    if (swmm_engine_open(e, inp.c_str(), rpt.c_str(), out.c_str(), nullptr) == SWMM_OK &&
+        swmm_engine_initialize(e) == SWMM_OK && swmm_engine_start(e, 1) == SWMM_OK) {
+        double elapsed = 0.0, prev = 0.0, pending = -1.0;
+        while (swmm_engine_step(e, &elapsed) == SWMM_OK && elapsed > 0.0) {
+            if (pending >= 0.0) {
+                ++s.steps;
+                s.shortest = std::min(s.shortest, pending);
+                if (pending < min_step - 1e-9)
+                    ++s.below;
+            }
+            pending = (elapsed - prev) * 86400.0;
+            prev = elapsed;
+        }
+        swmm_engine_end(e);
+    }
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+    return s;
+}
+
+} // namespace
+
+TEST(SentinelParityRouting, MinimumStepBetweenMillisecondsIsRoundedUpAndHonored) {
+    const StepSweep s = sweep_steps("sentinel_minimum_step_ms", 0.0015);
+    ASSERT_GT(s.steps, 1000);
+    EXPECT_EQ(s.below, 0);
+    EXPECT_NEAR(s.shortest, 0.002, 1e-9);
+}
+
+TEST(SentinelParityRouting, WholeMillisecondMinimumIsNotCutByTheFloor) {
+    const StepSweep s = sweep_steps("sentinel_minimum_step_1001", 1.001);
+    ASSERT_GT(s.steps, 50);
+    EXPECT_EQ(s.below, 0);
+    EXPECT_NEAR(s.shortest, 1.001, 1e-9);
+}
+
+// ---------------------------------------------------------------------------
+// #293 (SWMM 5 Lean finding 27): a unit hydrograph with K < 0 puts its base
+// time before its peak and loses -K of the unit volume; it is refused as an
+// invalid time base. K = 0 (a vertical fall at the peak) keeps the volume and
+// runs. The check fires at initialize, so the report text carries the verdict.
+// ---------------------------------------------------------------------------
+TEST(SentinelParityRdii, UnitHydrographWithNegativeKIs151) {
+    std::string rpt;
+    (void)run_model("sentinel_rdii_k_negative", rpt);
+    EXPECT_TRUE(contains(rpt, "ERROR 151: a Unit Hydrograph in set UH1 has invalid time base"))
+        << rpt;
+}
+
+TEST(SentinelParityRdii, UnitHydrographWithZeroKRuns) {
+    std::string rpt;
+    EXPECT_EQ(run_model("sentinel_rdii_k_zero", rpt), SWMM_OK) << rpt;
+    EXPECT_FALSE(contains(rpt, "ERROR")) << rpt;
+}
+
+// ---------------------------------------------------------------------------
+// #281 (SWMM 5 Lean finding 14): a 3 ft CMP culvert mitered to a 2 % slope
+// (inlet code 5) under a steady 60 cfs is inlet-controlled and submerged
+// (Q/(A sqrt D) = 4.90 > 4), so the upstream depth settles at HDS-5's
+// headwater HW/D = c (Q/(A sqrt D))^2 + Y + 0.7 S = 1.876, 5.63 ft. EPA SWMM
+// 5.2.4 carries +7.0 S for the mitered inlets, ten times HDS-5, and both
+// engines settled at 6.01 ft. The fixture is shared with the legacy test.
+// ---------------------------------------------------------------------------
+namespace {
+// The Node Depth Summary row of one node, split on whitespace: name, type,
+// average, maximum, maximum HGL, days, hr:min, reported maximum.
+std::vector<std::string> node_depth_row(const std::string& rpt, const std::string& node) {
+    std::istringstream in(rpt);
+    std::string line;
+    bool in_table = false;
+    while (std::getline(in, line)) {
+        if (line.find("Node Depth Summary") != std::string::npos)
+            in_table = true;
+        if (!in_table)
+            continue;
+        std::istringstream ss(line);
+        std::vector<std::string> tok;
+        std::string t;
+        while (ss >> t)
+            tok.push_back(t);
+        if (!tok.empty() && tok[0] == node)
+            return tok;
+    }
+    return {};
+}
+
+// The row of one object in a report summary table, split on whitespace.
+std::vector<std::string> summary_row(const std::string& rpt, const std::string& table,
+                                     const std::string& name) {
+    std::istringstream in(rpt);
+    std::string line;
+    bool in_table = false;
+    while (std::getline(in, line)) {
+        if (line.find(table) != std::string::npos)
+            in_table = true;
+        if (!in_table)
+            continue;
+        std::istringstream ss(line);
+        std::vector<std::string> tok;
+        std::string t;
+        while (ss >> t)
+            tok.push_back(t);
+        if (!tok.empty() && tok[0] == name)
+            return tok;
+    }
+    return {};
+}
+} // namespace
+
+TEST(SentinelParityCulvert, MiteredInletUsesHds5SlopeCorrection) {
+    std::string rpt;
+    ASSERT_EQ(run_model("sentinel_culvert_mitered_inlet", rpt), SWMM_OK) << rpt;
+    const std::vector<std::string> row = node_depth_row(rpt, "J1");
+    ASSERT_EQ(row.size(), 8u) << rpt;
+    // The average and the reported depth are the steady headwater; the
+    // Maximum column holds the first step's filling spike in both engines.
+    EXPECT_NEAR(std::stod(row[2]), 5.63, 0.03) << rpt;
+    EXPECT_NEAR(std::stod(row[7]), 5.63, 0.03) << rpt;
+}
+
+TEST(SentinelParityInlet, GrateSplashOverCaptureIsNotNegative) {
+    std::string rpt;
+    ASSERT_EQ(run_model("sentinel_grate_splash_over", rpt), SWMM_OK) << rpt;
+    // O2 drains only the grate's capture node S1. The street runs at 12.6 ft/s,
+    // 12.1 ft/s past the grate's splash-over velocity, where HEC-22 Eq(4-18)
+    // gives Rf < 0 and the grate drew a negative flow out of S1 (#287). With Rf
+    // floored at 0 the grate keeps its side-flow share, about 1.15 of 60 cfs.
+    const std::vector<std::string> row = summary_row(rpt, "Outfall Loading Summary", "O2");
+    ASSERT_GE(row.size(), 5u) << rpt;
+    EXPECT_GT(std::stod(row[1]), 90.0) << rpt;         // flow frequency, percent
+    EXPECT_NEAR(std::stod(row[2]), 1.15, 0.25) << rpt; // average flow, cfs
+}
+
+// ---------------------------------------------------------------------------
+// #280 (SWMM 5 Lean finding 9): a vertical-walled 1000 m2 pond, 0.5 m deep,
+// drains only by Green-Ampt seepage (Psi 320 mm, Ksat 1.0 mm/h, IMD 0.3).
+// Green-Ampt under the full ponded depth, dF/dt = Ks (1 + (S + d) IMD / F)
+// with d = 0.5 - F, seeps F = 0.1201 m in 24 h. A functional storage's bottom
+// area was left in user units, so in this metric deck the floor was 93 m2 and
+// the other 907 m2 seeped as bank at half the depth: 0.106 m. The same pond
+// in US units seeped 0.120 m. The fixtures are shared with the legacy test.
+// ---------------------------------------------------------------------------
+TEST(SentinelParityExfil, MetricPondSeepsLikeItsUsUnitsCopy) {
+    const double depth_si = final_node_depth("sentinel_storage_ga_seepage_si", "S1"); // m
+    const double depth_us = final_node_depth("sentinel_storage_ga_seepage_us", "S1"); // ft
+    ASSERT_GT(depth_si, 0.0);
+    ASSERT_GT(depth_us, 0.0);
+    const double seep_si = 0.5 - depth_si;
+    const double seep_us = (1.64042 - depth_us) * 0.3048;
+    EXPECT_NEAR(seep_si, seep_us, 0.002 * seep_us) << seep_si << " m vs " << seep_us << " m";
+    EXPECT_NEAR(seep_si, 0.1201, 0.0024) << seep_si;
+}
+
+// #280: the paraboloid pond of sentinel_storage_ga_seepage_parabolic.inp
+// (40 m by 40 m at its 5 m top, 0.5 m deep) seeps through its banks to
+// 0.3953 m in 24 h. Legacy seeped nothing from a paraboloid until #280; its
+// test pins the same depth.
+TEST(SentinelParityExfil, ParaboloidPondSeepsThroughItsBanks) {
+    const double depth = final_node_depth("sentinel_storage_ga_seepage_parabolic", "S1");
+    EXPECT_NEAR(depth, 0.3953, 0.0005);
 }

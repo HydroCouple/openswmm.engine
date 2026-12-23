@@ -79,6 +79,9 @@
 #include <cmath>
 #include <ctime>
 #include <functional>
+#include <limits>
+#include "Constants.hpp"
+#include "ControlRecorder.hpp"
 #include "FilePathPair.hpp"
 #include "../data/ArdConfigData.hpp"
 #include "../data/BedZoneData.hpp"
@@ -106,6 +109,7 @@
 #include "../data/InflowData.hpp"
 #include "../data/InfraData.hpp"
 #include "../data/NodeCoupling2DData.hpp"
+#include "../data/Rainfall2DData.hpp"
 #include "../hydraulics/Transect.hpp"
 #include "../hydraulics/XSectBoundary.hpp"
 #include "../hydraulics/ChebSection.hpp"
@@ -118,8 +122,12 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <filesystem>
 #include <map>
+#include <memory>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -168,8 +176,15 @@ struct ProcessComponentSpec {
     /// Effective path the config was READ from (set by
     /// resolve_process_components; empty until then). IO3 uses it to copy
     /// the config file alongside a save-as so relative references never
-    /// dangle in the destination directory.
+    /// dangle in the destination directory. A model read from a container
+    /// has it set before resolution, to the copy restored beside the container.
     std::string resolved_config_path;
+
+    /// The path to read the configuration from: the restored or resolved file when there is
+    /// one, else the authored token (relative to the model's folder).
+    [[nodiscard]] const std::string& read_path() const noexcept {
+        return resolved_config_path.empty() ? config_path : resolved_config_path;
+    }
 };
 
 // ============================================================================
@@ -889,6 +904,25 @@ struct SimulationContext {
     /// (e.g. SWMMEngine's reporting-path cache).
     std::uint64_t xsect_generation = 0;
 
+    /// Bumped by every edit that moves a link's end node or removes or restores a node or link
+    /// row before the end of its table, so node_link_index knows to rebuild.
+    std::uint64_t link_ends_generation = 0;
+
+    /**
+     * @brief The links ending at each node, built on demand by input::node_links.
+     *
+     * @details Node n's links are links[start[n]] up to links[start[n + 1]], in increasing index;
+     *          a link with both ends at n is listed once. Valid while generation equals
+     *          link_ends_generation and the node and link counts are the ones it was built at: an
+     *          add or pop at the end of a table changes a count, so it needs no bump.
+     */
+    struct NodeLinkIndex {
+        std::uint64_t generation = 0;
+        int n_links = -1;
+        std::vector<int> start;
+        std::vector<int> links;
+    } node_link_index;
+
     /**
      * @brief Links whose cross-section was replaced at run time (Phase 7).
      *
@@ -1071,6 +1105,10 @@ struct SimulationContext {
      */
     std::vector<std::pair<std::string, std::vector<std::string>>> embedded_component_sections;
 
+    /// The .inp line of each row of each embedded section, beside embedded_component_sections
+    /// (missing = none: rows from a GeoPackage), so a row's error is reported at its row.
+    std::vector<std::vector<int>> embedded_component_lines;
+
     /**
      * @brief Secondary file references parsed from [FILES].
      * @details Mirrors legacy SWMM5's TFile struct array — rainfall,
@@ -1185,14 +1223,63 @@ struct SimulationContext {
      *          (e.g. an [XSECTIONS] row for a link declared in a later
      *          [ORIFICES]) cannot resolve its name on the first pass. Legacy
      *          SWMM avoids this with an ID pre-pass; here a handler stashes the
-     *          unresolved row as (section tag, raw line) and InputReader
+     *          unresolved row (section tag, raw line, name's token) and InputReader
      *          re-dispatches it once every section has been read. Rows still
      *          unresolved after that replay name an object that does not exist
      *          and raise ERROR 209, as legacy does.
      *
      *          Parse-time scratch only — empty once reading finishes.
      */
-    std::vector<std::pair<std::string, std::string>> deferred_section_rows;
+    struct DeferredRow {
+        DeferredRow() = default;
+        DeferredRow(std::string section_, std::string line_, int token_ = 0)
+            : section(std::move(section_)), line(std::move(line_)), token(token_) {}
+        std::string section; ///< section tag
+        std::string line;    ///< the row as written
+        int token = 0;       ///< the row's token whose name was undefined: ERROR 209 names it
+        int file_line = 0;   ///< the row's file line, 0 when not known (defer_row)
+    };
+    std::vector<DeferredRow> deferred_section_rows;
+
+    /**
+     * @brief The file line of each [LID_USAGE] row read so far, beside lid_usage, so a row the
+     *        replay brings back is put at its place in the file rather than after every other
+     *        row. Legacy reads the rows in file order. Parse-time scratch, cleared after the
+     *        replay; empty when a row's line is not known.
+     */
+    std::vector<int> lid_usage_input_lines;
+
+    /**
+     * @brief Defer the current row of a section handler's loop to the replay, with its file
+     *        line, so an error the replay raises for it is reported at the row.
+     * @param section The section tag.
+     * @param line The row as the handler received it.
+     * @param token The row's token naming the object not defined yet.
+     */
+    void defer_row(std::string section, std::string line, int token = 0) {
+        deferred_section_rows.emplace_back(std::move(section), std::move(line), token);
+        deferred_section_rows.back().file_line = input_row_line();
+    }
+
+    /**
+     * @brief Every [PATTERNS] name the read has met, as legacy's counting pass registers it: a
+     *        pattern whose own rows are refused is still defined, so a row naming it is not
+     *        ERROR 209 (benchmarks #10). The value is -1 until the pattern's first row (two
+     *        items or more) is read. A pattern whose first row was refused is not in
+     *        `patterns`; its later rows are still read as continuation rows, as in legacy, and
+     *        the value counts their factors (legacy reads 24).
+     *
+     *          Parse-time scratch, cleared when resolve_cross_references ends.
+     */
+    std::unordered_map<std::string, int, CiHash, CiEqual> declared_patterns;
+
+    /** @brief Every [HYDROGRAPHS] name the read has met (declared_patterns' rule). */
+    std::unordered_set<std::string, CiHash, CiEqual> declared_unit_hyds;
+
+    /** @brief A pattern in `patterns` or one the read declared. */
+    bool pattern_declared(const std::string& name) const {
+        return patterns.find(name) >= 0 || declared_patterns.count(name) != 0;
+    }
 
     /**
      * @brief Every unknown section header read, as (token as written, 1-based
@@ -1241,6 +1328,208 @@ struct SimulationContext {
     std::vector<std::string> errors;
 
     /**
+     * @brief Rain-file errors legacy raises only when the run starts (rain_open: a gage's data
+     *        file cannot be opened or read, or two gages share a station but not a file).
+     * @details The resolver finds them while it loads the gages; SWMMEngine moves them into
+     *          errors after validate_project, and only when input and validation raised none, so
+     *          a deck with an earlier fault reports what legacy reports (benchmarks issue #6).
+     */
+    std::vector<std::string> start_errors;
+
+    /**
+     * @brief Where an input error was raised: its section and the file line of its row.
+     * @details `line` 0 means no row: the error was raised after reading, or the model came
+     *          from no file. `exact` is false when the section's handler did not say which row
+     *          it was reading; `line` is then the section's first row, which only places the
+     *          error in file order (E3.3, benchmarks issue #7). An error raised after reading
+     *          names its row by `section` and `object` instead (push_row_error); the open finds
+     *          the line only if it fails (InputReader::locate_row_errors).
+     */
+    struct InputLocation {
+        std::string section; ///< section tag, e.g. "JUNCTIONS"
+        int line = 0;        ///< 1-based file line of the row, 0 = none
+        bool exact = false;  ///< the row is the one the handler was reading
+        std::string object;  ///< the row's token `token` when the line is still to be found
+        int token = 0;       ///< which token of the row is `object`
+        std::string row;     ///< the row as written, for the report (InputReader::read_error_rows)
+    };
+
+    /**
+     * @brief Location of each error, index-parallel to errors for the errors InputReader
+     *        read; errors raised later have none (the vector is shorter).
+     */
+    std::vector<InputLocation> error_locations;
+
+    /**
+     * @brief The read ended as legacy's first pass does: on a duplicate ID or an [OPTIONS]
+     *        error, and errors holds only those. SWMMEngine::open reports nothing raised after.
+     */
+    bool input_first_pass_failed = false;
+
+    /** @brief The file lines [first, last] of one section the reader read. */
+    struct InputSectionRange {
+        std::string section;
+        int first = 0;
+        int last = 0;
+    };
+
+    /** @brief Every section the text reader read, in file order (empty for other readers). */
+    std::vector<InputSectionRange> input_section_ranges;
+
+    /**
+     * @brief Push an error raised after reading for the row of [@p section] whose token
+     *        @p token is @p object (legacy raises it while it reads that row).
+     */
+    void push_row_error(std::string msg, std::string section, std::string object, int token = 0) {
+        error_locations.resize(errors.size());
+        errors.push_back(std::move(msg));
+        error_locations.push_back({std::move(section), 0, false, std::move(object), token});
+    }
+
+    /**
+     * @brief Push an error found after reading, for the row at file line @p line of
+     *        [@p section]; 0, a row from no file, leaves it without a line.
+     */
+    void push_error_at(std::string msg, std::string section, int line) {
+        error_locations.resize(errors.size());
+        errors.push_back(std::move(msg));
+        error_locations.push_back({std::move(section), line, line > 0});
+    }
+
+    /** @brief The point of legacy project_validate at which a held validation error is reported. */
+    enum class ValidationStage { TABLES, LINKS, NODES };
+
+    /**
+     * @brief Errors the resolver finds that legacy raises in project_validate, which runs only
+     *        on clean input: validate_project reports them at their stage, and an open with
+     *        input errors drops them (E3.3, benchmarks issue #7).
+     */
+    std::vector<std::pair<ValidationStage, std::string>> validation_errors;
+
+    /**
+     * @brief A row error a handler found while a name that one of legacy's earlier checks of the
+     *        row reads was still undefined. Sections are read in file order, but legacy's
+     *        counting pass knows every name first, so the row's first error depends on names
+     *        defined further down (benchmarks #10).
+     */
+    struct HeldRowError {
+        std::string msg;     ///< the error, as the handler formatted it
+        std::string section; ///< the row's section tag
+        int line = 0;        ///< the row's file line
+        /// True when @p msg is the row's error: every name legacy checks before it is defined
+        /// (for an ERROR 209, the name it names is not).
+        std::function<bool(const SimulationContext&)> names_defined;
+    };
+
+    /**
+     * @brief Row errors held until the names resolve: resolve_cross_references reports each one
+     *        whose names are defined, at its row; otherwise its ERROR 209 for the name is the
+     *        row's error, as in legacy.
+     */
+    std::vector<HeldRowError> held_row_errors;
+
+    /**
+     * @brief Hold @p msg for the current row while @p names_defined cannot yet be decided.
+     * @param msg The row's error.
+     * @param names_defined Evaluated after every section is read.
+     */
+    void hold_row_error(std::string msg,
+                        std::function<bool(const SimulationContext&)> names_defined) {
+        held_row_errors.push_back(
+            {std::move(msg), input_cursor.section, input_row_line(), std::move(names_defined)});
+    }
+
+    /**
+     * @brief The current row's error @p msg, which legacy finds only after the names
+     *        @p names_defined tests: reported now when they are all defined, held otherwise.
+     */
+    void row_error_after_names(std::string msg,
+                               std::function<bool(const SimulationContext&)> names_defined) {
+        if (names_defined(*this))
+            errors.push_back(std::move(msg));
+        else
+            hold_row_error(std::move(msg), std::move(names_defined));
+    }
+
+    /** @brief Report the held row errors whose names are defined, at their rows. */
+    void report_held_row_errors() {
+        for (auto& h : held_row_errors)
+            if (h.names_defined(*this)) {
+                error_locations.resize(errors.size());
+                errors.push_back(std::move(h.msg));
+                error_locations.push_back({std::move(h.section), h.line, h.line > 0});
+            }
+        held_row_errors.clear();
+    }
+
+    /**
+     * @brief InputReader's row cursor while it dispatches a section: the section, the file
+     *        line of each row the handler receives (nullptr outside a dispatch), and the row
+     *        the handler is reading (npos until its first input_row call).
+     */
+    struct InputCursor {
+        std::string section;
+        const std::vector<int>* lines = nullptr;
+        std::size_t row = static_cast<std::size_t>(-1);
+    } input_cursor;
+
+    /**
+     * @brief Called first in each pass of a section handler's row loop: errors raised since
+     *        the last call are stamped with the row read until now, then row @p i is current.
+     * @param i Index of the row in the handler's lines.
+     */
+    void input_row(std::size_t i) {
+        stamp_input_errors();
+        input_cursor.row = i;
+    }
+
+    /** @brief input_row for `for (const auto& line : lines)`: the index is line's offset. */
+    template <class Line> void input_row(const std::vector<Line>& lines, const Line& line) {
+        input_row(static_cast<std::size_t>(&line - lines.data()));
+    }
+
+    /** @brief The file line of the row the handler is reading, 0 when there is none. */
+    int input_row_line() const {
+        return input_cursor.lines != nullptr && input_cursor.row < input_cursor.lines->size()
+                   ? (*input_cursor.lines)[input_cursor.row]
+                   : 0;
+    }
+
+    /**
+     * @brief The file line of each line of each [CONTROLS] block, beside
+     *        control_rules.rule_text, for the open's rule check (E3.3, benchmarks issue #7).
+     *        Filled by the .inp reader and cleared by the open.
+     */
+    std::vector<std::vector<int>> control_rule_lines;
+
+    /**
+     * @brief Push @p msg, an error legacy writes without a line (report_writeErrorMsg) while it
+     *        reads the current row: it keeps the row's place in file order, before the row's
+     *        own errors, but the report gives it no line.
+     */
+    void push_unlined_error(std::string msg) {
+        stamp_input_errors();
+        error_locations.resize(errors.size());
+        errors.push_back(std::move(msg));
+        error_locations.push_back({input_cursor.section, input_row_line(), false});
+    }
+
+    /** @brief Stamp the errors raised since the last stamp with the cursor's row. */
+    void stamp_input_errors() {
+        if (input_cursor.lines == nullptr || error_locations.size() >= errors.size())
+            return;
+        const std::vector<int>& lines = *input_cursor.lines;
+        InputLocation loc{input_cursor.section, 0, false};
+        if (input_cursor.row < lines.size()) {
+            loc.line = lines[input_cursor.row];
+            loc.exact = true;
+        } else if (!lines.empty()) {
+            loc.line = lines.front();
+        }
+        error_locations.resize(errors.size(), loc);
+    }
+
+    /**
      * @brief [2D_NODE_COUPLING] rows: per-node coupling structure type and its
      *        authored parameters (model data, kept with or without a mesh).
      * @details Nodes without a row take their class default
@@ -1248,6 +1537,10 @@ struct SimulationContext {
      *          drops and renumbers.
      */
     NodeCoupling2DRows node_coupling_2d;
+
+    /// [2D_RAINFALL] rows: the gage and factor of each mesh region tag, one row per tag
+    /// (core/Rainfall2D.hpp). Model data, kept with or without a mesh.
+    std::vector<Rainfall2DRow> rainfall_2d;
 
     /**
      * @brief Per-node flag: 1 if the node is a 2D-coupled junction (a non-outfall
@@ -1314,6 +1607,15 @@ struct SimulationContext {
     std::vector<int> coupled_blowout_count;
     std::vector<double> coupled_time_blown;
     std::vector<double> coupled_first_blowout;
+    /// Per node, cumulative over the run (#357): the 1D-to-2D spill (m3) the exchange law asked
+    /// for, the share the per-routing-step pond budget withheld (hydraulics reference
+    /// eq. 9-30b), the advances where the budget bound and the date of the first (0 = never).
+    /// Accumulated by SurfaceRouter2D after each advance from the solver's per-advance ledgers,
+    /// carried by the router checkpoint, printed as the Coupled Node Spill Cap Summary.
+    std::vector<double> coupled_spill_asked;
+    std::vector<double> coupled_spill_withheld;
+    std::vector<int> coupled_spill_capped_steps;
+    std::vector<double> coupled_spill_first_capped;
     /// The coupled nodes with a sealed lid, ascending, and per node the blowout duration in
     /// seconds (its BLOWOUT_DURATION, else COUPLING_BLOWOUT_DURATION; 0 = never capped again).
     /// Set by SurfaceRouter2D::initialize; a split network process takes them from the
@@ -1732,8 +2034,10 @@ struct SimulationContext {
 
         /// Routing continuity error (fraction) as the report prints it: from the
         /// printed terms (`routing_report`) with legacy massbal_getFlowError's
-        /// rules — a signed term moves to the other side, an imbalance under
-        /// 1 ft³ reads zero, and the error is relative to the inflow side.
+        /// rules — a signed term moves to the other side and the error is
+        /// relative to the inflow side. EPA SWMM 5.2.4 also prints an imbalance
+        /// under 1 ft³ as zero whatever the totals, which hid a 7 % error on a
+        /// lab flume (#284); there is no absolute cut-off here.
         /// `routing_error()` remains the exact ledger's residual.
         double routing_report_error() const {
             const auto& rr = routing_report;
@@ -1755,8 +2059,6 @@ struct SimulationContext {
                 tout += rr[8];
             else
                 tin -= rr[8];
-            if (std::fabs(tin - tout) < 1.0)
-                return 0.0;
             if (std::fabs(tin) > 0.0)
                 return 1.0 - tout / tin;
             if (std::fabs(tout) > 0.0)
@@ -1921,6 +2223,14 @@ struct SimulationContext {
         double solver_active_max = -1.0;  ///< max active-cell fraction
         long solver_tier_cells[8] = {0};  ///< cumulative cells per LTS tier
         int solver_n_tiers = 0;           ///< populated tier count
+
+        // AMR DYNAMIC (plans/2D_AMR_COARSENING_REFRAME_PLAN_2026-12-19.md §6, A3'); -1 = AMR OFF.
+        long amr_adapts = -1;         ///< adapts that changed the run mesh
+        long amr_families_joined = 0; ///< families coarsened over the run
+        long amr_families_split = 0;  ///< coarse leaves refined over the run
+        long amr_refused = 0;         ///< marked families the closure refused
+        int amr_cells_min = 0;        ///< fewest run cells seen
+        int amr_cells_max = 0;        ///< most run cells seen (the authored count)
 
         /// 2D surface continuity error (fraction).
         double error() const {
@@ -2355,12 +2665,104 @@ struct SimulationContext {
     std::string container_inputs_dir;
 
     /**
+     * @brief Temporary folder a container's files were unpacked into because the folder beside
+     *        it cannot be written (container_folder::unpackInto); null otherwise.
+     * @details Copies of the context share it; the folder is removed with the last of them.
+     */
+    std::shared_ptr<const std::filesystem::path> container_temp_dir;
+
+    /**
      * @brief Identifier of this execution, set by SWMMEngine::open() (see newRunId()).
      *
      * Result, report and restart writers key what they store by it, so two runs into one file
      * never share rows. Empty for a context that was not opened by an engine.
      */
     std::string run_id;
+
+    /// Who starts this execution (swmm_engine_set_run_actor); an empty author names no one.
+    struct RunActor {
+        std::string author;        ///< Person responsible for the run.
+        std::string agent_session; ///< Script or AI agent session acting for them.
+        std::string app;           ///< Client that started the run.
+    } run_actor;
+
+    /// What drives this execution (swmm_engine_set_run_controller); an empty name names nothing.
+    struct RunController {
+        std::string name;    ///< The controller's name.
+        std::string version; ///< Its version.
+        std::string digest;  ///< Its code digest, e.g. a Git commit or a file's SHA-256.
+        std::string uri;     ///< Where it is found; may be empty.
+    } run_controller;
+
+    /// Receives what controls do during a run: attached by the plugin host to an output writer
+    /// that keeps it with the run, for that run only; null otherwise, and then nothing is recorded.
+    ControlRecordSink* control_sink = nullptr;
+    /// Target setting last handed to control_sink, per link; NaN for none. Sized on first use.
+    std::vector<double> control_kept;
+
+    /**
+     * @brief Hand a change of a link's target setting to control_sink, when one is attached.
+     *
+     * A modulated rule action (curve, time series, PID) is kept only when the model asks
+     * (RECORD_MODULATED_CONTROLS) and only when it moved more than MODULATED_CONTROL_TOLERANCE
+     * from the target setting last kept for the link.
+     *
+     * @param[in] record The change; its elapsed time is set here from its date.
+     * @param[in] modulated True for a curve, time-series or PID rule action.
+     */
+    void recordTargetSetting(ControlActionRecord record, bool modulated) {
+        if (!control_sink || record.link < 0 || record.link >= n_links())
+            return;
+        if (control_kept.size() != static_cast<std::size_t>(n_links()))
+            control_kept.assign(static_cast<std::size_t>(n_links()),
+                                std::numeric_limits<double>::quiet_NaN());
+        double& kept = control_kept[static_cast<std::size_t>(record.link)];
+        if (modulated && (!options.record_modulated_controls ||
+                          (!std::isnan(kept) &&
+                           std::fabs(record.after - kept) <= options.modulated_control_tolerance)))
+            return;
+        kept = record.after;
+        recordControlAction(std::move(record));
+    }
+
+    /// A change of link @p link made through the API now: @p kind as ControlActionRecord::kind.
+    ControlActionRecord apiChange(int link, const char* kind, double before, double after) const {
+        ControlActionRecord record;
+        record.date = current_date;
+        record.link = link;
+        record.source = "api";
+        record.kind = kind;
+        record.before = before;
+        record.after = after;
+        return record;
+    }
+
+    /// Hand any other change of a link (its actual setting, its open status) to control_sink.
+    void recordControlAction(ControlActionRecord record) {
+        if (!control_sink)
+            return;
+        record.elapsed = elapsedSecondsAt(record.date);
+        control_sink->controlAction(std::move(record));
+    }
+
+    /// Seconds from the start date to @p date, to the millisecond the run's clock keeps.
+    double elapsedSecondsAt(double date) const {
+        return std::round((date - options.start_date) * constants::MSEC_PER_DAY) / 1000.0;
+    }
+
+    /// Hand a change of the rules made after the run started to control_sink.
+    void recordRunEvent(std::string call, std::string rule, std::string before, std::string after) {
+        if (!control_sink)
+            return;
+        RunEventRecord event;
+        event.date = current_date;
+        event.elapsed = elapsedSecondsAt(current_date);
+        event.call = std::move(call);
+        event.rule = std::move(rule);
+        event.before = std::move(before);
+        event.after = std::move(after);
+        control_sink->runEvent(std::move(event));
+    }
 
     // =========================================================================
     // Context-level operations

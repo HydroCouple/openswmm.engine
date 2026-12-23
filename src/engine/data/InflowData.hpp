@@ -302,6 +302,9 @@ struct UnitHydEntry {
     double dmax;           ///< Max initial abstraction depth
     double drecov;         ///< IA recovery rate
     double dinit;          ///< Initial IA used
+    /// Read from the same [HYDROGRAPHS] row as the entry before it: legacy's older format gives
+    /// all three responses on one row, and WARNING 13 is written once per row.
+    bool continues_row = false;
 };
 
 /**

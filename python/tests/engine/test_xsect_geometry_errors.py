@@ -52,20 +52,20 @@ class TestXsectGeometryErrors(unittest.TestCase):
             with self.subTest(geom1=value):
                 message = self._open_error(f"C1  TRAPEZOIDAL  {value}  5  5  5  1")
                 self.assertIn(
-                    f"ERROR 119: invalid cross section for Link C1 (Geom1 {value} in "
-                    "[XSECTIONS] must be > 0).", message)
+                    "ERROR 119: invalid cross section for Link C1 in [XSECTIONS] "
+                    f"(Geom1 {value} must be > 0).", message)
 
     def test_inconsistent_shape_names_the_link_and_its_geometry(self):
         # A filled circular pipe filled to above its crown.
         message = self._open_error("C1  FILLED_CIRCULAR  1  1.2  0  0  1")
         self.assertIn(
-            "ERROR 119: invalid cross section for Link C1 (Geom1-4: 1 1.2 0 0).", message)
+            "ERROR 119: invalid cross section for Link C1 in [XSECTIONS] "
+            "(Geom1-4: 1 1.2 0 0).", message)
 
     def test_geom1_that_is_not_a_number_is_error_211(self):
         message = self._open_error("C1  TRAPEZOIDAL  deep  5  5  5  1")
         self.assertIn(
-            "ERROR 211: invalid number deep for Geom1 of link C1 in [XSECTIONS] "
-            "(must be > 0).", message)
+            "ERROR 211: invalid number deep in [XSECTIONS] for Geom1 of link C1.", message)
 
 
 if __name__ == "__main__":

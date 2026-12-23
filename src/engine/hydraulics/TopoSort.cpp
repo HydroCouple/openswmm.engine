@@ -124,5 +124,110 @@ int sortLinks(const int* node1, const int* node2, int n_links, int n_nodes,
     return static_cast<int>(sorted_links.size());
 }
 
+std::vector<std::vector<int>> findCycles(const int* node1, const int* node2, int n_links,
+                                         int n_nodes) {
+    std::vector<std::vector<int>> cycles;
+    const auto nn = static_cast<std::size_t>(n_nodes);
+    const auto nl = static_cast<std::size_t>(n_links);
+
+    // Undirected adjacency in link order (legacy createAdjList(UNDIRECTED)).
+    std::vector<int> start(nn + 1, 0);
+    for (int j = 0; j < n_links; ++j) {
+        ++start[static_cast<std::size_t>(node1[j]) + 1];
+        ++start[static_cast<std::size_t>(node2[j]) + 1];
+    }
+    for (std::size_t i = 0; i < nn; ++i)
+        start[i + 1] += start[i];
+    std::vector<int> adj(2 * nl);
+    std::vector<int> fill(start.begin(), start.end() - 1);
+    for (int j = 0; j < n_links; ++j) {
+        adj[static_cast<std::size_t>(fill[static_cast<std::size_t>(node1[j])]++)] = j;
+        adj[static_cast<std::size_t>(fill[static_cast<std::size_t>(node2[j])]++)] = j;
+    }
+    auto other = [&](int k, int i) { return node1[k] == i ? node2[k] : node1[k]; };
+
+    std::vector<char> examined(nn, 0);
+    std::vector<char> in_tree(nl, 0); // 1 = spanning tree, 2 = chord
+
+    // legacy traceLoop: depth-first along tree links from i1 to i2, never back
+    // over the link just taken; appends the path's links deepest first.
+    struct Frame {
+        int node, k_in, m;
+    };
+    std::vector<Frame> frames;
+    auto traceLoop = [&](int i1, int i2, int k1, std::vector<int>& loop) {
+        if (i1 == i2)
+            return true;
+        frames.assign(1, Frame{i1, k1, start[static_cast<std::size_t>(i1)]});
+        while (!frames.empty()) {
+            const std::size_t t = frames.size() - 1;
+            const int i = frames[t].node;
+            if (frames[t].m == start[static_cast<std::size_t>(i) + 1]) {
+                frames.pop_back();
+                continue;
+            }
+            const int k = adj[static_cast<std::size_t>(frames[t].m++)];
+            if (k == frames[t].k_in || in_tree[static_cast<std::size_t>(k)] != 1)
+                continue;
+            const int j = other(k, i);
+            if (j == i2) {
+                loop.push_back(k);
+                for (std::size_t d = t; d >= 1; --d)
+                    loop.push_back(frames[d].k_in);
+                return true;
+            }
+            frames.push_back(Frame{j, k, start[static_cast<std::size_t>(j)]});
+        }
+        return false;
+    };
+
+    // legacy evalLoop: keep the loop only if every link runs head to tail.
+    std::vector<int> loop;
+    auto evalLoop = [&](int chord) {
+        loop.assign(1, chord);
+        if (!traceLoop(node1[chord], node2[chord], chord, loop))
+            return;
+        int head = node2[loop[0]];
+        for (std::size_t i = 1; i < loop.size(); ++i) {
+            if (node1[loop[i]] != head)
+                return;
+            head = node2[loop[i]];
+        }
+        cycles.push_back(loop);
+    };
+
+    // legacy findCycles + findSpanningTree (its tail recursion as a loop). As in
+    // legacy, a tree's start node is not marked examined.
+    std::vector<int> stack;
+    for (int s = 0; s < n_nodes; ++s) {
+        if (examined[static_cast<std::size_t>(s)])
+            continue;
+        int node = s;
+        for (;;) {
+            for (int m = start[static_cast<std::size_t>(node)];
+                 m < start[static_cast<std::size_t>(node) + 1]; ++m) {
+                const int k = adj[static_cast<std::size_t>(m)];
+                const auto uk = static_cast<std::size_t>(k);
+                if (in_tree[uk] != 0)
+                    continue;
+                const int j = other(k, node);
+                if (examined[static_cast<std::size_t>(j)]) {
+                    in_tree[uk] = 2;
+                    evalLoop(k);
+                } else {
+                    examined[static_cast<std::size_t>(j)] = 1;
+                    stack.push_back(j);
+                    in_tree[uk] = 1;
+                }
+            }
+            if (stack.empty())
+                break;
+            node = stack.back();
+            stack.pop_back();
+        }
+    }
+    return cycles;
+}
+
 } // namespace toposort
 } // namespace openswmm

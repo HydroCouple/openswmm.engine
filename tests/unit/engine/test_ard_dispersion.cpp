@@ -746,13 +746,16 @@ TEST_F(ArdDispersionEngineTest, ConfigErrorsArePreciseAndNeverHalfApply) {
         // never-half-apply assertions below their teeth. Semantic coverage
         // of the new sections lives in test_ard_transport_bcs.cpp.
         {"_e3_err_scheme", "[TRANSPORT_OPTIONS]\nDISPERSION 5\nSCALAR_SCHEME BOGUS\n",
-         "is not UPWIND, MUSCL, or QUICKEST_ULTIMATE"},
+         "ERROR 205: invalid keyword BOGUS in [TRANSPORT_OPTIONS] of _e3_err_scheme.ard line 3: "
+         "SCALAR_SCHEME (UPWIND|MUSCL|QUICKEST_ULTIMATE)"},
         {"_e3_err_bc",
          "[TRANSPORT_OPTIONS]\nDISPERSION 5\n[TRANSPORT_BOUNDARIES]\nOUT "
          "TSS VALUE\n",
-         "[TRANSPORT_BOUNDARIES] expects"},
+         "ERROR 203: too few items in [TRANSPORT_BOUNDARIES] of _e3_err_bc.ard line 4"},
         {"_e3_err_mix", "[STORAGE_MIXING]\nS1 FIFO\n", "plan phase E2b"},
-        {"_e3_err_name", "[CONDUIT_DISPERSION]\nNOSUCH 5\n", "unknown conduit 'NOSUCH'"},
+        {"_e3_err_name", "[CONDUIT_DISPERSION]\nNOSUCH 5\n",
+         "ERROR 209: undefined object NOSUCH in [CONDUIT_DISPERSION] of _e3_err_name.ard line 2: "
+         "conduit."},
         {"_e3_err_neg", "[CONDUIT_DISPERSION]\nC3 -1\n", "non-negative"},
         {"_e3_err_dup", "[CONDUIT_DISPERSION]\nC3 1\nC3 2\n", "duplicate row for conduit 'C3'"},
     };

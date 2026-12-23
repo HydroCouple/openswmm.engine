@@ -7,3 +7,6 @@
 # Keyword-prefix parity decks: the cases file names deck text to replace, line
 # endings included, so no end-of-line conversion on checkout.
 /tests/unit/engine/data/keyword_prefix/** -text
+# Scenario provenance data: tests edit the model by line patterns and compare the golden
+# files byte for byte, so no end-of-line conversion on checkout.
+/tests/unit/engine/data/provenance/** -text

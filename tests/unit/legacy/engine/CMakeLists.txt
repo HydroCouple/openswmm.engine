@@ -67,6 +67,15 @@ add_solver_test(test_solver_backflow_quality test_solver_backflow_quality.cpp)
 add_solver_test(test_solver_xsect_lookup_out_of_range test_solver_xsect_lookup_out_of_range.cpp)
 add_solver_test(test_solver_transect_x1_layouts test_solver_transect_x1_layouts.cpp)
 add_solver_test(test_solver_xsect_error_names_link test_solver_xsect_error_names_link.cpp)
+# Control rule premises and actions on sentinel decks (#278).
+add_solver_test(test_solver_controls test_solver_controls.cpp)
+# MINIMUM_STEP rounded up to a whole millisecond (#283).
+add_solver_test(test_solver_minimum_step test_solver_minimum_step.cpp)
+# Culvert inlet control against HDS-5 hand values (#281).
+add_solver_test(test_solver_culvert_inlet test_solver_culvert_inlet.cpp)
+add_solver_test(test_solver_grate_splash_over test_solver_grate_splash_over.cpp)
+# Storage-unit Green-Ampt seepage in SI and US units (#280).
+add_solver_test(test_solver_storage_seepage test_solver_storage_seepage.cpp)
 add_solver_test(test_solver_size_code_overrides test_solver_size_code_overrides.cpp)
 add_solver_test(test_solver_slot_area_monotonic test_solver_slot_area_monotonic.cpp)
 add_solver_test(test_solver_slot_rapid_fill test_solver_slot_rapid_fill.cpp)
@@ -86,3 +95,7 @@ add_solver_test(test_solver_rain_interface_layout test_solver_rain_interface_lay
 add_solver_test(test_solver_pollut_inflow_concen test_solver_pollut_inflow_concen.cpp)
 add_solver_test(test_solver_report_wide_numbers test_solver_report_wide_numbers.cpp)
 add_solver_test(test_solver_report_stats_lists test_solver_report_stats_lists.cpp)
+# A land use with a buildup function washes off (#330, USEPA #249).
+add_solver_test(test_solver_washoff_buildup_guard test_solver_washoff_buildup_guard.cpp)
+add_solver_test(test_solver_rdii_chunks test_solver_rdii_chunks.cpp)
+add_solver_test(test_solver_outlet_bare_rating test_solver_outlet_bare_rating.cpp)

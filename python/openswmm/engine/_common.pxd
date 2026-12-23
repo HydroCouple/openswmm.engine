@@ -46,6 +46,7 @@ cdef extern from "openswmm_engine.h":
     cdef void        swmm_engine_set_lenient_open(SWMM_Engine e, int on)
     cdef int         swmm_get_error_count(SWMM_Engine e)
     cdef const char* swmm_get_error_at(SWMM_Engine e, int index)
+    cdef const char* swmm_get_error_location_at(SWMM_Engine e, int index, int* line)
     cdef int         swmm_get_warning_count(SWMM_Engine e)
     cdef const char* swmm_get_warning_at(SWMM_Engine e, int index)
     cdef const char* swmm_error_message(int code)
@@ -59,6 +60,18 @@ cdef extern from "openswmm_engine.h":
         unsigned long long device_mem_bytes
         char reason[256]
     cdef int swmm_backend_info(int solver, const char* backend, SWMM_BackendInfo* out)
+    ctypedef struct SWMM_GpuDeviceInfo:
+        int usable
+        char name[128]
+        unsigned long long mem_bytes
+        char compute[32]
+        char pci_bus_id[32]
+        char reason[256]
+    cdef int swmm_gpu_set_device(int index)
+    cdef int swmm_gpu_get_device(int* index)
+    cdef int swmm_gpu_device_count(const char* backend, int* count)
+    cdef int swmm_gpu_device_info(const char* backend, int index, SWMM_GpuDeviceInfo* out)
+    cdef int swmm_gpu_active_device(const char* backend, int* index)
     cdef int swmm_fv_device_supported(SWMM_Engine e, int* supported, char* why, int buflen)
     cdef SWMM_Engine swmm_engine_create()
     cdef int  swmm_engine_open(SWMM_Engine e, const char* inp, const char* rpt, const char* out, const char* input_plugin_lib)
@@ -66,12 +79,17 @@ cdef extern from "openswmm_engine.h":
     cdef int  swmm_engine_open_simulation_period(SWMM_Engine e, const char* inp)
     cdef int  swmm_engine_initialize(SWMM_Engine e)
     cdef int  swmm_engine_start(SWMM_Engine e, int save_results)
+    cdef int  swmm_engine_set_run_actor(SWMM_Engine e, const char* author, const char* agent_session, const char* app)
+    cdef int  swmm_engine_set_run_controller(SWMM_Engine e, const char* name, const char* version, const char* digest, const char* uri)
+    cdef int  swmm_engine_set_run_writers(SWMM_Engine e, const char* output_writer, const char* report_writer, const char* path)
     # NOTE: step/stride may invoke registered step_begin/step_end callbacks.
     # Those trampolines reacquire the GIL via `noexcept with gil:`, so it is
     # safe to release the GIL around the C call itself (and necessary, so
     # that another thread can advance an independent engine concurrently).
     cdef int  swmm_engine_step(SWMM_Engine e, double* elapsed_time) nogil
     cdef int  swmm_engine_stride(SWMM_Engine e, int n_steps, double* elapsed_time) nogil
+    # The one call another thread may make while the owning thread is inside a step.
+    cdef int  swmm_engine_request_cancel(SWMM_Engine e) nogil
     cdef int  swmm_engine_end(SWMM_Engine e)
     cdef int  swmm_engine_report(SWMM_Engine e)
     cdef int  swmm_engine_close(SWMM_Engine e)
@@ -81,7 +99,6 @@ cdef extern from "openswmm_engine.h":
     # --- Timing ---
     cdef int swmm_get_start_time(SWMM_Engine e, double* start)
     cdef int swmm_get_end_time(SWMM_Engine e, double* end)
-    cdef int swmm_get_current_time(SWMM_Engine e, double* current)
     cdef int swmm_get_routing_step(SWMM_Engine e, double* dt)
 
     # --- Units (typed accessors; new in the latest API expansion) ---
@@ -111,12 +128,14 @@ cdef extern from "openswmm_engine.h":
     cdef int swmm_events_clear(SWMM_Engine e)
 
     # --- Batch run helpers ---
+    # A whole run; the progress trampoline reacquires the GIL (`noexcept with gil`), so the
+    # GIL is released around the call and other Python threads keep running.
     cdef int swmm_engine_run(const char* inp, const char* rpt, const char* out,
-                             const char* input_plugin_lib)
+                             const char* input_plugin_lib) nogil
     cdef int swmm_engine_run_with_callback(
         const char* inp, const char* rpt, const char* out,
         const char* input_plugin_lib,
-        SWMM_ProgressCallback callback, void* user_data)
+        SWMM_ProgressCallback callback, void* user_data) nogil
 
     # --- Callbacks ---
     cdef int swmm_set_progress_callback(SWMM_Engine e, SWMM_ProgressCallback cb, void* ud)
@@ -140,6 +159,21 @@ cdef extern from "openswmm_model.h":
     cdef int swmm_model_write(SWMM_Engine e, const char* path)
     cdef int swmm_model_write_with_plugin(SWMM_Engine e, const char* new_path,
                                            const char* output_plugin_id)
+    # Flow-units change
+    ctypedef struct SWMM_UnitsChangeSummary:
+        int blocked
+        int values_changed
+        int sections_changed
+        int rules_changed
+        int review_items
+        int reloaded
+    cdef int swmm_model_change_flow_units(SWMM_Engine e, int new_flow_units, int mode,
+                                          int dry_run, SWMM_UnitsChangeSummary* summary)
+    cdef int swmm_model_units_change_detail_count(SWMM_Engine e)
+    cdef int swmm_model_units_change_detail(SWMM_Engine e, int index, int* kind, int* count,
+                                            char* subject, int subject_len,
+                                            char* before, int before_len,
+                                            char* after, int after_len)
     # Plugins
     cdef int swmm_plugins_count(SWMM_Engine e, int* count)
     cdef int swmm_plugin_get(SWMM_Engine e, int idx,
@@ -1039,7 +1073,6 @@ cdef extern from "openswmm_infrastructure.h":
     cdef int swmm_lid_get_soil(SWMM_Engine e, int idx, double* thick, double* porosity, double* fc, double* wp, double* ksat, double* kslope)
     cdef int swmm_lid_get_storage(SWMM_Engine e, int idx, double* thick, double* void_frac, double* ksat)
     cdef int swmm_lid_get_drain(SWMM_Engine e, int idx, double* coeff, double* expon, double* offset)
-    cdef int swmm_lid_get_pavement(SWMM_Engine e, int idx, double* thick, double* void_ratio, double* frac_imperv, double* ksat, double* clog_factor, double* regen_days)
     cdef int swmm_lid_get_pavement_ex(SWMM_Engine e, int idx, double* thick, double* void_ratio, double* frac_imperv, double* ksat, double* clog_factor, double* regen_days, double* regen_degree)
     cdef int swmm_lid_get_drainmat(SWMM_Engine e, int idx, double* thick, double* void_frac, double* roughness)
     cdef int swmm_lid_count(SWMM_Engine e)

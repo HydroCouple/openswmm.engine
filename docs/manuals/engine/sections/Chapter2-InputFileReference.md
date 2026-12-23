@@ -252,6 +252,8 @@ These keys are read only under FLOW_ROUTING FV; under any other routing model th
 | IGNORE_2D | YES / NO | NO | Disables the 2D surface-routing module even when the model carries a mesh, so the model runs 1D-only without stripping its mesh sections. |
 | CRS | EPSG code or quoted PROJ string | — | Coordinate reference system of the model geometry, applied to [COORDINATES], [VERTICES] and [POLYGONS]; readable through swmm_spatial_get_crs(). Empty when omitted. |
 | WRITE_ABSOLUTE_PATHS | YES / NO | NO | Makes the .inp writer emit external-file paths absolute instead of rebased relative to the saved file; for tools that reject relative paths. |
+| RECORD_MODULATED_CONTROLS | YES / TRUE / ON / 1 / NO / FALSE / OFF / 0 | NO | A run written to a GeoPackage keeps every setting a rule or an API call changed in its result_control_actions table; numeric rule actions are always kept. YES also keeps curve, time-series and PID rule actions, each when its setting moved more than MODULATED_CONTROL_TOLERANCE from the value last kept for the link. |
+| MODULATED_CONTROL_TOLERANCE | number ≥ 0 | 0.001 | How far, in setting units, a curve, time-series or PID rule action must move a link's setting from the value last kept for it to be kept again under RECORD_MODULATED_CONTROLS. |
 
 #### Miscellaneous
 
@@ -465,7 +467,7 @@ Stemp    air temperature at which precipitation falls as snow (deg F or C).
 ATIwt    antecedent temperature index weight (default is 0.5).
 RNM    negative melt ratio (default is 0.6).
 Elev    average elevation of study area above mean sea level (ft or m) (default is 0).
-Lat    latitude of the study area in degrees North (default is 50).
+Lat    latitude of the study area in degrees North (default is 40).
 DTLong    correction, in minutes of time, between true solar time and the standard clock time (default is 0).
 f.0    fraction of area covered by snow when ratio of snow depth to depth at 100% cover is 0
 ...
@@ -1783,7 +1785,7 @@ Func    mathematical function expressing treatment result in terms of pollutant 
 
 Remarks:
 Treatment functions can be any well-formed mathematical expression involving:
-    pollutant concentrations (use the pollutant name to represent a concentration: the inflow concentration in an R function, the node's concentration before treatment in a C function; the two are equal at a node that holds no water)
+    pollutant concentrations (use the pollutant name to represent a concentration: the inflow concentration in an R function or in a C function that does not use DT, the node's concentration before treatment in a C function that uses DT; the two are equal at a node that holds no water)
     removal of other pollutants (use R_ pre-pended to the pollutant name to represent removal)
     process variables which include:
 FLOW     for flow rate into node (user’s flow units)
@@ -1804,6 +1806,8 @@ Any of the following math functions can be used in a treatment function:
     the inverse trig functions (asin, acos, atan, and acot)
     the hyperbolic trig functions (sinh, cosh, tanh, and coth)
 along with the standard operators +, -, *, /, ^ (for exponentiation ) and any level of nested parentheses.
+
+An R function, and a C function that does not use DT, are applied to the water entering the node, once; the result never exceeds the node's mixed concentration, and neither removes anything while the node takes no inflow. A C function that uses DT is a per-step rate (e.g., C = TSS * exp(-0.001*DT/DEPTH)) and is applied to the node's contents every routing step. EPA SWMM 5.2.4 applies every C function to the node's contents, so at a node that holds water a C function without DT treated water already treated and its result depended on the routing step.
 
 Examples:
 ; 1-st order decay of BOD
@@ -1918,6 +1922,8 @@ The response ratio (R) is the fraction of a unit of rainfall depth that becomes 
 The recession limb ratio (K) is the ratio of the duration of the hydrograph’s recession limb to the time to peak (T) making the hydrograph time base equal to T*(1+K) hours. The area under each unit hydrograph is 1 inch (or mm).
 
 The optional initial abstraction parameters determine how much rainfall is lost at the start of a storm to interception and depression storage. If not supplied then the default is no initial abstraction.
+
+SWMM 5's older format, one line with all three responses, is also read: `Name  Month  R1  T1  K1  R2  T2  K2  R3  T3  K3  (Dmax  Drec  D0)`, where the three R, T, K sets are the short-, medium- and long-term responses and the initial abstraction parameters apply to each. OpenSWMM 6.0 also accepts Month as a number from 1 to 12; SWMM 5 refuses it (ERROR 205).
 
 Lines are processed in the order they appear, and an entry for ALL assigns its values to every month of the year. An ALL entry therefore overrides any month-specific values entered on earlier lines (e.g., if entries appear in the order JAN through SEP, ALL, OCT, NOV, DEC, the ALL entry replaces the values entered for JAN through SEP, leaving only OCT, NOV, and DEC with their own values). Whenever parameters for the same month and response type are supplied more than once, the values entered last are used and WARNING 13 is written to the status report.
 
@@ -2069,7 +2075,7 @@ Remarks:
 The MONTHLY format is used to set monthly pattern factors for dry weather flow constituents.
 The DAILY format is used to set dry weather pattern factors for each day of the week, where Sunday is day 1.
 The HOURLY format is used to set dry weather factors for each hour of the day starting from midnight. If these factors are different for weekend days than for weekday days then the WEEKEND format can be used to specify hourly adjustment factors just for weekends.
-More than one line can be used to enter a pattern’s factors by repeating the pattern’s name (but not the pattern type) at the beginning of each additional line.
+More than one line can be used to enter a pattern’s factors by repeating the pattern’s name (but not the pattern type) at the beginning of each additional line. As in SWMM 5, only a pattern's first 24 factors are read.
 The pattern factors are applied as multipliers to any baseline dry weather flows or quality concentrations supplied in the [DWF] section. 
 
 Examples:
@@ -2539,8 +2545,8 @@ Solver
 |---|---|---|---|
 | MOMENTUM_EQUATION | LOCAL_INERTIAL (LI) / FULL_SWE (SWE, FULL) / DIFFUSIVE_WAVE (DW, DIFFUSIVE) | LOCAL_INERTIAL | Face law of the explicit marcher. LOCAL_INERTIAL is the de Almeida and Bates update; FULL_SWE is the conservative shallow-water form with the convective term (hydrostatic reconstruction, rotated HLLC flux, shock capturing); DIFFUSIVE_WAVE is the Manning quasi-steady flux with no inertia. |
 | INTEGRATOR | EXPLICIT | EXPLICIT | The explicit marcher is the only 2D integrator. Any other value is a retired selection (see the Retired keys table). |
-| RECONSTRUCTION_ORDER | 1 / 2 | 1 | FULL_SWE only. 1 is piecewise constant (first-order Godunov, forward Euler); 2 reconstructs (eta, h, u, v), using limited weighted least-squares gradients over connected wet neighbors, with only eta and depth fitted (cell-centered velocity) at shorelines; ORDER2_TIME_SCHEME chooses its time scheme: HANCOCK (the default) keeps the LTS tiers on the CPU marcher and the Kokkos plugins (the WebGPU marcher reduces LTS_TIERS to 1 with a notice), RK2 uses global stepping (LTS_TIERS is reduced to 1 with a warning). Active surface transport keeps order 2, with the rows carried upwind in space and, under RK2, averaged by the two-stage step; groundwater RK2 supports only standalone CPU passive pollutant/age CLOSED_FORM/ENSLAVED/SIGMA with authored wells and HEAD/FLOW edges (Hydrology §9.11). See @ref engine_manual_2d_cpu and @ref hydraulics_ref_ch9_two_dimensional §9.5.10. |
-| ORDER2_TIME_SCHEME | RK2 / HANCOCK | HANCOCK | How RECONSTRUCTION_ORDER 2 advances in time (FULL_SWE only; no effect at order 1). HANCOCK (MUSCL-Hancock, the default) takes one stage: each face's two traces are advanced half a step by their cell's own limited gradients before the face is solved, so every face is solved once per step; sources, boundaries and exchanges are applied once per step, as at first order. RK2 takes two forward-Euler stages, each reconstructing and solving every face, and averages them (SSP-RK2); it is the scheme the coupled-groundwater RK2 profiles describe. HANCOCK runs on every marcher (the CPU marcher, the Kokkos plugins and the WebGPU marcher; the Metal face window serves first order only). The CPU marcher keeps the LTS tiers under HANCOCK: a cell's half-step increments are fitted once per its own interval and a face beside a coarser cell scales that side's increment to the face's time lag; the Kokkos plugins and the WebGPU marcher reduce LTS_TIERS to 1 with a notice. Coupled groundwater, live passive exchange and checkpoints treat it as single-stage, as at order 1; a HANCOCK checkpoint restores only into a HANCOCK model, and an order-2 checkpoint written before HANCOCK became the default restores only with ORDER2_TIME_SCHEME RK2. The writers record the key for every order-2 model. |
+| RECONSTRUCTION_ORDER | 1 / 2 | 1 | FULL_SWE only. 1 is piecewise constant (first-order Godunov, forward Euler); 2 reconstructs (eta, h, u, v), using limited weighted least-squares gradients over connected wet neighbors, with only eta and depth fitted (cell-centered velocity) at shorelines; ORDER2_TIME_SCHEME chooses its time scheme: HANCOCK (the default) keeps the LTS tiers on every marcher, RK2 uses global stepping (LTS_TIERS is reduced to 1 with a warning). Active surface transport keeps order 2, with the rows carried upwind in space and, under RK2, averaged by the two-stage step; groundwater RK2 supports only standalone CPU passive pollutant/age CLOSED_FORM/ENSLAVED/SIGMA with authored wells and HEAD/FLOW edges (Hydrology §9.11). See @ref engine_manual_2d_cpu and @ref hydraulics_ref_ch9_two_dimensional §9.5.10. |
+| ORDER2_TIME_SCHEME | RK2 / HANCOCK | HANCOCK | How RECONSTRUCTION_ORDER 2 advances in time (FULL_SWE only; no effect at order 1). HANCOCK (MUSCL-Hancock, the default) takes one stage: each face's two traces are advanced half a step by their cell's own limited gradients before the face is solved, so every face is solved once per step; sources, boundaries and exchanges are applied once per step, as at first order. RK2 takes two forward-Euler stages, each reconstructing and solving every face, and averages them (SSP-RK2); it is the scheme the coupled-groundwater RK2 profiles describe. HANCOCK runs on every marcher (the CPU marcher, the Kokkos plugins and the WebGPU marcher; the Metal face window serves first order only). Every marcher keeps the LTS tiers under HANCOCK: a cell's half-step increments are fitted once per its own interval and a face beside a coarser cell scales that side's increment to the face's time lag. Coupled groundwater, live passive exchange and checkpoints treat it as single-stage, as at order 1; a HANCOCK checkpoint restores only into a HANCOCK model, and an order-2 checkpoint written before HANCOCK became the default restores only with ORDER2_TIME_SCHEME RK2. The writers record the key for every order-2 model. |
 | THETA | (0, 1] | 0.8 | Face-update weighting of the local-inertial law: 1 is the pure Bates 2010 update, below 1 blends the reconstructed neighbour discharge to damp thin-film checkerboarding. |
 | THETA_REFERENCE_STEP | finite seconds ≥ 0 | 0 | Zero applies THETA on each face firing. A positive interval makes THETA the retention over that many seconds; each face uses `theta_eff = exp(log(THETA)*dt_face/reference_step)`. The actual local face step and window tails are used. THETA=1 disables blending. Positive values persist in model files and checkpoint identities; zero is omitted by the writer. |
 | FROUDE_MAX | > 0 | 1.5 | Clamp on the face Froude number of the local-inertial law. The same bound limits the cell speed in its CFL time step. |
@@ -2573,6 +2579,13 @@ Time control
 | MAX_TIMESTEP | number, seconds | 10.0 | Cap on the marcher step. Also caps the spread of the local-time-stepping tiers and the co-advance batch span. |
 | CFL_NUMBER | (0, 1] | 0.7 | Courant fraction of the marcher step. 1.0 is the linear stability limit; the default keeps a 30 percent margin. |
 | LTS_TIERS | 1 .. 8 | 4 | Number of local-time-stepping tiers. 1 forces one global step for every cell. |
+| LTS_WINDOW_ALIGN | NO / YES | YES | YES: a routing window that holds no macro cycle at the base step runs one tiered cycle whose base step divides the window (the fewest halvings of the window that fit the base step, at most 2^(LTS_TIERS-1) substeps), in place of the global steps that fire every active face, and the marcher's rebuild assigns the tiers against that base. NO: those global steps, the schedule before the default changed (2026-12-16); the step schedule, and so the results, differ between the two. Applies at first order with LTS_TIERS > 1 and no momentum physics, groundwater or source stage, on the CPU marcher and the Kokkos plugins alike (bit for bit); the WebGPU marcher and the Metal face offload keep the global steps. The writers record the key when it is NO. |
+| AMR | OFF / DYNAMIC | OFF | Adaptive mesh. OFF runs the mesh as authored, tree or not. DYNAMIC lets the run coarsen the mesh toward the base triangles of its [2D_REFINEMENT] tree where the water is flat and the bed a coarse cell would hide is small, and refine it back toward the mesh as authored at the wet/dry front, as far around it as a wave can travel in one AMR_INTERVAL (the distance is walked cell by cell, each crossed cell charging its own size, so a coarse cell is one step where a fine one is many), and wherever a coarse cell's free surface disagrees with a neighbor's by more than AMR_SURFACE_TOL or hides more terrain than AMR_TERRAIN_TOL or AMR_TERRAIN_RATIO of its depth. A family coarsens only when its wet neighbors agree with it too and it has been eligible at two consecutive checks, so the mesh does not thrash. Cells with a node coupling (cell or vertex), an exterior edge, a boundary condition other than WALL, a wall drag, an edge conveyance other than 1 or a subcatchment delivery never coarsen. Water, momentum and the mass of each transported species transfer exactly at every adapt (one shared free surface per family through each cell's closure; face discharge by vertex pair; a family's species mass by each cell's share of its water, or of its area when dry, so a uniform concentration stays uniform), the marcher is re-initialized on the new mesh, and everything the engine shows stays per authored cell: results, the report, the API and the results file, which gains `Mesh2_face_level`. 2D infiltration and the land surface's buildup, washoff and sweeping stay on the authored cells: their rates come from each authored cell's own depth and rain, a coarse run cell removes the area-weighted sum of its cells' infiltration and books what it removed back to them, and washoff enters the run cell that holds the authored cell. DYNAMIC needs a tree whose closure is [2D_TRIANGLES] in the tree's order and an all-triangle mesh, and runs the CPU marcher (a Kokkos, Metal or WebGPU backend falls back to it with a notice) at either RECONSTRUCTION_ORDER; at order 2 the time scheme must be ORDER2_TIME_SCHEME HANCOCK, since RK2's two stages are not carried across an adapt. LTS_TIERS apply as authored: a coarse run cell takes the tier its own size allows. A native hot start file carries the surface per authored cell, as with OFF (Chapter 3). In this release it refuses at initialize RK2, Coriolis, turbulence and WALL_DRAG, the surface temperature row (TRANSPORT_TEMPERATURE with [OPTIONS] HEAT_TRANSPORT), surface heat, 2D groundwater, mesh snow and frozen ground; at its first step a common source stage, the live passive exchange and runtime forcings; and engine checkpoints that the API enables after it initialized; while it runs, the 2D API's per-cell and per-edge setters and forcers return SWMM_ERR_LIFECYCLE. A run that keeps engine checkpoints from its start (a checkpoint session, a [RESTART] record with RECORD_CONTINUATION YES, a run continued from one, or a Hot Start file that carries the engine checkpoint) runs the mesh as authored: DYNAMIC stands down with a notice in the report, and the run gives the results of OFF on the CPU marcher, without the refusals above. A DYNAMIC run that coarsens nothing gives the results of OFF. |
+| AMR_TERRAIN_TOL | finite number >= 0, metres | 0.05 | Terrain a coarse cell may hide under AMR DYNAMIC: the largest distance from the plane of the coarse triangle to the authored vertices it covers. A wet family hiding more stays refined, and a wet coarse cell hiding more refines. No effect with AMR OFF. Always metres. |
+| AMR_TERRAIN_RATIO | finite number >= 0 | 0.25 | The same bound as a share of the water depth: a wet family coarsens only while the terrain it would hide is below this fraction of its mean depth, and a wet coarse cell hiding more than this fraction of its depth refines. |
+| AMR_SURFACE_TOL | finite number >= 0, metres | 0.002 | Free-surface spread a wet family may have and still coarsen, its wet neighbors included: a family coarsens only while every wet neighbor's free surface is within this distance of each of its cells', so the coarse cell does not refine again at the next check. A coarse cell whose free surface differs from a neighbor's by more refines. Always metres. |
+| AMR_INTERVAL | integer >= 1 | 1 | 2D steps (coupling batches) between adapt checks; the halo around the wet/dry front is sized to the waves of one interval, and a family coarsens after two consecutive eligible checks, so a longer interval widens the halo and delays coarsening rather than saving adapt time: on a moving front a check at every batch coarsens the most. |
+| AMR_MIN_LEVEL | integer >= 0 | 0 | The coarsest tree level a run cell may reach; 0 is the base triangles. A value at or above the tree's depth coarsens nothing. |
 
 Wetting and drying
 
@@ -2604,13 +2617,13 @@ Rainfall, evaporation and infiltration
 
 | Keyword | Values | Default | Description |
 |---|---|---|---|
-| RAINFALL_MODE | NATURAL_NEIGHBOUR (NATURAL_NEIGHBOR) / NEAREST_NEIGHBOUR (NEAREST_NEIGHBOR) / SYSTEM / NONE | NATURAL_NEIGHBOUR | How rain gage rainfall is mapped onto the cells: natural-neighbour interpolation of the located gages (inverse-distance outside their hull), the closest located gage (first-listed wins a tie), the uniform mean of all gages, or no rain on the mesh. Use NONE when subcatchments already capture the storm. The OPENSWMM_2D_RAINFALL_MODE environment variable overrides the key. |
+| RAINFALL_MODE | NATURAL_NEIGHBOUR (NATURAL_NEIGHBOR) / NEAREST_NEIGHBOUR (NEAREST_NEIGHBOR) / SYSTEM / NONE | NATURAL_NEIGHBOUR | How rain gage rainfall is mapped onto the cells: natural-neighbour interpolation of the located gages (inverse-distance outside their hull), the closest located gage (first-listed wins a tie), the uniform mean of all gages, or no rain on the mesh. Cells whose tag has a [2D_RAINFALL] row take that row's gage instead, under every mode. Use NONE when subcatchments already capture the storm. The OPENSWMM_2D_RAINFALL_MODE environment variable overrides the key. |
 | EVAPORATION | NO / OFF / YES / ON / FORCING / CLIMATE | YES | NO zeroes the mesh evaporation sink. YES applies only per-cell forcing supplied through the API. CLIMATE evaporates every unforced cell at the project [EVAPORATION] rate; forcing still overrides it. |
-| INFILTRATION | YES / ON / NO / OFF / AUTO | AUTO | Process enable for mesh infiltration. AUTO runs it when any [2D_INFILTRATION_DEFAULTS] or [2D_INFILTRATION] row resolves; NO keeps the rows but deactivates them for the run; YES warns when no row resolves. |
+| INFILTRATION | YES / ON / NO / OFF / AUTO | AUTO | Process enable for mesh infiltration. AUTO runs it when any [2D_INFILTRATION_DEFAULTS] or [2D_INFILTRATION] row resolves or a [2D_AQUIFER] row covers a cell; NO keeps the rows but deactivates them for the run, and also stops every aquifer-owned cell taking in water, so a [2D_AQUIFER] receives no recharge (a warning says so); YES warns when nothing resolves. |
 | INFIL_STEP | HH:MM:SS, HH:MM or seconds | 0 (unset) | Infiltration update cadence. Unset falls back to [2D_INFILTRATION_OPTIONS] INFIL_STEP, then to the project WET_STEP. When both are present this key wins. |
 | INFIL_MEMORY | OFFER / APPLIED | APPLIED | What advances a cell's infiltration kernel history (Horton time and excess, Green-Ampt cumulative depth, Curve Number cumulative rain and retention). APPLIED: the kernel is advanced by the depth the surface actually infiltrated over the accounted span (a cell that fell short of its offer is re-advanced from its pre-refresh snapshot with the applied depth as its supply), so the capacity memory agrees with the mass-balance ledger. OFFER, the scheme before 2026-11-27, kept for comparison: at each INFIL_STEP refresh the kernel advances by the held rate times the step, whatever the surface then delivers, so a cell that dries during the hold is remembered as having infiltrated the full offer and presents less capacity afterwards; on a 19 602-cell Curve Number deck that was 6.6 % less infiltration and a third more 2D-to-1D drain than APPLIED. Since 2026-11-29 a managed checkpoint session admits a mesh whose cells run their own infiltration kernels beside a 2D aquifer (its common source stage takes each such cell's held rate as its capacity and books the intake as LOST water), and the router checkpoint carries the kernel histories, the pre-refresh snapshot and the offered/applied ledgers, so a restored session continues the memory exactly; a checkpoint written under one INFIL_MEMORY word is refused by a model under the other. A hot-start restart commits the first span by its offer. |
 | INFIL_DEFAULT_METHOD | NONE / HORTON / MOD_HORTON / GREEN_AMPT / MOD_GREEN_AMPT / CURVE_NUMBER / CONSTANT (the legacy spellings MODIFIED_HORTON, MODIFIED_GREEN_AMPT and CURVE_NUM are accepted) | unset | Method of the mesh-wide `*` row of [2D_INFILTRATION_DEFAULTS]. Unset lets that row govern; NONE drops the `*` row for the run; a method must match the `*` row (its parameters live there) - a mismatch is an initialise error, a missing row a warning. |
-| INFIL_DESTINATION | LOST / SUBCATCH_AQUIFER / AQUIFER_2D | LOST | Destination applied to every infiltration row that did not spell its own DEST column. SUBCATCH_AQUIFER recharges the legacy aquifer of the subcatchment containing the cell; AQUIFER_2D recharges the integrated two-zone aquifer and requires a resolved [2D_AQUIFER]. |
+| INFIL_DESTINATION | LOST / SUBCATCH_AQUIFER | LOST | Destination applied to every infiltration row that did not spell its own DEST column; it applies only to cells that no [2D_AQUIFER] row covers. SUBCATCH_AQUIFER recharges the legacy aquifer of the subcatchment containing the cell and is refused while a [2D_AQUIFER] is active. A cell that a [2D_AQUIFER] row covers needs no destination: the aquifer computes its intake and receives the water. The former value AQUIFER_2D is refused when the model initialises. |
 
 Groundwater
 
@@ -2672,7 +2685,7 @@ Retired keys
 | ADVECTION YES | \status{Retired} | Deprecated spelling of MOMENTUM_EQUATION FULL_SWE. Accepted and honoured; a file load warns and names the replacement. |
 
 Remarks:
-The keys marked "always metres" or "always SI" (DRY_DEPTH, H_MOVE, FLUX_DH_EPS, DISPERSION) do not follow FLOW_UNITS or the mesh's `;; UNITS:` header; everything the mesh sections carry does (see [2D_VERTICES]).
+The keys marked "always metres" or "always SI" (DRY_DEPTH, H_MOVE, FLUX_DH_EPS, DISPERSION, AMR_TERRAIN_TOL, AMR_SURFACE_TOL) do not follow FLOW_UNITS or the mesh's `;; UNITS:` header; everything the mesh sections carry does (see [2D_VERTICES]).
 
 WARNING 104 reads: "[2D_OPTIONS] %s was retired with the CVODE/ARKODE 2D solvers and was ignored; the explicit local-inertial marcher is the only 2D integrator."
 
@@ -2729,7 +2742,7 @@ Parameters:
 V1, V2, V3    0-based indices of the three vertices, from [2D_VERTICES].
 ManningsN    Manning's roughness coefficient (n) of the cell.
 InitDepth    initial water depth in the mesh's length units (ft or m); must be >= 0 (default 0 = dry).
-Tag    optional classification name of the cell, matched by [2D_INFILTRATION_DEFAULTS] and by the TAG scope of the aquifer, quality and groundwater sections, and usable instead of the index in [2D_TRIANGLE_NODE_MAP].
+Tag    optional classification name of the cell, matched by [2D_INFILTRATION_DEFAULTS], [2D_RAINFALL] and by the TAG scope of the aquifer, quality and groundwater sections, and usable instead of the index in [2D_TRIANGLE_NODE_MAP].
 
 Remarks:
 Cells are numbered 0, 1, 2, ... in file order, triangles first and then every [2D_QUADS] row; that unified 0-based index is the TRI column of [2D_INITIAL_VELOCITY], [2D_BOUNDARY_CONDITIONS] and [2D_BOUNDARY_QUALITY] and the Cell column of [2D_INITIAL_HGL], and the CELL column (1-based) of the other cell-addressed sections. A triangle row that follows a quad row is a parse error.
@@ -2771,6 +2784,33 @@ This section has no counterpart in SWMM 5.
 
 <!-- source: src/engine/2d/input/SectionHandlers2D.cpp:656-699 (registration 1252-1255) -->
 
+### Section: [2D_REFINEMENT] {#engine_manual_sect_2D_REFINEMENT}
+
+Purpose:
+Records the refinement tree behind the triangles of a mesh that was built by splitting a coarser one. A mesher writes it; it is rarely typed by hand.
+
+Format:
+```
+BASE   V1  V2  V3
+SPLIT  Node  M12  M23  M31
+```
+
+Parameters:
+V1, V2, V3    0-based indices, from [2D_VERTICES], of the three vertices of a base (unrefined) triangle.
+Node    0-based index of the tree node that is split into four triangles.
+M12, M23, M31    0-based indices, from [2D_VERTICES], of the vertices at the midpoints of the node's edges V1-V2, V2-V3 and V3-V1.
+
+Remarks:
+The BASE rows are nodes 0, 1, 2, ... in file order. Each SPLIT row, in file order, adds the next four nodes: the corner triangles at V1, V2 and V3, then the interior one. A SPLIT row therefore names only a node that an earlier row made and that is not split yet. Where a split leaves one midpoint on an edge of an unsplit neighbour, that neighbour appears in [2D_TRIANGLES] as two halves; the halves have no row here.
+
+A row kind other than BASE or SPLIT, a missing value, or an index that is not a whole number >= 0 is a parse error. The tree itself is checked when the model initialises, on an all-triangle mesh only: each midpoint must lie at its edge's midpoint, neighbours may differ by at most one level, and the triangles the tree produces must be those of [2D_TRIANGLES], in order. A tree that fails the check is reported once (`WARNING: [2D_REFINEMENT] ignored: ...`) and the run uses the mesh as authored.
+
+With [2D_OPTIONS] AMR OFF the rows do not change the results of a run: they are checked and carried with the mesh. Under AMR DYNAMIC the run coarsens the mesh toward the tree's base triangles and refines it back toward the triangles as authored (see the AMR keys of [2D_OPTIONS]), so a tree that fails the check is fatal there. The section is written only when the mesh holds rows, and may also be placed in the external mesh file; the GeoPackage carries it as the table `mesh_2d_refinement`, and the C API reads, sets and builds trees (`swmm_2d_refinement_*`, `swmm_2d_forest_*`; Python `Surface2D.refinement_rows/set_refinement/refinement_check` and `RefinementForest`).
+
+This section has no counterpart in SWMM 5.
+
+<!-- source: src/engine/2d/input/SectionHandlers2D.cpp:558-584 (registration 1680-1685); src/engine/2d/mesh/RefinementForest.cpp -->
+
 ### Section: [2D_MESH_FILE] {#engine_manual_sect_2D_MESH_FILE}
 
 Purpose:
@@ -2785,7 +2825,7 @@ Parameters:
 Path    absolute path, or a path relative to the directory of the input file. Surrounding double quotes are stripped; an unquoted path containing spaces is rejoined from its tokens.
 
 Remarks:
-Only the first FILE line of the section is read. The conventional extension is `.2dm`, but the file is plain input-file text: any of [2D_OPTIONS], [2D_VERTICES], [2D_TRIANGLES], [2D_QUADS], [2D_INITIAL_VELOCITY], [2D_INITIAL_HGL], [2D_VERTEX_NODE_MAP], [2D_TRIANGLE_NODE_MAP], [2D_SUBCATCHMENT_CELL_MAP], [2D_BOUNDARY_CONDITIONS], [2D_EDGE_CONVEYANCE], [2D_INITIAL_QUALITY], [2D_INITIAL_BED_QUALITY], [2D_BOUNDARY_QUALITY], [2D_INFILTRATION_OPTIONS], [2D_INFILTRATION_DEFAULTS] and [2D_INFILTRATION], with the same grammar as here. It may not contain [2D_MESH_FILE] itself, and it does not carry the aquifer, coverage, loading, curb-length or [GW_*] sections, which stay in the main file.
+Only the first FILE line of the section is read. The conventional extension is `.2dm`, but the file is plain input-file text: any of [2D_OPTIONS], [2D_VERTICES], [2D_TRIANGLES], [2D_QUADS], [2D_REFINEMENT], [2D_INITIAL_VELOCITY], [2D_INITIAL_HGL], [2D_VERTEX_NODE_MAP], [2D_TRIANGLE_NODE_MAP], [2D_SUBCATCHMENT_CELL_MAP], [2D_BOUNDARY_CONDITIONS], [2D_EDGE_CONVEYANCE], [2D_INITIAL_QUALITY], [2D_INITIAL_BED_QUALITY], [2D_BOUNDARY_QUALITY], [2D_INFILTRATION_OPTIONS], [2D_INFILTRATION_DEFAULTS] and [2D_INFILTRATION], with the same grammar as here. It may not contain [2D_MESH_FILE] itself, and it does not carry the [2D_RAINFALL], aquifer, coverage, loading, curb-length or [GW_*] sections, which stay in the main file.
 
 The external file is parsed after the main file. Per section, the external file wins: a section present in both replaces the inline rows rather than adding to them, and its [2D_OPTIONS] values override inline ones. Its own `;; UNITS:` header is honoured (see [2D_VERTICES]). A missing or unreadable file is fatal when the model is opened for a run.
 
@@ -2818,7 +2858,7 @@ The exchange is a bidirectional orifice: positive when the surface drains into t
 
 One row per vertex; a repeated vertex overwrites the earlier row. A Cd or Area token that does not parse as a number is ignored, not reported. An Area that was authored explicitly is never replaced by COUPLING_AREA AUTO.
 
-Naming an outfall couples the outfall's discharge onto the surface and makes the surface stage its dynamic tailwater. See @ref hydraulics_ref_ch9_two_dimensional, section 9.7.
+Naming an outfall couples the outfall's discharge onto the surface and makes the surface stage its dynamic tailwater. An outfall with no incident link (one fed only by subcatchments, inflows or the API) couples one way: its inflow discharges onto the mapped cells, while the surface is not its tailwater and cannot drain into it; the report carries one warning per such outfall. See @ref hydraulics_ref_ch9_two_dimensional, section 9.7.
 
 This section has no counterpart in SWMM 5.
 
@@ -2845,7 +2885,7 @@ The first token is tried as a numeric index first and falls back to a tag lookup
 
 Unlike [2D_VERTEX_NODE_MAP], every row appends a coupling: several nodes may couple to one cell. A Cd or Area token that does not parse as a number is ignored.
 
-The exchange law, the rim gate and the outfall behaviour are those of [2D_VERTEX_NODE_MAP]; see @ref hydraulics_ref_ch9_two_dimensional, section 9.7.
+The exchange law, the rim gate and the outfall behaviour, including the one-way coupling of an outfall with no incident link, are those of [2D_VERTEX_NODE_MAP]; see @ref hydraulics_ref_ch9_two_dimensional, section 9.7.
 
 This section has no counterpart in SWMM 5.
 
@@ -3068,6 +3108,40 @@ This section has no counterpart in SWMM 5.
 
 <!-- source: src/engine/2d/input/SectionHandlers2D.cpp:1053-1071 (registration 1290-1291) -->
 
+### Section: [2D_RAINFALL] {#engine_manual_sect_2D_RAINFALL}
+
+Purpose:
+Assigns a rain gage and a factor to every cell that carries a given tag.
+
+Format:
+```
+Tag  Gage  (Factor)
+```
+
+Parameters:
+Tag    a cell tag from [2D_TRIANGLES] or [2D_QUADS].
+Gage    name of a rain gage in [RAINGAGES].
+Factor    dimensionless factor on the gage's rainfall; must be >= 0 (default 1).
+
+Remarks:
+A tagged cell takes its gage's rainfall times Factor, whatever the gage's location. Every other cell follows [2D_OPTIONS] RAINFALL_MODE, so under NONE only the tagged cells receive rain. Each tag may have one row. A tag that is on no cell is an initialise error. Deleting a gage deletes its rows.
+
+When the gages already hold rainfall excess (losses subtracted), give the tagged cells the method NONE in [2D_INFILTRATION_DEFAULTS], or the losses are taken twice.
+
+Rainfall forced at run time applies on top of the row: an override replaces it and an addition adds to it. The section stays in the main input file when the mesh is external.
+
+Example:
+```
+[2D_RAINFALL]
+;;Tag    Gage        Factor
+URBAN    RG_Paved    1.0
+PARK     RG_Pervious 0.8
+```
+
+This section has no counterpart in SWMM 5.
+
+<!-- source: src/engine/core/Rainfall2D.cpp (reader); src/engine/2d/SurfaceRouter2D.cpp (resolveTagRain, gageRatesToCells) -->
+
 ### Section: [2D_INFILTRATION_DEFAULTS] {#engine_manual_sect_2D_INFILTRATION_DEFAULTS}
 
 Purpose:
@@ -3096,18 +3170,20 @@ Ks    soil saturated hydraulic conductivity (in/hr or mm/hr).
 IMD    initial soil moisture deficit (volume of voids / total volume).
 CN    SCS curve number.
 Rate    constant infiltration rate (in/hr or mm/hr).
-Dest    destination of the infiltrated water: LOST (default), SUBCATCH_AQUIFER or AQUIFER_2D.
+Dest    destination of the infiltrated water: LOST (default) or SUBCATCH_AQUIFER. The former value AQUIFER_2D is refused.
 
 Remarks:
 The first token is the tag itself (not the keyword TAG); `*` is the mesh-wide fallback and may appear on any row. The parameters are positional, in the project's rainfall units, at most five; a `-` leaves a slot unset (0) and trailing unused columns may be omitted. Dest is recognised as the final token when it is neither numeric nor `-`. NONE assigns no infiltration to the matching cells. The method spellings are those listed above; the [2D_OPTIONS] INFIL_DEFAULT_METHOD short forms (MOD_HORTON, MOD_GREEN_AMPT, CURVE_NUM) are not accepted on a row.
 
-Precedence at initialise is [2D_INFILTRATION] cell override, then the tag match, then the `*` row. A row's own Dest overrides [2D_OPTIONS] INFIL_DESTINATION. AQUIFER_2D needs a resolved [2D_AQUIFER]; SUBCATCH_AQUIFER needs the cell to lie inside a subcatchment that has a [GROUNDWATER] aquifer, and is refused when the integrated groundwater kernel is also on (the water would be delivered twice).
+Precedence at initialise is [2D_INFILTRATION] cell override, then the tag match, then the `*` row. A row's own Dest overrides [2D_OPTIONS] INFIL_DESTINATION. SUBCATCH_AQUIFER needs the cell to lie inside a subcatchment that has a [GROUNDWATER] aquifer, and is refused when the integrated groundwater kernel is also on (the water would be delivered twice).
 
-The section may also be placed in the external mesh file, where it replaces the inline rows. The formulas are those of the [INFILTRATION] section; the mesh application is in hydrology Chapter 9 (mesh groundwater) and @ref hydraulics_ref_ch9_two_dimensional.
+A cell that a [2D_AQUIFER] row covers belongs to the aquifer (unless [2D_OPTIONS] INFILTRATION is NO). The aquifer computes that cell's intake from its own unsaturated column and receives the water, so the cell needs no row here: the `*` and tag rows skip it, and the run reports how many cells each row applied to and how many it skipped as aquifer-owned. The rows still govern every cell no [2D_AQUIFER] row covers, whose water goes where Dest says.
+
+The section may also be placed in the external mesh file, where it replaces the inline rows. The formulas are those of the [INFILTRATION] section; the mesh application is in hydrology Chapter 8 (mesh surface processes), the aquifer's intake in hydrology Chapter 9 (mesh groundwater), and @ref hydraulics_ref_ch9_two_dimensional.
 
 This section has no counterpart in SWMM 5.
 
-<!-- source: src/engine/2d/input/SectionHandlers2D.cpp:982-1019,1074-1090 (registration 1293-1294); src/engine/2d/infil/Infil2D.hpp:91-126; src/engine/2d/infil/Infil2D.cpp:141-200 -->
+<!-- source: src/engine/2d/input/SectionHandlers2D.cpp:982-1019,1074-1090 (registration 1293-1294); src/engine/2d/infil/Infil2D.hpp:91-126; src/engine/2d/infil/Infil2D.cpp:89-97 (AQUIFER_2D refused), :141-200, :275-319 (aquifer-owned cells skipped), :385-390; src/engine/2d/SurfaceRouter2D.cpp:1736-1752 (ownership, INFIL_DESTINATION AQUIFER_2D refused), :1797-1803 -->
 
 ### Section: [2D_INFILTRATION] {#engine_manual_sect_2D_INFILTRATION}
 
@@ -3123,16 +3199,16 @@ Parameters:
 Cell    1-based unified cell index (the first triangle is 1; the first quad is the number of triangles + 1).
 Method    NONE, HORTON, MODIFIED_HORTON, GREEN_AMPT, MODIFIED_GREEN_AMPT, CURVE_NUMBER or CONSTANT.
 P1 .. P5    the method's positional parameters, laid out exactly as in [2D_INFILTRATION_DEFAULTS] (project rainfall units; `-` = unset).
-Dest    LOST (default), SUBCATCH_AQUIFER or AQUIFER_2D.
+Dest    LOST (default) or SUBCATCH_AQUIFER. The former value AQUIFER_2D is refused.
 
 Remarks:
-The bare cell-index columns in [2D_INFILTRATION] and [2D_SNOW] are 1-based. The sections that spell CELL as a scope keyword ([2D_INITIAL_QUALITY], [2D_INITIAL_BED_QUALITY], [2D_AQUIFER], the quality and [GW_*] sections) are 1-based as well, whereas the TRI columns of [2D_INITIAL_VELOCITY], [2D_BOUNDARY_CONDITIONS] and [2D_BOUNDARY_QUALITY], and the Cell column of [2D_INITIAL_HGL], are 0-based. Only the lower bound is checked at parse; a cell beyond the mesh is reported at initialise. A cell row wins over any tag or `*` row of [2D_INFILTRATION_DEFAULTS].
+The bare cell-index columns in [2D_INFILTRATION] and [2D_SNOW] are 1-based. The sections that spell CELL as a scope keyword ([2D_INITIAL_QUALITY], [2D_INITIAL_BED_QUALITY], [2D_AQUIFER], the quality and [GW_*] sections) are 1-based as well, whereas the TRI columns of [2D_INITIAL_VELOCITY], [2D_BOUNDARY_CONDITIONS] and [2D_BOUNDARY_QUALITY], and the Cell column of [2D_INITIAL_HGL], are 0-based. Only the lower bound is checked at parse; a cell beyond the mesh is reported at initialise. A cell row wins over any tag or `*` row of [2D_INFILTRATION_DEFAULTS]. A row that names a method for a cell a [2D_AQUIFER] row covers is an initialise error, because the aquifer computes that cell's intake; a NONE row there is accepted.
 
 The section may also be placed in the external mesh file, where it replaces the inline rows.
 
 This section has no counterpart in SWMM 5.
 
-<!-- source: src/engine/2d/input/SectionHandlers2D.cpp:982-1019,1093-1117 (registration 1296-1297) -->
+<!-- source: src/engine/2d/input/SectionHandlers2D.cpp:982-1019,1093-1117 (registration 1296-1297); src/engine/2d/infil/Infil2D.cpp:367-373 (aquifer-owned cell override refused) -->
 
 ### Section: [2D_SNOW_OPTIONS] {#engine_manual_sect_2D_SNOW_OPTIONS}
 
@@ -3562,7 +3638,7 @@ Percent    percent of the cell's area covered by that land use; >= 0, and the pe
 Remarks:
 A row carries the whole coverage set of its scope: a later row with the same scope replaces the earlier one rather than adding to it, and the scopes resolve `*`, then TAG, then CELL, the most specific winning. An unknown land use, a tag that matches no cell or a cell beyond the mesh is fatal at initialise, as is a model with no [LANDUSES] or no transported species.
 
-Buildup accrues per cell, land use and species with the land use's [BUILDUP] function, is swept on the [LANDUSES] schedule and washed off by the cell's own runoff (its net outflow per runoff step) into the cell's species row. Under [2D_OPTIONS] RAINFALL_MODE NONE the rows are inert (the subcatchments own the surface); a covered cell that lies inside a subcatchment which itself has [COVERAGES] raises a double-counting warning. A land use whose buildup is normalised per curb length needs a [2D_CURB_LENGTH] on every cell it covers.
+Buildup accrues per cell, land use and species with the land use's [BUILDUP] function, is swept on the [LANDUSES] schedule and washed off by the cell's own runoff (its net outflow per runoff step) into the cell's species row. Under [2D_OPTIONS] RAINFALL_MODE NONE without [2D_RAINFALL] rows the rows are inert (the subcatchments own the surface); a covered cell that lies inside a subcatchment which itself has [COVERAGES] raises a double-counting warning. A land use whose buildup is normalised per curb length needs a [2D_CURB_LENGTH] on every cell it covers.
 
 This section has no counterpart in SWMM 5.
 
@@ -4031,8 +4107,10 @@ A row with fewer than two tokens or a duplicate name is an error. Terms are
 compiled in file order and a term may reference only the terms declared before
 it (forward references are compile errors, reported with the term name and
 column). Expressions may reference species, coefficients, earlier terms, the
-hydraulic variables listed under `[REACTION_PIPES]`, and `[POLLUTANTS]` names
-read-only.
+hydraulic variables listed under `[REACTION_PIPES]` (or, for a term used by
+`[REACTION_SUBSURFACE]` laws, the groundwater variables listed there), and
+`[POLLUTANTS]` names read-only. A term is checked again in every scope that
+uses it, so it may use only that scope's variables.
 
 <!-- source: src/engine/transport/components/ReactionModule/ReactionsComponent.cpp:50-74,219-239,397,429,594-599 -->
 
@@ -4061,16 +4139,20 @@ a second expression for the same species in this scope is an error. Naming a
 R4b, and until then pollutants may only be referenced read-only inside
 expressions (their `[POLLUTANTS]` decay coefficient applies under every
 engine). A species with no row in this scope has no reaction in pipes. The
-hydraulic variables available to every expression, in the engine's internal
-units, are `D` depth (ft), `Q` flow (cfs), `U` velocity (ft/s), `RE` Reynolds
-number, `US` shear velocity (ft/s), `FF` Darcy-Weisbach friction factor, `AV`
-wetted surface area per volume (1/ft), `HRT` hydraulic residence time (s), `DT`
-reaction step (s) and `TEMP` water temperature (degrees C, falling back to
-`[REACTION_OPTIONS] TEMPERATURE` when heat transport is off). Variable names
-are case-insensitive. If the section is absent every species is given no pipe
-expression.
+hydraulic variables available to pipe and tank expressions, in the engine's
+internal units, are `HRT` hydraulic residence time (s; always 0 in pipes,
+because residence time belongs to storage nodes), `DT` reaction step (s),
+`TEMP` water temperature (degrees C, falling back to
+`[REACTION_OPTIONS] TEMPERATURE` when heat transport is off) and, only with
+`[REACTION_OPTIONS] WALL_GEOMETRY YES`, `AV` wetted wall area per litre of
+water (`AREA_UNITS` per litre; 0 while the element holds less than a litre).
+The engine also reserves `D` depth, `Q` flow, `U` velocity, `RE` Reynolds
+number, `US` shear velocity and `FF` Darcy-Weisbach friction factor, but no
+quality solver supplies them yet, so an expression that uses one is refused
+rather than left to read zero. Variable names are case-insensitive. If the
+section is absent every species is given no pipe expression.
 
-<!-- source: src/engine/transport/components/ReactionModule/ReactionsComponent.cpp:241-295,398,431-439; src/engine/transport/components/ReactionModule/ReactionExpression.cpp:125-137,146-150 -->
+<!-- source: src/engine/transport/components/ReactionModule/ReactionsComponent.cpp:241-295,398,431-439; src/engine/transport/components/ReactionModule/ReactionExpression.cpp:171-198,673-721; src/engine/transport/components/ReactionModule/ReactionGeometry.hpp:70-82 -->
 
 ### Component section: [REACTION_TANKS] {#engine_manual_sect_REACTION_TANKS}
 

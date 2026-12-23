@@ -294,7 +294,11 @@ int KWSolver::solveConduit(int idx, const XSectParams& xs, double q_full, double
     // Normalised inlet area
     double a_in_norm;
     if (q_in_norm >= 1.0) {
+        // Issue #273: the conduit takes in no more than full flow (the excess stays at its
+        // upstream node), so continuity is solved with the inflow it books, not the uncapped
+        // one. PARITY kinwave.c kinwave_execute.
         a_in_norm = 1.0;
+        q_in_norm = 1.0;
     } else if (q_in_norm <= 0.0) {
         a_in_norm = 0.0;
     } else {
@@ -412,15 +416,13 @@ int KWSolver::solveConduit(int idx, const XSectParams& xs, double q_full, double
     a_out_[ui] = a * a_full;
     q_out_[ui] = q_out_norm * q_full;
 
-    // Legacy post-solve inflow cap (kinwave.c: `if (qin > 1.0) qin = 1.0`) —
-    // the accepted inflow returned to the node never exceeds qFull. Legacy
-    // caps the NORMALISED inflow and then writes `Conduit[k].q1 = qin * Qfull`,
-    // so the value handed back to the node has been through a divide by Qfull
-    // and a multiply by it again — a round trip that is NOT the identity in
-    // IEEE-754. Keeping the raw dimensional inflow instead left the upstream
-    // node's outflow 1 ULP light (1710-2014-20year-r3's J1 at step 6).
-    if (q_in_norm > 1.0)
-        q_in_norm = 1.0;
+    // The accepted inflow returned to the node never exceeds qFull (capped
+    // before the solve, #273). Legacy writes `Conduit[k].q1 = qin * Qfull`
+    // from the NORMALISED inflow, so the value handed back to the node has
+    // been through a divide by Qfull and a multiply by it again — a round
+    // trip that is NOT the identity in IEEE-754. Keeping the raw dimensional
+    // inflow instead left the upstream node's outflow 1 ULP light
+    // (1710-2014-20year-r3's J1 at step 6).
     q_in_[ui] = q_in_norm * q_full;
 
     // Update state for next timestep

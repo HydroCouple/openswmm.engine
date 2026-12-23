@@ -819,8 +819,13 @@ struct SimulationOptions {
     /** @brief Snowmelt: negative melt ratio. */
     double snow_nrg_ratio = 0.6;
 
-    /** @brief Snowmelt: latitude (degrees). */
-    double snow_lat = 0.0;
+    /** @brief Legacy's site latitude when no [TEMPERATURE] SNOWMELT row sets one
+     *  (project.c Temp.anglat = 40). */
+    static constexpr double kDefaultSnowLat = 40.0;
+
+    /** @brief Snowmelt: latitude (degrees). Also the site latitude of Hargreaves
+     *  evaporation and of the daily temperature cycle, as legacy's Temp.anglat. */
+    double snow_lat = kDefaultSnowLat;
 
     /** @brief Snowmelt: longitude/solar-time correction (minutes).
      *  @details Legacy [TEMPERATURE] SNOWMELT longitude field. Stored verbatim
@@ -879,6 +884,15 @@ struct SimulationOptions {
 
     /** @brief Report control actions (default false). */
     bool rpt_controls = false;
+
+    /** @brief [OPTIONS] RECORD_MODULATED_CONTROLS: keep curve, time-series and PID rule actions
+     *  with the run's control actions in a GeoPackage, besides numeric ones (default false). */
+    bool record_modulated_controls = false;
+
+    /** @brief [OPTIONS] MODULATED_CONTROL_TOLERANCE: a modulated action is kept only when the
+     *  target setting moved more than this from the value last kept for the link (setting units,
+     *  default 0.001: 0.1 % of a full opening). */
+    double modulated_control_tolerance = 0.001;
 
     /** @brief Report time-averaged results (default false). */
     bool rpt_averages = false;

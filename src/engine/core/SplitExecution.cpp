@@ -747,6 +747,10 @@ int SWMMEngine::applySplitGeometry(SWMM_SplitFrame input) noexcept {
             ctx_.coupled_first_blowout.assign(nn, 0.0);
         }
         ctx_.coupled_node.swap(coupled);
+        ctx_.coupled_spill_asked.assign(nn, 0.0);
+        ctx_.coupled_spill_withheld.assign(nn, 0.0);
+        ctx_.coupled_spill_capped_steps.assign(nn, 0);
+        ctx_.coupled_spill_first_capped.assign(nn, 0.0);
         ctx_.coupled_pond_area.swap(area);
         ctx_.coupled_pond_band.swap(band);
         ctx_.nodes.ponded_area.swap(footprint);

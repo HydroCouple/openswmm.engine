@@ -38,8 +38,10 @@ naming them, and the ``N0`` vertex tag repeated on the last vertex.
 Deterministic: no RNG. Byte sizes can differ by a few bytes across platforms
 (``math.sin`` in the libm); counts are exact.
 
-The ``mixed`` decks open but do not initialize: their node maps name 1D nodes
-the model does not have. Only their ``open`` cut is meaningful.
+The ``mixed`` decks' ``.inp`` defines a junction for each node their maps name
+(``map_nodes``): the open checks every map row's node (ERROR 209 otherwise), so
+the decks open and initialize. Decks written before 2026-12-14 name nodes the
+model does not have and fail at open: regenerate them with ``--force``.
 
 Usage::
 
@@ -71,7 +73,7 @@ REPORT_STEP 00:01:00
 ROUTING_STEP 5
 [JUNCTIONS]
 J1 -2 4 0 0 0
-[OUTFALLS]
+{junctions}[OUTFALLS]
 O1 -2.5 FREE NO
 [CONDUITS]
 C1 J1 O1 30 .013 0 0 0
@@ -97,6 +99,16 @@ def _grid(cells: int, quad_rows: int) -> tuple[int, int]:
     nx = max(2, int(round(math.sqrt(cells / 2.0))))
     ny = max(2 + quad_rows, int(round(cells / (2.0 * nx))) + quad_rows // 2)
     return nx, ny
+
+
+def map_nodes(cells: int, quad_rows: int) -> list[str]:
+    """The nodes a ``features`` mesh's node maps name: each ``N<v>`` vertex tag and ``C<t>`` cell
+    tag, as write_mesh tags them. The deck defines each as a junction: the open checks them."""
+    nx, ny = _grid(cells, quad_rows)
+    n_verts = (nx + 1) * (ny + 1)
+    squares = nx * (ny - quad_rows)
+    return (["N%d" % v for v in range(0, n_verts, 97)] +
+            ["C%d" % (2 * s + 1) for s in range(squares) if s % 97 == 50])
 
 
 def write_mesh(f, cells: int, features: bool, quad_rows: int) -> tuple[int, int, int]:
@@ -181,7 +193,9 @@ def write_deck(out_dir: Path, name: str, cells: int, features: bool, quad_rows: 
     # The title carries the rounded cell count, as the GUI script's does.
     nx, ny = _grid(cells, quad_rows)
     total_cells = 2 * nx * (ny - quad_rows) + nx * quad_rows
-    head = _INP_HEAD.format(cells=total_cells)
+    junctions = "".join("%s -2 4 0 0 0\n" % node
+                        for node in (map_nodes(cells, quad_rows) if features else []))
+    head = _INP_HEAD.format(cells=total_cells, junctions=junctions)
 
     inp = out_dir / f"{name}.inp"
     if sidecar:

@@ -130,6 +130,8 @@ int GeoPackageReportPlugin::write_summary(const SimulationContext& ctx) {
                 insert("NODE", name, "max_overflow", ctx.nodes.stat_max_overflow[i]);
             if (i < (int)ctx.nodes.stat_time_flooded.size())
                 insert("NODE", name, "time_flooded", ctx.nodes.stat_time_flooded[i]);
+            if (i < (int)ctx.nodes.stat_vol_flooded.size())
+                insert("NODE", name, "volume_flooded", ctx.nodes.stat_vol_flooded[i]);
         }
 
         // Link statistics

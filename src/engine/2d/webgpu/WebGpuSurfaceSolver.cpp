@@ -39,6 +39,7 @@
 #include <mutex>
 #include <numeric>
 #include <stdexcept>
+#include <string>
 
 #include "../../data/NodeData.hpp"
 #include "../coupling/NodeCoupling.hpp"
@@ -77,7 +78,6 @@ enum class Pipe : int {
     FinishControl,
     Faces,
     Cells,
-    Boundary,
     AdvanceClock,
     ReconstructAll,
     CloseFaces,
@@ -113,26 +113,24 @@ enum class Pipe : int {
     PhMixDecide,
     SpFold,
     LedgerList,
+    VertexTier,
     Count
 };
 constexpr int kPipeCount = static_cast<int>(Pipe::Count);
-constexpr const char* kEntry[kPipeCount] = {"plan",          "finishPlan",   "sync",
-                                            "halo",          "ring",         "frontier",
-                                            "cfl",           "tierAssign",   "pull",
-                                            "tierCount",     "faceTier",     "control",
-                                            "finishControl", "faces",        "cells",
-                                            "boundary",      "advanceClock", "reconstructAll",
-                                            "closeFaces",    "refreshPerot", "refreshBoundaryPerot",
-                                            "publishFlux",   "exchange",     "rkSnapshot",
-                                            "rkAverage",     "vertexBounds", "gradients",
-                                            "predictor",     "phReset",      "phSave",
-                                            "phRestore",     "phRotate",     "phWallDrag",
-                                            "phConnected",   "phStencil",    "phSingle",
-                                            "phFaceStress",  "phGather",     "phPredict",
-                                            "phCorrect",     "phAccept",     "phEnergyPart",
-                                            "phEnergySum",   "phWaveCfl",    "phSingleFlags",
-                                            "phChain",       "phMixBegin",   "phMixCheck",
-                                            "phMixDecide",   "spFold",       "ledgerList"};
+constexpr const char* kEntry[kPipeCount] = {
+    "plan",           "finishPlan",  "sync",         "halo",
+    "ring",           "frontier",    "cfl",          "tierAssign",
+    "pull",           "tierCount",   "faceTier",     "control",
+    "finishControl",  "faces",       "cells",        "advanceClock",
+    "reconstructAll", "closeFaces",  "refreshPerot", "refreshBoundaryPerot",
+    "publishFlux",    "exchange",    "rkSnapshot",   "rkAverage",
+    "vertexBounds",   "gradients",   "predictor",    "phReset",
+    "phSave",         "phRestore",   "phRotate",     "phWallDrag",
+    "phConnected",    "phStencil",   "phSingle",     "phFaceStress",
+    "phGather",       "phPredict",   "phCorrect",    "phAccept",
+    "phEnergyPart",   "phEnergySum", "phWaveCfl",    "phSingleFlags",
+    "phChain",        "phMixBegin",  "phMixCheck",   "phMixDecide",
+    "spFold",         "ledgerList",  "vertexTier"};
 
 /// Base substeps per macro cycle at most. The group-1 table holds one entry per substep and
 /// selector S.y: 0 every tier, 1 tier 0, 2 the slower tiers (cells); 1 copy, 2 widen (FRONT_REBUILD
@@ -452,9 +450,30 @@ struct Buffers {
     WGPUBuffer params = nullptr, ctl = nullptr, cell_g = nullptr, face_g = nullptr, idx = nullptr,
                cell_f = nullptr, cell_u = nullptr, face_s = nullptr, face_u = nullptr,
                pub_stage = nullptr;
+    /// Momentum physics: the host's edits of the control block's first words, copied over the
+    /// block between a submission's two passes (recordHeld).
+    WGPUBuffer ctl_next = nullptr;
     WGPUBindGroup group = nullptr;
     std::uint64_t pub_bytes = 0;
+    /// Momentum physics: the records still queued when physicsMarch lands, recorded first in the
+    /// advance's landing round, and the control block they run with.
+    std::vector<std::function<void(WGPUComputePassEncoder)>> held;
+    Ctl held_ctl{};
 };
+
+/// The control block's words the host edits between a hydrodynamic step and the next record:
+/// after the step (dt0, do_fire, cycles, steps, last_dt), then the clock or the landing (thi, tlo,
+/// mode, tail_left, finishing, finished). Only the control chain (advanceClock, control,
+/// finishControl, finishPlan and their helpers) writes them on the device; none of the kernels
+/// physicsMarch holds does (the hydrodynamic step, phSave, phRestore, phRotate, phWallDrag,
+/// phAccept), which recordHeld relies on.
+constexpr std::uint64_t kCtlHostBytes = offsetof(Ctl, n_active);
+static_assert(kCtlHostBytes == 80, "Ctl words 0-19: thi .. finished");
+
+/// The pin word (kPin) of a pinned cell with no boundary run (an exchange or external source
+/// cell); a boundary cell's holds its run r + 1, which cells() uses to run the cell's boundary
+/// edges. The kernels test the word only against 0.
+constexpr std::uint32_t kPinNoRun = 0xFFFFFFFFu;
 
 namespace {
 
@@ -477,6 +496,20 @@ void release(WGPUBuffer& b) {
 
 std::uint32_t groups(std::uint32_t threads, std::uint32_t size) {
     return std::max<std::uint32_t>(1, (threads + size - 1) / size);
+}
+
+/// Momentum physics: the records held since the last host decision, in a pass of their own with
+/// the control block as written for them, then ctl_next's host edits (kCtlHostBytes) copied over
+/// the block, ahead of the submission's own pass. One submission instead of two, with the
+/// device seeing the same block for each record.
+void recordHeld(const Device& dev, const Buffers& b, WGPUCommandEncoder enc,
+                const std::vector<std::function<void(WGPUComputePassEncoder)>>& records) {
+    WGPUComputePassEncoder pass = dev.beginPass(enc, b.group);
+    for (const auto& r : records)
+        r(pass);
+    wgpuComputePassEncoderEnd(pass);
+    wgpuComputePassEncoderRelease(pass);
+    wgpuCommandEncoderCopyBufferToBuffer(enc, b.ctl_next, 0, b.ctl, 0, kCtlHostBytes);
 }
 
 /// Map @p bytes of @p stage for reading, hand them to @p use, unmap, then call @p done.
@@ -635,11 +668,14 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
                      opts.eddy_viscosity_background, kMixingEnergyTolerance);
     }
     if (order2_) {
-        // Second order runs in global steps (== the other marchers).
-        if (opts.lts_tiers > 1) {
+        // RK2's two stages need the global step (== the other marchers). HANCOCK is one stage
+        // through the macro cycle and keeps the tiers: the gradients and predictor kernels fit
+        // a cell at its own cadence and sweFace scales a coarser side's increments to the
+        // face's time lag (hancockLagFactor in the WGSL).
+        if (!hancock_ && opts.lts_tiers > 1) {
             std::fprintf(stderr,
-                         "[openswmm 2D] RECONSTRUCTION_ORDER 2 runs in global-dt mode: "
-                         "LTS_TIERS %d reduced to 1.\n",
+                         "[openswmm 2D] RECONSTRUCTION_ORDER 2 with ORDER2_TIME_SCHEME RK2 runs in "
+                         "global-dt mode: LTS_TIERS %d reduced to 1.\n",
                          opts.lts_tiers);
             opts.lts_tiers = 1;
         }
@@ -1168,7 +1204,10 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
     cp_drive_.assign(3 * np, 0.0f);
     cp_budget_.assign(2 * std::size_t(ncp_nodes_), 0u);
     pub_cp_u_.assign(2 * np, 0u);
+    pub_cp_n_.assign(4 * std::size_t(ncp_nodes_), 0u);
     exch_.assign(np, 0.0);
+    spill_asked_.assign(state.nodes_1d ? state.nodes_1d->volume.size() : 0, 0.0);
+    spill_withheld_.assign(spill_asked_.size(), 0.0);
     exch_span_ = 0.0;
 
     const double band = std::min(0.001, 0.5 * opts.h_move);
@@ -1235,6 +1274,8 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
     const std::uint64_t ph_u = physics_ ? 7 * std::uint64_t(nc) + ne + (nc + 255) / 256 : 0;
     const std::uint64_t led_u = 6 * std::uint64_t(groups(params_.nc, kWorkgroup)) + 5 * nc;
     params_.off_led = static_cast<std::uint32_t>(kCellUFields * nc + ph_u);
+    // cellU + off_vt, behind the ledger list: per vertex the finest active tier (order 2).
+    params_.off_vt = static_cast<std::uint32_t>(params_.off_led + led_u);
     params_.nwd = nwd;
     params_.nwd_groups = nwd_groups;
     params_.off_wd_idx = off_wd_idx;
@@ -1286,15 +1327,24 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
     sinks_ = false;
     perf_ = Perf{};
     conveyance_.assign(ne, 0.0f);
+    // P4 prep epochs: the first advance resolves every column and scans the conveyance.
+    for (auto& e : forcing_seen_)
+        e = ~0ull;
+    conveyance_seen_ = ~0ull;
+    for (auto& f : sink_col_)
+        f = false;
+    forcing_dirty_ = 0;
+    epoch_check_ = std::getenv("OPENSWMM_2D_EPOCH_CHECK") != nullptr;
     vol_units_.assign(2 * nc, 0u);
     upload_carry_.assign(nc, 0.0);
     pins_.assign(nc, 0u);
-    for (const int c : bc_cell_)
-        pins_[static_cast<std::size_t>(c)] = 1u;
+    for (std::size_t k = 0, r = 0; k < nbc; ++k) // the runs, as built above
+        if (k == 0 || bc_cell_[k] != bc_cell_[k - 1])
+            pins_[static_cast<std::size_t>(bc_cell_[k])] = static_cast<std::uint32_t>(++r);
     // Exchange cells too: their forcing changes at the fastest cadence (== the CPU pin_t0_).
     for (std::size_t k = 0; k < np; ++k)
-        if (cp_i[kCpCell * np + k] != kCpNoCell)
-            pins_[cp_i[kCpCell * np + k]] = 1u;
+        if (cp_i[kCpCell * np + k] != kCpNoCell && pins_[cp_i[kCpCell * np + k]] == 0u)
+            pins_[cp_i[kCpCell * np + k]] = kPinNoRun;
     pub_cells_.assign(8 * nc, 0u);
     led_list_.assign(6 * std::size_t(groups(params_.nc, kWorkgroup)) + 5 * nc, 0u);
     planLedgerRead(0);
@@ -1346,11 +1396,12 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
     const std::uint64_t pub_cells_bytes = 8 * nc * 4, pub_flux_bytes = 4 * std::uint64_t(ne);
     const std::uint64_t face_s_bytes = std::uint64_t(sp_end) * 4; // through the transport rows
     const std::uint64_t face_u_bytes =
-        (kFaceUFields * ne + kBcUFields * nbc + 3 * np + 4 * std::size_t(ncp_nodes_)) * 4;
+        (kFaceUFields * ne + kBcUFields * nbc + 3 * np + 8 * std::size_t(ncp_nodes_)) * 4;
     const std::uint64_t pub_bc_bytes = (std::size_t(kBcSFields) + kBcUFields) * nbc * 4 +
                                        (vfr ? nc * 4 : 0) + 2 * np * 4 + (swe_ ? 2 * nc * 4 : 0) +
-                                       (sp_a_.size() + sp_b_.size()) * 4;
-    if (std::max<std::uint64_t>({(params_.off_led + led_u) * 4, cell_g.size() * 4,
+                                       (sp_a_.size() + sp_b_.size()) * 4 +
+                                       4 * std::size_t(ncp_nodes_) * 4; // asked | withheld (#357)
+    if (std::max<std::uint64_t>({(std::uint64_t(params_.off_vt) + nv) * 4, cell_g.size() * 4,
                                  face_g.size() * 4, idx.size() * 4, face_s_bytes, face_u_bytes}) >
         dev_.limits.maxStorageBufferBindingSize)
         throw std::invalid_argument("BACKEND WEBGPU: the mesh is larger than this GPU's storage "
@@ -1379,12 +1430,15 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
         const std::uint64_t ph_f =
             physics_ ? 24 * std::uint64_t(nc) + 4 * std::uint64_t(ne) + (nc + 255) / 256 : 0;
         b.cell_f = makeBuffer(d, (std::uint64_t(params_.off_ph_f) + ph_f) * 4, rw, "cell_f");
-        b.cell_u = makeBuffer(d, (params_.off_led + led_u) * 4, rw, "cell_u");
+        b.cell_u = makeBuffer(d, (std::uint64_t(params_.off_vt) + nv) * 4, rw, "cell_u");
         b.face_s = makeBuffer(d, face_s_bytes, rw, "face_s");
         b.face_u = makeBuffer(d, face_u_bytes, rw, "face_u");
         b.pub_bytes = sizeof(Ctl) + pub_cells_bytes + pub_flux_bytes + pub_bc_bytes;
         b.pub_stage = makeBuffer(d, b.pub_bytes, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst,
                                  "pub_stage");
+        if (physics_)
+            b.ctl_next = makeBuffer(d, kCtlHostBytes,
+                                    WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc, "ctl_next");
         WGPUBuffer bound[9] = {b.params, b.ctl,    b.cell_g, b.face_g, b.idx,
                                b.cell_f, b.cell_u, b.face_s, b.face_u};
         WGPUBindGroupEntry entries[9];
@@ -1545,17 +1599,29 @@ bool WebGpuSurfaceSolver::pushForcings() {
     // runtime overrides); the wet/dry ramps and availability limits run on the device.
     float* const out = forcing_next_.data();
     const int workers = std::max(1, opts_->num_threads);
-    if (s.runtime_forcings.rows.empty() && !s.snow.active() && rain && evap &&
-        s.coupling_flux.size() == nc && s.infil_rate.size() == nc) {
-        // No snow and no runtime overrides: the held arrays are the rates.
+    // Held arrays (no snow, no runtime overrides): the arrays are the rates, and a column is
+    // resolved only when its epoch moved since the last resolve (P4 prep epochs; every writer
+    // bumps the epoch after writing). Otherwise every column is resolved each advance.
+    const bool held = s.runtime_forcings.rows.empty() && !s.snow.active() && rain && evap &&
+                      s.coupling_flux.size() == nc && s.infil_rate.size() == nc;
+    const std::uint64_t epochs[4] = {s.rain_epoch, s.coupling_epoch, s.evap_epoch, s.infil_epoch};
+    std::uint32_t resolve = 0;
+    for (std::uint32_t k = 0; k < 4; ++k)
+        if (!held || epoch_check_ || epochs[k] != forcing_seen_[k])
+            resolve |= 1u << k;
+    if (held) {
+        const std::vector<double>* const src[4] = {&s.rainfall, &s.coupling_flux, &s.evap_rate,
+                                                   &s.infil_rate};
+        for (std::uint32_t k = 0; k < 4; ++k) {
+            if (!(resolve & (1u << k)))
+                continue;
+            const double* const in = src[k]->data();
+            float* const col = out + k * nc;
 #if defined(SWMM_USE_OPENMP)
 #pragma omp parallel for schedule(static) num_threads(workers)
 #endif
-        for (std::size_t i = 0; i < nc; ++i) {
-            out[i] = static_cast<float>(s.rainfall[i]);
-            out[nc + i] = static_cast<float>(s.coupling_flux[i]);
-            out[2 * nc + i] = static_cast<float>(s.evap_rate[i]);
-            out[3 * nc + i] = static_cast<float>(s.infil_rate[i]);
+            for (std::size_t i = 0; i < nc; ++i)
+                col[i] = static_cast<float>(in[i]);
         }
     } else {
         for (std::size_t i = 0; i < nc; ++i) {
@@ -1567,14 +1633,21 @@ bool WebGpuSurfaceSolver::pushForcings() {
                 static_cast<float>(s.runtime_forcings.rate(3, c, at(s.infil_rate, i)));
         }
     }
-    // Branch-free: a coupling, evaporation or infiltration rate means ledgers to read back.
-    int sinks = 0;
+    // Branch-free: a coupling, evaporation or infiltration rate means ledgers to read back. A
+    // column that was not resolved keeps the flag cached at its last resolve.
+    for (std::uint32_t k = 1; k < 4; ++k) {
+        if (!(resolve & (1u << k)))
+            continue;
+        const float* const col = out + k * nc;
+        int sink = 0;
 #if defined(SWMM_USE_OPENMP)
-#pragma omp parallel for schedule(static) num_threads(workers) reduction(| : sinks)
+#pragma omp parallel for schedule(static) num_threads(workers) reduction(| : sink)
 #endif
-    for (std::size_t i = 0; i < nc; ++i)
-        sinks |= (out[nc + i] != 0.0f) | (out[2 * nc + i] > 0.0f) | (out[3 * nc + i] > 0.0f);
-    sinks_ = sinks;
+        for (std::size_t i = 0; i < nc; ++i)
+            sink |= k == 1 ? (col[i] != 0.0f) : (col[i] > 0.0f);
+        sink_col_[k] = sink != 0;
+    }
+    sinks_ = sink_col_[1] || sink_col_[2] || sink_col_[3];
     // Boundary types, slopes, stages and discharges as the router resolved them for this
     // advance (series and rating curves included). A stage is passed relative to the cell's
     // reference bed, formed in FP64.
@@ -1593,22 +1666,37 @@ bool WebGpuSurfaceSolver::pushForcings() {
         }
     }
     pushNodeState();
-    // Rates are held between gauge updates: upload them only when they change (compared in
-    // chunks on the engine's threads).
-    const std::size_t n = forcing_.size(), chunk = std::size_t(1) << 16;
-    const long chunks = static_cast<long>((n + chunk - 1) / chunk);
-    int differs = 0;
+    // A resolved column crosses only when it changed (compared in chunks on the engine's
+    // threads); forcing_ mirrors what the device holds. Under OPENSWMM_2D_EPOCH_CHECK a held
+    // column that changed while its epoch did not move names the array whose writer forgot.
+    static const char* const kColumn[4] = {"rainfall", "coupling_flux", "evap_rate", "infil_rate"};
+    forcing_dirty_ = 0;
+    const std::size_t chunk = std::size_t(1) << 16;
+    const long chunks = static_cast<long>((nc + chunk - 1) / chunk);
+    for (std::uint32_t k = 0; k < 4; ++k) {
+        if (!(resolve & (1u << k)))
+            continue;
+        const float* const next = out + k * nc;
+        float* const cur = forcing_.data() + k * nc;
+        int differs = 0;
 #if defined(SWMM_USE_OPENMP)
 #pragma omp parallel for schedule(static) num_threads(workers) reduction(| : differs)
 #endif
-    for (long c = 0; c < chunks; ++c) {
-        const std::size_t at = std::size_t(c) * chunk, len = std::min(chunk, n - at);
-        differs |= std::memcmp(forcing_next_.data() + at, forcing_.data() + at, len * 4) != 0;
+        for (long c = 0; c < chunks; ++c) {
+            const std::size_t from = std::size_t(c) * chunk, len = std::min(chunk, nc - from);
+            differs |= std::memcmp(next + from, cur + from, len * 4) != 0;
+        }
+        if (differs) {
+            if (held && epoch_check_ && epochs[k] == forcing_seen_[k])
+                throw std::logic_error(std::string("[openswmm 2D] WebGPU prep epochs: ") +
+                                       kColumn[k] + " changed under an unmoved epoch");
+            std::memcpy(cur, next, nc * 4);
+            forcing_dirty_ |= 1u << k;
+        }
+        forcing_seen_[k] = epochs[k];
+        ++perf_.forcing_cols;
     }
-    if (!differs)
-        return false;
-    forcing_.swap(forcing_next_);
-    return true;
+    return forcing_dirty_ != 0;
 }
 
 void WebGpuSurfaceSolver::pushNodeState() {
@@ -1648,8 +1736,16 @@ void WebGpuSurfaceSolver::pushNodeState() {
 }
 
 bool WebGpuSurfaceSolver::refreshConveyance() {
-    // == InertialEdges::refreshConveyance, on the engine's threads (it scans every edge each
-    // routing step), keeping the f32 copy the device reads.
+    // == InertialEdges::refreshConveyance, on the engine's threads, keeping the f32 copy the
+    // device reads. P4 prep epochs: the scan runs only when a writer moved the mesh's conveyance
+    // epoch (every writer bumps it after writing); OPENSWMM_2D_EPOCH_CHECK=1 scans anyway and
+    // fails on a change under an unmoved epoch.
+    const std::uint64_t epoch = mesh_->edge_conveyance_epoch;
+    const bool moved = epoch != conveyance_seen_;
+    if (!moved && !epoch_check_)
+        return false;
+    conveyance_seen_ = epoch;
+    ++perf_.conveyance_scans;
     const auto& factors = mesh_->edge_conveyance;
     const int workers = std::max(1, opts_->num_threads);
     int changed = 0;
@@ -1663,6 +1759,9 @@ bool WebGpuSurfaceSolver::refreshConveyance() {
         edges_.conveyance[e] = factor;
         conveyance_[e] = static_cast<float>(factor);
     }
+    if (changed != 0 && !moved)
+        throw std::logic_error("[openswmm 2D] WebGPU prep epochs: the edge conveyance changed "
+                               "under an unmoved epoch");
     return changed != 0;
 }
 
@@ -1674,7 +1773,7 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
     const bool conveyance = refreshConveyance();
     const double t_forcing = emscripten_get_now();
     perf_.conveyance_ms += t_forcing - t_begin;
-    const bool forcing = pushForcings();
+    pushForcings(); // forcing_dirty_: the columns to upload
     pushSpecies();
     perf_.forcing_ms += emscripten_get_now() - t_forcing;
     params_.span = static_cast<float>(span);
@@ -1711,15 +1810,16 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
     const std::uint32_t gv = groups(params_.nv, kWorkgroup);
     // VFR: the device's local heads too (the host would otherwise rerun the Newton closure).
     const std::uint64_t head_bytes = vfr_ ? nc * 4 : 0;
-    // The volume each junction point exchanged this advance (it accumulates over the rounds).
-    const std::uint64_t cp_bytes = 2 * np * 4;
+    // The volume each junction point exchanged this advance (it accumulates over the rounds), and
+    // per node the spill the law asked for and the budget withheld (#357).
+    const std::uint64_t cp_bytes = 2 * np * 4, cpn_bytes = 4 * std::uint64_t(ncp_nodes_) * 4;
     // FULL_SWE: the cell momentum, for the published velocity.
     const std::uint64_t q_bytes = swe_ ? 2 * nc * 4 : 0;
     // Transport rows: the cell mass and runoff, and the round's totals (which drain).
     const std::uint64_t spa_bytes = sp_a_.size() * 4, spb_bytes = sp_b_.size() * 4;
     const std::uint64_t read_bytes = ctl_bytes + vol_bytes + led_bytes + flux_bytes + bcs_bytes +
                                      bcu_bytes + head_bytes + cp_bytes + q_bytes + spa_bytes +
-                                     spb_bytes;
+                                     spb_bytes + cpn_bytes;
     perf_.prep_ms += emscripten_get_now() - t_begin;
 
     // One submission per round: a batch of cycles, then the end-of-advance sequence (settle,
@@ -1727,9 +1827,10 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
     // march has landed) and the copies back. A good estimate lands in the first round.
     // The per-advance inputs (rates, conveyance, boundary and junction values).
     auto writeInputs = [&]() {
-        if (forcing)
-            wgpuQueueWriteBuffer(dev_.queue, b.cell_g, kRain * nc * 4, forcing_.data(),
-                                 forcing_.size() * 4);
+        for (std::uint32_t k = 0; k < 4; ++k) // the columns that changed (P4 prep epochs)
+            if (forcing_dirty_ & (1u << k))
+                wgpuQueueWriteBuffer(dev_.queue, b.cell_g, (std::uint64_t(kRain) + k) * nc * 4,
+                                     forcing_.data() + k * nc, nc * 4);
         if (conveyance && ne > 0)
             wgpuQueueWriteBuffer(dev_.queue, b.face_g, kConv * ne * 4, conveyance_.data(), ne * 4);
         if (nbc > 0) {
@@ -1845,9 +1946,14 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
         const std::uint32_t steps = ctl_.steps;
         const double t_round = emscripten_get_now();
         dev_.run([&](const Done& done) {
+            // The records physicsMarch still held go first, with the block written for them; the
+            // host's edits since (the step's bookkeeping, the landing) follow them (recordHeld).
+            const bool held = first && !b.held.empty();
             if (first) {
                 // Later rounds continue from the device's own control block.
-                wgpuQueueWriteBuffer(dev_.queue, b.ctl, 0, &ctl_, sizeof(Ctl));
+                wgpuQueueWriteBuffer(dev_.queue, b.ctl, 0, held ? &b.held_ctl : &ctl_, sizeof(Ctl));
+                if (held)
+                    wgpuQueueWriteBuffer(dev_.queue, b.ctl_next, 0, &ctl_, kCtlHostBytes);
                 wgpuQueueWriteBuffer(dev_.queue, b.params, 0, &params_, sizeof(Params));
             }
             if (first && !inputs_done)
@@ -1861,9 +1967,16 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
             if (first && !inputs_done && spb_bytes) // so do the rows' totals
                 wgpuCommandEncoderClearBuffer(enc, b.face_s, std::uint64_t(params_.off_sp_b) * 4,
                                               spb_bytes);
-            if (first && !inputs_done && np > 0) // exchanged and drawn volumes are per advance
+            if (first && !inputs_done && np > 0) { // exchanged and drawn volumes are per advance
                 wgpuCommandEncoderClearBuffer(enc, b.face_u, std::uint64_t(params_.off_cp_u) * 4,
                                               (2 * np + 2 * std::uint64_t(ncp_nodes_)) * 4);
+                wgpuCommandEncoderClearBuffer( // so are the asked and withheld spills (#357)
+                    enc, b.face_u,
+                    (std::uint64_t(params_.off_cp_u) + 3 * np + 4 * std::uint64_t(ncp_nodes_)) * 4,
+                    cpn_bytes);
+            }
+            if (held)
+                recordHeld(dev_, b, enc, b.held);
             WGPUComputePassEncoder pass = dev_.beginPass(enc, b.group);
             auto go = [&](Pipe k, std::uint32_t n) {
                 wgpuComputePassEncoderSetPipeline(pass, dev_.pipe[int(k)]);
@@ -1899,6 +2012,8 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
                     go(Pipe::TierCount, gc);
                 }
                 go(Pipe::FaceTier, gf);
+                if (order2_)
+                    go(Pipe::VertexTier, gv);
             };
             if (first && conveyance) {
                 // refreshConveyance: close faces whose factor fell to zero, refresh the Perot
@@ -1935,8 +2050,6 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
                         go(Pipe::Gradients, gc);
                         go(Pipe::Faces, gf);
                         go(Pipe::Cells, gc);
-                        if (nruns_ > 0)
-                            go(Pipe::Boundary, gr);
                         if (np > 0) {
                             sub_at(0, 4);
                             go(Pipe::Exchange, gx);
@@ -1947,12 +2060,15 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
                 }
                 for (std::uint32_t sub = 0; sub < (order2_ && !hancock_ ? 0u : params_.nsub);
                      ++sub) {
-                    // Faces due at this base substep, then cells, then the boundary edges and
-                    // the junction exchange. With exchange points the tier-0 cells fire first,
-                    // then the boundary and the exchange, then the slower tiers (== Kokkos).
+                    // Faces due at this base substep, then cells, each boundary cell with its
+                    // boundary edges, then the junction exchange. With exchange points the tier-0
+                    // cells and the boundary fire first, then the exchange, then the slower tiers
+                    // (== Kokkos).
                     if (hancock_) {
-                        // HANCOCK (one tier): the limited gradients and the half-step
-                        // predictor, then the first-order sequence from the advanced traces.
+                        // HANCOCK: the limited gradients and the half-step predictor for the
+                        // cells whose tier is due at this base substep (every cell at one tier
+                        // or in the tail), then the first-order sequence from the advanced
+                        // traces.
                         sub_at(sub, 0);
                         go(Pipe::VertexBounds, gv);
                         go(Pipe::Gradients, gc);
@@ -1961,8 +2077,6 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
                     sub_at(sub, np > 0 ? 1u : 0u);
                     go(Pipe::Faces, gf);
                     go(Pipe::Cells, gc);
-                    if (nruns_ > 0)
-                        go(Pipe::Boundary, gr);
                     if (np > 0) {
                         go(Pipe::Exchange, gx);
                         sub_at(sub, 2u);
@@ -2037,7 +2151,13 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
                 at += spa_bytes;
                 wgpuCommandEncoderCopyBufferToBuffer(
                     enc, b.face_s, std::uint64_t(params_.off_sp_b) * 4, b.pub_stage, at, spb_bytes);
+                at += spb_bytes;
             }
+            if (cpn_bytes)
+                wgpuCommandEncoderCopyBufferToBuffer(
+                    enc, b.face_u,
+                    (std::uint64_t(params_.off_cp_u) + 3 * np + 4 * std::uint64_t(ncp_nodes_)) * 4,
+                    b.pub_stage, at, cpn_bytes);
             submit(dev_, enc);
             mapThen(
                 dev_, b.pub_stage, read_bytes,
@@ -2064,6 +2184,7 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
                         at + flux_bytes + bcs_bytes + bcu_bytes + head_bytes + cp_bytes + q_bytes;
                     std::memcpy(sp_a_.data(), sp, spa_bytes);
                     std::memcpy(sp_b_.data(), sp + spa_bytes, spb_bytes);
+                    std::memcpy(pub_cp_n_.data(), sp + spa_bytes + spb_bytes, cpn_bytes);
                     perf_.copy_ms += emscripten_get_now() - t_copy;
                 },
                 done);
@@ -2072,6 +2193,7 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
         ++perf_.rounds;
         perf_.bytes += read_bytes;
         first = false;
+        b.held.clear();
         cycles_recorded += batch;
         perf_.cycles += batch;
         perf_.finish_chains += finish_chain;
@@ -2116,7 +2238,7 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
     Buffers& b = *buf_;
     const SolverOptions2D& o = *opts_;
     const std::uint32_t gc = groups(params_.nc, kWorkgroup), gf = groups(params_.ne, kWorkgroup);
-    const std::uint32_t gr = groups(params_.nruns, kWorkgroup), gv = groups(params_.nv, kWorkgroup);
+    const std::uint32_t gv = groups(params_.nv, kWorkgroup);
     const std::uint32_t gw = groups(params_.nwd_groups, kWorkgroup);
     const double f = o.coriolisParameter();
     double cs = 0, dc = 0;
@@ -2149,25 +2271,38 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
     // host uses (defer), and go ahead of its own record: the physics kernels read only the
     // physics parameters, which the host sets before deferring and keeps until then. The
     // hydrodynamic step reads the control block as set for it (hydro): the records queued after
-    // it go with it ahead of a decision that writes no block of its own, else alone (flush),
-    // and so before any other host edit of the block; the host's edits after the step
-    // (after_hydro) wait for the read-back of the submission that carries it.
+    // it go with it ahead of a decision that writes no block of its own, and the host's edits
+    // after the step (after_hydro) wait for that submission's read-back; before any other host
+    // edit of the block it is held instead (split, below).
     std::vector<Record> queued;
     bool hydro = false;
     std::function<void()> after_hydro;
+    // The hydrodynamic step, once the host goes on to edit the block (the next step's clock), is
+    // held: it and the records queued after it go first in the next submission in a pass of
+    // their own with the block as set for them (pre), and the host's edits since (after_hydro,
+    // the clock) are copied over the block before that submission's own record (recordHeld).
+    bool split = false;
+    Ctl pre{};
     auto send = [&](bool whole, const Record* record, int what) {
         whole = whole || dirty || hydro;
         dirty = false;
         const double t0 = emscripten_get_now();
         dev_.run([&](const Done& done) {
-            if (whole)
+            if (split) {
+                wgpuQueueWriteBuffer(dev_.queue, b.ctl, 0, &pre, sizeof(Ctl));
+                wgpuQueueWriteBuffer(dev_.queue, b.ctl_next, 0, &ctl_, kCtlHostBytes);
+            } else if (whole) {
                 wgpuQueueWriteBuffer(dev_.queue, b.ctl, 0, &ctl_, sizeof(Ctl));
-            else
+            } else {
                 wgpuQueueWriteBuffer(dev_.queue, b.ctl, offsetof(Ctl, ph_cos), &ctl_.ph_cos, 8 * 4);
+            }
             WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(dev_.device, nullptr);
+            if (split)
+                recordHeld(dev_, b, enc, queued);
             WGPUComputePassEncoder pass = dev_.beginPass(enc, b.group);
-            for (const Record& r : queued)
-                r(pass);
+            if (!split)
+                for (const Record& r : queued)
+                    r(pass);
             if (record)
                 (*record)(pass);
             wgpuComputePassEncoderEnd(pass);
@@ -2179,6 +2314,7 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
                 [&](const void* p) { std::memcpy(&ctl_, p, sizeof(Ctl)); }, done);
         });
         queued.clear();
+        split = false;
         if (hydro) {
             hydro = false;
             after_hydro();
@@ -2280,7 +2416,7 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
         // Leave the interval: the last accepted velocities land with the next record.
         ctl_.ph_state = 0;
         dirty = true;
-        defer([&](WGPUComputePassEncoder pass) { go(pass, Pipe::PhAccept, gc); });
+        defer([go, gc](WGPUComputePassEncoder pass) { go(pass, Pipe::PhAccept, gc); });
     };
     // Half drag, half rotation, mixing, half rotation, half drag (applyMomentumPhysics).
     auto physics = [&](double seconds) {
@@ -2289,8 +2425,9 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
         ctl_.ph_cos = static_cast<float>(std::cos(angle));
         ctl_.ph_sin = static_cast<float>(std::sin(angle));
         const bool drag = params_.nwd_groups > 0, rotate = angle != 0;
+        // By value: held records outlive physicsMarch (Buffers::held).
         if (drag || rotate)
-            defer([&, drag, rotate](WGPUComputePassEncoder pass) {
+            defer([go, gw, gc, drag, rotate](WGPUComputePassEncoder pass) {
                 if (drag)
                     go(pass, Pipe::PhWallDrag, gw);
                 if (rotate)
@@ -2298,7 +2435,7 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
             });
         mix(seconds);
         if (drag || rotate)
-            defer([&, drag, rotate](WGPUComputePassEncoder pass) {
+            defer([go, gw, gc, drag, rotate](WGPUComputePassEncoder pass) {
                 if (rotate)
                     go(pass, Pipe::PhRotate, gc);
                 if (drag)
@@ -2307,8 +2444,13 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
     };
     double t = 0.0;
     while (t < span) {
-        if (hydro)
-            flush(); // before the host edits the clock below
+        if (hydro) {
+            // Before the host edits the clock below: the step is held (split).
+            pre = ctl_;
+            split = true;
+            hydro = false;
+            after_hydro();
+        }
         // Rebuild or refresh, then the hydrodynamic CFL step dt0 (plan, rebuild passes, control).
         ctl_.thi = static_cast<float>(std::floor(t));
         ctl_.tlo = static_cast<float>(t - std::floor(t));
@@ -2334,6 +2476,8 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
                 go(pass, Pipe::Cfl, gc);
                 go(pass, Pipe::TierAssign, gc);
                 go(pass, Pipe::FaceTier, gf);
+                if (order2_)
+                    go(pass, Pipe::VertexTier, gv);
                 go(pass, Pipe::Control, 1);
                 // The mixing rate bound of the step-start state does not depend on dt0: it
                 // rides with the plan and the host reads both from one block (B2 step 2).
@@ -2383,7 +2527,7 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
             ctl_.last_dt = static_cast<float>(dt);
             dirty = true;
         };
-        defer([&](WGPUComputePassEncoder pass) {
+        defer([this, go, sel, gc, gv, gf](WGPUComputePassEncoder pass) {
             sel(pass, 0);
             if (order2_ && !hancock_) {
                 go(pass, Pipe::RkSnapshot, gc);
@@ -2392,8 +2536,6 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
                     go(pass, Pipe::Gradients, gc);
                     go(pass, Pipe::Faces, gf);
                     go(pass, Pipe::Cells, gc);
-                    if (nruns_ > 0)
-                        go(pass, Pipe::Boundary, gr);
                 }
                 go(pass, Pipe::RkAverage, gc);
             } else {
@@ -2404,14 +2546,21 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
                 }
                 go(pass, Pipe::Faces, gf);
                 go(pass, Pipe::Cells, gc);
-                if (nruns_ > 0)
-                    go(pass, Pipe::Boundary, gr);
             }
         });
         t = dt == span - t ? span : t + dt;
         physics(0.5 * dt);
     }
-    flush();
+    // The records still queued are held for the advance's landing round, which records them
+    // first with the block as set for them (held_ctl) and the host's edits since after them.
+    if (!queued.empty()) {
+        b.held_ctl = ctl_;
+        b.held = std::move(queued);
+        if (hydro) {
+            hydro = false;
+            after_hydro();
+        }
+    }
     // Landed: the rounds that follow settle, apply the lazy sources and publish.
     ctl_.thi = static_cast<float>(std::floor(span));
     ctl_.tlo = static_cast<float>(span - std::floor(span));
@@ -2762,6 +2911,19 @@ void WebGpuSurfaceSolver::publish(double span) {
     for (std::size_t k = 0; k < np; ++k)
         exch_[k] = fromUnits(static_cast<std::int64_t>(std::uint64_t(pub_cp_u_[k]) |
                                                        (std::uint64_t(pub_cp_u_[np + k]) << 32)));
+    // Per node slot, the spill asked for and withheld (#357), to the 1D node they stand for.
+    const std::size_t nn = node_slot_node_.size();
+    std::fill(spill_asked_.begin(), spill_asked_.end(), 0.0);
+    std::fill(spill_withheld_.begin(), spill_withheld_.end(), 0.0);
+    for (std::size_t n = 0; n < nn; ++n) {
+        const auto units = [&](std::size_t lo, std::size_t hi) {
+            return fromUnits(static_cast<std::int64_t>(std::uint64_t(pub_cp_n_[lo]) |
+                                                       (std::uint64_t(pub_cp_n_[hi]) << 32)));
+        };
+        const auto ni = static_cast<std::size_t>(node_slot_node_[n]);
+        spill_asked_[ni] = units(n, nn + n);
+        spill_withheld_[ni] = units(2 * nn + n, 3 * nn + n);
+    }
     exch_span_ = span;
     perf_.pub_flux_ms += emscripten_get_now() - t_flux;
     span_ = span;
@@ -2838,7 +3000,8 @@ void WebGpuSurfaceSolver::pinExternalSourceCells(const std::vector<int>& cells) 
         if (c < 0 || c >= nc_)
             throw std::out_of_range("pinExternalSourceCells: cell outside the mesh");
     for (const int c : cells)
-        pins_[static_cast<std::size_t>(c)] = 1u;
+        if (pins_[static_cast<std::size_t>(c)] == 0u) // a boundary cell keeps its run
+            pins_[static_cast<std::size_t>(c)] = kPinNoRun;
     dev_.run([&](const Done& done) {
         wgpuQueueWriteBuffer(dev_.queue, buf_->cell_u, std::uint64_t(kPin) * nc_ * 4, pins_.data(),
                              pins_.size() * 4);
@@ -2851,10 +3014,11 @@ void WebGpuSurfaceSolver::finalize() {
     if (initialized_ && std::getenv("OPENSWMM_PERF"))
         std::fprintf(stderr,
                      "[PERF-2D-WEBGPU] advances=%ld rounds=%ld prep_ms=%.1f (conveyance %.1f, "
-                     "forcing %.1f) gpu_ms=%.1f host_ms=%.1f read_MB=%.1f steps=%ld\n",
+                     "forcing %.1f) gpu_ms=%.1f host_ms=%.1f read_MB=%.1f steps=%ld "
+                     "forcing_cols=%ld conveyance_scans=%ld\n",
                      perf_.advances, perf_.rounds, perf_.prep_ms, perf_.conveyance_ms,
                      perf_.forcing_ms, perf_.gpu_ms, perf_.host_ms, perf_.bytes / 1.0e6,
-                     substeps_run_);
+                     substeps_run_, perf_.forcing_cols, perf_.conveyance_scans);
     if (initialized_ && std::getenv("OPENSWMM_PERF"))
         std::fprintf(
             stderr,
@@ -2888,7 +3052,7 @@ void WebGpuSurfaceSolver::finalize() {
                 wgpuBindGroupRelease(b.group);
             b.group = nullptr;
             for (WGPUBuffer* p : {&b.params, &b.ctl, &b.cell_g, &b.face_g, &b.idx, &b.cell_f,
-                                  &b.cell_u, &b.face_s, &b.face_u, &b.pub_stage})
+                                  &b.cell_u, &b.face_s, &b.face_u, &b.pub_stage, &b.ctl_next})
                 release(*p);
             done();
         });

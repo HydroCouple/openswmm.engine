@@ -286,9 +286,10 @@ remains as a backstop rather than the guarantee. Measured on the SWASHES
 strips of §9.10 the closure runs at roughly two to three times the
 wall-clock of the default. Two further switches belong to it:
 `RECONSTRUCTION_ORDER 2` adds coupled MUSCL reconstruction of
-\f$(\eta,h,u,v)\f$: a weighted least-squares fit to the connected wet
-neighbors (surface and depth only at shorelines), with limited
-face depths, cell-centred shoreline velocity and, in global-step mode,
+\f$(\eta,h,u,v)\f$: a weighted least-squares fit of the surface (and,
+away from shorelines, the velocity) to the connected wet neighbors, with
+the depth taken as the limited surface less the cell's bed slope,
+cell-centred shoreline velocity and, in global-step mode,
 MUSCL-Hancock time stepping by default or SSP-RK2 under
 `ORDER2_TIME_SCHEME RK2` (§9.5.6, §9.5.10). Under RK2, overland
 transport rows keep second order in time: each stage carries them on
@@ -1170,16 +1171,14 @@ are built from whichever applies.
 RK2`) integrates over the global active lists: `LTS_TIERS` is
 reduced to 1 with a notice and every active cell and face fires each
 substep at \f$\Delta t_0\f$. The default MUSCL-Hancock scheme is one
-stage and keeps the tiers on the CPU marcher and the Kokkos
-plugins: a cell's half-step
+stage and keeps the tiers on every marcher: a cell's half-step
 increments are fitted once per its own interval, over its own step,
 and a face beside a coarser cell scales that side's increment to the
 face's time lag (a side of the face's own tier reads the factor 1
 exactly, so one tier reproduces the global-step results bit for bit);
 the cells of a tier refit their gradients at the start of each of
 their intervals, and a frozen coarser neighbor keeps those of its own
-start. The WebGPU marcher still reduces `LTS_TIERS` to 1 with a
-notice at order 2. `LTS_TIERS 1` selects the
+start. `LTS_TIERS 1` selects the
 global-step mode by hand for any closure; it is bit-identical to the
 tiered path on a mesh where tiering finds nothing to separate.
 
@@ -1623,8 +1622,12 @@ the positivity argument is about the volume a cell's faces can remove in
 one step, not about the odd–even mode of the staggered operator.
 
 **Second order (`RECONSTRUCTION_ORDER 2`).** The CPU route reconstructs
-free-surface elevation and depth independently, as well as velocity where
-the wet stencil permits it. The bed used by this flux is the
+the free-surface elevation, and the velocity where the wet stencil
+permits it. The depth follows the limited surface: its gradient is the
+limited surface gradient less the cell's bed slope \f$\nabla z_i\f$, the
+Green–Gauss slope from the cell's vertex elevations. On a triangle that
+is the plane through its three vertices; on a quadrilateral it is the
+mean slope of its bilinear bed. The bed used by this flux is the
 cell-equivalent bed \f$z_i=\eta_i-h_i\f$. With VFR storage this is an
 algebraic equivalent of the stored mean depth, not a replacement for the
 geometric bed used by the volume–stage closure. At face midpoint
@@ -1632,15 +1635,19 @@ geometric bed used by the volume–stage closure. At face midpoint
 
 \f[
 \eta_{if}=\eta_i+\nabla\eta_i^{\ell}\cdot\mathbf{r}_{if},\qquad
-h_{if}=h_i+\nabla h_i^{\ell}\cdot\mathbf{r}_{if},\qquad
-z_{if}=\eta_{if}-h_{if}.
+h_{if}=h_i+(\nabla\eta_i^{\ell}-\nabla z_i)\cdot\mathbf{r}_{if},\qquad
+z_{if}=\eta_{if}-h_{if}=z_i+\nabla z_i\cdot\mathbf{r}_{if}.
 \f]
 
 The superscript \f$\ell\f$ denotes the limited gradient. Reconstructing
 only elevation over a constant cell bed gives the wrong face-depth
-variation on a slope. Reconstructing both quantities permits a smooth
-sloping bed and a smooth water surface while keeping the first-order
-limit when all gradients vanish.
+variation on a slope. Fitting and limiting the depth on its own, as the
+scheme did until #388, clipped its gradient at a smooth depth
+maximum, such as the middle of a sloshing basin, and gave each side of a
+face a different bed. Taking the depth from the limited surface and the
+bed slope gives, in a wet triangle, a face bed equal to the mean of the
+face's two vertex elevations, the same from both sides. A flat surface
+stays flat at every face whatever the bed, so the lake at rest holds.
 
 **Connected wet stencil.** A neighbour contributes only when it is
 active, its depth exceeds `DRY_DEPTH`, and both cell surfaces stand more
@@ -1650,11 +1657,11 @@ same connected water surface. Boundary faces have no neighbour in the
 interior-face incidence list. Cells with
 \f$h_i\le10\,\texttt{DRY_DEPTH}\f$ retain zero gradients.
 
-Each variable is fitted by inverse-distance-squared weighted least
-squares to the connected wet neighbors. In a wet interior all four
-variables are fitted. A rejected dry, inactive or sill-blocked neighbor
-makes the cell a shoreline cell, which fits only \f$\eta\f$ and
-\f$h\f$. For centroid offsets \f$\mathbf{d}_{ij}\f$,
+The surface and the velocity components are fitted by
+inverse-distance-squared weighted least squares to the connected wet
+neighbors. In a wet interior all three are fitted. A rejected dry,
+inactive or sill-blocked neighbor makes the cell a shoreline cell, which
+fits only \f$\eta\f$. For centroid offsets \f$\mathbf{d}_{ij}\f$,
 
 \f[
 M=\sum_j\frac{\mathbf{d}_{ij}\mathbf{d}_{ij}^{T}}
@@ -1675,14 +1682,16 @@ residual film; keeping the exporting cell's velocity avoids that failure
 observed in the distorted-mesh review.
 
 **Limiting and face-depth positivity.** Barth–Jespersen factors constrain
-each variable using connected wet neighbours and their face midpoints,
+the surface and the velocity components using connected wet neighbours and their face midpoints,
 and the midpoints of the cell's wall faces, where the reflecting wall
 flux reads the reconstructed state; all are bounded by the same
 neighbor extrema. Without the wall faces, a lake at rest on a walled
 strip, where every cell touches a wall, left rest from rounding level
-and reached 0.2 m within 200 s. At shoreline or physical-boundary cells, a further check includes every
-face midpoint, including faces omitted from the wet fit. For the already
-limited depth increment \f$\delta h_{if}\f$,
+and reached 0.2 m within 200 s. The depth is not limited on its own. A
+further check at every cell covers every face midpoint, including faces
+omitted from the wet fit, since thin water over a steep bed would
+otherwise reconstruct a negative depth at its downhill faces. For the
+depth increment \f$\delta h_{if}\f$,
 
 \f[
 \theta_i=\min\left(1,\min_{\delta h_{if}<-h_i}
@@ -1692,8 +1701,9 @@ limited depth increment \f$\delta h_{if}\f$,
 \f]
 
 An empty inner minimum imposes no additional reduction. Scaling both
-gradients together preserves their equality for a flat reconstructed
-bed. This is a slope restriction before the Riemann solve; simply
+gradients together keeps a flat surface flat, so the lake at rest holds;
+the face bed then lies the fraction \f$\theta_i\f$ of the way from
+\f$z_i\f$ to the cell's plane. This is a slope restriction before the Riemann solve; simply
 clipping an extrapolated negative depth would define a different
 polynomial. The hydrostatic cut and available-volume flux bound remain
 separate safeguards.
@@ -1738,7 +1748,7 @@ and an aquifer-covered cell below `H_MOVE` stays source-only: its
 sources and cell update run every stage, its faces do not flow.
 
 Requested RK2 second order reduces `LTS_TIERS` to 1 with a notice
-(HANCOCK keeps the tiers on the CPU marcher and the Kokkos plugins, §9.5.6). Active
+(HANCOCK keeps the tiers on every marcher, §9.5.6). Active
 surface transport keeps second order: each of the two stages carries the
 rows on its own first-order upwind mass fluxes, and the stage results are
 averaged with the water, so the rows are second order in time and upwind
@@ -2386,6 +2396,17 @@ A ramp keyed on depth alone would read ≈ 1 at that resting film and pin
 the outfall at a tailwater it can never drain below — a deadlock in
 which the pipe cannot discharge and the cell cannot dry.
 
+An outfall with **no incident hydraulic link** — one that only subcatchments,
+`[INFLOWS]`, dry-weather flow, RDII, groundwater, LID drains or the API feed —
+couples one way. Its net inflow each routing step is delivered to its cells
+exactly as a pipe discharge is (by area, SPREAD receivers included, with the
+node's mixed concentration), but nothing is reserved for it
+(\f$d_o = 0\f$, so its withdrawal bound is zero), the surface stage is not
+cached as its tailwater, and a negative net inflow is not drawn from the
+mesh. The report carries one warning per such outfall naming the one-way
+coupling. Before 2026-12 these mappings were ignored, which lost the runoff
+of a subcatchment draining straight onto the mesh through an outfall.
+
 ### 9.7.3 Cadence
 
 By default the two domains **co-advance every routing step**: the 2D
@@ -2473,14 +2494,28 @@ under `FLAT`, and the cell head for centroid coupling.
 | | | | |
 |---|---|---|---|
 | \f[Q_{drain} \le \frac{\beta \max(V_{c}, 0)}{\Delta t_{0}}\f] | drain | (9-30a) | |
-| \f[\lvert Q_{spill} \rvert\,\Delta t_{0} \le V_{node}\,f_{v} - D_{node}\f] | spill | (9-30b) | |
+| \f[\lvert Q_{spill} \rvert\,\Delta t_{0} \le V_{pond}\,f_{v} - D_{node}\f] | spill | (9-30b) | |
 
-where \f$\beta = 0.8\f$, \f$V_c\f$ is the live coupling-cell volume, \f$f_v\f$ the
-ft³-to-m³ factor and \f$D_{node}\f$ the volume already drawn from that
-node during the current advance — the same stored water cannot spill
-twice within a routing step. The capped \f$Q\,\Delta t_0\f$ is applied
-directly to the coupling cell's volume (floored at zero) and
+where \f$\beta = 0.8\f$, \f$V_c\f$ is the live coupling-cell volume, \f$V_{pond}\f$ the
+pond the node holds above its rim as the router publishes it at the start
+of the routing step (its depth above the rim times the `COUPLING_POND_MODE`
+area; never the storage below the rim, which a spill at the rim cannot
+reach), \f$f_v\f$ the ft³-to-m³ factor and \f$D_{node}\f$ the volume already
+drawn from that node during the current advance — the same stored water
+cannot spill twice within a routing step. The capped \f$Q\,\Delta t_0\f$ is
+applied directly to the coupling cell's volume (floored at zero) and
 accumulated into the point's ledger \f$\int Q\,dt\f$.
+
+The shortfall — what (9-27)–(9-29) asked for and (9-30b) withheld — is
+summed per node over the run and printed as the **Coupled Node Spill Cap
+Summary** (the volumes asked and withheld, the share withheld, the routing
+steps where the budget bound and the first of them), with a `WARNING` when
+a node lost 5 % or more of what was asked; `swmm_2d_get_node_spill_withheld_bulk`
+returns the withheld volumes. A pond that empties within a step is withheld
+correctly. A node refilled within the step — held above its rim by a
+downstream stage or by its inflow — spills at most its pond per step, so
+its steady spill scales with `ROUTING_STEP` until the step is small enough
+for the law itself to bind (issue #357).
 
 **One routing step, in order:**
 
@@ -2679,7 +2714,11 @@ occupancy share of each local-time-stepping tier. Those last two are the
 diagnostic for the two performance mechanisms of §9.5.6 and §9.5.7: a
 mesh with 100 % active cells is telling you the active set is not
 helping, and a tier histogram concentrated in tier 0 is telling you the
-same about local time stepping.
+same about local time stepping. A run under `[2D_OPTIONS] AMR DYNAMIC`
+adds the adapts that changed the run mesh, the families joined and leaves
+split, the coarsening marks the tree's closure refused, and the fewest and
+most run cells; its substep counters sum over the marchers the adapts
+replaced.
 
 Per-cell results — depth, free-surface elevation, velocity, gradients,
 maximum-depth and maximum-velocity envelopes, cumulative volume and a
@@ -2978,6 +3017,34 @@ measurements are in `reviews/cpu_2d_2026_10_03/accuracy_phase9`,
 Full-engine review binaries use a consistent frozen supporting-engine
 build and do not qualify unrelated concurrent 1D changes.
 
+### 9.10.2 Convergence order with a moving shoreline
+
+On the planar and radial Thacker basins, `FULL_SWE` with
+`RECONSTRUCTION_ORDER 2` converges at about first order in the
+\f$L^1\f$ depth error, not second. Expect this whenever the waterline
+moves: shoreline cells keep their cell velocity and fit only the surface
+(§9.5.10), and the limiter clips at the front. The table gives the
+absolute \f$L^1\f$ depth error in m³, with the cell size halved from
+0.1 m to 0.0125 m, under the default HANCOCK time stepping. The decks are
+the SWASHES convergence decks of the benchmark repository.
+
+| Basin, time | `DRY_DEPTH`, `H_MOVE` | 0.1 m | 0.05 m | 0.025 m | 0.0125 m | Orders |
+|---|---|---:|---:|---:|---:|---|
+| Planar, 4 s | 1e-4 m | 7.16e-3 | 3.05e-3 | 1.62e-3 | 1.23e-3 | 1.23, 0.91, 0.40 |
+| Planar, 4 s | 1e-6 m | 7.17e-3 | 3.03e-3 | 1.36e-3 | 6.19e-4 | 1.24, 1.16, 1.13 |
+| Radial, 6 s | 1e-4 m | 1.96e-2 | 9.10e-3 | 4.08e-3 | 2.47e-3 | 1.11, 1.16, 0.73 |
+| Radial, 6 s | 1e-6 m | 1.92e-2 | 8.66e-3 | 3.63e-3 | 1.40e-3 | 1.14, 1.25, 1.37 |
+
+`DRY_DEPTH` sets a floor of its own. Water at or below it carries no
+momentum, which puts the basin out of phase by an amount that does not
+shrink with the mesh: about 3 ms on the planar basin at 1e-4 m. The error
+then stops falling on fine meshes, and the order between the two finest
+planar meshes drops to 0.4. At 1e-6 m the phase error shrinks with the
+mesh and the order stays between 1.1 and 1.4; 1e-8 m gives the same
+errors as 1e-6 m. A convergence study of these basins should therefore
+set `DRY_DEPTH` and `H_MOVE` to 1e-6 m or less. The default `DRY_DEPTH`
+of 1 mm (§9.5.9) has the same effect, more strongly.
+
 ## 9.11 Options
 
 All keys live in `[2D_OPTIONS]`. This section is an index, not a
@@ -3025,7 +3092,7 @@ sections at @ref engine_manual_sect_2D_BOUNDARY_CONDITIONS,
 | `INFILTRATION` | @ref hydrology_ref_ch8_mesh_surface |
 | `INFIL_STEP` | @ref hydrology_ref_ch8_mesh_surface |
 | `INFIL_DEFAULT_METHOD` | @ref hydrology_ref_ch8_mesh_surface |
-| `INFIL_DESTINATION` | @ref hydrology_ref_ch8_mesh_surface; the `AQUIFER_2D` destination is @ref hydrology_ref_ch9_mesh_groundwater |
+| `INFIL_DESTINATION` | @ref hydrology_ref_ch8_mesh_surface; cells under a `[2D_AQUIFER]` take no destination, the aquifer computing their intake (@ref hydrology_ref_ch9_mesh_groundwater) |
 | `EVAPORATION` | §9.8 |
 | `TRANSPORT_POLLUTANTS` | @ref quality_ref_ch10_mesh_quality |
 | `TRANSPORT_MSX` | @ref quality_ref_ch10_mesh_quality |
@@ -3229,8 +3296,12 @@ behaviour it once configured is now described.
   inlet models of §7.6 on the 1D side.
 - **Geometry is planimetric.** Areas, lengths and normals are computed
   in plan (§9.3).
-- **The mesh is fixed.** There is no adaptive refinement; adaptivity is
-  in time (§9.5.6), never in space. Mesh quality is the modeller's
+- **The mesh is never refined beyond its authored cells.** Under the
+  default `AMR OFF` it is fixed and adaptivity is in time (§9.5.6).
+  `[2D_OPTIONS] AMR DYNAMIC` coarsens it toward the base triangles of its
+  `[2D_REFINEMENT]` tree where the water is flat and refines it back toward
+  the authored mesh at the wet/dry front, so the authored cells are the
+  finest the run uses (Engine Manual, Chapter 2). Mesh quality is the modeller's
   responsibility, and it is not a cosmetic one: cell size enters the
   stable step through (9-4), so a handful of tiny cells at a coupling
   point can set the substep for the entire mesh — and under
@@ -3248,9 +3319,13 @@ behaviour it once configured is now described.
 - **Frozen 1D heads within a batch.** With `COUPLING_SYNC` > 0 the 1D
   heads a 2D advance sees are held for the batch. The error grows with
   the span.
-- **Hot start files do not carry 2D state.** Neither the native nor EPA
-  SWMM5 hot start format stores mesh water, aquifer columns, bed or soil heat,
-  or queued surface–groundwater exchange. When coupled mesh/ground heat is
+- **Hot start files carry only part of the 2D state.** The EPA SWMM5
+  format stores none of it. The native format stores the surface water
+  (volumes, heads, depths, face fluxes, infiltration state and species
+  masses, per authored cell under `AMR DYNAMIC`) and the 2D aquifer with
+  its species; FULL_SWE momentum starts at rest (Engine Manual, Chapter 3,
+  Hot Start Files). Neither stores bed or soil heat or queued
+  surface–groundwater exchange. When coupled mesh/ground heat is
   active, the engine refuses hot start save and restore so a partial restart
   cannot silently discard that state.
 - **Coupled thermal continuation uses an engine checkpoint.** The available

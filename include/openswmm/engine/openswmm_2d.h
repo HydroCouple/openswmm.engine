@@ -1145,10 +1145,10 @@ SWMM_ENGINE_API int swmm_2d_get_rainfall(SWMM_Engine engine, int idx, double* ra
  *  @ingroup engine_2d
  *
  * @param[out] method Required method-code destination: 0 natural neighbour, 1 IDW fallback, 2
- * nearest, or -1 without per-cell weights.
+ * nearest, 3 a [2D_RAINFALL] row, or -1 without per-cell weights.
  * @param[out] gage_indices Writable capacity-int array; may be NULL only when capacity is zero.
- * @param[out] weights Writable capacity-double array of matching normalized weights; NULL only
- * for zero capacity.
+ * @param[out] weights Writable capacity-double array of matching normalized weights (for method 3
+ * the row's factor); NULL only for zero capacity.
  * @param[in] capacity Nonnegative array capacity; only min(capacity, *count) rows are copied.
  * @param[out] count Required total contributor count, possibly greater than capacity.
  * @param[in] engine Borrowed live engine handle; all caller storage remains caller-owned.
@@ -1345,6 +1345,29 @@ SWMM_ENGINE_API int swmm_2d_get_rain_volume_bulk(SWMM_Engine engine, double* vol
  * required storage or values. Lifecycle restrictions and additional errors are described above.
  */
 SWMM_ENGINE_API int swmm_2d_get_coupling_volume_bulk(SWMM_Engine engine, double* volumes);
+
+/**
+ * @brief Bulk get, per 1D node, the 1D-to-2D spill volume the per-routing-step pond budget
+ * withheld so far (m3, cumulative; 0 for a node that is not coupled or was never capped).
+ *  @ingroup engine_2d
+ *
+ * @details The live junction exchange caps a coupled node's spill within one routing step at
+ * the pond it held above its rim when the step began (hydraulics reference eq. 9-30b). What the
+ * exchange law asked for beyond that is withheld and counted here, per node and cumulative;
+ * the report prints the same numbers as the Coupled Node Spill Cap Summary. A node refilled
+ * within the step (held above its rim by a stage or an inflow) spills at most its pond per
+ * step, so a value that grows under a steady spill says the spill scales with ROUTING_STEP
+ * (issue #357).
+ * @param[out] volumes Required caller-owned node_count-double array (swmm_node_count) receiving
+ * the withheld volume in m3 per node. No capacity is passed or checked.
+ * @param[in] engine Borrowed live engine handle; all caller storage remains caller-owned.
+ * Serialize calls with stepping and other engine edits.
+ * @note Requires an active surface router. A parsed mesh before initialization
+ * returns SWMM_ERR_LIFECYCLE; other inactive/no-mesh cases return SWMM_ERR_BADPARAM.
+ * @return SWMM_OK on success; SWMM_ERR_BADHANDLE for a null engine; SWMM_ERR_BADPARAM for a
+ * null array. Lifecycle restrictions and additional errors are described above.
+ */
+SWMM_ENGINE_API int swmm_2d_get_node_spill_withheld_bulk(SWMM_Engine engine, double* volumes);
 
 /**
  * @brief Bulk get normal edge flux at every edge of every triangle.
@@ -1874,6 +1897,105 @@ SWMM_ENGINE_API int swmm_2d_force_rainfall(SWMM_Engine engine, int idx, double v
  */
 SWMM_ENGINE_API int swmm_2d_force_rainfall_uniform(SWMM_Engine engine, double value, int mode,
                                                    int persist);
+
+/**
+ * @brief Force rainfall on many cells in one call: every cell, or a list of them.
+ *
+ * Equivalent to ::swmm_2d_force_rainfall on each cell in turn, with one synchronization for the
+ * whole call. Use it for gridded rain or rain computed during a run; for a fixed gage per region
+ * see ::swmm_2d_rainfall_tags_set.
+ *  @ingroup engine_2d
+ *
+ * @param[in] engine Borrowed live engine handle; all caller storage remains caller-owned.
+ * Serialize calls with stepping and other engine edits.
+ * @param[in] idx count zero-based cell indices, or NULL for every cell in index order. Cells not
+ * listed keep their forcing. A repeated index takes its last value.
+ * @param[in] values count finite rates in m/s.
+ * @param[in] count Number of values; must equal the cell count when @p idx is NULL. A list of zero
+ * cells is accepted and changes nothing.
+ * @param[in] mode SWMM_FORCING_NONE to clear, SWMM_FORCING_OVERRIDE to replace, or
+ * SWMM_FORCING_ADD to add.
+ * @param[in] persist SWMM_FORCING_RESET for one routing window or SWMM_FORCING_PERSIST until
+ * cleared.
+ * @note Requires an active surface router, as ::swmm_2d_force_rainfall does. A refused call changes
+ * nothing.
+ * @return SWMM_OK; SWMM_ERR_BADHANDLE; SWMM_ERR_BADINDEX for a cell index out of range;
+ * SWMM_ERR_BADPARAM for a null or non-finite value, a wrong count, an unknown mode or persist, or a
+ * cell whose rainfall a named runtime source owns; SWMM_ERR_LIFECYCLE before initialization and
+ * under [2D_OPTIONS] AMR DYNAMIC.
+ */
+SWMM_ENGINE_API int swmm_2d_force_rainfall_bulk(SWMM_Engine engine, const int* idx,
+                                                const double* values, int count, int mode,
+                                                int persist);
+
+/* =========================================================================
+ * Rainfall by region tag — `[2D_RAINFALL]`
+ * ========================================================================= */
+
+/** @brief Number of `[2D_RAINFALL]` rows.
+ *
+ *  Each row gives the cells carrying one region tag their own rain gage and a factor; every other
+ *  cell follows `[2D_OPTIONS] RAINFALL_MODE`. The rows are model data, available with or without a
+ *  mesh.
+ *
+ *  @param[in] engine Engine handle.
+ *  @param[out] count Row count.
+ *  @returns `SWMM_OK`; `SWMM_ERR_BADHANDLE`; `SWMM_ERR_BADPARAM` on NULL @p count;
+ *           `SWMM_ERR_LIFECYCLE` before a model is open.
+ *  @ingroup engine_2d */
+SWMM_ENGINE_API int swmm_2d_rainfall_tags_count(SWMM_Engine engine, int* count);
+
+/** @brief Read the tag of one `[2D_RAINFALL]` row.
+ *
+ *  Copies up to `buflen-1` bytes and always NUL-terminates (the ::swmm_2d_get_triangle_tag
+ *  convention).
+ *
+ *  @param[in] engine Engine handle.
+ *  @param[in] row    Row in `[0, swmm_2d_rainfall_tags_count)`.
+ *  @param[out] buf   Caller-allocated output buffer.
+ *  @param[in] buflen Capacity of @p buf in bytes; must be > 0.
+ *  @returns `SWMM_OK`; `SWMM_ERR_BADHANDLE`; `SWMM_ERR_BADINDEX`; `SWMM_ERR_BADPARAM`;
+ *           `SWMM_ERR_LIFECYCLE` before a model is open.
+ *  @ingroup engine_2d */
+SWMM_ENGINE_API int swmm_2d_rainfall_tags_get_tag(SWMM_Engine engine, int row, char* buf,
+                                                  int buflen);
+
+/** @brief Read the gage and factor of one `[2D_RAINFALL]` row.
+ *
+ *  @param[in] engine    Engine handle.
+ *  @param[in] row       Row in `[0, swmm_2d_rainfall_tags_count)`.
+ *  @param[out] gage_idx Rain gage index.
+ *  @param[out] factor   Dimensionless factor on the gage's rainfall.
+ *  @returns `SWMM_OK`; `SWMM_ERR_BADHANDLE`; `SWMM_ERR_BADINDEX`; `SWMM_ERR_BADPARAM` on a NULL
+ *           output; `SWMM_ERR_LIFECYCLE` before a model is open.
+ *  @ingroup engine_2d */
+SWMM_ENGINE_API int swmm_2d_rainfall_tags_get(SWMM_Engine engine, int row, int* gage_idx,
+                                              double* factor);
+
+/** @brief Add or replace the `[2D_RAINFALL]` row of a tag.
+ *
+ *  The tag is matched exactly against the cells' tags at initialize, where a tag on no cell is an
+ *  error; it is not checked here, so rows may be set before the mesh. Deleting a gage deletes its
+ *  rows.
+ *
+ *  @param[in] engine   Engine handle.
+ *  @param[in] tag      Region tag; no white space, `;` or `"`, and not starting with `[`.
+ *  @param[in] gage_idx Rain gage index.
+ *  @param[in] factor   Finite factor of 0 or more on the gage's rainfall.
+ *  @returns `SWMM_OK`; `SWMM_ERR_BADHANDLE`; `SWMM_ERR_BADINDEX` for an unknown gage;
+ *           `SWMM_ERR_BADPARAM` for a bad tag or factor; `SWMM_ERR_LIFECYCLE` once initialized.
+ *  @ingroup engine_2d */
+SWMM_ENGINE_API int swmm_2d_rainfall_tags_set(SWMM_Engine engine, const char* tag, int gage_idx,
+                                              double factor);
+
+/** @brief Remove the `[2D_RAINFALL]` row of a tag; its cells follow `RAINFALL_MODE` again.
+ *
+ *  @param[in] engine Engine handle.
+ *  @param[in] tag    Tag to remove; must be non-empty.
+ *  @returns `SWMM_OK` (also when the tag has no row); `SWMM_ERR_BADHANDLE`; `SWMM_ERR_BADPARAM` on
+ *           a NULL or empty tag; `SWMM_ERR_LIFECYCLE` once initialized.
+ *  @ingroup engine_2d */
+SWMM_ENGINE_API int swmm_2d_rainfall_tags_remove(SWMM_Engine engine, const char* tag);
 
 /**
  * @brief Force evaporation on a specific triangle.
@@ -2917,6 +3039,296 @@ SWMM_ENGINE_API int swmm_node_get_2d_lid_state(SWMM_Engine engine, int node_idx,
  * null buffer or a nonpositive count.
  */
 SWMM_ENGINE_API int swmm_node_get_2d_lid_states_bulk(SWMM_Engine engine, int* buf, int count);
+
+/* ============================================================================
+ * [2D_REFINEMENT]: the refinement tree behind the triangles (AMR A2')
+ * plans/2D_AMR_COARSENING_REFRAME_PLAN_2026-12-19.md. A model may carry the
+ * red-green refinement tree its triangles are the closure of: BASE rows (three
+ * vertex ids per base triangle) and SPLIT rows (a node id and the vertex ids at
+ * its three edge midpoints M12, M23, M31, in the order the tree was built). The
+ * rows ride with the mesh in the .inp, the .2dm and the GeoPackage. At
+ * initialize the engine attaches the tree and compares its closure to the
+ * cells; a tree that does not match is reported once in the warnings and
+ * ignored. Under AMR OFF the rows change nothing.
+ * ========================================================================== */
+
+/**
+ * @brief Number of [2D_REFINEMENT] rows the open model's mesh holds.
+ *  @ingroup engine_2d
+ *
+ * @param[in] engine Borrowed live engine handle; all caller storage remains caller-owned.
+ * Serialize calls with stepping and other engine edits.
+ * @param[out] n_base Required destination for the BASE row count (3 ints each).
+ * @param[out] n_split Required destination for the SPLIT row count (4 ints each).
+ * @note Requires a parsed mesh; no initialized hydraulic state is needed.
+ * @return SWMM_OK on success; SWMM_ERR_BADHANDLE for a null engine; SWMM_ERR_BADPARAM for a
+ * null destination or a model without a mesh.
+ */
+SWMM_ENGINE_API int swmm_2d_refinement_count(SWMM_Engine engine, int* n_base, int* n_split);
+
+/**
+ * @brief Copy the [2D_REFINEMENT] rows: BASE rows as V1 V2 V3 and SPLIT rows as NODE M12 M23 M31.
+ *  @ingroup engine_2d
+ *
+ * @param[in] engine Borrowed live engine handle; all caller storage remains caller-owned.
+ * Serialize calls with stepping and other engine edits.
+ * @param[out] base Caller-owned array of at least base_cap ints; receives 3 ints per BASE row.
+ * May be NULL when the model holds no BASE row.
+ * @param[in] base_cap Capacity of base in ints; at least 3 * n_base.
+ * @param[out] split Caller-owned array of at least split_cap ints; receives 4 ints per SPLIT row.
+ * May be NULL when the model holds no SPLIT row.
+ * @param[in] split_cap Capacity of split in ints; at least 4 * n_split.
+ * @note Requires a parsed mesh; no initialized hydraulic state is needed.
+ * @return SWMM_OK on success; SWMM_ERR_BADHANDLE for a null engine; SWMM_ERR_BADPARAM for a
+ * missing or too small array or a model without a mesh.
+ */
+SWMM_ENGINE_API int swmm_2d_refinement_get(SWMM_Engine engine, int* base, int base_cap, int* split,
+                                           int split_cap);
+
+/**
+ * @brief Replace the [2D_REFINEMENT] rows of the open model's mesh.
+ *  @ingroup engine_2d
+ *
+ * The rows are stored as given and written with the mesh; they are checked against the cells
+ * at initialize (see swmm_2d_refinement_check()). Zero BASE rows clears the tree.
+ *
+ * @param[in] engine Borrowed live engine handle; all caller storage remains caller-owned.
+ * Serialize calls with stepping and other engine edits.
+ * @param[in] base 3 * n_base ints: V1 V2 V3 per base triangle. May be NULL when n_base is 0.
+ * @param[in] n_base Number of BASE rows; 0 clears every row.
+ * @param[in] split 4 * n_split ints: NODE M12 M23 M31 per split. May be NULL when n_split is 0.
+ * @param[in] n_split Number of SPLIT rows; must be 0 when n_base is 0.
+ * @note Requires a parsed mesh; no initialized hydraulic state is needed.
+ * @return SWMM_OK on success; SWMM_ERR_BADHANDLE for a null engine; SWMM_ERR_BADPARAM for a
+ * negative count, a null array with a positive count, SPLIT rows without BASE rows, or a model
+ * without a mesh.
+ */
+SWMM_ENGINE_API int swmm_2d_refinement_set(SWMM_Engine engine, const int* base, int n_base,
+                                           const int* split, int n_split);
+
+/**
+ * @brief Attach the mesh's [2D_REFINEMENT] rows and compare their closure to the cells, as
+ * initialize does.
+ *  @ingroup engine_2d
+ *
+ * @param[in] engine Borrowed live engine handle; all caller storage remains caller-owned.
+ * Serialize calls with stepping and other engine edits.
+ * @param[out] valid Required destination: 1 when the rows attach and their closure is the
+ * cells in order, else 0 (also for a mesh without rows).
+ * @param[out] msg Optional caller-owned buffer for the reason when valid is 0; always
+ * terminated, empty when valid. NULL to skip.
+ * @param[in] msg_len Capacity of msg in bytes.
+ * @note Requires a parsed mesh; no initialized hydraulic state is needed.
+ * @return SWMM_OK on success; SWMM_ERR_BADHANDLE for a null engine; SWMM_ERR_BADPARAM for a
+ * null valid or a model without a mesh.
+ */
+SWMM_ENGINE_API int swmm_2d_refinement_check(SWMM_Engine engine, int* valid, char* msg,
+                                             int msg_len);
+
+/**
+ * @brief A standalone red-green refinement forest over a base triangle mesh: the tool a mesher
+ * builds a [2D_REFINEMENT] tree with. Not tied to an engine.
+ *  @ingroup engine_2d
+ */
+typedef void* SWMM_2DForest;
+
+/**
+ * @brief Create a forest with one leaf per base triangle.
+ *  @ingroup engine_2d
+ *
+ * @param[in] n_vertices Number of base vertices (at least 3).
+ * @param[in] x, y, z Caller-owned coordinate arrays of n_vertices entries each; copied.
+ * @param[in] n_triangles Number of base triangles (at least 1).
+ * @param[in] tri Caller-owned 3 * n_triangles vertex ids, counterclockwise; copied.
+ * @return The forest, to be released with swmm_2d_forest_destroy(); NULL when an argument is
+ * missing, a vertex id is out of range, a triangle repeats a vertex or an edge is shared by
+ * more than two triangles. swmm_2d_forest_last_error() then says which.
+ */
+SWMM_ENGINE_API SWMM_2DForest swmm_2d_forest_create(int n_vertices, const double* x,
+                                                    const double* y, const double* z,
+                                                    int n_triangles, const int* tri);
+
+/**
+ * @brief The reason the last swmm_2d_forest_create() on this thread returned NULL; empty after
+ * a success. Owned by the library; valid until the next create on the same thread.
+ *  @ingroup engine_2d
+ */
+SWMM_ENGINE_API const char* swmm_2d_forest_last_error(void);
+
+/**
+ * @brief Release a forest. NULL is ignored.
+ *  @ingroup engine_2d
+ */
+SWMM_ENGINE_API void swmm_2d_forest_destroy(SWMM_2DForest forest);
+
+/**
+ * @brief Vertex, node and leaf counts of a forest. Each destination may be NULL.
+ *  @ingroup engine_2d
+ * @return SWMM_OK; SWMM_ERR_BADHANDLE for a null forest.
+ */
+SWMM_ENGINE_API int swmm_2d_forest_counts(SWMM_2DForest forest, int* vertices, int* nodes,
+                                          int* leaves);
+
+/**
+ * @brief The red leaves in leaf order (base cell order, then depth-first child order).
+ *  @ingroup engine_2d
+ * @param[in] forest Live forest handle; NULL is refused.
+ * @param[out] nodes Caller-owned array of at least cap ints; receives the leaf node ids.
+ * @param[in] cap Capacity in ints; at least the leaf count.
+ * @return SWMM_OK; SWMM_ERR_BADHANDLE for a null forest; SWMM_ERR_BADPARAM for a missing or too
+ * small array.
+ */
+SWMM_ENGINE_API int swmm_2d_forest_leaves(SWMM_2DForest forest, int* nodes, int cap);
+
+/**
+ * @brief One node: its three vertex ids, level (0 for a base triangle) and whether it is a
+ * leaf. Each destination may be NULL.
+ *  @ingroup engine_2d
+ * @return SWMM_OK; SWMM_ERR_BADHANDLE for a null forest; SWMM_ERR_BADINDEX for a node out of
+ * range.
+ */
+SWMM_ENGINE_API int swmm_2d_forest_node(SWMM_2DForest forest, int node, int* v1, int* v2, int* v3,
+                                        int* level, int* is_leaf);
+
+/**
+ * @brief Split each listed leaf red, with whatever balance (2:1) and closure then require.
+ *  @ingroup engine_2d
+ *
+ * New midpoints take the mean elevation of their edge's ends; set them with
+ * swmm_2d_forest_set_vertex_z() afterwards. Ids out of range and nodes that are not leaves are
+ * ignored.
+ *
+ * @param[in] forest Live forest handle; NULL is refused.
+ * @param[in] nodes Caller-owned array of count node ids; may be NULL when count is 0.
+ * @param[in] count Number of ids.
+ * @param[out] splits Optional destination for the number of red splits made, the listed ones
+ * included.
+ * @return SWMM_OK; SWMM_ERR_BADHANDLE for a null forest; SWMM_ERR_BADPARAM for a negative
+ * count or a null array with a positive count.
+ */
+SWMM_ENGINE_API int swmm_2d_forest_refine(SWMM_2DForest forest, const int* nodes, int count,
+                                          int* splits);
+
+/**
+ * @brief Coordinates of one vertex, base or midpoint. Each destination may be NULL.
+ *  @ingroup engine_2d
+ * @return SWMM_OK; SWMM_ERR_BADHANDLE for a null forest; SWMM_ERR_BADINDEX for a vertex out
+ * of range.
+ */
+SWMM_ENGINE_API int swmm_2d_forest_vertex_get_xyz(SWMM_2DForest forest, int vertex, double* x,
+                                                  double* y, double* z);
+
+/**
+ * @brief Coordinates of every vertex, base vertices first, then midpoints in creation order.
+ *  @ingroup engine_2d
+ * @param[in] forest Live forest handle; NULL is refused.
+ * @param[out] x, y, z Caller-owned arrays of at least cap doubles each.
+ * @param[in] cap Capacity in doubles; at least the vertex count.
+ * @return SWMM_OK; SWMM_ERR_BADHANDLE for a null forest; SWMM_ERR_BADPARAM for a missing or too
+ * small array.
+ */
+SWMM_ENGINE_API int swmm_2d_forest_vertices(SWMM_2DForest forest, double* x, double* y, double* z,
+                                            int cap);
+
+/**
+ * @brief Set one vertex's elevation (a terrain sample at a new midpoint).
+ *  @ingroup engine_2d
+ * @return SWMM_OK; SWMM_ERR_BADHANDLE for a null forest; SWMM_ERR_BADINDEX for a vertex out
+ * of range.
+ */
+SWMM_ENGINE_API int swmm_2d_forest_set_vertex_z(SWMM_2DForest forest, int vertex, double z);
+
+/**
+ * @brief Set the elevations of count vertices at once; nothing changes when any id is out of
+ * range.
+ *  @ingroup engine_2d
+ * @return SWMM_OK; SWMM_ERR_BADHANDLE for a null forest; SWMM_ERR_BADPARAM for a negative
+ * count or a null array with a positive count; SWMM_ERR_BADINDEX for a vertex out of range.
+ */
+SWMM_ENGINE_API int swmm_2d_forest_set_vertex_z_bulk(SWMM_2DForest forest, const int* vertices,
+                                                     const double* z, int count);
+
+/**
+ * @brief The terrain a node hides: the largest distance from the plane through its corners to
+ * a midpoint inside it, over every node below. 0 for a node that was never split.
+ *  @ingroup engine_2d
+ * @return SWMM_OK; SWMM_ERR_BADHANDLE for a null forest; SWMM_ERR_BADINDEX for a node out of
+ * range; SWMM_ERR_BADPARAM for a null destination.
+ */
+SWMM_ENGINE_API int swmm_2d_forest_terrain_error(SWMM_2DForest forest, int node, double* error);
+
+/**
+ * @brief Vertex and cell counts of the conforming closure (the mesh to write: red leaves and
+ * green halves). Each destination may be NULL.
+ *  @ingroup engine_2d
+ * @return SWMM_OK; SWMM_ERR_BADHANDLE for a null forest.
+ */
+SWMM_ENGINE_API int swmm_2d_forest_closure_counts(SWMM_2DForest forest, int* vertices, int* cells);
+
+/**
+ * @brief Coordinates of the closure's vertices (the forest's vertices in the same numbering).
+ *  @ingroup engine_2d
+ * @param[in] forest Live forest handle; NULL is refused.
+ * @param[out] x, y, z Caller-owned arrays of at least cap doubles each.
+ * @param[in] cap Capacity in doubles; at least the closure's vertex count.
+ * @return SWMM_OK; SWMM_ERR_BADHANDLE for a null forest; SWMM_ERR_BADPARAM for a missing or too
+ * small array.
+ */
+SWMM_ENGINE_API int swmm_2d_forest_closure_vertices(SWMM_2DForest forest, double* x, double* y,
+                                                    double* z, int cap);
+
+/**
+ * @brief The closure's cells: three vertex ids each, counterclockwise, with the tree node each
+ * cell comes from, its level, and 1 for a green half.
+ *  @ingroup engine_2d
+ * @param[in] forest Live forest handle; NULL is refused.
+ * @param[out] tri Caller-owned array of at least 3 * cap ints.
+ * @param[out] node, level, green Optional caller-owned arrays of at least cap ints each.
+ * @param[in] cap Capacity in cells; at least the closure's cell count.
+ * @return SWMM_OK; SWMM_ERR_BADHANDLE for a null forest; SWMM_ERR_BADPARAM for a missing tri or
+ * a too small capacity.
+ */
+SWMM_ENGINE_API int swmm_2d_forest_closure_cells(SWMM_2DForest forest, int* tri, int* node,
+                                                 int* level, int* green, int cap);
+
+/**
+ * @brief Row counts of the [2D_REFINEMENT] section that re-creates the forest's tree. Each
+ * destination may be NULL.
+ *  @ingroup engine_2d
+ * @return SWMM_OK; SWMM_ERR_BADHANDLE for a null forest.
+ */
+SWMM_ENGINE_API int swmm_2d_forest_rows_counts(SWMM_2DForest forest, int* n_base, int* n_split);
+
+/**
+ * @brief The [2D_REFINEMENT] rows: BASE rows as V1 V2 V3 and SPLIT rows as NODE M12 M23 M31,
+ * numbered as the closure is. Written after the closure, the rows and the mesh describe the
+ * same tree; swmm_2d_refinement_set() stores them in a model.
+ *  @ingroup engine_2d
+ * @param[in] forest Live forest handle; NULL is refused.
+ * @param[out] base Caller-owned array of at least base_cap ints (3 per BASE row).
+ * @param[in] base_cap Capacity in ints.
+ * @param[out] split Caller-owned array of at least split_cap ints (4 per SPLIT row); may be
+ * NULL when there is no SPLIT row.
+ * @param[in] split_cap Capacity in ints.
+ * @return SWMM_OK; SWMM_ERR_BADHANDLE for a null forest; SWMM_ERR_BADPARAM for a missing or too
+ * small array.
+ */
+SWMM_ENGINE_API int swmm_2d_forest_rows(SWMM_2DForest forest, int* base, int base_cap, int* split,
+                                        int split_cap);
+
+/**
+ * @brief The [2D_REFINEMENT] section as text, ready to append to a .inp or .2dm.
+ *  @ingroup engine_2d
+ * @param[in] forest Live forest handle; NULL is refused.
+ * @param[out] buf Optional caller-owned buffer of cap bytes; always terminated when written.
+ * NULL to ask only for the size.
+ * @param[in] cap Capacity of buf in bytes.
+ * @param[out] needed Optional destination for the size needed, the terminator included.
+ * @return SWMM_OK when the text fits or only the size was asked for; SWMM_ERR_BADHANDLE for a
+ * null forest; SWMM_ERR_BADPARAM when buf is too small (needed is still set and buf holds the
+ * terminated prefix).
+ */
+SWMM_ENGINE_API int swmm_2d_forest_section(SWMM_2DForest forest, char* buf, int cap, int* needed);
 
 #ifdef __cplusplus
 } /* extern "C" */

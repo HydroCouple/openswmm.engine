@@ -23,6 +23,1244 @@ retroactive.
 
 ## [Unreleased]
 
+- **Rainfall per region of the 2D mesh (#411).** A new section, `[2D_RAINFALL]`
+  (`TAG GAGE [FACTOR]`), gives the cells carrying a tag their own rain gage and factor; the other
+  cells follow `RAINFALL_MODE`. A tag on no cell is an error at initialize. C API
+  `swmm_2d_rainfall_tags_count/get_tag/get/set/remove`; Python `surface2d.rainfall_tags`.
+- **Bulk 2D rainfall forcing (#411).** `swmm_2d_force_rainfall_bulk()` (Python
+  `surface2d.force_rainfall_bulk()`) sets the rate of every cell, or of a list of cells, in one
+  call, and changes nothing if any entry is refused.
+- **2D forcing setters no longer pull the surface from the GPU (#411).** Each call transferred and
+  cleared the applied infiltration and coupling of every cell, so forcing a mesh cell by cell cost
+  a device round trip per cell. The setters now read nothing back, and the Kokkos solver drains
+  those arrays at most once between advances, which also helps loops over the per-cell getters.
+- **A revision can keep content that is not part of the model (#409).** `swmm_scn_attach()` keeps
+  text with a revision under a kind, one per kind (attaching again replaces it), and
+  `swmm_scn_attachments()` lists a revision's attachments, all of them or one kind. They are stored
+  in a new provenance table, `prov_attachments`, which an older file gains the next time its
+  history is used. No hash, compare, patch or merge sees them. SWMMVis will keep its map view
+  there. Python: `History.attach()` and `History.attachments()`, which return `Attachment`
+  records.
+- **Each platform's engine package has its own file name (2026-12-21).** The packages are now
+  `openswmm-engine-<version>-<os>-<arch>` (`linux-x64`, `macos-arm64`, `macos-x64`,
+  `windows-x64`), and the folder inside each archive carries the same name. They were all
+  `openswmm-engine-<version>`, so the GitHub Release, where a name can be used once, kept one
+  platform's `.zip` and one `.tar.gz`: `v6.0.0-alpha.3` has a single engine zip.
+- **The Windows and Linux engine packages carry the CUDA plugin (2026-12-21).** `deployment.yml`
+  installs the CUDA Toolkit's compiler on the hosted runners (CUDA 13.5; no GPU or driver is
+  needed to compile), builds `openswmm_gpu_cuda` in a second build tree with the `Windows-cuda` or
+  new `Linux-cuda` preset, and installs it with its CUDA runtime library beside the OpenMP plugin
+  through the new `OPENSWMM_GPU_EXTRA_PLUGIN_DIR` option. The engine accepts the plugin because
+  both trees share the compiler and flags of the build contract. The plugin is compiled only: no
+  workflow runs it, and it needs the user's NVIDIA driver. Linux CUDA builds now compile device
+  code through CMake's CUDA language, as Windows does, so they carry all six GPU architectures
+  (Turing to Blackwell) instead of one and no longer use `nvcc_wrapper` as the C++ compiler
+  (Kokkos overlay port-version 6, which also backports upstream's fix for an
+  MSVC error in `ViewCtorProp` under nvcc).
+- **The Linux x86_64 and Windows Python wheels carry the CUDA plugin (2026-12-22).** The
+  `manylinux` x86_64 and `win_amd64` wheels now hold `openswmm_gpu_cuda` in `openswmm/engine/`,
+  where `import openswmm` already registers plugins, so a model run from Python on a machine with
+  an NVIDIA GPU and driver can use it with no other install. The plugin is built in the wheel
+  build itself, from a second configure of `python/` with the same compiler and flags
+  (`scripts/build_wheel_cuda_plugin.py`, which also installs the CUDA compiler from NVIDIA's
+  per-component archives after checking each against NVIDIA's SHA-256): in the `manylinux`
+  container on Linux, in a workflow step on Windows. The engine package's plugin could not be
+  reused, because the build contract ties a plugin to one compiler and set of flags. The NVIDIA
+  driver library is kept out of the wheel (`auditwheel repair --exclude libcuda.so.1`). These
+  wheels hold the CUDA plugin only, so `import openswmm` now also registers the
+  `openswmm-gpu-omp` companion beside them; it is still left out when the wheel has its own
+  OpenMP plugin. The `musllinux`, aarch64 and macOS wheels are unchanged. On a machine without
+  an NVIDIA driver the plugin cannot load and the run uses the CPU, as before. No workflow runs
+  the plugin.
+- **Release builds check that a packaged GPU plugin matches its engine (2026-12-22).**
+  `scripts/check_gpu_plugin_contract.py` reads the build contract from the engine library and
+  from each `openswmm_gpu_<backend>` plugin in a wheel, archive or directory, without loading
+  them, and fails when a required plugin is missing or was built for another engine. The engine
+  refuses such a plugin at run time and runs on the CPU, which no build step showed before.
+  `deployment.yml` runs it on the Linux and Windows engine packages and on the wheels that carry
+  the CUDA plugin.
+- **Particle tracking post-processor and C API.** The 2D mass-tracer random-walk particle
+  tracker that lived in the GUI moved into the engine as a headless post-processor over saved 2D
+  HDF5 results (`src/engine/output/ParticleTracker.*`, `ParticleTraceJob.*`,
+  `ParticleTraceFile.*`): RT0 flux reconstruction on the display fan, Ito random walk with
+  constant/Elder/eddy-viscosity/Fischer dispersion, stranding, decay, expiry, outflow-edge and 1D
+  coupling exits, per-cell concentrations, arrival targets, and the version 1 `.ptrace-<n>.h5`
+  sidecar writer and reader (byte-compatible with the GUI's files). New public header
+  `openswmm_particle_tracking.h`: `swmm_ptrack_*` (open results, settings, schedule, sources,
+  targets, run with a cancellable progress callback, run summary) and `swmm_ptrace_*` (read a
+  sidecar: header, frames, particles, concentration, balance, exits, arrivals). Unit tests
+  `test_particle_tracker` (analytic) and `test_particle_tracking_api` (end to end, artifacts under
+  `tests/output/particle_tracking_2026-12-21/`).
+- **Slot-sealed junctions that share a conduit take their Newton step together (#387).** Under
+  `SURCHARGE_METHOD SLOT` (and `DYNAMIC_SLOT`), each junction above its crown took a Newton step with its
+  neighbours' heads held fixed. Along a run of such junctions the trials then converged at about 0.71 per trial
+  or slower: in `extran3-rtc` 48 % of steps ran out of trials, and `many-isolated-nodes-special` took 4.8 trials
+  per step. Adjoining sealed junctions are now solved together, the same step with the conduits' coupling kept,
+  by preconditioned conjugate gradients. `extran3-rtc` goes to 0.7 % of steps unconverged (0.8 % before the
+  Newton step was introduced) with its continuity unchanged, `kevin-test-model` from 1.7 % to 0.1 %, and
+  `many-isolated-nodes-special` to 3.4 trials. A sealed junction with no sealed neighbour, and a flooded one,
+  keeps its own step, so models without adjoining sealed junctions give the same results as before. Both
+  engines change alike.
+- **2D `RECONSTRUCTION_ORDER 2` takes the face depth from the limited water surface and the cell's bed slope
+  (#388).** The depth was fitted and limited on its own. That clipped the smooth depth maximum of a sloshing
+  basin and left a bed step at every face. The depth is now the limited surface less the slope of the cell's
+  bed: the plane through a triangle's three vertices, or a quad's mean slope. It is kept nonnegative at every
+  face. On a triangle mesh both sides of a face now reconstruct the same bed. On the planar Thacker basin
+  (0.1 m to 0.0125 m cells) the depth error at 4 s falls by 14 % to 37 %. With `DRY_DEPTH` 1e-6 m it falls by
+  13 % to 56 %, and the order of convergence stays between 1.1 and 1.2, where it had fallen to 0.75. On the
+  radial basin the error falls by 4 % to 11 % at 2 s and changes by between -4 % and +4 % at 6 s. At the
+  deck's `DRY_DEPTH` of 1e-4 m the planar basin stays about 3 ms out of phase on every mesh: water shallower
+  than `DRY_DEPTH` carries no momentum. This changes every order-2 2D result. The CPU, Kokkos and WebGPU
+  marchers change together. The reference manual (§9.5.10 and a new §9.10.2) gives the convergence order to
+  expect with a moving shoreline and why convergence studies need `DRY_DEPTH` 1e-6 m.
+- **A macOS Release build links on Xcode 27.3 (#403).** The GeoPackage code is now a CMake OBJECT library, which
+  the engine links object by object. It used to be a static archive linked whole. Xcode 27.3's `ar` writes an
+  archive of 13 or more LTO objects in a form ld rejects ("linking with album file"), so the `Darwin` preset's
+  build failed at the engine library. With no archive, no whole-archive link flags are needed on any platform.
+  `libopenswmm.geopackage.a` is no longer built or installed. The installed
+  `OpenSWMMEngine::openswmm_geopackage` target now carries only its compile definition, include path and SQLite
+  link. The engine library still contains the GeoPackage code and exports every `swmm_gpkg_*` function, as before.
+- **Python's `History.switch()` can name the author of parked changes.** `author`, `agent_session` and `app`
+  are as for `commit()` and go to `swmm_scn_switch_as()`. Without them the rule is unchanged.
+- **Python's `change_flow_units()` raises for an unknown units code every time.** After another units change
+  or a dry run on the same model, an unknown code returned a result that listed the earlier change's sections
+  instead of raising `BadParamError`, because the engine keeps those rows when it refuses the code. The
+  description of `Solver.is_between_events` now says what it reports: whether the model has any `[EVENTS]`
+  window, not whether routing is being skipped at the current time.
+- **An unknown inlet placement word no longer makes the legacy reader run past its word list.** The list of
+  `[INLET_USAGE]` placements had no end marker, so a word other than `AUTOMATIC`, `ON_GRADE` or `ON_SAG` was
+  compared with whatever followed it in memory before the row was refused. EPA SWMM has the same defect.
+- **The legacy reader frees a treatment expression it refuses.** A syntax error part of the way through left the
+  pieces already parsed allocated. What it accepts and what each expression evaluates to are unchanged.
+- **The temporary model file written when flow units change and values are kept is not world-writable.** It is
+  created as the engine's other output files are.
+- **On Windows, patches, ID maps and PROV documents may have names in any alphabet.** The scenario functions
+  opened them in the system code page, so a name with other characters was not found or was written
+  misspelled, and a patch could not replace such an `.inp` file. The `openswmm` command now receives its
+  arguments as UTF-8 too, so a model with such a name also runs from the command line (Windows 10 version
+  1903 or later).
+- **A running simulation can be asked to stop.** `swmm_engine_request_cancel()` sets a flag the next
+  `swmm_engine_step()` consumes: that step (also one inside `swmm_engine_stride()`, `swmm_engine_advance_to()`
+  or the `swmm_engine_run*()` loop) returns `SWMM_ERR_CANCELLED` before advancing. The lifecycle and error
+  state are untouched, so `swmm_engine_end()` finalizes the accepted steps and stepping may resume. It is the
+  one engine call another thread may make while the owning thread is inside a step; a progress callback may
+  make it with the engine it is given, which is how a `swmm_engine_run*()` caller cancels. Python:
+  `Solver.request_cancel()`; a `run_with_callback()` callback that returns `False` cancels the run, and both
+  `run()` and `run_with_callback()` now release the GIL while the engine runs.
+- **Python binds the rest of the December C API and types what it returns.** `Solver.open_error_locations`
+  pairs each `open_errors` message with the `[SECTION]` and 1-based `.inp` line it was read at
+  (`InputError`, from `swmm_get_error_location_at()`). `gpu_set_device()`, `gpu_device()`, `gpu_devices()`
+  (`GpuDevice` records) and `gpu_active_device()` expose the process-wide GPU device choice and the devices
+  each backend's plugin sees. `Solver.plugins_count/plugin_get/plugin_set/plugin_remove` read and edit the
+  `[PLUGINS]` rows of an opened model, as `ModelBuilder` already could. `UnitsChangeMode` and
+  `UnitsChangeDetailKind` name the `change_flow_units()` modes and detail kinds. `backend_info()` returns a
+  `BackendInfo` record (was a dict), and `History.status/refs/compare/log`, `inspect_patch()`,
+  `History.check_patch/apply_patch` and `apply_patch_to_inp()` return `HistoryStatus`, `HistoryRef`,
+  `HistoryChange`, `Revision`, `PatchInfo` and `PatchReport`/`PatchChange` records (were dicts): read
+  fields by attribute, or `._asdict()` for JSON. The History calls that write release the GIL.
+  `capabilities()` gains `abi_tag`, `backends` (each backend's usability per solver) and `gpu_devices`.
+- **The catalog's effects are reviewed, and an unreviewed method fails the check.** `gen_catalog.py` derives
+  `read` from the C symbols a method wraps (about a hundred getters whose C names carry `init`, `step`,
+  `start`, `end`, `run`, `stride`, `read` or `apply` were `write` by default), classifies `rename_*` as
+  `structural`, and refuses a method no rule places until it is listed in `catalog_overrides.json`;
+  35 such methods were reviewed. `api_drift_audit.py` now sees anonymous `typedef enum { ... } SWMM_X;`
+  enums, and CI runs `engine_feature_gaps.py --check` and `python_surface.py --check` with the other
+  contracts.
+- **A GeoPackage or HDF5 model opens from a read-only folder, and one that cannot be opened says why.**
+  A GeoPackage is saved in SQLite's WAL mode, which needs to create a file beside the database even to
+  read it, so a model in a folder that cannot be written did not open. It is now read as immutable there
+  (when no `-wal` file holds content), as restart records already were. The input files and component
+  configurations a container carries are unpacked beside it as before; where that folder cannot be
+  written they go to a temporary folder, which a warning names and which is removed when the model
+  closes. `swmm_get_last_error_msg` now gives the container reader's reason when an open fails, such as
+  a missing file or one that is not a GeoPackage; it was empty.
+
+- **2D adaptive mesh refinement, release 1: a model may carry the refinement tree its mesh is the closure of.**
+  A new `[2D_REFINEMENT]` section holds the red-green tree behind an all-triangle mesh: `BASE V1 V2 V3` rows
+  name the base triangles and `SPLIT NODE M12 M23 M31` rows the red splits, in the order the tree was built.
+  The rows ride with the mesh in the .inp, the .2dm sidecar and the GeoPackage (table `mesh_2d_refinement`).
+  At initialize the engine attaches the tree to the authored vertices and compares its conforming closure to
+  `[2D_TRIANGLES]`; a tree that does not match is reported once ("WARNING: [2D_REFINEMENT] ignored: ...") and
+  the run uses the authored mesh. A tree-carrying model runs byte-identical to the same model without the
+  section, and a model without one is written as before. `[2D_OPTIONS]` gains `AMR OFF|DYNAMIC` (default OFF;
+  DYNAMIC is refused until the coarsening solver lands) and `AMR_TERRAIN_TOL` (meters, default 0.05). The C API
+  gains `swmm_2d_refinement_count/get/set/check` for an open model's rows and a standalone forest for meshers,
+  `swmm_2d_forest_*` (create from a base mesh, refine marked leaves with 2:1 balance and green closure, read
+  and set the new midpoints, exact per-node terrain error, the closure to write as the mesh, the rows and the
+  section text); Python mirrors them as `Surface2D.refinement_rows/set_refinement/refinement_check` and
+  `RefinementForest`. No existing run changes.
+
+- **2D adaptive mesh refinement, release 2: `[2D_OPTIONS] AMR DYNAMIC` runs.** The run mesh coarsens from the
+  authored mesh toward the base of its `[2D_REFINEMENT]` tree where the water is flat and the bed a coarse cell
+  would hide is small, and refines back toward the authored mesh at the wet/dry front, in the rings around it a
+  wave can cross in one interval, and wherever a coarse cell's free surface disagrees with a neighbor's or hides
+  more terrain than `AMR_TERRAIN_TOL` (m) or `AMR_TERRAIN_RATIO` of its depth; `AMR_SURFACE_TOL` (m) bounds the
+  spread a family may have and still coarsen, `AMR_INTERVAL` sets the 2D steps between checks and `AMR_MIN_LEVEL`
+  the coarsest level a cell may reach. Cells with a node coupling, an exterior edge, a boundary condition, a wall
+  drag, an edge conveyance or a subcatchment delivery never coarsen. Water and momentum transfer exactly at every
+  adapt (one shared free surface per family through each cell's closure; face discharge by vertex pair), the
+  marcher is re-initialized on the new mesh with its source clock and step counters carried, and everything the
+  engine shows stays per authored cell: results, the report, the API and the results file, which gains
+  `Mesh2_face_level`. The "2D Solver Statistics" block reports the adapts, families joined, leaves split, marks
+  refused and the run-cell range. This release runs the CPU marcher at `RECONSTRUCTION_ORDER 1` on all-triangle
+  meshes with water only: Coriolis, turbulence and `WALL_DRAG`, surface transport, surface heat, 2D groundwater,
+  2D infiltration, mesh snow, frozen ground, common source stages, the live passive exchange, runtime forcings and
+  checkpoints are refused at initialize, and the 2D API's per-cell and per-edge setters and forcers return
+  `SWMM_ERR_LIFECYCLE` while it runs. `AMR OFF` runs, and a DYNAMIC run that coarsens nothing, are byte-identical
+  to before. Refs #373.
+
+- **`AMR DYNAMIC` runs on meshes in projected coordinates.** On a mesh with UTM-scale x and y (Bellinge,
+  EPSG:25832) the overlap clip of the refinement forest rounded a green half's share of its own authored cell
+  to 0.99999…, so a DYNAMIC run was refused at initialize ("run cell N covers coupled authored cell N") or
+  put an authored cell through the coarse-cell path. The clip is computed relative to the cell now, and a
+  regression test moves the test mesh to those coordinates. Refs #378.
+
+- **2D adaptive mesh refinement, release 3: the dynamic run mesh takes order 2 and sizes its front halo by
+  distance.** `[2D_OPTIONS] AMR DYNAMIC` now accepts `RECONSTRUCTION_ORDER 2` with `ORDER2_TIME_SCHEME HANCOCK`
+  (RK2 is refused: its two stages are not carried across an adapt), and the coarse run cells take the
+  local-time-stepping tier their own size allows, as authored by `LTS_TIERS`. The refinement halo around the
+  wet/dry front is walked by distance, each crossed cell charging its own size, instead of counting rings of
+  the smallest cell anywhere, so a front next to fine cells no longer drags sixteen rings of them along on a
+  mesh that is fine elsewhere. `OPENSWMM_PERF=1` reports the adapt in five `[PERF-2D]` phases
+  (`amr_mark`, `amr_forest`, `amr_transfer`, `amr_rebuild`, `amr_attach`). Order-1 DYNAMIC results change
+  where the halo's shape changed; `AMR OFF` runs are byte-identical. Refs #379.
+
+- **`AMR DYNAMIC` keeps the per-cell coupling volumes and the report's rainfall per authored cell
+  while the run is coarse.** Once an adapt changed the run mesh's cell count, the per-cell coupling
+  volumes (`swmm_2d_get_coupling_volume_bulk`) stopped counting, and the cumulative rainfall of a
+  report time that fell inside a batch was built on the run cells, so `Mesh2_face_rain_cum` dropped
+  that frame. Both are kept per authored cell now. Water ledgers and `AMR OFF` runs are unchanged.
+  Refs #381.
+
+- **2D adaptive mesh refinement, release 4: `AMR DYNAMIC` carries surface transport, infiltration and
+  washoff.** Each transported species' mass moves with the water at every adapt: a family's mass goes to its
+  new cells by their share of its water (by area when dry), so a uniform concentration stays uniform and the
+  total is exact. 2D infiltration and the land surface's buildup, washoff and sweeping stay on the authored
+  cells. Their rates come from each authored cell's depth and rain, a coarse run cell removes the
+  area-weighted sum of its cells' infiltration and books what it removed back to them (cumulative
+  infiltration, `INFIL_MEMORY`, subcatchment aquifer recharge), and washoff enters the run cell that holds
+  the authored cell. `[2D_BOUNDARY_QUALITY]` edges follow their cells through each adapt. What reads the 2D model
+  during a DYNAMIC run (the report, the input writers) sees the authored mesh, not the run mesh. Still refused
+  under DYNAMIC: the surface temperature row, surface heat, 2D groundwater, mesh snow and frozen ground.
+  `AMR OFF` runs are byte-identical. Refs #382.
+
+- **`AMR DYNAMIC` resumes the 2D surface from a hot start file.** `USE HOTSTART` restored the surface into
+  the authored-mesh copy the engine shows, not into the run state, so a DYNAMIC run started from its
+  initial surface with no warning. The surface now lands in the run state, which is the authored mesh
+  until the first adapt; a DYNAMIC run that coarsens nothing resumes exactly as `AMR OFF` does, and a file
+  saved by a coarse run restores its water. `AMR OFF` runs are unchanged. Refs #383.
+
+- **`AMR DYNAMIC` runs the mesh as authored when the run keeps engine checkpoints.** An engine checkpoint of a
+  2D surface needs a 2D aquifer, a local heat bed or RK2, and DYNAMIC refuses all three, so a checkpoint
+  session or a `[RESTART]` continuation of a DYNAMIC model stopped at initialize. A checkpoint session, a
+  `[RESTART]` record with `RECORD_CONTINUATION YES`, a run continued from one and a Hot Start file that
+  carries the engine checkpoint now stand DYNAMIC down, with a notice in the report, and give the results of
+  `AMR OFF` on the CPU marcher. DYNAMIC runs without engine checkpoints are unchanged. Refs #386.
+
+- **`AMR DYNAMIC` stops joining families that split again at the next check.** A wet family joined when the
+  free-surface spread inside it was within `AMR_SURFACE_TOL`, but the coarse cell refines when it differs from
+  a wet neighbor by more than that, so on a gently sloping surface a family joined, split and joined again all
+  run long (206 adapts in 20 minutes on a test pond). Each of those adapts moved water between cells without a
+  face flux, which the 2D washoff read as runoff (+36 % on the test pond). A family now joins only when every
+  wet neighbor's free surface is within `AMR_SURFACE_TOL` of each of its cells'. DYNAMIC results change
+  wherever a family used to flip; `AMR OFF` runs are unchanged. Refs #384.
+
+- **The per-step spill cap is reported.** The live junction exchange caps a coupled node's 1D -> 2D spill within
+  one routing step at the pond it held above its rim when the step began (hydraulics reference eq. 9-30b), so a
+  node refilled within the step spills at most its pond per step and its steady spill scales with `ROUTING_STEP`.
+  The engine now counts, per node, what the exchange law asked for and what the budget withheld (every substep,
+  including those that found the budget spent), prints a Coupled Node Spill Cap Summary after the Coupled Node
+  Blowout Summary when any volume was withheld, and warns when a node lost 5 % or more of what was asked. The
+  router checkpoint carries the statistics (version bit 64); `swmm_2d_get_node_spill_withheld_bulk` and
+  `Surface2D.get_node_spill_withheld_bulk` return them. CPU, Kokkos, Metal faces and WebGPU; results unchanged.
+  Refs #357.
+
+- **AUTHORS.md is generated from the merged pull requests.** It lists the lead developer and Maintainers (from
+  `ROSTER.md`) and, by GitHub username, everyone with merged work in the release; it acknowledges Lewis A. Rossman
+  for the upstream EPA SWMM. It is regenerated at each release with the recognition bot, `docs/authors.md` mirrors
+  it, and `authors.toml` records credit for earlier work merged under someone else's commit. No email addresses are
+  recorded. Issue reporters are now recognised through HydroCouple badges, which can credit the person an issue was
+  filed for. CONTRIBUTING.md section 5 sets out how attribution and paper authorship work, and section 6 gives the
+  citation from `CITATION.cff`.
+- **A flow-units change converts `[2D_LOADINGS]`.** `swmm_model_change_flow_units()` left a 2D initial buildup as
+  authored and listed it for review. It is now restated, lb/ac to kg/ha and back, with the engine's mass factor and
+  the exact acre and hectare the 2D surface store measures (4046.8564224 and 10000 m2). The legacy acre of
+  `[LOADINGS]` would have moved the copy's washoff by 3.6e-5. The proof runs a 2D pan whose loading washes into a
+  junction: every series of the converted copy matches the original to 1.3e-15 of its peak, to and from SI. A
+  `[BUILDUP]` rate per area is shared with the subcatchments and keeps their legacy acre, so accrual on a 2D cell
+  still moves by 3.6e-5 when the unit system changes. (#353)
+
+- **Seven setters refuse an object of another type instead of dropping the value.** `swmm_link_set_length`,
+  `swmm_link_set_roughness` and `swmm_link_set_seep_rate` on a link that is not a conduit,
+  `swmm_link_set_crest_height` on one that is not a weir or an outlet, `swmm_link_set_discharge_coeff` on a conduit
+  or a pump, `swmm_link_set_end_contractions` on one that is not a weir, and `swmm_node_set_storage_seep_rate` on a
+  node that is not a storage unit returned SWMM_OK and stored nothing. They now return SWMM_ERR_BADPARAM, as
+  `swmm_link_set_orifice_type` already did, and the Python properties that call them raise. A new test reads every
+  double getter of one model opened under each of the six flow units and finds the same numbers, except a link's
+  volume, which an SI model reports through the legacy factor 0.02832 m3 per ft3, as EPA SWMM 5.2.4 does. (#352)
+
+- **Engines built without the 2D module read, keep and re-save `[2D_OPTIONS]`.** The `[2D_OPTIONS]` parser and
+  its key table move out of the 2D module into an always-built file (`input/handlers/Options2DHandler.cpp`), and
+  an engine without the module keeps its own 2D options storage. An .inp file's `[2D_OPTIONS]` is no longer
+  skipped as an unknown section and is written back on save; every save now carries a `[2D_OPTIONS]` block, as
+  a 2D-enabled engine's saves already do. A GeoPackage saved by a 2D-enabled engine reads with no `[2D_OPTIONS]`
+  warning, and its model supplement saves back unchanged. The GeoPackage reader's own copy of the option table
+  (`apply_option_2d`) is gone; its `2D_*` rows go through the same parser. As a result, a retired CVODE/ARKODE
+  row warns and is ignored, as in an .inp file, instead of failing the read, and a word a key does not take now
+  fails the read instead of falling back to a default. No 2D run changes. (#318)
+
+- **RDII: a rain chunk is never taken a step early, in either engine.** Both engines took a tick's rain chunks while
+  each chunk's date was before the tick's, two dates of the same instant rounded two ways. Once a run's elapsed days
+  were large against its start date (8192 days from 1948, about 359 years from 2548, one day from 12/31/1899), every
+  third 900-s tick also took the chunk starting at its own instant and the next tick took none. Since #279 legacy read
+  that chunk's rain from the gage while 6.0 held the rate before it, so 6.0 lost or gained a chunk of rain wherever a
+  storm started or ended on such a tick (benchmarks 1000yearsimulation-case5, from its 359th year). Both engines now
+  compare elapsed seconds, and every tick takes the one chunk that ends at it: after that point every third RDII row no
+  longer carries the next row's value. This departs from EPA SWMM 5.2.4. (#344)
+- **SURCHARGE_METHOD SLOT: a dry end against a stage of exactly twice the crown no longer starts the pipe surcharged
+  (6.0).** Since #258, 6.0 averaged a closed conduit's end depths floored at FUDGE to decide whether it starts with
+  the slot's area (#249, #250); legacy floors them at 0. A dry junction draining to a FIXED outfall at twice the
+  pipe's diameter then averaged just above the crown, and 6.0 alone started the pipe surcharged: its depths and
+  flows left legacy's from the first step (benchmarks backinflow-slot). The seed floors at 0 again. (#343)
+- **Legacy solver: a stage boundary's conduit water is booked at the outfall, as 6.0 does.** The legacy solver now
+  gives its ledger the term 6.0 books since #304: each FIXED, TIDAL or TIMESERIES outfall's share of a conduit's
+  surface area times the change of its end depth, every dynamic-wave step, folded into that outfall's system
+  discharge. Its continuity error and its system outflow, external inflow and total lateral inflow series now
+  match 6.0's; depths, flows and every node and link series are unchanged. (#342)
+- **Steady Flow routing closes its ledgers without the conduits (6.0).** Under FLOW_ROUTING STEADY, legacy leaves
+  link volume out of the final stored volume, though it counts it in the initial one, and link mass out of both
+  stored masses of the quality ledger. 6.0 counted the conduits at the close, so their water read as lost:
+  -2.765 % against legacy's -0.179 % on benchmarks control-rules-test. Results are unchanged; the Flow and
+  Quality Routing Continuity tables now match legacy. (#341)
+- **Legacy solver: a DUMMY conduit stores nothing again.** Since #258 the legacy solver opens a dynamic-wave
+  conduit at (A(y1) + A(y2)) L / 2 with the end depths capped at the full depth. A DUMMY section's full depth and
+  area are 1e-6, so a DUMMY conduit opened with 1e-6 ft2 times its length and, routed as a non-conduit link, kept
+  it to the end of the run. Its Volume series is 0 again, as in 6.0; continuity is unchanged. (#340)
+- **Editing a SHAPE curve, street or transect in an open model rebuilds the sections that use it.**
+  `swmm_table_replace_points()`, `swmm_table_add_point()`, `swmm_table_clear()` and
+  `swmm_table_set_type()` on a SHAPE curve, `swmm_street_set_params()`, and the transect station,
+  roughness, bank-station and modifier setters only stored the new data: the CUSTOM, STREET and
+  IRREGULAR conduits drawn from it kept the section built at open until the model was opened again.
+  Setting a conduit's section again worked around it for CUSTOM only; for STREET each call appended
+  another section table, and for IRREGULAR the old table was reused. Now, while the model is open
+  and not yet initialized, each such edit rebuilds the section tables of every conduit drawn from the
+  source in place and refreshes their full values and flow scalars. An edit that leaves the source
+  unbuildable (too few points or stations, no channel roughness) keeps the previous section until a
+  later edit completes it. Setting a conduit again to the source it already uses rebuilds in place
+  instead of appending a table, and a STREET section set through the API converts the street's
+  lengths as the open does, so in SI it matches an opened deck to the bit. After initialize, edits are
+  still stored for the next open only. (#319)
+- **Renaming, removing or adding a transect in an open model keeps its IRREGULAR conduits on it.**
+  `swmm_transect_rename()` renamed the transect only: its conduits kept the old name, so the saved model did
+  not open again (ERROR 209), an edit of the renamed transect no longer rebuilt their sections, and setting a
+  conduit to it appended another section table. The conduits and the section table built for the transect
+  now follow the rename, as they do for a street. `swmm_transect_remove()` erased the transect's data and
+  nothing else; it now returns `SWMM_ERR_DEPENDENCY` and changes nothing while an IRREGULAR conduit uses the
+  transect, removes an unused one with its section table, and is refused once a run starts
+  (`SWMM_ERR_LIFECYCLE`). A conduit's channel roughness, length factor and Link Summary row are now found by
+  its transect's name: after a remove, or for a transect added after the model opened, they came from
+  another transect or from the `[CONDUITS]` roughness. Models as opened run as before. (#350)
+- **A STREET conduit stays in the report's street summaries after its street is renamed in an open model.**
+  The report found a conduit's street by the name its section table had at open, so after
+  `swmm_street_rename()` the Street Flow Summary left out the renamed street's conduits, and the Street
+  Inlet Flow Summary divided an inlet's peak capture by one street side instead of the street's own count.
+  The report now finds the street by the conduit's name, as the run and the saved model already did. (#355)
+- **An edit in an open model gives a conduit the slope of its new ends and length.**
+  `swmm_link_set_length()`, `swmm_link_set_offset_up()` and `_dn()`, `swmm_link_set_nodes()`,
+  `swmm_node_set_invert_elev()` and `swmm_transect_set_modifiers()` stored the new value only: the slope
+  getter, the Link Summary, the Link Flow Summary and a run from the same engine kept the slope of the
+  model as opened, while the model saved and opened again got the new one. While the model is open and
+  not yet initialized, each of these now gives the conduits it changes their new slope and flow scalars,
+  computed as the open computes them, with no new input warning. The conduits on an edited node are found
+  through an index of each node's links, so an invert edit costs 0.1-0.2 microseconds on a 43,000-link
+  model instead of 56-79. (#354, #360)
+- **A run started after an edit routes an adverse conduit as the saved model would (DYNWAVE and FV).**
+  The open reverses a conduit that runs uphill from its From node to its To node. An edit that made a
+  conduit adverse kept its ends, and `swmm_links_restore_authored_orientation()` undoes the open's
+  reversals for an editing host, so a run from that engine routed such a conduit as authored. Under DYNWAVE
+  and FV, `swmm_engine_initialize()` now applies the open's rule to every conduit with a negative slope,
+  DUMMY sections excepted. The authored From and To nodes and offsets stay what the host shows, and results
+  report the conduit's flow in the authored direction, negative when the water runs against it. A model as
+  opened has no adverse conduit left, so its results are unchanged (88 corpus decks give byte-identical
+  output). KINWAVE still refuses an adverse conduit (ERROR 115). (#358)
+- **A compiled cross section finds depth from area without a Newton solve on almost every piece.**
+  A POLYGON section, or a circle under `XSECT_GEOMETRY EXACT`, fits an inverse series to each piece; a piece
+  whose fit did not converge fell back to a Newton solve on every call, as 177 of 3,649 pieces did in the
+  property-test shapes. Such a piece is now split at its mid-depth and both halves refit while the section
+  has a free piece slot; 11 pieces, all in sections that use every slot, stay on Newton. Sections without
+  such a piece compile bit-identically, and depth from area on the others costs about a third of what it
+  did. (#367)
+- **[LID_USAGE] rows keep their file order when a row drains to a node defined further down.**
+  Since the rows were checked as legacy checks them, a row whose DrainTo names an object not read
+  yet waits for a second pass after every section. In the usual section order [LID_USAGE] comes
+  before [JUNCTIONS] and [OUTFALLS], so every row draining to a node waited, and the second pass
+  added it after all the other rows. A subcatchment's LID units changed order, a saved model kept
+  the new order, and in the GUI an edited LID placement read back as another one after a save and
+  reopen. Legacy reads the rows in file order; a row from the second pass now goes back to its
+  place in the file. Errors are unchanged. (#331)
+- **WebGPU 2D: the boundary edges run inside the `cells` kernel.** A boundary cell's edges now run in that cell's
+  own `cells` thread right after its update, instead of in a dispatch of their own on every substep, RK2 stage and
+  physics step; the cell's pin word carries its run. Timed GPU time on the browser EA 2013 Test 4 deck at LTS 4
+  falls 13 %; models without open boundaries are unaffected. Results are unchanged (#337).
+- **WebGPU 2D: order-2 vertex bounds are computed only where a due cell reads them.** A new rebuild kernel
+  records each vertex's finest active tier, and `vertexBounds` skips the vertices whose tier is not due at the
+  substep, instead of rebuilding every vertex on every HANCOCK substep and RK2 stage. Timed GPU time on the browser
+  80k-cell HANCOCK deck at LTS 4 falls 10 %; order 1 is unaffected. Results are unchanged (#339).
+- **Water an outfall routes onto a subcatchment carries its pollutants (6.0).** An outfall with a
+  route-to subcatchment handed its water back as run-on but not the pollutant mass in it, so the
+  subcatchment mixed the returned water in at zero concentration and Runoff Quality Continuity
+  booked no wet deposition for it. 6.0 now gathers the mass with the volume at each routing step and
+  adds it to the subcatchment's run-on load at the next runoff step, booked as wet deposition, as
+  legacy and EPA SWMM 5.2.4 do. On benchmarks kembla, whose pump outfalls route onto two stockpiles
+  (run with its own 100-year storm because its rain file is missing), stockpile 3's peak runoff zinc
+  goes from the 300 mg/L land-use EMC to legacy's 991.6 mg/L, and 6.0 now matches legacy on every
+  subcatchment, node and link value in the binary output, where 163 series differed. Only decks
+  whose route-to outfall receives polluted water change; legacy is untouched.
+- **Deleting a curve no longer breaks the model: the delete is refused while something uses it.**
+  `swmm_table_analyze_impact()` and `swmm_table_delete()` compared each link's section-table index
+  with the curve's index, but that index points into the section tables, not the curves. So a
+  POLYGON or CUSTOM conduit was never listed under its own curve, and an IRREGULAR, CUSTOM or STREET
+  conduit was listed under whatever curve or time series had the same number. Deleting that curve or
+  time series, even an unused one, cleared or re-pointed those conduits' sections in the open model.
+  And pumps, outlets, dividers and CUSTOM or POLYGON conduits kept the deleted curve's name, so a
+  model saved afterwards did not open again (ERROR 209/119); a TABULAR storage unit was saved as a
+  FUNCTIONAL unit with zero area. The report now finds CUSTOM and POLYGON users by curve name.
+  `swmm_table_delete()` now returns `SWMM_ERR_DEPENDENCY`, changes nothing and lists the users while
+  a conduit section, pump, outlet, divider or storage unit uses the curve. Time-series users (rain
+  gages, external inflows, outfalls) are still cleared as before. The Python `delete_table()` raises
+  `DependencyError` in that case. `swmm_transect_delete()` had the same kind of fault. It found a
+  transect's conduits by section-table slot, so it reset a CUSTOM conduit that shared the number to
+  CIRCULAR and missed a conduit moved onto the transect after the model opened. It removed the
+  section table at the transect's number even when that slot held another conduit's section, and it
+  skipped STREET conduits when it renumbered, so they read the next section. It now finds the
+  conduits by transect name, removes the table only when it is that transect's, and renumbers
+  IRREGULAR, CUSTOM and STREET sections alike. (#325)
+- **A flow-units change converts a weir divider's coefficient, so the converted model opens.**
+  `swmm_model_change_flow_units()` converted a WEIR divider's minimum flow and height but left its
+  weir coefficient as authored and listed it for review, so the copy's full flow cWeir·dhMax^1.5
+  no longer matched its minimum flow. Converted to GPM or LPS, or from CMS to CFS or MLD, the
+  minimum flow passed the full flow and both engines refused the model with ERROR 137; where the
+  copy opened, it split a different flow. The coefficient now follows its law,
+  cWeir × r(flow) / r(length)^1.5, which keeps the divider's full and diverted flows the same.
+  The proof feeds a divider directly under steady routing, so each link carries exactly the
+  divider's split: every series matches the original to 1e-14 of its peak in both engines, in
+  every unit pair tested, through the weir and its surcharged branch. (#333)
+- **WebGPU 2D momentum physics: the hydrodynamic step rides with the next submission.** The physics loop sent the
+  step alone whenever the host had to edit the control block next (each later step's clock, the landing). It is now
+  held and recorded first in that next submission, with the host's edits to the block's first 80 bytes copied over
+  the block between the two passes. One GPU round trip fewer per step on drag- and Coriolis-only decks and per
+  advance on mixing decks: run time falls about 10 % on the one-step browser drag and Coriolis decks, 14–16 % with
+  several steps per advance and 3–5 % on mixing decks. Results are unchanged (#336).
+- **Results change for FV models whose closed conduits pressurize: friction above the crown is the conveyance
+  velocity's.** Above a closed conduit's crown the Preissmann slot stores water but carries none, yet the FV cell
+  update took the friction velocity as the discharge over the whole area, slot included. The friction slope therefore
+  fell as the pressure head rose, by about twice the slot's share of the area: at the default `FV_SLOT_CELERITY`
+  (100 ft/s) a 1 m pipe 1 to 6 m above its crown lost 2 to 13 % of its friction slope, and the grade line moved with
+  the slot width. On the benchmarks' surcharge-cycle deck the hold head sat 0.126 m under the analytic grade line.
+  Friction is now taken at the discharge over the crown area and acts over the whole area, as the pressure gradient
+  does, so a pressurized reach follows the Manning line whatever the slot width: surcharge-cycle reads 0.025 m (gate
+  0.10 m), and a horizontal pipe held 1 to 5 m above its crown falls 0.4 % more than Sf·L (5.8 % short before).
+  The CPU and device marchers change alike; `FV_PRESSURIZED_IMPLICIT` already took friction this way and is
+  unchanged. Free-surface flow is bit-identical. Gates `FvSlotFriction.*`. (#335; openswmm.engine.benchmarks#2)
+- **A concentration treatment function without DT treats the water entering the node once, so its result
+  no longer depends on the routing step (both engines).** This departs from EPA SWMM 5.2.4. A `C =`
+  function in `[TREATMENT]` was applied to the whole contents of its node on every routing step, so at a
+  storage unit it compounded: `C = 0.25 * TSS` on 0.2 m3/s at 100 mg/L into a 2,000 m2 unit left 0.073
+  mg/L at a 5 s step and 0.431 mg/L at 30 s, where the function asks for 25. A `C =` function that does
+  not use DT now treats only the inflow stream, as an `R =` function does: its pollutant names read the
+  inflow concentration, its result caps the node's concentration, and nothing is treated while no water
+  enters. That deck now leaves 25.000 mg/L at both steps. As with an `R =` function, a burst of cleaner
+  inflow (reverse flow over a weir, say) lowers a storage unit's concentration to the treated inflow's.
+  A `C =` function that uses DT (first-order decay written as `C = TSS * EXP(-k * DT)`) still treats the
+  node's contents every step, and `R =` functions are unchanged (byte-identical). Of 764 distinct decks
+  with a `[TREATMENT]` section in the engine tests and the benchmark corpus, four change, alike in both
+  engines: two copies of 193-h-h-si-units-elements, whose `C = TSS * (1 - EXP(-11*Temperature))` at a
+  storage unit now reads the inflow's Temperature rather than the filling unit's (TSS reacted 32.68 to
+  3.54 kg), and two simon-epa decks with a `C =` function at a junction, in the last digit. Three more
+  decks with `C =` functions at storage units never treat in the corpus (kembla's rain file is missing;
+  master-gw and 132-nodes-96-subs set IGNORE_QUALITY); run with kembla's own design storm or with
+  quality on, their TSS reacted goes from 2,286 to 1,927 kg, 1,421 to 1,134 kg and 3.23 to 0.11 lb.
+  Found by Robert Dickinson as SWMM5 Lean finding 30. (#275)
+
+- **A paraboloid storage unit with seepage now seeps in the legacy engine, as it does in 6.0.** Legacy's seepage
+  geometry had no case for the PARABOLIC shape, so the unit's bottom and bank areas were never set and it seeped
+  nothing; a paraboloid pond 40 m by 40 m at its 5 m top, 0.5 m deep, stayed at 0.5 m through a day of Green-Ampt
+  seepage where 6.0 drains it to 0.3953 m. The shape now joins the cylindrical, conical and pyramidal ones: its floor
+  comes to a point, so all of its wetted area seeps as bank. The two engines' outputs for that pond now match; 6.0 is
+  unchanged, both parity corpora are byte-identical, and no benchmark deck has a paraboloid storage unit with
+  seepage. EPA SWMM 5.2.4 has the same gap. (#280)
+- **A metric storage unit with Green-Ampt seepage now seeps through its whole floor at the full ponded depth (both
+  engines).** The bottom area of a FUNCTIONAL, CYLINDRICAL, CONICAL or PYRAMIDAL storage unit came from its shape
+  coefficients in the deck's units, while the surface area it is compared with is in ft2, so in an SI deck the floor
+  was 10.76 times too small and the rest of it seeped as bank, at half the ponded depth. A vertical-walled 1000 m2
+  pond 0.5 m deep (Psi 320 mm, Ksat 1.0 mm/h, IMD 0.3) seeped 0.106 m in 24 h where Green-Ampt gives 0.120 m, and the
+  same pond in US units already seeped 0.120 m. The bottom area is now converted to ft2. US decks, tabular storage
+  curves and constant-rate seepage (IMD 0) are unchanged (both parity corpora byte-identical); of the benchmark decks
+  only `gw-mod-horton-seepage-swmm5` moves (exfiltration 0.029 to 0.032 x10^6 L). Found by Robert Dickinson as SWMM5
+  Lean finding 9, read there as a dropped suction term. This departs from EPA SWMM 5.2.4. (#280)
+- **Water-age and ARD files list every bad row with legacy's code, naming the file and line, and a boundary's or
+  source's node, conduit, species or series that names nothing is reported at its row.** A refused .age or .ard row had
+  v6's own message with no code or line (`[WATER_AGE_SOURCES] unknown node 'J9'.`, `[TRANSPORT_OPTIONS] SCALAR_SCHEME
+  'BOGUS' is not UPWIND, MUSCL, or QUICKEST_ULTIMATE.`), and a transport row naming no object said
+  `[TRANSPORT_BOUNDARIES] unknown node 'NOPE'.` with no row. Now a token at fault takes legacy's code (203, 205, 209,
+  211) with v6's words after the file and line (`ERROR 209: undefined object NOPE in [TRANSPORT_BOUNDARIES] of model.ard
+  line 2: node.`), a rule with no token keeps v6's text after them, a row keeps its first error, and the rows are listed
+  in file order (owner, 2026-12-15), the names open resolves too, though boundary rows are resolved before source rows.
+  A row's tokens are read in order: a source word, a scope, an option key and a node name are reported before the value
+  after them, and a value before the row's extra tokens, as a heat file's `[HEAT_SOURCES]` value now is too. A reactions
+  component is refused for its own errors only: an error in a component applied before it (a bad .age row) refused it
+  too, and every transport row then named an undefined species. Read differently: a hexadecimal number (`0x10`) was read
+  and is ERROR 211, as in every other section. Of the 644 local .age files (918 rows) and 566 .ard files (972 rows),
+  none has a hexadecimal number. `NumberFields.SixOnlyAgeArdReadersNameWords`; the water-age and ARD tests expect the
+  coded text (openswmm.engine.benchmarks#10).
+- **A heat file lists every bad row with legacy's code, naming the file and line, and a TAG, LINK, NODE, CELL2D or
+  MESH_TAG override that names nothing is reported at its row.** A refused .heat row had v6's own message with no
+  code or line (`[HEAT_SOURCES] unknown node 'J9'.`, `[CLOUD_COVER] FRACTION must be in [0,1], got 75`), and an
+  override naming no object said `model.heat: unknown link 'C9' in a per-element heat override.` with no row. Now a
+  token at fault takes legacy's code (203, 205, 209, 211) with v6's words after the file and line (`ERROR 209:
+  undefined object C9 in [SEDIMENT_EXCHANGE] of model.heat line 12: link.`), a rule with no token keeps v6's text
+  after them, a row keeps its first error, and the rows are listed in file order (owner, 2026-12-15), the override
+  names too, though TAG rows are resolved before element rows. A row's tokens are read in order: a misspelled
+  parameter or module, a scope and a `[HEAT_SOURCES]` node name are reported before the value after them, and a
+  value before the row's extra tokens. Read differently: a hexadecimal number (`0x10`) was read and is ERROR 211, as
+  in every other section. Of the 2,393 local .heat files (8,455 rows), none has a hexadecimal number.
+  `NumberFields.SixOnlyHeatReadersNameWords`; the per-element heat test expects the coded text
+  (openswmm.engine.benchmarks#10).
+
+- **A reactions file lists every bad row with legacy's code, naming the file and line; embedded `[REACTION_*]` rows are
+  reported at their .inp row; and a `[REACTION_SUBSURFACE]` TAG or CELL and a MASSFLUX species' units are checked when
+  the model opens.** A refused .rxn row had v6's own message with no code or line (`undeclared species 'NOPE'`,
+  `bad value for 'HOCL'`), some naming the field rather than the token, listed in the order the sections are read.
+  Now a token at fault takes legacy's code (203, 205, 207, 209, 211) with v6's words after the file and line
+  (`ERROR 209: undefined object NOPE in [REACTION_PIPES] of model.rxn line 4: species (declare it in
+  [REACTION_SPECIES]).`), a rule with no token keeps v6's text after them, a row keeps its first error, and the rows are
+  listed in file order (owner, 2026-12-15). The same rows embedded in the .inp are reported at their row (`at line N of
+  [REACTION_PIPES] section:`); text given to `swmm_reactions_check_text` / `swmm_reactions_apply_text` has the code
+  and no line. An expression that does not compile is ERROR 233 at its row, as in `[TREATMENT]`, and a
+  `[REACTION_BUILDUP]` or SUBCATCHMENT law names its own section instead of "Surface reaction". Read differently: a
+  `[REACTION_OPTIONS]` key with no value was skipped and is ERROR 203; a hexadecimal number (`0x10`) was read and is
+  ERROR 211, as in every other section. A `[REACTION_SUBSURFACE]` TAG no cell has, or a CELL beyond the mesh, is
+  ERROR 209 at the open, and a `[GW_BOUNDARY_QUALITY]` MASSFLUX row whose species' units are not an amount (MG, UG, G,
+  KG, MOL, MMOL, UMOL, COUNT or #, per L or not) is ERROR 205 naming the units at that row; both were refused only
+  when the run started. In SWMMVis's lenient open the rows are listed and the model loads without its reactions. Of
+  the 5,721 local files with reactions rows (44,000 rows), none has a lone option key, a hexadecimal number or a
+  MASSFLUX species without an amount, and the 24 subsurface TAG/CELL rows (copies of one test deck) resolve.
+  `NumberFields.SixOnlyReactionReadersNameWords`; the reactions config tests now expect the coded texts
+  (openswmm.engine.benchmarks#10).
+
+- **A `[2D_MESH_FILE]` .2dm lists every bad row, each naming the file and line, and its rows' names are checked when the
+  model opens.** The open stopped at the .2dm's first bad row with one message (`2D_MESH_FILE: error reading '<path>':
+  ...`). Now each refused row is listed with its legacy code, the file as the .inp names it and the row's line in the
+  text (`ERROR 211: invalid number abc in [2D_VERTICES] of mesh.2dm line 4: X.`); a file that cannot be read keeps the
+  one message. The report gives these errors no `at line N of [SECTION]` location, which is the .inp's (owner,
+  2026-12-15). The node of a .2dm `[2D_VERTEX_NODE_MAP]` / `[2D_TRIANGLE_NODE_MAP]` row, and the species, TAG, CELL and
+  TRI of its `[2D_INITIAL_QUALITY]`, `[2D_INITIAL_BED_QUALITY]` and `[2D_BOUNDARY_QUALITY]` rows, were looked up only
+  when the run started; they are now ERROR 209 at the open, worded the same way, as the .inp's rows are. In SWMMVis's
+  lenient open the rows are listed and the model loads. Of the 219,724 such rows in the 7,315 local decks with a
+  readable .2dm, the 14,385 that name nothing (1,986 decks: GUI writer test outputs and the generated
+  `mesh_mixed_1m_sidecar.inp`) were refused by the run already; no deck that opened and ran before is refused.
+  `NumberFields.FileRowErrorNamesTheFileAndLine`; the mesh-file cases of `SixOnlyMeshReadersNameWords` and
+  `SixOnlyNamesAreCheckedAtOpen`; the mesh snapshots now record every bad row and a quality row's line
+  (openswmm.engine.benchmarks#10).
+- **A `[LID_CONTROLS]` REMOVALS name that is neither a pollutant nor a reaction species is ERROR 209 at its row, and
+  `-` is a `[POLLUTANTS]` CoPollut name, as in legacy.** A REMOVALS name no section defines was a warning and the
+  pair was ignored; now the open reports ERROR 209 naming it at the REMOVALS row's line, after every section is read
+  (a pollutant may be declared further down and a species in a `[PROCESS_COMPONENTS]` reactions file), in legacy
+  readRemovalsData's order: a pair's name, then its number. A CoPollut of `-` read as "no co-pollutant"; it is now a
+  name, ERROR 209 unless a pollutant has that name, as legacy reads it (a `*` is still none). This engine's Mwt
+  column, which legacy does not read, is a number: a word, read as 0, is ERROR 211 naming it and the row is skipped.
+  The external buildup save keeps writing `*` (owner, 2026-12-13). Of 177,895 decks on this machine (53,501 with
+  `[POLLUTANTS]` rows, 262 with REMOVALS rows), none has a word for Mwt or `-` for CoPollut, and every REMOVALS name
+  is a pollutant or a species its deck or reactions file declares. `NumberFields.PollutantMwtIsANumber`,
+  `NumberFields.CoPollutantDashNamesAPollutant`, `MsxSurfaceTwin.LidRemovalNamingNoSpeciesFailsTheOpen`
+  (openswmm.engine.benchmarks#10).
+
+- **A name in a 2D, groundwater or mesh-snow row that no section defines is ERROR 209 at the row's line when the model
+  opens.** The land use, species, TAG and CELL of `[2D_COVERAGES]`, `[2D_LOADINGS]`, `[2D_CURB_LENGTH]`,
+  `[2D_INITIAL_QUALITY]` and `[2D_INITIAL_BED_QUALITY]` rows, the TRI and species of `[2D_BOUNDARY_QUALITY]` rows, the
+  node of `[2D_VERTEX_NODE_MAP]` and `[2D_TRIANGLE_NODE_MAP]` rows and the SERIES of `[2D_AQUIFER_BOUNDARIES]` rows were
+  looked up only when the run started: the model opened, then the run failed on the first bad name with no code or
+  line. Now the open lists every bad row at its line, ERROR 209 naming the name, v6's text after it (`ERROR 209:
+  undefined object pond in [2D_COVERAGES] TAG (matches no cell)`), a row's first bad name only; a CELL or TRI beyond
+  the mesh is a name. The `[GW_*]` species, TAG, CELL and series and the `[2D_SNOW]` / `[2D_SNOW_DEFAULTS]` snowpack,
+  checked at the open without a line, are reported the same way. The open checks the 2D rows only where the run reads
+  them: under IGNORE_2D, without a triangle, with no transported species, or (land-use rows) with no `[LANDUSES]`, it
+  reports nothing and the run refuses the rows for that, as before; rows read from a `[2D_MESH_FILE]` or set through the
+  API are checked when the run starts, as before. Every node-map row is checked, not only a vertex's last. Refused
+  where it was accepted: a `[2D_LOADINGS]` or `[2D_CURB_LENGTH]` TAG that matches no cell (it did nothing). Of
+  149,675 decks on this machine, the 11,721 node-map rows that name no node are all in decks whose run refused them
+  already, 10,322 in the generated `mesh_mixed_1m_inline` load deck: `gen_mesh_load_bench.py` now defines a junction
+  for each node the mixed decks' maps name, so they open and initialize (regenerate them with `--force`; the open
+  takes no longer, owner 2026-12-14); the 84 `[2D_LOADINGS]` and 66 `[2D_CURB_LENGTH]` TAG rows that match no
+  inline tag are in decks without a mesh or name a tag their `.2dm` defines; none of 412 `[2D_AQUIFER_BOUNDARIES]`
+  SERIES names a missing series. `[RESTART]` SOURCE_RUN / SOURCE_RECORD name a run inside the restart file and stay
+  checked when the run starts (owner, 2026-12-14). In SWMMVis's lenient open the rows are listed and the model loads.
+  `NumberFields.SixOnlyNamesAreCheckedAtOpen` (swept with `abc` over the names of the 2D quality, mesh, snow and
+  groundwater decks) (openswmm.engine.benchmarks#10).
+- **Every bad row of the node-LID sections is listed at its line, a word in a field named with SWMM 5's code.**
+  `[LID_NODES]`, `[LID_NODE_OUTLETS]`, `[LID_RICHARDS]` and `[LID_LAYER_TREATMENT]` listed a refused row as `Invalid
+  [LID_NODES] row: <row>` (or `Invalid or duplicate [LID_RICHARDS] material: <row>`) with no code or line; now each bad
+  row is listed at its line, ERROR 211 for a number, 205 for a keyword, 203 for a short row and 233 for a treatment
+  expression that does not parse (`ERROR 211: invalid number 120 in [LID_NODES] SATURATION (0..100 percent)`); a rule
+  about the row as a whole (a layer that is not MEDIA or AGGREGATE, a duplicate, too many items) keeps v6's text, now at
+  the row's line. A node, link, LID control or pollutant never defined is ERROR 209 naming it at its row (a control or
+  pollutant after the row's first token named that first token, a name that exists). A treatment expression that does
+  not start with R or C is ERROR 205, as in `[TREATMENT]`. Refused where they read before: a hexadecimal number (`0x10`,
+  read by strtod or a stream). Read where they were refused: a `[LID_RICHARDS]` or `[LID_LAYER_TREATMENT]` layer or cell
+  count written `2.0`, a quoted `[LID_LAYER_TREATMENT]` name, and a quoted name with a space in either (the stream kept
+  the quotes and split at the space). A treatment expression is its tokens joined by one space, as `[TREATMENT]` and
+  SWMM 5 join them (it was the rest of the row as written). No deck reads differently: of 147,527 .inp files scanned,
+  only test scratch copies have such a row. `NumberFields.SixOnlyLidNodeReadersNameWords` (swept with `abc` over the new
+  `number_fields/six_lidnode.inp`) (openswmm.engine.benchmarks#10).
+- **Every bad row of the `[2D_*]` surface sections is listed at its line, a word in a field named with SWMM 5's code.**
+  `[2D_OPTIONS]`, the mesh rows, the node maps, boundary conditions, edge conveyance, infiltration, initial and
+  boundary quality stopped at their first bad row and failed the read with error code 5 and no line number; now each
+  bad row is listed at its line, ERROR 211 for a number, 205 for a keyword, 213 for a duration, 203 for a short row and
+  209 for an unknown node-map vertex or cell (`ERROR 211: invalid number abc in [2D_TRIANGLES] MANNINGS_N`), and the
+  open still fails; a rule about the row as a whole keeps v6's text, now at the row's line. A bad `[2D_VERTICES]`,
+  `[2D_TRIANGLES]` or `[2D_QUADS]` row still fails SWMMVis's editing open, keeping its slot so later rows are not
+  renumbered; any other bad 2D row is now skipped there with a warning where the whole open failed. A bad row of an
+  external `[2D_MESH_FILE]` .2dm gives its one message with the code and the .2dm's line, the first bad row in file
+  order. Refused where they read before: a hexadecimal number (`0x10`, read by strtod), an `[2D_OPTIONS] INTEGRATOR`
+  other than `EXPLICIT` (205; `CVODE` and `ARKODE` still warn), a `REPORT_2D_STEP` or `INFIL_STEP` word (213; it read as
+  0, unset), a word in the INIT_DEPTH column with a token after it (211; it was the TAG), and a node-map CD or AREA
+  word (211; it was ignored; `*` still means not set, as SWMMVis writes it). A refused `[2D_OPTIONS]` value leaves its
+  option as it was. No deck read changes: of 150,226 .inp and .2dm files scanned, only test fixtures, old test output
+  and strings taken from test sources have such a row. `NumberFields.SixOnlyMeshReadersNameWords` (swept with `abc`
+  over the new `number_fields/six_mesh2d.inp`) (openswmm.engine.benchmarks#10).
+- **Every bad row of the `[GW_*]` transport sections, the `[2D_AQUIFER*]` sections and `[2D_SURFACE_OWNERSHIP]` is
+  listed at its line, a word in a field named with SWMM 5's code.** These readers stopped at their first bad row and
+  failed the read with error code 5 and no line number; now each bad row is listed at its line, ERROR 211 for a number,
+  205 for a keyword and 203 for a short row naming the token (`ERROR 205: invalid keyword abc in [GW_SOURCES] FLOW`),
+  and the open still fails; a rule about the row as a whole (a range checked after the row is read, too many columns, a
+  duplicate) keeps v6's text, now after the row's section tag and at the row's line. Their numbers are read as the SWMM
+  5 sections read them on every platform (`+5` is a number, `0x5` is ERROR 211), and a `DEEP_THERMAL_BC` word after its
+  value that is not `DEPTH`, or `DEPTH` without its value, is refused where it was ignored. In SWMMVis's editing open
+  such a row is now skipped with a warning where the whole open failed. No deck read changes: none of 141,579 .inp and
+  .2dm files scanned has a signed or hexadecimal number in these sections or such a `DEEP_THERMAL_BC` row.
+  `NumberFields.SixOnlyGroundwaterReadersNameWords` (swept with `abc` over the new `number_fields/six_gw2d.inp` and
+  `six_aquifer2d.inp`) (openswmm.engine.benchmarks#10).
+- **Every bad row of `[2D_COVERAGES]`, `[2D_LOADINGS]`, `[2D_CURB_LENGTH]`, `[2D_NODE_COUPLING]`, the mesh snow sections
+  and `[UEB_OPTIONS]` is listed at its line, a word in a field named with SWMM 5's code.** These sections reported their
+  first error only (the 2D quality sections in the open's one message, with no code and no line) or v6's own text
+  without the word: now ERROR 211 for a number, 205 for a keyword, 213 for a time and 203 for a short row name the token
+  at its row's line, followed by v6's detail (`ERROR 211: invalid number abc in [2D_LOADINGS] value for 'TSS'`), every
+  bad row is listed, and the open still fails; a rule about the row as a whole keeps v6's text, now placed at the row's
+  line and, for the mesh snow sections, after the row's own section (all three said `[2D_SNOW]`). The same holds for
+  this engine's own `[TEMPERATURE]` keys (`SITE`, `SNOWMELT_MODEL`, `SNOW_STEP`, `MET_FILE`, `SHORTWAVE`, `LONGWAVE`)
+  and `[SNOWPACKS]` UEB rows, and the snow API functions return the same text. The 2D quality numbers are read as the
+  other sections read them (`0x10` is ERROR 211; it read 16). In SWMMVis's editing open a bad 2D quality row is now
+  skipped with a warning, as a SWMM 5 section's row is, where the whole open failed. No deck read changes: none of
+  149,830 .inp and .2dm files scanned has a hexadecimal 2D quality number. `NumberFields.SixOnlyMessageReadersNameWords`
+  (swept with `abc` over the new `number_fields/six_quality2d.inp`, `six_coupling2d.inp` and `six_snow2d.inp`)
+  (openswmm.engine.benchmarks#10).
+- **A word in a number, keyword or name field of an OpenSWMM 6.0-only option or section is an error.** These have no
+  SWMM 5 reading to match, so they take SWMM 5's rule for the same kind of field: ERROR 211 for a number, 205 for a
+  keyword, 209 for a name, 213 for a time and 203 for a short row, naming the token at its row, and the row is not read.
+  OpenSWMM 6.0 read such a word as 0, as its numeric prefix or as the default, or skipped the row without a word.
+  `[OPTIONS]`: a word in a v6-only number key (`WATER_DENSITY`, the `TPA_`, `DPS_` and `FV_` numbers,
+  `MAX_SEGMENTS_PER_LINK`, `RWPT_SEED`, ...) is ERROR 211, a `QUALITY_STEP` that is not a time ERROR 213, and an unknown
+  word for a v6-only keyword key (`QUALITY_SOLVER`, `DISPERSION`, `UNSTEADY_FRICTION`, `NODE_CONTINUITY` and the `FV_`
+  scheme, backend and coupling keys) ERROR 205. The v6-only yes/no keys all read YES, TRUE, ON or 1 as yes and NO,
+  FALSE, OFF or 0 as no, any other word ERROR 205; each read its own subset (`WATER_AGE` and `HEAT_TRANSPORT` read TRUE
+  and 1 as no; `IGNORE_2D`, `ANDERSON_ACCEL` and `WRITE_ABSOLUTE_PATHS` read ON as no; `FV_LTS`, `FV_COMPACTION`,
+  `FV_NODE_FEEDBACK_DT` and `FV_LTS_CROWN_TIER` read any other word as yes, `REPORT_SIGNED_HEADS` and
+  `FV_PRESSURIZED_IMPLICIT` as no). `[VIRTUAL_JUNCTIONS]` and `[INLET_JUNCTIONS]`: a word in the elevation or depth is
+  ERROR 211 and a short `[INLET_JUNCTIONS]` row ERROR 203; a refused row still defines its node, so a conduit naming it
+  is not also ERROR 209, and a refused `[INLET_JUNCTIONS]` row is not also ERROR 633 (no inlet design); an inlet
+  junction's ERROR 625 and 627 are placed at its row. `[RDII_DECAY]`: a short row or snow clause is ERROR 203, a unit
+  hydrograph no `[HYDROGRAPHS]` row names 209, a response other than SHORT, MEDIUM or LONG or a ninth item other than
+  SNOW or NOSNOW 205, and a word or a negative rate or melt factor 211; the section is read after the rest of the file,
+  so it may come before `[HYDROGRAPHS]`. `[FROZEN_GROUND]` and `[2D_FROZEN_GROUND]` read each number whole (`1abc` read
+  1). `[INITIAL_QUALITY]` reads a value as the other sections do, and its unknown node, link or constituent is placed at
+  its row. `[USER_FLAG_VALUES]`: a short row is ERROR 203, a BOOLEAN value other than the yes/no words above 205 (ON
+  read as no), and an INTEGER or REAL value that is not a number 211 (it read 0 or its prefix); an INTEGER is read as
+  SWMM 5 reads one (`1.999` is 2, it read 1). **Results change** only for a yes/no key spelled as one whose reading
+  changed; none of 183,743 decks scanned does. A deck with `FV_TIME_INTEGRATION BACKWARD_EULER`, which no engine
+  implements, is now ERROR 205; SWMMVis's editing open still loads it, with the error as a warning.
+  `NumberFields.SixOnlyWordsAreNamed` (swept with `abc` over the new `number_fields/six.inp`),
+  `NumberFields.SixOnlyRowErrorsAreNamed` and `NumberFields.SixOnlyFlagsReadEveryYesNoSpelling`
+  (openswmm.engine.benchmarks#10).
+- **A street, inlet, inlet usage, adjustment, event or interface file row SWMM 5 refuses is an error in OpenSWMM 6.0
+  too.** OpenSWMM 6.0 opened such rows without an error: it read a word in a number field as 0 or as its numeric
+  prefix (`2.0x` as 2), accepted street values SWMM 5 refuses (a crown width, curb height, cross slope or roughness of
+  0 or less, a negative gutter or backing value, sides other than 1 or 2, a backing width without its slope and
+  roughness), skipped short rows, `[ADJUSTMENTS]` rows with an unknown keyword or too few monthly values and `[EVENTS]`
+  rows that do not end after they start, and read an event date it could not read as day 0. Like SWMM 5, it now
+  reports ERROR 203, 205, 209, 211 or 213 for each, at the row's first error in SWMM 5's order. `[ADJUSTMENTS]` is
+  read after the rest of the file, and its ERROR 209 names the undefined subcatchment or pattern (it named the
+  keyword); a pattern whose own rows are refused is still defined, as in SWMM 5. A refused street or inlet still
+  defines its name, so a cross-section or inlet usage naming it is not also ERROR 209. An `[INLET_USAGE]` row whose
+  capture node no section declares is ERROR 209 before its other fields. An inlet design named on more than one
+  `[INLETS]` row is read as SWMM 5 reads it, each row over the design, a grate and a curb opening making a combination
+  inlet; it was ERROR 207 unless the rows were a GRATE and a CURB. A five-item `[FILES]` row has its date and time
+  read for every file, as SWMM 5 reads them (`JAN-01-2020` and `1abc` were refused), and its ERROR 203 for a mode a
+  file does not take is worded as SWMM 5 words it (it said SAVE INFLOWS for a NO row). **Results change** only for a
+  street's Sides or an inlet count written with a fraction, both read as SWMM 5 reads an integer (Sides `1.999` is 2,
+  it read 1; an inlet count of `0.999` is 1, it was refused), and for an `[EVENTS]` date written with a month name.
+  `swmm_street_add` and `swmm_inlet_add` now start a street or an inlet design as the SWMM 5 GUI's new one (a crown
+  width of 30, curb height 0.5, cross slope 2 % and roughness 0.016 on two sides; a 2 x 2 P_BAR-50 grate, a 2 x 0.5
+  curb opening or a 2 x 0.2 slot), so a model saved without editing them opens again: they started at 0, which
+  neither engine opens. `[INLET_JUNCTIONS]` shares `[INLET_USAGE]`'s inlet fields and their reading. Kept, OpenSWMM
+  6.0 only: an inlet flow limit or local depression above 1e30 is refused. `NumberFields.InfraMatchesLegacy` and
+  `NumberFields.FilesMatchesLegacy` (swept with `abc`, `-1` and `0` over `number_fields/infra.inp` and
+  `number_fields/files.inp`), `NumberFields.InfraRowErrorsMatchLegacy`,
+  `NumberFields.EventsAndFilesRowErrorsMatchLegacy` and `NumberFields.ApiStreetAndInletDefaultsOpenAgain`
+  (openswmm.engine.benchmarks#10).
+- **A pollutant, land use, coverage, loading, buildup, washoff or treatment row SWMM 5 refuses is an error in OpenSWMM
+  6.0 too.** OpenSWMM 6.0 opened such rows without an error: it read a word in a number field as 0, accepted values
+  SWMM 5 refuses (a negative concentration, a sweeping removal above 1, a washoff exponent outside -10 to 10, an
+  efficiency above 100), read an unknown buildup or washoff type as NONE, kept a treatment expression SWMM 5's parser
+  refuses, and skipped short rows and rows naming an unknown land use, subcatchment, node or pollutant. Like SWMM 5,
+  it now reports ERROR 203, 205, 209, 211 or 233 for each, at the row's first error in SWMM 5's order, and
+  reads `[COVERAGES]`, `[LOADINGS]`, `[BUILDUP]`, `[WASHOFF]` and `[TREATMENT]` after the rest of the file, so they
+  may name objects written further down; such rows were dropped. A `[LOADINGS]` row's every pollutant-value pair is
+  read; only the first was. **Results change** for decks with such rows. A name that is a reactions species is still
+  read. A NONE buildup or washoff row keeps zero coefficients, as SWMM 5's does. Kept, OpenSWMM 6.0 only: `-` for no
+  co-pollutant; in a treatment expression, a `-` right after `)` is a subtraction (SWMM 5 refuses `(TSS)-1`) and an
+  expression may run past SWMM 5's 1024-character line. Differences: for a bad Cinit SWMM 5 names Cdwf, and for a bad
+  EXT buildup scaling factor or series it names the token before; OpenSWMM 6.0 names the bad token.
+  `NumberFields.QualityMatchesLegacy`, `NumberFields.QualityRowErrorsMatchLegacy`,
+  `NumberFields.TreatmentKeepsWhatLegacysParserRefusesByMistake`, `NumberFields.QualitySectionsAboveTheirNamesAreRead`,
+  `NumberFields.QualitySpeciesRowsKeepLegacysOrder`. (openswmm.engine.benchmarks#10)
+- **An inflow, dry weather flow, RDII, unit hydrograph or time pattern row SWMM 5 refuses is an error in OpenSWMM 6.0
+  too.** OpenSWMM 6.0 skipped short rows, read a word in a number field as 0, warned and ignored an `[INFLOWS]` or
+  `[DWF]` constituent that is no pollutant (a misspelled one included), ran an inflow whose time series or pattern was
+  never defined, and skipped an `[RDII]` row whose unit hydrograph was not defined. Like SWMM 5, it now reports ERROR
+  203, 205, 209 or 211 for each, at the row's first error in SWMM 5's order, and reads these three sections after the
+  rest of the file, so they may name objects written further down. A constituent that is a reactions species is still
+  read. `[PATTERNS]`: a pattern's first row must give its type (a number there was read as MONTHLY; now ERROR 205), a
+  later row gives factors only (a repeated type word was skipped; now ERROR 211), and only the first 24 factors are
+  read, as SWMM 5 reads them. A pollutant `[INFLOWS]` row with no type is CONCEN (it was stored as FLOW, which the
+  writer then saved as a row SWMM 5 refuses), and the writer saves each inflow's type as the run uses it, so a pollutant
+  inflow `swmm_ext_inflow_add` stored with no type (FLOW) is saved CONCEN. `[HYDROGRAPHS]`: a gage never defined is
+  ERROR 209, and SWMM 5's older format (one row with the R, T and K of all three responses) is now read; it was skipped.
+  **Results change** for a deck written in that format: its RDII now flows. Such a row given twice writes one WARNING
+  13, as SWMM 5 does. Kept, OpenSWMM 6.0 only: a month given as a number 1 to 12. One difference: for a word in an
+  initial abstraction field SWMM 5's ERROR 211 names the token before it; OpenSWMM 6.0 names the word.
+  `NumberFields.InflowsMatchLegacy`, `NumberFields.InflowsRowErrorsMatchLegacy`,
+  `NumberFields.InflowRowsReadAsLegacyReadsThem`, `NumberFields.OlderUnitHydrographRowRunsAsLegacy`,
+  `NumberFields.ApiPollutantInflowIsWrittenAsItRuns`. (openswmm.engine.benchmarks#10)
+- **Hargreaves evaporation averages the last seven days, as SWMM 5 does.** With `EVAPORATION TEMPERATURE` and a
+  climate file, OpenSWMM 6.0 added the current temperature to its seven-day average on every climate step, so the
+  average covered the last seven steps and the evaporation rate followed the day's temperature cycle. It now adds
+  each day's minimum and maximum from the climate file once a day and holds the day's rate, as SWMM 5 does.
+  **Results change** for such models: on a June test week whose days differ, the runoff evaporation loss was 1.1%
+  above SWMM 5's and hourly rates were up to 40% off; it now equals SWMM 5's to the report's three decimals.
+  `DailyClimate.HargreavesHoldsThroughTheDay`, `NumberFields.LatitudeDefaultsToLegacys40`.
+  (openswmm.engine.benchmarks#10)
+- **The site latitude defaults to SWMM 5's 40 degrees.** With no `[TEMPERATURE]` SNOWMELT row, OpenSWMM 6.0 took
+  latitude 0, the equator, for Hargreaves evaporation (`EVAPORATION TEMPERATURE`) and for the daily temperature cycle
+  of a climate file; SWMM 5 takes 40 degrees. On a June test week the runoff evaporation loss was 19% below SWMM
+  5's. **Results change** for such models. A GeoPackage saved before this change stores latitude 0 for a model that
+  set none and now reopens at 40, as does one whose model set 0 on purpose; a GeoPackage saved from now on keeps its
+  0. An .inp the older writer saved carries a `SNOWMELT` row with latitude 0 and keeps it.
+  `NumberFields.LatitudeDefaultsToLegacys40`, `GeoPackageTest.LatitudeDefaultsTo40AndAnOlderZeroReadsAsUnset`.
+  (openswmm.engine.benchmarks#10)
+- **A new aquifer starts from SWMM 5's defaults.** `swmm_aquifer_add` created an aquifer with every parameter 0, which
+  SWMM 5 refuses (ERROR 109) when the model is opened again. It now starts from SWMM 5's editor defaults (porosity
+  0.5, wilting point 0.15, field capacity 0.30, conductivity 5.0, ...), so an aquifer added in the GUI is one SWMM 5
+  accepts. `EditorRoundtripApi.AquiferAddStartsFromSwmm5Defaults`. (openswmm.engine.benchmarks#10)
+- **Snow removal fractions and an LID unit's ToPerv are read as SWMM 5 reads them.** OpenSWMM 6.0 refused a
+  `[SNOWPACKS]` REMOVAL row with a negative fraction, fractions summing to more than 1 but not more than 1.01, or a
+  transfer fraction with no subcatchment named; SWMM 5 checks only a sum above 1.01 (ERROR 182), and these decks now
+  open, a transfer with no subcatchment moving no snow. A `[LID_USAGE]` ToPerv of 0.5 or 2 now sends the unit's
+  outflow to the pervious area, as any value above 0 does in SWMM 5. `NumberFields.SnowRemovalOpensAsLegacy`,
+  `NumberFields.LidUsageToPervIsANumberAboveZero`. (openswmm.engine.benchmarks#10)
+- **A climate, snow pack, aquifer, groundwater or LID value SWMM 5 refuses is an error in OpenSWMM 6.0 too.**
+  OpenSWMM 6.0 read a word in a number field of `[EVAPORATION]`, `[TEMPERATURE]`, `[SNOWPACKS]`, `[AQUIFERS]`,
+  `[GROUNDWATER]`, `[LID_CONTROLS]` or `[LID_USAGE]` as 0, skipped short rows, and ran values SWMM 5 refuses. Like
+  SWMM 5, it now reports ERROR 203 for a short row (a bare `FILE` evaporation row included), ERROR 211 for a word, a
+  negative LID value, an ADC fraction outside 0 to 1, a vegetation volume fraction of 1 or more, a pavement
+  regeneration degree above 1 or a percent outside 0 to 100, and ERROR 209 for an evaporation or temperature series,
+  recovery or aquifer pattern, drain curve or snow removal subcatchment never defined. When the deck is opened it makes
+  SWMM 5's checks of these objects, in SWMM 5's order: snow melt parameters (ERROR 181), an LID without a type or the
+  layer its type needs, or whose pavement, soil, storage, drain heads or swale SWMM 5 refuses (ERROR 183, 184, 185),
+  an aquifer SWMM 5 refuses or whose evaporation pattern is not MONTHLY (ERROR 109), a ground surface below the water
+  table (ERROR 110) and snow pack parameters (ERROR 182). A `[LID_USAGE]` row above its subcatchment, LID or drain
+  outlet is read, as `[GROUNDWATER]` and `[GWF]` rows were, and a replayed row's errors are reported at its row. A
+  `[LID_CONTROLS]` DRAINMAT layer is read only for a green roof, as SWMM 5 does. SWMM 5 prints ERROR 185 with a
+  garbled message; OpenSWMM 6.0 prints the LID's name and the reason. Three benchmarks corpus decks are now refused
+  with SWMM 5's first error: 13mile-run-swmm5-calib9 and myakka-2 (ERROR 110) and 4138-nodes (ERROR 184), all three
+  outside the parity suite for rain files never in the repository. A model the editor saved with an LID that has no
+  layers, or with a new aquifer whose parameters are still all zero, still opens in the editor but no longer runs.
+  `NumberFields.HydrologyMatchesLegacy`, `NumberFields.HydrologyRowErrorsMatchLegacy`,
+  `NumberFields.LidUsageAboveItsNamesIsRead`. (openswmm.engine.benchmarks#10)
+- **A node, link or transect value SWMM 5 refuses is an error in OpenSWMM 6.0 too.** OpenSWMM 6.0 ran a storage unit
+  whose shape or exfiltration parameters are out of range, a negative pump depth, orifice coefficient or close time,
+  weir coefficient, end contractions, end coefficient or road width, or loss coefficient, a cross section
+  `xsect_setParams` refuses for its shape, a CUSTOM depth that is not positive, a negative culvert code, a conduit
+  whose length or roughness is not positive, a node that starts deeper than its full and surcharge depths, a storage
+  unit with a negative volume at full depth, a divider whose link does not touch it or whose weir cannot carry its
+  minimum flow, and transects SWMM 5 refuses (a negative NC value, no channel roughness, a GR station left of the one
+  before it, too few or too many stations, banks out of order, no depth). Like SWMM 5, it now reports ERROR 211 (or
+  203 for two exfiltration items), 119, 111, 113, 138, 140, 136, 137 and 221 to 231, at SWMM 5's row or, for the
+  checks SWMM 5 makes after reading, without a line. A transect is checked at the next NC row and at the end of
+  `[TRANSECTS]`; SWMM 5 skips the last one when no known section follows. When a link or storage row's node or curve
+  is never defined and a field after it is bad too, the error names the undefined object, as SWMM 5's does. Two kinds
+  of node are not checked against their full depth: a virtual junction, whose starting depth is seeded from its pool,
+  and a storage unit under ALLOW_PONDING in a deck with a 2D surface, which may start ponded above its rim, a 6.0
+  start SWMM 5 cannot read. The Geom1 message's detail now follows the section ("invalid cross section for Link W_TR
+  in [XSECTIONS] (Geom1 0 must be > 0)"). The benchmarks corpus decks these checks flag were each refused at an
+  earlier row already. `NumberFields.NodeAndLinkRangesMatchLegacy`,
+  `NumberFields.NodeAndLinkNamesComeBeforeTheirFields`. (openswmm.engine.benchmarks#10)
+- **TRUE, FALSE, 1 and 0 are no longer read as YES and NO.** SWMM 5 reads a flap gate, a weir's can-surcharge flag, a
+  pollutant's snow-only flag and the `[REPORT]` YES/NO options by the word's start (NO or YES, any case) and refuses
+  any other word with ERROR 205; OpenSWMM 6.0 also took TRUE/FALSE/1/0 there. It now refuses them with ERROR 205, as
+  SWMM 5 does. The writer has always written YES and NO. No benchmarks corpus deck that opens uses them; four GUI
+  tests' decks did and now say NO. `InpWriterRoundTrip.AlternateBooleanSpellingsAreRefusedForEveryGate`,
+  `NumberFields.NodesMatchLegacy`, `NumberFields.LinksMatchLegacy`. (openswmm.engine.benchmarks#10)
+- **A word, a negative value or a missing item in a `[SUBCATCHMENTS]`, `[SUBAREAS]`, `[INFILTRATION]` or
+  `[RAINGAGES]` row is an error, in OpenSWMM 6.0 as in SWMM 5.** OpenSWMM 6.0 read a word in a number field as 0 and
+  ran. It read a subcatchment row without CurbLen, an `[INFILTRATION]` row with fewer parameters than its method (a
+  three-parameter Horton row included) and other short rows with defaults; ran a negative area, width or roughness, a
+  scale factor of 0 and a PctRouted above 100; read an unknown `[SUBAREAS]` RouteTo as OUTLET; and ran a gage whose
+  series is not in `[TIMESERIES]` without rain. Like SWMM 5, it now reports ERROR 203, ERROR 211 naming the token
+  (209 for a `[SUBAREAS]` number; 213 for a gage interval SWMM 5 cannot read or that is not positive, and for a
+  series gage's snow catch factor), ERROR 205 for the RouteTo and ERROR 209 naming the missing series, checking each
+  row in SWMM 5's order: when a row's gage, outlet, snow pack or series is not defined anywhere and a number after
+  it is bad too, the error names the undefined object, as SWMM 5's does. An `[INFILTRATION]` row's method is read as
+  SWMM 5 reads it, from the row's last token, so `MOD_HORTON` and `MOD_GREEN_AMPT` there are parameters, not methods.
+  A `[SUBAREAS]` or `[INFILTRATION]` row above its subcatchment's row, which OpenSWMM 6.0 dropped without a word, is
+  read, and one naming no subcatchment is ERROR 209 at its row. A gage saved as `TIMESERIES *` because it had no
+  rain source reopens with ERROR 209, as in SWMM 5; an editor's lenient open still loads it. The compact
+  `FILE "path:column"` gage forms are kept. Three benchmarks corpus decks are now refused at the row SWMM 5 refuses:
+  3060-nodes and 319-h-h-elements (a gage whose series is not in `[TIMESERIES]`) and 1190-nodes (a `[SUBAREAS]` row
+  naming no subcatchment). A number followed by other bytes in the same token, such as a non-breaking space (0xA0),
+  is refused on every platform; SWMM 5 reads it where `char` is signed (Windows, macOS, x86 Linux) and refuses it on
+  ARM Linux, so mainrivers-sw5-feb09ofupdate, whose `[RAINGAGES]` numbers carry such a byte, is refused at its first
+  gage row. The engine's five `examples/hydrocouple/split-*` decks and the test decks with
+  three-parameter Horton rows now carry DryTime 0, the value OpenSWMM 6.0 read in its place.
+  `NumberFields.CatchmentMatchesLegacy`, `NumberFields.CatchmentRowErrorsMatchLegacy`,
+  `NumberFields.CatchmentRangesMatchLegacy`, `NumberFields.SubareasAboveSubcatchmentsAreRead`.
+  (openswmm.engine.benchmarks#10)
+- **A subcatchment whose LID units cover more than its area (ERROR 187), or capture more than all of its impervious
+  or pervious runoff (ERROR 188), is refused when the deck is opened, as in SWMM 5.** OpenSWMM 6.0 ran it. No deck
+  in the benchmarks corpus or the GUI's tests and examples has one; one engine test fixture did and is corrected.
+  `NumberFields.CatchmentMatchesLegacy` (a subcatchment area of 0 under LID units). (openswmm.engine.benchmarks#10)
+- **A word in a number field of a link section (`[CONDUITS]`, `[PUMPS]`, `[ORIFICES]`, `[WEIRS]`, `[OUTLETS]`,
+  `[XSECTIONS]`, `[LOSSES]`, `[TRANSECTS]`) is an error, and so is a link row with too few items, in OpenSWMM 6.0 as in
+  SWMM 5.** OpenSWMM 6.0 read such a word as 0 and ran; it skipped a short conduit or pump row without a word, and read
+  a short orifice, weir, outlet, loss, NC, X1 or GR row with defaults (dropping a GR row's unpaired value). Like SWMM 5,
+  it now reports ERROR 211 naming the word, or ERROR 203, and checks each row in SWMM 5's order; a STREET cross-section
+  whose street is not in `[STREETS]` is ERROR 209. A link or transect whose row is refused is still defined, as SWMM 5
+  defines every name before it reads a row, so its `[XSECTIONS]` row no longer adds an ERROR 209. Valid decks read as
+  before: Barrels and the culvert code are still read as SWMM 5 reads them (`2abc` is 2 barrels), and a CUSTOM shape's
+  Geom3 and Geom4, which SWMM 5 does not read, are not checked. The `[XSECTIONS]` messages keep naming the column and
+  the link, now after the section (`invalid number abc in [XSECTIONS] for Geom2 of link C1`). One benchmarks corpus deck
+  OpenSWMM 6.0 opened is now refused when opened, as SWMM 5 refuses it: trans13a-sw5, whose `[LOSSES]` seepage column
+  held `DEFAULT` and `ALWAYS` (set to 0 in the corpus since); no deck in the engine tests or the GUI's tests and
+  examples is. `NumberFields.LinksMatchLegacy`, `NumberFields.LinkRowErrorsMatchLegacy`. (openswmm.engine.benchmarks#10)
+- **A junction StorageArea under KINWAVE or STEADY routing is ERROR 205 when the deck is opened, as in SWMM 5.**
+  OpenSWMM 6.0 refused it only when the run started, with no error code in the report, so a deck that could not run
+  still opened. FV routing accepts the area, as DYNWAVE does, but not with a SurDepth on that junction; that is
+  ERROR 205 at open too, where it was refused at start. `JunctionStorage.NonConservativeRoutingModesRefusePositiveArea`,
+  `JunctionStorage.FiniteVolumeUsesPhysicalChambersAndRefusesPressureAllowance`.
+- **An outfall with a route-to subcatchment has no flap gate, in OpenSWMM 6.0 as in SWMM 5.** SWMM 5 (5.2.4 and
+  5.3.0) reads an outfall's gate only when it ends the row, so a gate followed by a route-to subcatchment is never
+  read; OpenSWMM 6.0 read both and ran a flap gate SWMM 5 does not. Apart from the round-trip test's own deck, no
+  deck in the engine tests, the benchmarks corpus or the GUI's tracked tests and examples has one. The writer still
+  writes both columns of a model given both and warns that the gate is lost.
+  `InpWriterRoundTrip.OutfallGateBeforeRouteToIsNotRead`.
+- **A word in a number field of `[JUNCTIONS]`, `[OUTFALLS]`, `[DIVIDERS]` or `[STORAGE]` is an error, and so is a
+  TABULAR divider's unknown curve, in OpenSWMM 6.0 as in SWMM 5.** OpenSWMM 6.0 read such a word as 0 and ran, and
+  ran a TABULAR divider without its curve. Like SWMM 5, it now reports ERROR 211 naming the word, or ERROR 209 naming
+  the curve, and checks each node row in SWMM 5's order. A node whose row is refused, for any reason, is still
+  defined, as SWMM 5 defines every name before it reads a row, so each row naming it no longer adds an ERROR 209 of
+  its own. Four benchmarks corpus decks whose junction names hold spaces are newly refused, as SWMM 5 refuses them;
+  no deck in the engine tests or the GUI's tests and examples is. `NumberFields.NodesMatchLegacy`,
+  `NumberFields.NodeRowErrorsMatchLegacy`. (openswmm.engine.benchmarks#10)
+- **A word or a cut-short pair in a `[CURVES]` row is an error, and a curve's type is read from its first row only,
+  in OpenSWMM 6.0 as in SWMM 5.** OpenSWMM 6.0 read a word in an x or y value as 0, dropped a pair cut short by the
+  end of the row, and skipped a type keyword repeated on a later row. Like SWMM 5, it now reports the word and the
+  repeated type as ERROR 211 naming the token, and the cut-short pair as ERROR 203. A row holding only the curve's
+  name is still ERROR 203, and the curve's type is then read from its next row, as SWMM 5 reads it. No deck in the engine tests, the benchmarks corpus or the GUI's tests and
+  examples has a `[CURVES]` row SWMM 5 refuses that OpenSWMM 6.0 read before. `NumberFields.TablesMatchLegacy`,
+  `NumberFields.CurvesErrorsMatchLegacy`. (openswmm.engine.benchmarks#10)
+- **A `[TIMESERIES]` row may hold several entries, and a word in one is an error, in OpenSWMM 6.0 as in SWMM 5.**
+  SWMM 5 reads any number of `[date] time value` entries from one row; OpenSWMM 6.0 read the first, dropped the
+  rest without a word, and read a word in a time or a value as 0. It now reads every entry, stops at a time or a
+  value SWMM 5 cannot read with ERROR 211 naming it, and reports a row of fewer than three tokens as ERROR 203. As
+  in SWMM 5, an entry cut short by the end of the row is dropped without an error, and a time that starts with an
+  integer reads as that hour (`1abc` is 1:00). No deck in the engine tests, the benchmarks corpus or the GUI's tests
+  and examples has a row SWMM 5 reads differently from before. `NumberFields.TimeseriesRowReadsEveryEntry`,
+  `NumberFields.TimeseriesErrorsMatchLegacy`. (openswmm.engine.benchmarks#10)
+- **openswmm-legacy 5.3.0 reports an `[OPTIONS]` error in a deck whose `[CONTROLS]` defines an EXPRESSION, instead
+  of crashing.** The first input pass counts control expressions, which are created only once it succeeds. An
+  `[OPTIONS]` error ends that pass, and closing the project then walked the counted expressions through an array
+  that was never created: `openswmm-legacy` and API callers that close after a failed open got a segmentation fault
+  and an empty report. The legacy worker the GUI runs does not close after a failed open and was not affected. The
+  code is EPA SWMM 5.2.4's, which is not changed. `SolverInputErrors.OptionsErrorWithControlExpressionIsReported`;
+  the number-field sweep now covers `[OPTIONS]` (`NumberFields.OptionsMatchLegacy`).
+- **A number written with a leading `+` reads its value on every platform.** Linux and Windows builds read `+5` as
+  0 in most numeric fields, where macOS builds and SWMM 5 read 5; all now read 5. Where the engine checks that a
+  token is a whole number, a hexadecimal number such as `0x10` is now refused on macOS as it already was on Linux and
+  Windows (SWMM 5 reads it). No deck in the engine tests, the benchmarks corpus or the GUI's tests and examples has
+  either. `NumberFields.PlusSignReadsItsValueOnEveryPlatform`, `NumberFields.OnlyAWholeNumberIsANumber`.
+  (openswmm.engine.benchmarks#10)
+- **Input errors are reported as SWMM 5 reports them: in file order, one per row, each with its line and row.** The
+  engine reported errors in the order its section handlers and its name resolution after reading raised them, could
+  give several for one row (a conduit with two undefined end nodes gave two ERROR 209), read on past a duplicate ID,
+  reported the checks SWMM 5 runs only on clean input (curve sequence ERROR 171, regulator shape 143, divider link
+  136 and others) beside the input errors, and parsed `[CONTROLS]` only when the run initialized, stopping at a
+  rule's first bad line. Now, as in SWMM 5: a duplicate ID (ERROR 207) or a bad `[OPTIONS]` row ends the read and is
+  all that is reported; otherwise each row reports its first error in file order, undefined names included, and
+  each bad `[CONTROLS]` line one error in its place; the checks SWMM 5 runs on clean input run only then, tables
+  first, then links and nodes. A model built through the API still reports them when it is finalized. A rule that
+  sets an orifice, weir or outlet outside 0 to 1 is ERROR 211, and a deck whose rule names an unknown object fails
+  to open with ERROR 209 instead of failing at initialization. A regulator row with Geom1 0 reports only its ERROR
+  119. The status report follows each error that has a row with `at line N of [SECTION] section:` and the row as
+  written, as SWMM 5 does, naming the section in full (`[XSECTIONS]` where SWMM 5 writes `[XSECT]`).
+  `swmm_get_error_at` and `swmm_get_last_error_msg` return the same text as before, in the new order; the new
+  `swmm_get_error_location_at(engine, index, &line)` gives an error's section and file line, or `""` and 0 for an
+  error with no row. On the 31 decks both engines rejected in the 2026-12-04 Nightly, the error codes now agree on
+  27, against 3 before. `test_engine_input_error_order`. (openswmm.engine.benchmarks#7)
+- **A `[TEMPERATURE]` climate file that cannot be opened is ERROR 337 in OpenSWMM 6.0, as in SWMM 5.** It was a
+  warning, and the run went on without climate data. As in SWMM 5 it is checked with the checks that run once the
+  input reads cleanly, and the rain-file errors (ERROR 317 and the others) are raised only after those, as SWMM 5
+  raises them when the run starts; with both files missing the two engines had named different files (corpus deck
+  10133299). A model built through the API still fails to finalize on a rain file it cannot open. Gates
+  `ClimateFileMissing.*`. (openswmm.engine.benchmarks#6)
+- **A kinematic-wave or steady-flow model whose links form a loop stops with ERROR 131 in OpenSWMM 6.0, as in SWMM
+  5.** The engine found the loop when it sorted the links, set a message without a code and ran on. It now stops
+  with ERROR 131 and lists the links of each loop in SWMM 5's order (toposort.c findCycles), and, as there, the
+  layout checks that follow the sort (ERROR 115, 133 and the others) do not run. The corpus deck water now stops on
+  ERROR 131 in both engines; OpenSWMM 6.0 had reported ERROR 133. Gates `RoutingLoop.*`.
+  (openswmm.engine.benchmarks#5)
+- **A FORCE_MAIN conduit whose roughness (Geom2) is not positive is ERROR 119, and a pump whose startup depth is
+  above 0 but not above its shutoff depth ERROR 122, in OpenSWMM 6.0 as in SWMM 5.** The engine ran both. As in
+  SWMM 5 they are checked in link order once the input reads cleanly. Gate
+  `LinkValidateChecks.V6RefusesForceMainAndPumpLimits`.
+- **Results change for a ponded junction with no full depth (MaxDepth 0 and no link to set one): its pond is stored
+  volume.** OpenSWMM 6.0 reported 0 volume for such a junction, so its pond dropped out of the Final Stored Volume
+  (a 100 % continuity error on a minimal deck) and its VOLUME result was 0 (two junctions of the 4441-nodes corpus
+  deck). Gate `PondedJunctionVolumeTest.ZeroDepthJunctionKeepsItsPondInFinalStorage`.
+  (openswmm.engine.benchmarks#9)
+- **A `[TIMESERIES]` date written with hyphens (`4-1-1980`) is a date in OpenSWMM 6.0, as in SWMM 5.** The engine
+  read it as the time and the hour as the value, then refused the series with ERROR 173. A token with a `-` is a
+  date when it has the month-day-year shape, so a date before 1900 stays a date and a negative decimal hour stays a
+  time. Gate `TimeseriesTimeModes.HyphenatedDatesAreDates`. (openswmm.engine.benchmarks#4)
+- **A `[CURVES]` row with only a curve name is ERROR 203 (too few items) in both engines.** openswmm-legacy 5.3.0
+  crashed counting the input (the missing type word went to `findmatch`), and OpenSWMM 6.0 registered the curve
+  without a word. Both now report ERROR 203, as SWMM 5's `table_readCurve` does for a short row. Gates
+  `CurveOneTokenRow.*`. (openswmm.engine.benchmarks#3)
+- **openswmm-legacy 5.3.0 runs an `[OUTLETS]` rating type without its qualifier (a bare TABULAR or FUNCTIONAL, as
+  SWMM 5.0 wrote it) as depth-based.** It crashed: the missing qualifier went to `strcomp`. Such an outlet now runs
+  identical to `/DEPTH`, as OpenSWMM 6.0 already did. Gate `SolverOutletBareRating.BareTypeRunsAsDepthBased`.
+  (openswmm.engine.benchmarks#8)
+- **RDII rain chunks book the rain that fell over them, in their own month, on a grid that tiles every
+  wet step: results change for RDII models whose shortest unit hydrograph limb does not divide the wet
+  step, whose gage records end inside a rain chunk, or whose storms cross a month boundary (both
+  engines).** This departs from EPA SWMM 5.2.4. RDII convolves rain in chunks of the shortest unit
+  hydrograph limb, capped at the wet step, and three faults lost or misplaced rain. A chunk took the
+  gage rate at the start of the first chunk of its RDII step, so a chunk that straddles the end of a gage
+  record booked the earlier rate for its whole length; each chunk now integrates the gage's rate over
+  itself, from rate runs recorded once per gage, so unit hydrographs that share a gage book the same
+  rain. A chunk length that does not divide the wet step drifted against the RDII steps, which the
+  convolution samples unevenly; the chunk length is now the greatest common divisor of the old length
+  and the wet step, or, where that is under a quarter of the old length, the largest divisor of the wet
+  step not above it (a 233 s limb at a 900 s wet step gives 225 s, not 1 s), so an interval that
+  already divides the wet step is unchanged. And a chunk was tagged with the
+  month of the RDII step that processed it, so the chunk that ends at midnight on the 1st took the new
+  month's R, T and K; it now takes its own month. On SWMM5 Lean finding 10's decks (100 acres, R = 1),
+  RDII inflow goes from 4.180 to 5.000 acre-ft (by hand 5.000) for a 600 s limb against a 900 s wet step,
+  from 7.500 to 6.667 (6.667) for a chunk that straddles the end of a 20-minute gage record, and from
+  5.208 to 6.250 (6.250) for a storm on the last hour of a month. A limb breakpoint
+  that falls inside a chunk is still sampled at the chunk midpoint, as in EPA SWMM (#279).
+- **The 6.0 engine convolves RDII once per unit hydrograph instead of once per RDII node; results are
+  unchanged.** Every node that one unit hydrograph serves shares its gage, rain interval and rain history, so
+  the state is now computed once and scaled by each node's sewer area, as legacy does. A 15,346-node model
+  with 29 unit hydrographs (benchmarks `swmm5-ncimm/115468-nodes`, reporting off) runs in 251 s instead of
+  564 s with byte-identical output (#279).
+
+- **An RDII unit hydrograph with a negative K is refused as an input error (both engines).** With
+  K < 0 the base time `T (1 + K)` falls before the time to peak, so the triangle is cut off on its
+  rising limb and the response loses `-K` of its unit volume with no message (SWMM 5 Lean finding
+  27; the EPA example simple-two-pump-model carries `CHES_47_SEP Short ... K -0.4177`, 58 % of the
+  volume). Both engines now report `ERROR 151: a Unit Hydrograph in set <name> has invalid time
+  base` for a response with R > 0 and K < 0. K = 0 (a vertical fall at the peak) keeps the whole
+  volume and stays accepted, as do rows with R = 0. Valid decks are unchanged (parity corpus
+  byte-identical). This departs from EPA SWMM 5.2.4. (#293)
+
+- **`MINIMUM_STEP` is honored as written (both engines).** Routing steps are rounded down to whole
+  milliseconds, so a minimum between two milliseconds (`MINIMUM_STEP 0.0015`) was honored on the first
+  step and then cut to 0.001 s on every later one (4995 of 4997 steps on a Courant-limited deck), and a
+  whole millisecond typed as `1.001` was cut to 1.000 s whenever its product with 1000 landed an ulp
+  below the integer (finding 7 of the SWMM 5 Lean review). The minimum is now rounded up to a whole
+  millisecond before it is clamped to the routing step, and the millisecond rounding tolerates an ulp;
+  the report's time-step histogram starts at the same rounded minimum in both engines. Decks whose steps
+  already landed on whole milliseconds are byte-identical (both corpora). This departs from EPA SWMM
+  5.2.4. (#283)
+
+- **Control rules under `RULE_STEP` are evaluated over the rule step (both engines).** With
+  `RULE_STEP` > 0 the rules run once per rule step, but an equality time premise (`TIME =`,
+  `CLOCKTIME =`, `TIMEOPEN =`, `TIMECLOSED =`) still matched only within half a routing step of its
+  target, so a target between two evaluations never fired (SWMM 5 Lean finding 15), and a PID action
+  integrated and differentiated over the routing step as if only that much time had passed, so a
+  pond held at a 6 ft target stood at 4.69 ft / 2.29 ft after 12 h under 5 / 15 min rule steps
+  where `RULE_STEP 0` held 6.03 ft (finding 17). Both engines now pass the time since the previous
+  evaluation, the rule step or the routing step when `RULE_STEP` is 0, to the premise window and to
+  the PID: the premise fires at the nearer rule evaluation and the controller integrates the time that
+  passed (the 5 min rule step now holds 6.00 ft). Decks with `RULE_STEP 0` are byte-identical (both
+  corpora). This departs from EPA SWMM 5.2.4.
+  (#276, #277)
+
+- 2D (CPU marcher): inside a FULL_SWE macro cycle the finite-range scan before each substep's face
+  firings walks only the cells of the tiers fired since the last scan instead of every active cell;
+  the refused cell and every result are unchanged (#332).
+- **A kinematic wave conduit whose inflow exceeds full flow passes on only the inflow it books: results
+  change for kinematic wave models with a conduit above full flow (both engines).** The inflow was capped
+  at full flow for the conduit's books and for the upstream node, which floods the excess, but the
+  continuity equation was solved with the uncapped inflow, so the conduit also passed the excess on and
+  that water was counted twice, at the outfalls or again as flooding downstream. The inflow is now capped
+  before the solve. On SWMM5 Lean finding 28's decks (five shapes in a chain and a flow divider, four
+  divider types, 30 s and 60 s steps), routing continuity goes from −2.15 to −1.98 % to −0.01 to 0.16 %
+  at a peak of 0.8 m³/s and from about −2.0 % to −0.06 % at 1.8 m³/s; at 0.5 m³/s, where no conduit is
+  full, the output is byte-identical. Of 1,327 distinct kinematic wave decks in the engine tests and the
+  benchmark corpus, 252 change (219 of them parser mutants of one inflows deck). The error never moves
+  down (median +0.022 points), as outflow or flooding falls by the water no longer counted twice: its
+  size falls on 28 decks, rises on 215 (where the doubled water had been offsetting kinematic wave's
+  usual small positive error) and moves by less than 0.001 points on 9. extran1-kw-divider goes from
+  −3.256 to −1.540 % (flooding 19.60 → 19.03 acre-ft) and 490-kw-h-h-elements from −0.774 to −0.056 %;
+  EPA example1 goes from 0.099 to 0.267 % and 487-nodes-copper from 0.482 to 0.990 %. EPA SWMM 5.2.4
+  solves with the uncapped inflow, so this departs from it; the legacy engine carries the same change to
+  keep report parity. Found by Robert Dickinson as SWMM5 Lean finding 28. (#273)
+
+- **A partly open V-notch weir's submerged center uses the rectangle's exponent (both
+  engines).** A V-notch weir with a setting below 1 is routed as a trapezoid: a rectangular
+  center of width W(y) at the gate's bottom (`q1 = Cd W h^1.5`) and the triangular sides
+  (`q2 = Cd2 s h^2.5`). Villemonte's submergence factor `(1 - (h2/h1)^n)^0.385` takes `n`
+  from each part's free-flow law, and EPA SWMM 5.2.4 looked it up by the weir's input type,
+  so the center was corrected with the triangle's 2.5 instead of 1.5: at a submergence ratio
+  of 0.5 that is 10 % more flow through the center (SWMM 5 Lean finding 18). Fully open
+  V-notch weirs, every other weir type and unsubmerged flow are unchanged. This departs from
+  EPA SWMM 5.2.4. (#288)
+- **A grate inlet's frontal capture efficiency is floored at zero (both engines).** HEC-22
+  Eq. 4-18, `Rf = 1 - 0.09 (V - Vo)`, is a fit that turns negative once the street velocity
+  passes the splash-over velocity by 11.1 ft/s, and EPA SWMM 5.2.4 never floors it, so a
+  grate on a steep street captured a negative flow: on a 10 % street carrying 60 cfs a
+  GENERIC grate with a 0.5 ft/s splash-over velocity drew 1.0 cfs out of its sewer node
+  (SWMM 5 Lean finding 16). Floored, the grate keeps its side-flow share, 1.15 cfs. Grates
+  below splash-over and every other inlet are unchanged. This departs from EPA SWMM 5.2.4.
+  (#287)
+- **The circular family's section-factor cap is the table's peak, 1.08208 · sFull (both engines).**
+  `sMax` caps the section factor the normal-depth and kinematic-wave inversions can reach. The
+  section-factor tables were rebuilt on 27 November and the circle's now peaks at 1.08208 · sFull,
+  but CIRCULAR, FORCE_MAIN and FILLED_CIRCULAR kept EPA SWMM 5.2.4's 1.08, so section factors
+  between the two were unreachable (SWMM 5 Lean finding 3). Both engines now use 1.08208; the
+  other closed shapes' constants already sit at or above their peaks and are unchanged. Only
+  circular conduits whose normal-depth lookup is capped (flow above 1.08 · Qfull) or routed by
+  kinematic wave can move, by at most 0.19 % in the cap. This departs from EPA SWMM 5.2.4. (#289)
+- **A culvert mitered to its slope (inlet codes 5, 37, 46) now uses HDS-5's slope correction (both
+  engines).** The FHWA inlet-control equations carry a slope term `Ks * S` with `Ks = -0.5` for
+  every inlet and `+0.7` for the mitered ones; EPA SWMM 5.2.4 uses `+7.0`, ten times HDS-5, so a
+  mitered inlet on a 2 % slope demanded 0.38 ft more headwater for 60 cfs through a 3 ft pipe
+  (6.01 ft against HDS-5's 5.63 ft; SWMM 5 Lean finding 14). Both engines now use `+0.7 S`.
+  Culverts with any other inlet code, and decks without culverts, are byte-identical (both
+  corpora). This departs from EPA SWMM 5.2.4. (#281)
+- **A `CLOCKTIME =` control premise now matches on both sides of midnight (both engines).** The
+  time of day lives on a circle, but the half-step equality window `[target - h/2, target + h/2)`
+  was never wrapped round the day, so for `CLOCKTIME = 00:00:00` the half before midnight was never
+  seen: with a 7 s step, evaluations at 23:59:59 and 00:00:06 both missed and the rule did not fire
+  that day (SWMM 5 Lean finding 24). Both engines now move the clock time by whole days to within
+  half a day of the target before testing the window; `<>` is the complement, and `<`, `<=`, `>`,
+  `>=` are unchanged. Decks without a `CLOCKTIME =` or `<>` premise are byte-identical (both
+  corpora). This departs from EPA SWMM 5.2.4. (#278)
+- **A rooftop disconnection LID with surface roughness 0 is refused as an input error (both
+  engines).** Its only outlet is the surface flow `alpha = PHI / roughness * sqrt(slope)` and it can
+  never overflow, so EPA SWMM 5.2.4 sets alpha to 0 and the roof holds every drop with no message
+  (runoff and drain 0 where the same roof with roughness 0.1 drains 1.98 in). Both engines now
+  report "ERROR 185: invalid parameter value for LID …" for a rooftop disconnection with roughness
+  <= 0; the other LID types keep roughness 0 as immediate overflow. This departs from EPA SWMM
+  5.2.4. (#291)
+- **A `RECT_TRIANGULAR` cross section whose triangle is taller than the section is refused as an
+  input error (both engines).** EPA SWMM 5.2.4 accepts `RECT_TRIANGULAR 1.0 2.0 1.5` and runs it
+  with a full area of 0.50 m², the triangle cut off at the full depth, and a negative rectangular
+  depth in every formula above the triangle. Both engines now reject `Geom3 > Geom1` with
+  "ERROR 119: invalid cross section for Link …"; a triangle that exactly fills the section is
+  still accepted. This departs from EPA SWMM 5.2.4. (#290)
+- **Groundwater continuity now books the fluxes the step removed, not the rates at the end of the
+  step (both engines; report and API only, `.out` files unchanged).** EPA SWMM 5.2.4 integrates the
+  aquifer state over the step, then recomputes evaporation, percolation and deep loss at the new
+  state and books those rates for the whole step, with the lateral flow as the trapezoid of the
+  old and new rate; over a 1 h dry step this left 6.46 % of the groundwater budget unaccounted for
+  (0.22 % at 1 min). Both engines now integrate the four fluxes alongside the state as passive
+  components that never steer the adaptive step, so θ and the water table are bit-identical and
+  the ledger books their integrals. This departs from EPA SWMM 5.2.4. (#274)
+- **Snow plowed to another subcatchment now carries the donor/receiver area ratio (both engines;
+  results change only for decks that plow to a subcatchment of a different size).** EPA SWMM
+  5.2.4 moves the `[SNOWPACKS] REMOVAL` subcatchment share as a depth scaled only by the plowable
+  and pervious area fractions, so a 1 ha donor plowing onto a 20 ha receiver created water
+  (−1.33 % runoff continuity on the reporting deck; equal areas closed). The ratio of the two
+  subcatchments' non-LID areas is now part of the conversion for every receiver; 6.0 applied it
+  only for completed snow sources and external receivers. This departs from EPA SWMM 5.2.4.
+  (#286)
+- **Results change for every deck with evaporation on a pervious subarea: infiltration now sees
+  the ponded depth left after surface evaporation (both engines).** EPA SWMM 5.2.4 limits
+  surface evaporation to the ponded depth and then lets every infiltration model cap itself at
+  the rainfall plus the full ponded depth, so as a pond drains the same last water is charged
+  twice and runoff continuity goes negative (−0.15 % Horton and Green-Ampt, −0.125 % curve
+  number on the reporting decks). Both engines pass `max(0, depth − evaporation × dt)` to the
+  infiltration model, as the 6.0 spatial-fractions path already did. Decks without evaporation
+  are byte-identical. This departs from EPA SWMM 5.2.4. (#285)
+- **A negative monthly evaporation adjustment no longer drives the evaporation rate below zero
+  (both engines; results change only where it did).** The `[ADJUSTMENTS] EVAPORATION` value is
+  added to the month's rate; EPA SWMM 5.2.4 applies no floor, so a -3 mm/day adjustment on a
+  1 mm/day rate gave -2 mm/day and "evaporation" added water (-0.108 ha-m on the reporting deck).
+  The adjusted rate is now floored at zero at every site: the daily climate step, the time-series
+  and pan paths, the source-clock groups, and the evaporation preview (`effective_rate`); the
+  legacy mirror floors `Evap.rate` the same way. A negative adjustment that never crosses zero
+  is unchanged. This departs from EPA SWMM 5.2.4. (#292)
+- **A continuity imbalance under 1 ft³ is no longer printed as 0.000 %: the runoff, groundwater and
+  flow routing continuity lines, and `swmm_get_routing_report_continuity_error`, now report small
+  decks' errors (both engines; `.out` files unchanged).** EPA SWMM 5.2.4 prints zero whenever the
+  inflow and outflow totals differ by less than one cubic foot, whatever the totals: a lab flume
+  with 5.3 ft³ of inflow read 0.000 % at a 7 % imbalance, and the Rubinato steady decks read 0.000 %
+  while carrying 0.66-0.76 % (about 2 m³ through the flume). At the printed precision the cut-off
+  could only change the line for decks with under 200,000 ft³ of inflow, so large models' reports do
+  not move; a negative imbalance below the printed precision now prints as -0.000, as it always did
+  on large decks. The `totalInflow > 0` guard stays and the quality ledgers keep their 0.001 mass
+  cut-off. This departs from EPA SWMM 5.2.4, and the legacy engine carries the same change to keep
+  report parity. (#284)
+- **A submerged bottom orifice is corrected for its tailwater once under the default EXPLICIT node
+  continuity too: results change for models with a bottom orifice whose tailwater stands above its
+  crest (both engines).** In its weir regime such an orifice already takes the head difference h1 −
+  h2 as its head; EPA SWMM 5.2.4 then multiplies the flow by Villemonte's submergence factor as
+  well, so the tailwater counts twice and the flow jumps by 1/F where the orifice regime takes over.
+  An inflow inside that jump has no steady state: a storage unit draining through a 1 ft bottom
+  orifice to a 1 ft stage showed 2840 flow reversals in six hours under EXPLICIT
+  (0 after, 0 under `SEMI_IMPLICIT`, which had skipped the second factor since it was
+  introduced). Decks without a submerged bottom orifice are byte-identical; EPA SWMM 5.2.4 keeps the
+  second factor, so this departs from it, and the legacy engine carries the same change to keep
+  report parity. (#282)
+- **New `swmm_model_change_flow_units()` changes a model's flow units without leaving it half
+  converted.** `swmm_options_set("FLOW_UNITS")` changes the option only, while the engine keeps
+  unit-bearing input three ways (internal units converted at the API, authored numbers converted
+  where used, and cross-section geometry beside derived fields), so a model edited that way mixed
+  units. The new call either converts every number to the new units (the physical model is
+  unchanged: Example1, a deck using every input section and a control deck of 14 rules run the
+  same in the other units to 1e-9 of each series' peak, with identical rule firing times; SI
+  storage-node concentrations move by up to 2.5e-4 because the legacy report factor of 0.02832
+  m³/ft³ is not 0.3048³) or keeps the numbers and re-reads
+  them in the new units (the model is written and reopened on the same handle). Control-rule
+  thresholds follow their premise attribute; empirical coefficients are converted only where a run
+  in both units proves the rule (weir and roadway Cd, outlet, storage function, LID drain,
+  groundwater flow, buildup, loading, washoff); a divider's weir coefficient, expressions, external
+  files and time series with mixed or no consumers stay unchanged and are reported. A change of
+  unit system is refused when a 2D mesh is stored in feet; mesh and map coordinates are never
+  rescaled. A dry run reports the sections, rules and review items without changing anything;
+  `swmm_model_units_change_detail()` reads them. Python: `ModelEditor.change_flow_units()`.
+- **New `swmm_timeseries_get_quantity()` says what a time series' values are** (rain intensity or
+  depth, flow, stage, evaporation, temperature, 2D boundary flow per metre, a value outside the
+  project units), from the inputs that use the series, or that it is unused or used as different
+  quantities. It is the lookup `swmm_model_change_flow_units()` converts a series by, so an editor
+  can label a series in the model's units. Python: `TimeSeries.quantity` (`SeriesQuantity`).
+
+- **A stiff 2D-coupled junction under the default EXPLICIT node continuity takes a Newton step:
+  results change for 2D-coupled models whose coupled junctions answer slower than their links.**
+  Below its rim a coupled junction's area is its links' ends and MIN_SURFAREA, above it the mesh
+  footprint it was given, and the links' response over half a routing step (½·dt·Σdq/dh) can exceed
+  either. The explicit step y_old + dV/A then overshot by meters, the rim cap, the ponded floor and
+  the surcharge branch threw the node across its rim on every Picard iteration, and a step that
+  ended on a floored iterate committed link flows from a head far above the depth it booked. On the
+  Rubinato (2017) flume rig, a 0.24 m shaft behind a 0.2 m stub of 300 mm pipe started dry below a
+  0.51 m outfall stage, 0.35 m³ was created in the first twelve seconds (routing continuity −15.7 %,
+  S4 −18.5 %); with the stage below the stub's crown the shaft swung between empty and its rim every
+  step and lost 11 %. Where the links' response exceeds the area the coupled junction now takes the
+  Newton step on A·(y − y_old) = dV(y), y_last + (A·(y_old − y_last) + dV)/(A + ½·dt·Σdq/dh),
+  unrelaxed. Only the links count: the 2D exchange flow is a source held through the step, so its
+  head sensitivity damps the Picard iteration but answers no head change, and a Newton step that
+  carried it stopped short of the ledger's depth on every draining step of a pond. All of those
+  Rubinato decks close to 0.000 %; the parity corpus is bit-identical, its 2D-coupled quality pans
+  included, and Bellinge 12 h EXPLICIT improves from −1.32 to −1.02 % (EXTRAN) and from −1.70 to
+  −1.63 % (TPA). Where the area holds the links' response the legacy step stays, since its first
+  iterate sits exactly on the ledger's depth. Uncoupled nodes keep the legacy step (1D results
+  unchanged), coupled storage nodes keep their two-area curve, and `NODE_CONTINUITY SEMI_IMPLICIT`
+  is unchanged. (#328)
+- 2D (Kokkos plugins): the CFL step and diffusive-wave slopes are refreshed over the compact active list, order-2 vertex bounds are refitted only for the vertices the due tiers read, and RK2 snapshots and averages the state with one fused kernel each instead of one host copy and one launch per array. Results are byte-identical; an RK2 advance records 21 % fewer launches and 92 % fewer host copies (#327).
+- **A dynamic wave junction deeper than an open channel that joins it stores the water above the
+  channel's crown instead of surcharging: results change for models with such junctions.** A plain
+  junction (no storage unit, chamber, Type 1 pump wet well or inlet capture role, no surcharge
+  depth) whose maximum depth rises above the crown of an open, non-dummy conduit joining it was
+  treated as surcharged once its depth passed that crown: its head moved by the flow imbalance over
+  the links' small dq/dh and no water was booked. At an on-sag street inlet the inlet then captured
+  at a head the street never held, so routing continuity was −37 % for a grate inlet on sag and
+  −41 % for a grate and curb inlet in both engines, and +1.9 % under SLOT. Such a junction now keeps
+  the surface-area depth update above the crown and books the water standing there as its volume,
+  which enters the routing mass balance and drains back out. If it cannot pond, its overflow is a
+  flooding loss, and the Node Flooding Summary lists it only while it overflows or ponds above its
+  maximum depth. A junction whose maximum depth does not rise above its highest crown is unchanged.
+  The #272 sag decks now close to within 0.2 % (grate, curb and combination; EXTRAN, SLOT,
+  SEMI_IMPLICIT and TPA), and a recession run drains the street. A deep manhole on a shallow channel
+  changes the same way: in the EPA EXTRAN example family (manholes 13–43 ft deep on 1–4 ft channels)
+  flooding falls from 32.8 to 29.1 acre-ft, and in extran1-irregular from 20.4 to 9.4 acre-ft. EPA
+  SWMM 5.2.4 surcharges these junctions, so this departs from it; the legacy engine carries the same
+  change to keep report parity, and 6.0 matches legacy on every changed deck that runs in 6.0. Of 2,652 distinct
+  dynamic wave decks in the engine tests and the benchmark corpus, 1,388 run to the end in both
+  builds: 1,314 give byte-identical output and 74 change. Continuity improves on
+  many-isolated-nodes (−3.2 % → 1.0 %) and the Greenville SI deck (3.1 % → 1.0 %), and worsens on
+  3005-h-h-elements (−0.9 % → −3.2 %) and extran1-irregular (−0.4 % → 1.3 %). Found by Robert
+  Dickinson as SWMM5 Lean finding 31. (#272)
+- **2D LTS: `LTS_WINDOW_ALIGN` defaults to YES.** A first-order LTS model whose routing window is shorter than a
+  macro cycle now runs the window-aligned tiered cycle (#322, #324) instead of global tail steps that fire every
+  active face; such a model was global stepping in disguise (EA 2013 Test 2 at its 10 s window: 87 675 of 87 699
+  internal steps were tail steps). 2D results change on such models: the X3-P5 study (EA 2013 Tests 1-5, synthetic
+  80k/320k, Bellinge 6 h; switch off and on, a +-1e-6 m terrain-jitter control, an LTS 1 CFL 0.1 reference) found
+  0.2-1.4 mm RMS of depth against the previous schedule, inside the jitter control on Bellinge on every metric, at
+  most 0.11 % of 2D storage and 0.33 % of 2D->1D drain on the coupled synthetic decks, and no farther from the
+  reference than ordinary tiered LTS 4 sits when the window is long enough to run tiered without the switch;
+  face-kernel evaluations fall to 0.43-0.89x. Unchanged: 1D-only models, RECONSTRUCTION_ORDER 2, momentum
+  physics, groundwater, LTS_TIERS 1, the WebGPU marcher and the Metal face offload (both keep the global steps; the
+  WebGPU marcher advertises the capability so the default does not send browser models to the CPU marcher). A
+  surface plugin without `OPENSWMM_GPU_CAP_WINDOW_ALIGN` is refused and the CPU marcher serves. Write
+  `LTS_WINDOW_ALIGN NO` to keep the previous schedule; the `.inp` and GeoPackage writers and the 2D results file
+  record the key when it is NO (#326).
+- **2D LTS: the Kokkos plugins (OpenMP, CUDA, HIP, SYCL) mirror `LTS_WINDOW_ALIGN YES`.** The plugin marcher runs
+  the window-aligned tiered cycle and assigns its tiers against the window exactly as the CPU marcher does, bit for
+  bit (the Metal face offload keeps the global steps); the plugins advertise `OPENSWMM_GPU_CAP_WINDOW_ALIGN`, so a
+  YES model no longer falls back to the CPU marcher. `[PERF-2D-KOKKOS]` gains `align_cliffs`. NO is bit-identical
+  to before. On the OpenMP plugin at 8 threads with 1 s windows: 1.45x at 80 000 cells and 1.72x at
+  320 000 (2D window time, medians of three alternated repetitions) (#324).
+- **2D LTS: `[2D_OPTIONS] LTS_WINDOW_ALIGN NO|YES` (default NO; YES since #326, above).** YES makes a routing window that holds no macro
+  cycle at the base step run one tiered cycle whose base step divides the window (the fewest halvings of the window
+  that fit the base step, at most 2^(LTS_TIERS-1) substeps) in place of the global tail steps that fired every active
+  face at every step, and the rebuild assigns the tiers against that cycle's base, capped at its halvings, with a
+  10 % headroom. First order, LTS_TIERS > 1, no momentum physics, groundwater or source stage; a plugin needs
+  `OPENSWMM_GPU_CAP_WINDOW_ALIGN` (the Kokkos plugins mirror it, below). Written back by the `.inp` and
+  GeoPackage writers and recorded by the results file when it is the non-default (NO since #326). Results change under YES (the
+  schedule changes); NO is bit-identical to before. `[PERF-PROCESS-COUNTS]` gains `lts.align_cliffs` (windows whose
+  aligned rebuild still saw a full cycle fit). On the CPU marcher at 8 threads with 1 s windows: 1.37x at 80 000 cells
+  and 1.66x at 320 000 (2D window time, medians of three alternated repetitions; face evaluations 0.45x and
+  0.43x); on Bellinge 6 h (10 s windows) the switch engages on the windows that hold no cycle, evaluates the same
+  faces (+0.2 %) and leaves the 2D window and the wall unchanged within noise (#322).
+- **2D perf lines: the marcher's schedule is counted.** `[PERF-2D]` gains the `macro_cycles` (one per tiered macro
+  cycle), `tail_settle` and `tail_steps` (the global tail's settle and each of its steps) and `swe_scan` (the FULL_SWE
+  range scan, until now inside the faces phase) phases, and `[PERF-2D-KOKKOS]` gains `macro_cycles=` and
+  `tail_steps=`. Measurement only: `.out` is byte-identical with `OPENSWMM_PERF` on and off (#320).
+- **WebGPU 2D: the host resolves a forcing column and rescans the edge conveyance only when a writer changed them.**
+  `SurfaceStateData` gains change epochs for `rainfall`, `coupling_flux`, `evap_rate` and `infil_rate` and `MeshData`
+  one for `edge_conveyance`; every writer bumps its epoch after writing (the router's forcing refresh and gage mapping,
+  the coupling restore, forced-coupling and roof passes, the node exchange, the infiltration kernels and the subsurface
+  publishers, the hot-start reader, the `[2D_EDGE_CONVEYANCE]` drain and the set/reset conveyance API). The WebGPU
+  host resolves, sink-scans, compares and uploads only the columns whose epoch moved, each at its own offset, and
+  scans the conveyance only when its epoch moved; snow and runtime forcings keep resolving every column.
+  `OPENSWMM_2D_EPOCH_CHECK=1` resolves everything anyway and fails on an array that changed under an unmoved epoch
+  (the gate for a missed writer). `OPENSWMM_GPU_ABI_VERSION` 22 → 23 (both structs change layout; rebuild surface
+  plugins). Results are bit-identical on the 33 identity decks in the browser, with and without the check mode; the uncoupled
+  1 s-window decks resolve 248 of 14 400 columns and scan the conveyance once, and run 12 % faster at 80 000 and 320
+  000 cells (prep 1.1 s → 0.03 s and 3.6 s → 0.05 s, GPU time unchanged) (#317).
+- **WebGPU 2D: `ORDER2_TIME_SCHEME HANCOCK` keeps `LTS_TIERS` in the browser too: results change for every tiered
+  `RECONSTRUCTION_ORDER 2` model on `BACKEND WEBGPU`.** Completes #314 on the third marcher: the gradients and
+  predictor kernels fit a cell at its own cadence (a frozen coarser cell keeps the fit of its interval start, the half
+  step is over the cell's own step) and the face kernel scales a coarser side's increments to the face's time lag with
+  the same factor as the FP64 marchers (a side the scaled depth would dry keeps its step-start trace). Only RK2 still
+  reduces to one tier, with the notice that names the scheme. At one tier every result is bit-identical (27 identity
+  decks and the six HANCOCK decks in the browser). At four tiers the browser agrees with the CPU marcher as at one (80
+  000-cell synthetic order-2 deck, 30 s advance window: depth RMS between the backends 4e-5 m at `LTS_TIERS 4` against
+  1e-5 m at 1, while the tiers move both backends by the same 3.07e-3 m RMS); a lake at rest with an emerged bump and
+  a tier interface stays at rest (max |v| 8e-7 m/s at one and four tiers); the integer water audit closes to 0 units
+  in every run. The 80 000-cell deck runs 1.45x faster at `LTS_TIERS 4` than at 1 in the browser (2.0/2.1 s vs 3.0/3.0
+  s, two alternated rounds, GPU time 1.7/1.8 s vs 2.7 s), the lake deck 2.6 s vs 3.9 s (#316).
 - **`ORDER2_TIME_SCHEME HANCOCK` keeps `LTS_TIERS` on the CPU marcher and the Kokkos plugins: results change for
   every tiered `RECONSTRUCTION_ORDER 2` model.** Second order used to reduce `LTS_TIERS` to 1 on every marcher
   because SSP-RK2's two stages need one global step; RK2 still does, with a notice that names the scheme. HANCOCK
@@ -32,8 +1270,7 @@ retroactive.
   (emerged and immersed bumps, 1e-10), the volume ledger closes to 1e-10 at every tier count, and the dam-break
   error across a 1:2:4 graded strip at four tiers is within 2 % of the one-tier error. At one tier every result is
   byte-identical (80 000-cell synthetic deck, emerged-bump and groundwater fixtures), and the OpenMP plugin agrees
-  with the CPU marcher at four tiers as it does at one. The WebGPU marcher still reduces to one tier with the
-  notice. On the CPU marcher the 80 000-cell synthetic order-2 deck with a 30 s advance window runs 3.0x faster at
+  with the CPU marcher at four tiers as it does at one. On the CPU marcher the 80 000-cell synthetic order-2 deck with a 30 s advance window runs 3.0x faster at
   `LTS_TIERS 4` than at 1 (33 s vs 100 s, two alternated rounds each, one thread); Bellinge 6 h at order 2 runs 12 %
   faster (74 s vs 85 s, eight threads, one clean pair). Depth differences between the tier counts are at the
   3e-3 m RMS level on both (#314).
@@ -2047,6 +3284,13 @@ retroactive.
   accumulators with the mass, so a cell re-tiered between firings cannot strand or replay them.
   SWASHES depth error: bump-shock 0.070 → 0.032 (gate 0.05), bump-transcritical 0.042 → 0.033.
   All-triangle `LOCAL_INERTIAL` results are unchanged (byte-identical on four decks).
+- **Legacy engine: a land use with a buildup function washes off again** (#330, USEPA #249).
+  `landuse_getWashoffQual` skipped washoff when buildup was `>= 0.0` instead of `== 0.0`, so any
+  land use with a buildup function washed off nothing, whatever its washoff function. The legacy
+  engine in v6.0.0-alpha.1 through alpha.3 has this fault. Restored to EPA SWMM 5.2.4's `== 0.0`
+  on 2026-08-23 (4721d7e8) and written `<= 0.0` on 2026-12-17, which agrees with it and avoids
+  an exact floating-point equality; `test_solver_washoff_buildup_guard` checks EXP, RATING and EMC
+  washoff against 5.2.4. The 6.0 engine was not affected.
 
 ### Added
 

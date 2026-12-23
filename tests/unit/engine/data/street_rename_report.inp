@@ -1,0 +1,47 @@
+[TITLE]
+;;A street renamed in an opened model keeps its conduit in the report's street summaries (#355).
+;;C1 is a two-sided STREET conduit on ST1 with an on-grade grate G1 that drains through S1 to O2.
+
+[OPTIONS]
+FLOW_UNITS           CFS
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+END_DATE             01/01/2020
+END_TIME             00:30:00
+REPORT_STEP          00:05:00
+ROUTING_STEP         0:00:02
+
+[JUNCTIONS]
+J1      14         6         0          0         0
+J2      12         6         0          0         0
+S1      9          6         0          0         0
+
+[OUTFALLS]
+O1      11         FREE        NO
+O2      8          FREE        NO
+
+[CONDUITS]
+C1      J1    J2  200     0.016      0         0
+C2      J2    O1  100     0.013      0         0
+C3      S1    O2  100     0.013      0         0
+
+[XSECTIONS]
+C1      STREET     ST1
+C2      CIRCULAR   3          0      0      0      1
+C3      CIRCULAR   2          0      0      0      1
+
+[STREETS]
+ST1     20      0.5    2   0.016  0  0  2      0      0      0
+
+[INLETS]
+G1      GRATE  2       2      GENERIC    0.5    0.5
+
+[INLET_USAGE]
+C1         G1     S1    1       0         0     0       0       ON_GRADE
+
+[DWF]
+J1      FLOW       4
+
+[REPORT]
+LINKS      ALL

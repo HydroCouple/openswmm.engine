@@ -2151,12 +2151,26 @@ void QualitySolver::applyTreatment(SimulationContext& ctx, double dt, bool full_
  * @note Uses display flow/depth/area, average native volume ft3, HRT hours and dt seconds for
  * expression variables. Resolves R references recursively with cycle sentinel; invalid/cyclic
  * references become0, no explicit warning/error result. Removal clamps0..1, concentration result
- * cannot increase node; zero inflow suppresses removal-typed expression. Updates storage HRT and
+ * cannot increase node; zero inflow suppresses an expression applied to the inflow stream (a
+ * removal, or a concentration expression without DT). Updates storage HRT and
  * positive net lost-mass ledger; shared scratch overwritten. No water/clock advance. Temporary
  * vectors/evaluation can throw after HRT or earlier pollutant changes; exclusive
  * context/compiled-table lifecycle, no rollback.
  */
 void applyNodeTreatment(SimulationContext& ctx, int j, double dt, double q_raw, const double* cin) {
+    // Issue #275: an expression is applied to the node's inflow stream unless it is a
+    // concentration (C =) expression that uses DT. One written with the routing step is a per-step
+    // rate, applied to the node's contents every step; one without DT, reapplied to water already
+    // treated at a node that holds water, made the treated concentration depend on the step.
+    // PARITY treatmnt.c treatsInflow.
+    const auto treatsInflow = [](const treatment::TreatExpr& expr) {
+        if (expr.is_removal)
+            return true;
+        for (const auto& tok : expr.tokens)
+            if (tok.type == treatment::TokenType::VARIABLE && tok.var == treatment::TreatVar::DT)
+                return false;
+        return true;
+    };
     const int np = ctx.n_pollutants();
     if (np <= 0)
         return;
@@ -2229,10 +2243,12 @@ void applyNodeTreatment(SimulationContext& ctx, int j, double dt, double q_raw, 
             treat.removal[static_cast<std::size_t>(p)] = -1.0;
 
         // 4b. What a bare pollutant name reads: the inflow concentrations in
-        // a removal (R =) expression, the node's concentrations before
-        // treatment in a concentration (C =) expression (SWMM 5 Reference
-        // Manual Vol. III, section 5.4.2). The evaluated expression's type
-        // decides, not the named pollutant's own equation.
+        // an expression applied to the inflow stream (a removal (R =)
+        // expression, or a concentration (C =) expression without DT, #275),
+        // the node's concentrations before treatment in a concentration
+        // expression with DT (SWMM 5 Reference Manual Vol. III, section
+        // 5.4.2). The evaluated expression decides, not the named pollutant's
+        // own equation.
         const double* c_nodes = nodes.conc.data() + uj * static_cast<std::size_t>(np);
 
         // 5. Evaluate treatment for each pollutant (with co-treatment + cycle detection)
@@ -2270,9 +2286,10 @@ void applyNodeTreatment(SimulationContext& ctx, int j, double dt, double q_raw, 
             treat.removal[up] = 10.0;
 
             const auto& expr = treat.compiled[idx];
+            const bool on_inflow = treatsInflow(expr);
             auto ci_idx = uj * static_cast<std::size_t>(np) + up;
             double c_node = (ci_idx < nodes.conc.size()) ? nodes.conc[ci_idx] : 0.0;
-            double c_in = expr.is_removal ? treat.cin[up] : c_node;
+            double c_in = on_inflow ? treat.cin[up] : c_node;
 
             // legacy: `c0 = Node[J].newQual[p]; if (c0 == 0.0) { R[p] = 0; }`
             // (treatmnt.c:397, 416-420) — the NODE concentration alone decides,
@@ -2308,11 +2325,21 @@ void applyNodeTreatment(SimulationContext& ctx, int j, double dt, double q_raw, 
 
             double result = treatment::evaluate(expr, c_in, dt, hrt_hours, q, v, d,
                                                 treat.cin.data(), r_view.data(), np, area,
-                                                expr.is_removal ? treat.cin.data() : c_nodes);
+                                                on_inflow ? treat.cin.data() : c_nodes);
             result = std::max(result, 0.0);
 
             if (expr.is_removal) {
                 treat.removal[up] = std::min(result, 1.0);
+            } else if (on_inflow) {
+                // The effluent concentration of the inflow stream: the removal is the share of the
+                // inflow concentration taken out (#275).
+                const double c_inflow = treat.cin[up];
+                if (c_inflow <= 0.0) {
+                    treat.removal[up] = 0.0;
+                } else {
+                    result = std::min(result, c_inflow);
+                    treat.removal[up] = 1.0 - result / c_inflow;
+                }
             } else {
                 result = std::min(result, c_node);
                 treat.removal[up] = (c_node > 0.0) ? 1.0 - result / c_node : 0.0;
@@ -2321,16 +2348,16 @@ void applyNodeTreatment(SimulationContext& ctx, int j, double dt, double q_raw, 
         };
 
         // legacy's driving loop (treatmnt.c:214-226) decides two cases WITHOUT
-        // evaluating anything: a pollutant with no equation, and a REMOVAL-type
-        // equation at a node taking no inflow, are both fixed at R = 0. Only
-        // what is left goes to getRemoval.
+        // evaluating anything: a pollutant with no equation, and an equation
+        // applied to the inflow stream at a node taking no inflow, are both
+        // fixed at R = 0. Only what is left goes to getRemoval.
         for (int p = 0; p < np; ++p) {
             const auto up2 = static_cast<std::size_t>(p);
             const auto ci2 = uj * static_cast<std::size_t>(np) + up2;
             const bool no_eqn = ci2 >= treat.compiled.size() || treat.compiled[ci2].tokens.empty();
             if (no_eqn) {
                 treat.removal[up2] = 0.0;
-            } else if (treat.compiled[ci2].is_removal && std::fabs(q_raw) <= LEGACY_ZERO) {
+            } else if (treatsInflow(treat.compiled[ci2]) && std::fabs(q_raw) <= LEGACY_ZERO) {
                 treat.removal[up2] = 0.0;
             } else {
                 getRemoval(p, getRemoval);
@@ -2355,7 +2382,9 @@ void applyNodeTreatment(SimulationContext& ctx, int j, double dt, double q_raw, 
             double c_node = nodes.conc[ci];
             double cOut;
 
-            if (expr.is_removal) {
+            if (treatsInflow(expr)) {
+                // A removal, or a concentration expression without DT: applied to the inflow
+                // stream, never above the mixed node concentration (#275).
                 double c_in = treat.cin[static_cast<std::size_t>(p)];
                 cOut = (c_in > 0.0) ? (1.0 - R) * c_in : c_node;
                 cOut = std::min(cOut, c_node);

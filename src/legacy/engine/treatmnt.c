@@ -54,7 +54,8 @@ static double Q;     // node inflow (cfs)
 static double V;     // node volume (ft3)
 static double* R;    // array of pollut. removals
 static double* Cin;  // node inflow concentrations
-static int ExprType; // REMOVAL or CONCEN: type of the expression being evaluated
+static int ExprType; // REMOVAL if the expression being evaluated treats the inflow
+                     // stream, CONCEN if it treats the node contents
 
 //-----------------------------------------------------------------------------
 //  External functions (declared in funcs.h)
@@ -79,6 +80,7 @@ static double getRemoval(int pollut);
  */
 static int getVariableIndex(char* s);
 static double getVariableValue(int varCode);
+static int treatsInflow(TTreatment* treatment);
 
 /*!
 * \brief Allocates memory for computing pollutant removals by treatment.
@@ -245,8 +247,9 @@ void treatmnt_treat(int j, double q, double v, double tStep) {
         if (treatment->equation == NULL)
             R[p] = 0.0;
 
-        // --- no removal for removal-type expression when there is no inflow
-        else if (treatment->treatType == REMOVAL && q <= ZERO)
+        // --- no removal for an expression applied to the inflow stream
+        //     when there is no inflow
+        else if (treatsInflow(treatment) && q <= ZERO)
             R[p] = 0.0;
 
         // --- otherwise evaluate the treatment expression to find R[p]
@@ -266,9 +269,10 @@ void treatmnt_treat(int j, double q, double v, double tStep) {
                 continue;
             treatment = &Node[j].treatment[p];
 
-            // --- removal-type treatment equations get applied to inflow stream
+            // --- removal-type treatment equations, and concentration-type
+            //     ones without DT, get applied to inflow stream
 
-            if (treatment->treatType == REMOVAL) {
+            if (treatsInflow(treatment)) {
                 // --- if no pollutant in inflow then cOut is current nodal concen.
                 if (Cin[p] == 0.0)
                     cOut = Node[j].newQual[p];
@@ -282,7 +286,8 @@ void treatmnt_treat(int j, double q, double v, double tStep) {
                 cOut = MIN(cOut, Node[j].newQual[p]);
             }
 
-            // --- concentration-type equations get applied to nodal concentration
+            // --- concentration-type equations with DT get applied to nodal
+            //     concentration
             else {
                 cOut = (1.0 - R[p]) * Node[j].newQual[p];
             }
@@ -393,10 +398,12 @@ double getVariableValue(int varCode) {
     }
 
     // --- variable is a pollutant concentration: the inflow concentration
-    //     in a removal expression, the node's concentration before treatment
-    //     in a concentration expression (SWMM 5 Reference Manual Vol. III,
-    //     section 5.4.2). It used to follow the type of the named pollutant's
-    //     own equation, and a pollutant with none read as a removal.
+    //     in an expression applied to the inflow stream (a removal
+    //     expression, or a concentration expression without DT, #275), the
+    //     node's concentration before treatment in a concentration expression
+    //     with DT (SWMM 5 Reference Manual Vol. III, section 5.4.2). It used
+    //     to follow the type of the named pollutant's own equation, and a
+    //     pollutant with none read as a removal.
     else if (varCode < PVMAX + Nobjects[POLLUT]) {
         p = varCode - PVMAX;
         if (ExprType == REMOVAL)
@@ -425,6 +432,7 @@ double getRemoval(int p) {
     double c0 = Node[J].newQual[p]; // initial node concentration
     double r;                       // removal value
     int exprType;                   // expression type of the caller
+    int onInflow;                   // TRUE if the equation treats the inflow stream
     TTreatment* treatment;
 
     // --- case where removal already being computed for another pollutant
@@ -449,10 +457,13 @@ double getRemoval(int p) {
     }
 
     // --- apply treatment eqn. (an R_ variable in it evaluates another
-    //     pollutant's equation, so restore the expression type after)
+    //     pollutant's equation, so restore the expression type after;
+    //     an equation applied to the inflow stream reads its pollutant
+    //     names as inflow concentrations, like a removal equation)
     treatment = &Node[J].treatment[p];
+    onInflow = treatsInflow(treatment);
     exprType = ExprType;
-    ExprType = treatment->treatType;
+    ExprType = onInflow ? REMOVAL : CONCEN;
     r = mathexpr_eval(treatment->equation, getVariableValue);
     ExprType = exprType;
     r = MAX(0.0, r);
@@ -463,10 +474,49 @@ double getRemoval(int p) {
         R[p] = r;
     }
 
-    // --- case where treatment eqn. is for effluent concen.
+    // --- case where treatment eqn. is for the effluent concen. of the
+    //     inflow stream: the removal is the share of the inflow concen.
+    //     taken out (#275)
+    else if (onInflow) {
+        if (Cin[p] <= 0.0)
+            R[p] = 0.0;
+        else {
+            r = MIN(Cin[p], r);
+            R[p] = 1.0 - r / Cin[p];
+        }
+    }
+
+    // --- case where treatment eqn. is for effluent concen. of the node
+    //     contents (an equation with DT, applied every time step)
     else {
         r = MIN(c0, r);
         R[p] = 1.0 - r / c0;
     }
     return R[p];
+}
+
+//=============================================================================
+
+/**
+ * @brief Tells whether a treatment equation is applied to the node's inflow stream.
+ *
+ * A removal (R =) equation always is. A concentration (C =) equation is unless it
+ * uses DT: one written with the routing time step is a per-step rate, applied to
+ * the node's contents every step, while one without DT would be reapplied to
+ * water already treated at a node that holds water, so the treated concentration
+ * would depend on the time step (#275; EPA SWMM 5.2.4 applies every concentration
+ * equation to the node's contents).
+ *
+ * @param[in] treatment Treatment object with a non-NULL equation.
+ * @return TRUE if the equation treats the inflow stream, FALSE if the node's contents.
+ */
+int treatsInflow(TTreatment* treatment) {
+    MathExpr* node;
+    if (treatment->treatType == REMOVAL)
+        return TRUE;
+    for (node = treatment->equation; node != NULL; node = node->next) {
+        if (node->opcode == 8 && node->ivar == pvDT)
+            return FALSE;
+    }
+    return TRUE;
 }

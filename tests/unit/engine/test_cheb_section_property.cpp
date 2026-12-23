@@ -9,7 +9,8 @@
  * library distributions are not), so every platform tests the same shapes. compile() may refuse a
  * shape only for capacity: more than kMaxPieces pieces (5) or a full coefficient pool (9). It may
  * never refuse one as NOT_MONOTONE (6): fromArcSpec has accepted it, so it is simple, and a simple
- * boundary's area never falls.
+ * boundary's area never falls. A compiled shape leaves a piece without a compiled inverse u(A), to
+ * the Newton solve, only when it has used every piece slot and cannot split it (#367).
  */
 
 #include <gtest/gtest.h>
@@ -110,6 +111,9 @@ bool nearAny(double y, const std::vector<double>& h, double tol) {
 struct Tally {
     int compiled = 0;
     int capacity = 0; ///< refused for pieces (5) or the coefficient pool (9)
+    int pieces = 0;   ///< pieces of the compiled shapes
+    int newton = 0;   ///< of those, pieces left without a compiled inverse (n_u == 0)
+    int capped = 0;   ///< of those, pieces in a shape with no piece slot left
     double area = 0.0, width = 0.0, perim = 0.0, inv_area = 0.0, depth = 0.0;
 };
 
@@ -131,6 +135,22 @@ void check(const Spec& s, bool is_open, std::mt19937_64& rng, Tally& t, const ch
     }
     ASSERT_EQ(rc, 0) << what << " trial " << trial << ":" << describe(s);
     ++t.compiled;
+    for (int p = 0; p < cs.n_pieces; ++p) {
+        ++t.pieces;
+        if (cs.piece[p].n_u == 0) {
+            ++t.newton;
+            if (cs.n_pieces == kMaxPieces) {
+                ++t.capped;
+                continue;
+            }
+            const ChebPiece& pc = cs.piece[p];
+            ADD_FAILURE() << what << " trial " << trial << " piece " << p << " of " << cs.n_pieces
+                          << " has no compiled inverse (inv_k " << int(pc.inv_k) << " at_hi "
+                          << pc.inv_at_hi << " tags " << pc.exp_lo << "/" << pc.exp_hi << " y "
+                          << pc.y_lo / cs.y_full << ".." << pc.y_hi / cs.y_full << " n_a " << pc.n_a
+                          << "):" << describe(s);
+        }
+    }
     const auto special = specialHeights(elems);
     const double p_full = cs.a_full / cs.r_full;
     for (int k = 0; k < 40; ++k) {
@@ -168,9 +188,11 @@ void check(const Spec& s, bool is_open, std::mt19937_64& rng, Tally& t, const ch
 }
 
 void report(const char* what, const Tally& t) {
-    std::printf("[cheb property] %s: %d compiled, %d refused for capacity; worst relative error "
-                "A %.2e W %.2e P %.2e, A(y(A)) %.2e, y(A) %.2e\n",
-                what, t.compiled, t.capacity, t.area, t.width, t.perim, t.inv_area, t.depth);
+    std::printf("[cheb property] %s: %d compiled, %d refused for capacity, %d of %d pieces left to "
+                "Newton (%d in shapes with every piece slot used); worst relative error A %.2e W "
+                "%.2e P %.2e, A(y(A)) %.2e, y(A) %.2e\n",
+                what, t.compiled, t.capacity, t.newton, t.pieces, t.capped, t.area, t.width,
+                t.perim, t.inv_area, t.depth);
 }
 
 } // namespace

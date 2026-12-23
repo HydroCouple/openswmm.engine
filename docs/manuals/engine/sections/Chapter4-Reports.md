@@ -174,7 +174,7 @@ Percent of time that the pump operates above its pump curve
 | FV Solver Statistics | `FLOW_ROUTING FV` | Explicit substeps, face flux evaluations, average, minimum and last substep, local-time-stepping macro cycles fired and rejected, and the active-face fraction (hydraulics §8.7). |
 | 2D Surface Routing Continuity | the project carries a mesh | Initial stored volume, rainfall inflow, 1D→2D spill inflow, outfall and boundary inflow, 2D→1D drain outflow, outfall withdrawal, boundary outflow, evaporation and infiltration losses with the share delivered to (and in flight to) the aquifer, final stored volume, continuity error. |
 | 2D Aquifer Continuity | the mesh carries an aquifer | Initial stored volume, infiltration inflow, lateral net inflow, deep percolation, node exchange outflow, subsurface ET, saturation-excess return, final stored volume, recharge and capillary rise as internal transfers, continuity error. |
-| 2D Solver Statistics | the project carries a mesh | Internal steps, face-kernel evaluations, average and last internal step, active-cell fraction (hydraulics §9.9). |
+| 2D Solver Statistics | the project carries a mesh | Internal steps, face-kernel evaluations, average and last internal step, active-cell fraction (hydraulics §9.9); under `[2D_OPTIONS] AMR DYNAMIC` also the adapts, families joined, leaves split, marks refused and the fewest and most run cells. |
 | Subcatchment MSX Washoff Summary | MSX species carry buildup and washoff | Mass washed off per subcatchment and species. |
 | 2D Surface Washoff Summary | the mesh carries `[2D_COVERAGES]` | Per species: initial buildup, net buildup, washed off, swept, removed by BMPs and remaining on the mesh; the cell and land-use counts and the buildup basis (per hectare or acre). |
 

@@ -181,7 +181,8 @@ jobs:
         # Keep assertions/debug symbols, but optimize numerical kernels on Unix.
         # Bound each executable and stream its cases on every platform. CTest
         # honors the fixture resource locks when running two suites together.
-        timeout-minutes: 90
+        # A full pass takes about 80 minutes on the slower Windows and Intel Mac runners.
+        timeout-minutes: 120
         run: >-
           ctest --test-dir build-${{ matrix.vcpkg_triplet }} -C Debug -L unit
           --parallel 2 --timeout 900 --verbose --output-on-failure

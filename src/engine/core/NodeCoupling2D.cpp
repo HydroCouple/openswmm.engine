@@ -15,6 +15,7 @@
 
 #include "SimulationContext.hpp"
 #include "../2d/data/Report2DVars.hpp"
+#include "../input/InputParseUtils.hpp"
 #include "../input/Tokenizer.hpp"
 
 #include <cctype>
@@ -299,24 +300,30 @@ std::string checkType(const SimulationContext& ctx, int node, NodeCoupling2DType
 void readSection(SimulationContext& ctx, const std::vector<std::string>& lines) {
     auto& rows = ctx.node_coupling_2d;
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         const auto t = input::Tokenizer::tokenize(line);
         if (t.empty())
             continue;
+        // A bad row is an error at its line (benchmarks #10 P9b): legacy's code naming the token
+        // where a word is at fault (input::token_error), otherwise v6's text.
         auto fail = [&](const std::string& why) {
-            ctx.errors.push_back("[2D_NODE_COUPLING] " + why + " — line: " + line);
+            ctx.errors.push_back(input::section_error("2D_NODE_COUPLING", why));
         };
         if (t.size() < 2) {
-            fail("expected NODE TYPE [KEY=VALUE ...]");
+            fail(input::token_error(ERR_ITEMS, "",
+                                    "[2D_NODE_COUPLING] expected NODE TYPE [KEY=VALUE ...]"));
             continue;
         }
         const int n = ctx.node_names.find(t[0]);
         if (n < 0) {
-            ctx.deferred_section_rows.emplace_back("2D_NODE_COUPLING", line);
+            ctx.defer_row("2D_NODE_COUPLING", line); // its replay errors keep this line
             continue;
         }
         NodeCoupling2DType type{};
         if (!parseType(t[1], type)) {
-            fail("unknown type " + t[1] + " (expected " + choices(kTypeTokens) + ")");
+            fail(input::token_error(ERR_KEYWORD, t[1],
+                                    "[2D_NODE_COUPLING] type (expected " + choices(kTypeTokens) +
+                                        ")"));
             continue;
         }
         if (auto why = checkType(ctx, n, type); !why.empty()) {
@@ -333,16 +340,19 @@ void readSection(SimulationContext& ctx, const std::vector<std::string>& lines) 
         for (std::size_t i = 2; i < t.size() && err.empty(); ++i) {
             const auto eq = t[i].find('=');
             if (eq == std::string::npos || eq == 0 || eq + 1 == t[i].size()) {
-                err = "expected KEY=VALUE: " + t[i];
+                err =
+                    input::token_error(ERR_KEYWORD, t[i], "[2D_NODE_COUPLING] expected KEY=VALUE");
                 break;
             }
             NodeCoupling2DKey key{};
             if (!parseKey(t[i].substr(0, eq), key)) {
-                err = "unknown key " + t[i].substr(0, eq);
+                err = input::token_error(ERR_KEYWORD, t[i].substr(0, eq), "[2D_NODE_COUPLING] key");
                 break;
             }
             if (!keyAllowed(type, key)) {
-                err = std::string(keyToken(key)) + " does not apply to type " + typeToken(type);
+                err = input::token_error(ERR_KEYWORD, keyToken(key),
+                                         std::string("[2D_NODE_COUPLING] key for type ") +
+                                             typeToken(type));
                 break;
             }
             auto& slot = params[static_cast<std::size_t>(key)];
@@ -350,7 +360,16 @@ void readSection(SimulationContext& ctx, const std::vector<std::string>& lines) 
                 err = std::string("duplicate key ") + keyToken(key);
                 break;
             }
-            err = parseValue(key, t[i].substr(eq + 1), slot);
+            const std::string value = t[i].substr(eq + 1);
+            err = parseValue(key, value, slot);
+            if (!err.empty()) {
+                const bool word = key == NodeCoupling2DKey::CREST ||
+                                  key == NodeCoupling2DKey::COEFFS || key == NodeCoupling2DKey::LAW;
+                const int code = word                                         ? ERR_KEYWORD
+                                 : key == NodeCoupling2DKey::BLOWOUT_DURATION ? ERR_DATETIME
+                                                                              : ERR_NUMBER;
+                err = input::token_error(code, value, "[2D_NODE_COUPLING] " + err);
+            }
         }
         if (!err.empty()) {
             fail(err);

@@ -198,11 +198,12 @@ choice from the reviewed workloads, not a hardware-independent optimum.
 
 **Restrict additional reconstruction work to where it is needed.** Every
 connected wet stencil uses the conditioned weighted least-squares fit;
-shoreline stencils fit only elevation and depth. A small
-connectivity mask is reused across stencil passes. Fully connected wet
-interiors already have positive bounded face depths; omitted shoreline
-and boundary faces require the extra positivity check. Thin or poorly
-conditioned stencils keep zero gradients.
+shoreline stencils fit only elevation. The depth follows the limited
+elevation less the cell's bed slope, so it needs no fit of its own. A
+small connectivity mask is reused across stencil passes. Every cell takes
+the positivity check over all its face midpoints, since thin water over a
+steep bed could otherwise reconstruct a negative face depth. Thin or
+poorly conditioned stencils keep zero gradients.
 
 **Reduce face-kernel overhead.** The second-order face loop computes its
 centroid-to-midpoint arms directly from edge midpoint and cell centroid

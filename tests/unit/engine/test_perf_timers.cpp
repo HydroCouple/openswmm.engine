@@ -79,6 +79,27 @@ TEST(PerfCounters, DisabledProfilingDoesNotAccumulate) {
     EXPECT_EQ(perf::value(perf::n_fv_geom_area), 0);
 }
 
+TEST(ProcessPerf, TimersCountEachScopeOnceInEveryForm) {
+    if (!perf::enabled())
+        GTEST_SKIP() << "run with OPENSWMM_PERF=1";
+    perf::reset_process();
+    const auto phase = std::size_t(perf::ProcessPhase::dw_momentum);
+    {
+        perf::ProcessTimer stopped(perf::ProcessPhase::dw_momentum, true);
+        stopped.stop();
+        stopped.stop(); // closing twice, then leaving the scope, books once
+        perf::ProcessTimer off(perf::ProcessPhase::dw_momentum, false);
+    }
+    EXPECT_EQ(perf::process_calls[phase].load(), 1);
+    {
+        perf::ProcessTimer per_item(perf::ProcessPhase::dw_momentum, perf::ProcessTimer::PerItem{});
+    }
+    perf::fold_thread_process_totals();
+    EXPECT_EQ(perf::process_calls[phase].load(), 2);
+    EXPECT_GE(perf::process_seconds[phase].load(), 0);
+    perf::reset_process();
+}
+
 TEST(ProcessPerf, NestedTimersBookSelfTimeAndCountCalls) {
     if (!perf::enabled())
         GTEST_SKIP() << "run with OPENSWMM_PERF=1";

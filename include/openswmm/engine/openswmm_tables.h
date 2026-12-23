@@ -335,6 +335,38 @@ SWMM_ENGINE_API int swmm_timeseries_get_relative_info(SWMM_Engine engine, int id
 SWMM_ENGINE_API int swmm_timeseries_set_relative_info(SWMM_Engine engine, int idx, int n_relative,
                                                       double anchor);
 
+/** What a time series' values are, as the inputs that use it read them. */
+typedef enum {
+    SWMM_SERIES_UNUSED = -2,         /**< No input uses the series. */
+    SWMM_SERIES_MIXED = -1,          /**< Inputs that read different quantities use it. */
+    SWMM_SERIES_NO_PROJECT_UNIT = 0, /**< Read in a unit that does not follow FLOW_UNITS: a
+                                          concentration or mass inflow, a buildup scale, a
+                                          control-rule value or a groundwater flow in m3/s. */
+    SWMM_SERIES_RAINFALL = 1,        /**< Rain intensity: in/hr or mm/hr. */
+    SWMM_SERIES_RAIN_DEPTH = 2,      /**< Rain volume or cumulative rain: in or mm. */
+    SWMM_SERIES_FLOW = 3,            /**< Flow in FLOW_UNITS. */
+    SWMM_SERIES_LENGTH = 4,          /**< Stage or head: ft or m. */
+    SWMM_SERIES_EVAPORATION = 5,     /**< Evaporation rate: in/day or mm/day. */
+    SWMM_SERIES_TEMPERATURE = 6,     /**< Air or dew-point temperature: deg F or deg C. */
+    SWMM_SERIES_FLOW_PER_LENGTH = 7  /**< 2D boundary flow: FLOW_UNITS per metre of edge. */
+} SWMM_SeriesQuantity;
+
+/**
+ * @brief The quantity a time series' values are read as, from the inputs that use it.
+ *
+ * Users are rain gages (intensity, or depth for VOLUME and CUMULATIVE), external inflows, outfall
+ * stage, evaporation, temperature and humidity, buildup EXT, control rules, 2D boundaries and 2D
+ * groundwater. The same lookup decides how swmm_model_change_flow_units() converts the series: a
+ * series that is unused, or used as different quantities, is left unchanged and listed there.
+ *
+ * @param[in] engine Non-null engine handle.
+ * @param[in] idx Zero-based table index (must be a TIMESERIES).
+ * @param[out] quantity SWMM_SeriesQuantity.
+ * @returns SWMM_OK; SWMM_ERR_BADHANDLE for a null engine; SWMM_ERR_BADINDEX for an index out of
+ *     range; SWMM_ERR_BADPARAM for a null @p quantity or a curve.
+ */
+SWMM_ENGINE_API int swmm_timeseries_get_quantity(SWMM_Engine engine, int idx, int* quantity);
+
 /* =========================================================================
  * Lookup (cursor-optimized)
  * ========================================================================= */

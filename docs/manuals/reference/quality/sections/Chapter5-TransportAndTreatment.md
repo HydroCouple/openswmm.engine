@@ -481,6 +481,23 @@ functions they are the concentrations in the node's combined influent
 stream. If the node has no volume (e.g., is a non-storage node) then
 these two types of concentrations are equivalent.
 
+In OpenSWMM a concentration-based function that does not use ***DT*** is
+applied to the node's inflow stream, as a removal-based function is:
+Equation 5-11 with \f$r = 1 - c(\mathbf{C}_{\mathbf{in}},\ \mathbf{R},\ \mathbf{H})/C_{in}\f$, its
+pollutant names reading the inflow concentrations, and the result never
+above the node's mixture concentration. Only a concentration-based
+function that uses ***DT*** is applied to the node's contents every time
+step (Equation 5-10), its pollutant names reading the node's
+concentrations before treatment. A function without ***DT***, reapplied to
+the contents of a node that holds water, treats water that was already
+treated, so the result depends on the time step: *C = 0.25 \* TSS* at a
+storage unit fed 100 mg/L gives 0.073 mg/L at a 5 s routing step and
+0.431 mg/L at 30 s in EPA SWMM 5.2.4, which applies every
+concentration-based function to the node's contents, and 25 mg/L at both
+steps in OpenSWMM. A per-step rate such as *C = TSS \* EXP(-k \* DT)*
+compounds to \f$e^{-kt}\f$ over any number of steps, so it keeps the
+per-step form.
+
 The hydraulic variables that can appear in a treatment expression
 include the following:
 
@@ -519,7 +536,9 @@ expression:
 2.  A fractional removal cannot be greater than 1.0.
 
 3.  A removal-based treatment function evaluates to 0 if there is no
-    inflow into the node in question.
+    inflow into the node in question. In OpenSWMM so does a
+    concentration-based function that does not use ***DT***, which is
+    applied to the inflow stream.
 
 4.  If a pollutant with a global first order decay coefficient is
     assigned a treatment expression at some storage node then the

@@ -48,9 +48,10 @@ inline void write_model_supplement(sqlite3* db, const SimulationContext& ctx,
         if (sqlite3_step(property.get()) != SQLITE_DONE)
             throw GpkgError(sqlite3_errmsg(db));
     };
+    // An empty comment or snowpack name is the reader's default: it gets no row (#347).
     auto comments = [&](const char* scope, const auto& names, const auto& values) {
         for (int i = 0; i < names.size(); ++i)
-            if (static_cast<std::size_t>(i) < values.size())
+            if (static_cast<std::size_t>(i) < values.size() && !values[i].empty())
                 put(scope, names.name_of(i), "comment", values[i]);
     };
     put("model", "", "title_count", ctx.title_notes.size());
@@ -62,7 +63,8 @@ inline void write_model_supplement(sqlite3* db, const SimulationContext& ctx,
     comments("gage", ctx.gage_names, ctx.gages.comments);
     comments("pollutant", ctx.pollutant_names, ctx.pollutants.comments);
     for (int i = 0; i < ctx.n_tables(); ++i)
-        put("table", ctx.tables[i].id, "comment", ctx.tables[i].comment);
+        if (!ctx.tables[i].comment.empty())
+            put("table", ctx.tables[i].id, "comment", ctx.tables[i].comment);
     for (int i = 0; i < ctx.gage_names.size(); ++i) {
         const auto& id = ctx.gage_names.name_of(i);
         const auto u = static_cast<std::size_t>(i);
@@ -81,7 +83,8 @@ inline void write_model_supplement(sqlite3* db, const SimulationContext& ctx,
         std::string name = i < static_cast<int>(s.snowpack_name.size()) ? s.snowpack_name[i] : "";
         if (i < static_cast<int>(s.snowpack.size()) && s.snowpack[i] >= 0)
             name = ctx.snowpack_names.name_of(s.snowpack[i]);
-        put("subcatch", ctx.subcatch_names.name_of(i), "snowpack", name);
+        if (!name.empty())
+            put("subcatch", ctx.subcatch_names.name_of(i), "snowpack", name);
     }
     for (int i = 0; i < ctx.n_pollutants(); ++i)
         put("pollutant", ctx.pollutant_names.name_of(i), "mwt",
@@ -163,14 +166,17 @@ inline void write_model_supplement(sqlite3* db, const SimulationContext& ctx,
                                               "2D_VERTICES",
                                               "2D_TRIANGLES",
                                               "2D_QUADS",
+                                              "2D_REFINEMENT",
                                               "2D_VERTEX_NODE_MAP",
                                               "2D_TRIANGLE_NODE_MAP",
                                               "2D_BOUNDARY_CONDITIONS",
                                               "2D_EDGE_CONVEYANCE",
                                               "2D_INITIAL_HGL"};
     const char* destination = sqlite3_db_filename(db, "main");
-    std::istringstream native(inp_writer::modelText(
-        ctx, destination && *destination ? destination : ctx.inp_file_path, true));
+    const std::string anchor = destination && *destination ? destination : ctx.inp_file_path;
+    // The text names an input file the container holds by the file's name alone.
+    const external_inputs::StoredModel stored(ctx, anchor);
+    std::istringstream native(inp_writer::modelText(stored.model(), anchor, true));
     std::string line, section, previous;
     std::ostringstream extra;
     while (std::getline(native, line)) {
@@ -261,22 +267,10 @@ inline int read_model_supplement(sqlite3* db, SimulationContext& ctx,
             // relational dates are authoritative for a partial section replay.
             if (section == "OPTIONS")
                 ctx.options.report_start = reportStart;
-        } else if (section == "2D_OPTIONS") {
-            // Only the keys the options table does not carry reach this section. A build
-            // without the 2D module has no [2D_OPTIONS] parser, so an attached 2D options
-            // storage cannot take them: name them in a warning instead of refusing the file.
-            if (!ctx.twod_io.options)
-                ctx.warnings.push_back("[2D_OPTIONS] ignored: no 2D options storage is attached");
-            else {
-                std::string keys;
-                for (const auto& text : body) {
-                    const auto words = input::Tokenizer::tokenize(text);
-                    if (!words.empty())
-                        keys += (keys.empty() ? "" : ", ") + words[0];
-                }
-                ctx.warnings.push_back("[2D_OPTIONS] " + keys +
-                                       " skipped: this build has no 2D module");
-            }
+        } else if (section == "2D_OPTIONS" && !ctx.twod_io.options) {
+            // Every build parses [2D_OPTIONS] into attached storage (#318); a context with
+            // none has nowhere to keep it.
+            ctx.warnings.push_back("[2D_OPTIONS] ignored: no 2D options storage is attached");
         } else {
 #ifndef OPENSWMM_HAS_2D
             // The 2D section handlers exist only with the 2D module (reviewed surface

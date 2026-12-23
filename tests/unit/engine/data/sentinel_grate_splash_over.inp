@@ -1,0 +1,89 @@
+[TITLE]
+;; #287 sentinel: a GENERIC grate on a 10 % street. 60 cfs runs at about 12.6 ft/s,
+;; 12.1 ft/s past the grate's 0.5 ft/s splash-over velocity, where HEC-22 Eq(4-18)
+;; gives Rf < 0. The grate keeps only its side-flow share, about 1.15 cfs, which
+;; drains through S1 to outfall O2.
+
+[OPTIONS]
+FLOW_UNITS           CFS
+INFILTRATION         HORTON
+FLOW_ROUTING         DYNWAVE
+LINK_OFFSETS         DEPTH
+MIN_SLOPE            0
+ALLOW_PONDING        NO
+SKIP_STEADY_STATE    NO
+START_DATE           01/01/2024
+START_TIME           00:00:00
+REPORT_START_DATE    01/01/2024
+REPORT_START_TIME    00:00:00
+END_DATE             01/01/2024
+END_TIME             03:00:00
+SWEEP_START          01/01
+SWEEP_END            12/31
+DRY_DAYS             0
+REPORT_STEP          00:05:00
+WET_STEP             00:05:00
+DRY_STEP             00:05:00
+ROUTING_STEP         2
+RULE_STEP            00:00:00
+INERTIAL_DAMPING     PARTIAL
+NORMAL_FLOW_LIMITED  BOTH
+FORCE_MAIN_EQUATION  H-W
+VARIABLE_STEP        0
+LENGTHENING_STEP     0
+MIN_SURFAREA         12.557
+MAX_TRIALS           8
+HEAD_TOLERANCE       0.005
+SYS_FLOW_TOL         5
+LAT_FLOW_TOL         5
+
+[JUNCTIONS]
+;;Name  Elevation  MaxDepth  InitDepth  SurDepth  Aponded
+J1      150        3         0          0         0
+J2      100        3         0          0         0
+S1      95         10        0          0         0
+
+[OUTFALLS]
+;;Name  Elevation  Type  Stage  Gated
+O1      98         FREE         NO
+O2      90         FREE         NO
+
+[CONDUITS]
+;;Name  From  To  Length  Roughness  InOffset  OutOffset  InitFlow  MaxFlow
+C1      J1    J2  500     0.016      0         0          0         0
+C2      J2    O1  100     0.013      0         0          0         0
+C3      S1    O2  100     0.013      0         0          0         0
+
+[XSECTIONS]
+;;Link  Shape     Geom1  Geom2  Geom3  Geom4  Barrels
+C1      STREET    ST1
+C2      CIRCULAR  4      0      0      0      1
+C3      CIRCULAR  2      0      0      0      1
+
+[STREETS]
+;;Name  Tcrown  Hcurb  Sx  nRoad  a  W  Sides  Tback  Sback  nBack
+ST1     30      2      2   0.016  0  0  1      0      0      0
+
+[INLETS]
+;;Name  Type   Length  Width  GrateType  Aopen  Vsplash
+G1      GRATE  4       4      GENERIC    0.5    0.5
+
+[INLET_USAGE]
+;;Conduit  Inlet  Node  Number  %Clogged  Qmax  aLocal  wLocal  Placement
+C1         G1     S1    1       0         0     0       0       ON_GRADE
+
+[INFLOWS]
+;;Node  Constituent  TimeSeries  Type  Mfactor  Sfactor
+J1      FLOW         TS1         FLOW  1.0      1.0
+
+[TIMESERIES]
+;;Name  Time  Value
+TS1     0:00  60
+TS1     3:00  60
+
+[REPORT]
+INPUT      NO
+CONTROLS   NO
+SUBCATCHMENTS NONE
+NODES      ALL
+LINKS      ALL

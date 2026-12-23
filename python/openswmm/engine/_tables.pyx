@@ -48,7 +48,7 @@ cimport numpy as np
 
 from ._common cimport *
 from ._dates import oadate_to_datetime, datetime_to_oadate
-from ._enums import PatternType, TableType
+from ._enums import PatternType, SeriesQuantity, TableType
 
 
 cdef inline SWMM_Engine _h(solver):
@@ -225,6 +225,18 @@ cdef class TimeSeries(_PointTable):
         Call after rebuilding points. Count zero marks all rows explicitly dated.
         """
         _check(swmm_timeseries_set_relative_info(_h(self._solver), self._index, count, anchor))
+
+    @property
+    def quantity(self) -> SeriesQuantity:
+        """What the values are, as the inputs that use the series read them.
+
+        A series that is unused, or used as different quantities, reads
+        L{SeriesQuantity.UNUSED} or L{SeriesQuantity.MIXED}; a flow-units
+        change leaves such a series unchanged.
+        """
+        cdef int q = 0
+        _check(swmm_timeseries_get_quantity(_h(self._solver), self._index, &q))
+        return SeriesQuantity(q)
 
     @property
     def points(self):
@@ -662,3 +674,4 @@ cdef class Patterns:
 cdef extern from "openswmm/engine/openswmm_tables.h":
     int swmm_timeseries_get_relative_info(SWMM_Engine, int, int*, double*)
     int swmm_timeseries_set_relative_info(SWMM_Engine, int, int, double)
+    int swmm_timeseries_get_quantity(SWMM_Engine, int, int*)

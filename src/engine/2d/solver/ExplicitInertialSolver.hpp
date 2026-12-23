@@ -135,6 +135,16 @@ public:
     void requestLazyLanding() noexcept override { lazy_landing_requested_ = true; }
     void landLazySources() noexcept override;
     /**
+     * @brief Start the source clock at an elapsed time (AMR DYNAMIC, plan §3.2): a marcher
+     * attached in the middle of a run owes the lazy tier nothing for the span before it
+     * existed, which a clock at zero would land as rain over the whole run so far.
+     * @param[in] t Elapsed time of the attach (s).
+     */
+    void startClocksAt(double t) noexcept {
+        t_last_sync_ = t;
+        last_advance_end_ = t;
+    }
+    /**
      * @brief Read the finest accepted source synchronization horizon.
      * @return t_last_sync_ in elapsed s while initialized, otherwise -1. Does not flush pending
      * lazy sources or advance a provider; stable owner access is required.
@@ -345,6 +355,12 @@ public:
      */
     RunStats run_stats() const noexcept override;
     /**
+     * @brief Sum the magnitudes of every pending face-side booking (test hook).
+     * @return Σ|face_accum_| over every slot (m³ and momentum units together); exactly zero after
+     * an advance whose last firing left no side unconsumed. No mutation or synchronization.
+     */
+    double pendingFaceAccumulatorMass() const noexcept;
+    /**
      * @brief Read the marcher's stored lifecycle activation flag.
      * @return True after initialization and before finalize. Does not validate borrowed
      * geometry/context, current checkpoint phase or external source lifetime. Allocation-free
@@ -361,11 +377,20 @@ public:
     const std::vector<double>& last_coupling_exchange() const noexcept override { return exch_; }
     /// Duration of the completed advance represented by last_coupling_exchange(), seconds.
     double last_coupling_interval() const noexcept override { return exch_tau_; }
+    /// Per 1D node, the spill the law asked for beyond the pond budget this advance (#357).
+    const std::vector<double>& last_spill_withheld() const noexcept override {
+        return node_spill_withheld_;
+    }
+    /// Per 1D node, the spill the law asked for this advance, withheld or not (#357).
+    const std::vector<double>& last_spill_asked() const noexcept override {
+        return node_spill_asked_;
+    }
 
     /**
      * @brief C3: cumulative spill volume (m³) the coupled nodes could not supply from their
-     * ponded storage. Should stay 0 on a well-posed deck; a growing value means the orifice is
-     * sized to move more water than the nodes hold above the rim.
+     * ponded storage, counting the substeps that found the budget already spent (#357). Should
+     * stay 0 on a well-posed deck; a growing value means the orifice is sized to move more
+     * water than the nodes hold above the rim, or the nodes refill within the routing step.
      *
      * @return Cumulative requested node spill m3 unavailable from ponded native storage. Read
      * only; zero does not by itself prove every water/quality balance. Does not reserve, refund
@@ -708,6 +733,8 @@ private:
      * @param[in] nsub Nonnegative base-substep count aligned with due tier horizons, normally
      * 2^(K-1).
      * @param[in] time Finite elapsed start s for source/cell completion clocks.
+     * @param[in] land_at Negative, or the exact accepted clock the last substep's tier-0 source
+     * phase ends at (a window-aligned cycle lands on the window's own target).
      * @note Faces fire at each interval start, cells gather at the corresponding endpoint.
      * Groundwater uses its own stability-assigned tiers on the same ladder, fires after matching
      * surface cells, then batch-frozen node exchange samples at tier-zero cadence. Captures
@@ -716,7 +743,11 @@ private:
      * dt0, finalize host reporting or roll back a late physics/recording exception. Requires
      * exclusive initialized prepared owners and accepted forcing cuts.
      */
-    void runMacroCycle(double dt0, int nsub, double time);
+    void runMacroCycle(double dt0, int nsub, double time, double land_at = -1.0);
+    /// LTS_WINDOW_ALIGN YES applies to this run (first order, LTS_TIERS > 1, no momentum
+    /// physics, groundwater, source stage or channel ground): advanceImpl's aligned cycle and
+    /// syncAndRebuild's aligned tiers.
+    bool windowAligned() const noexcept;
 
     MeshData* mesh_ = nullptr;
     SurfaceStateData* state_ = nullptr;
@@ -898,6 +929,11 @@ private:
     /// firing; false while a macro cycle scans once per substep instead
     /// (sweScanPerSubstep).
     bool swe_scan_each_firing_ = true;
+    /// FULL_SWE macro cycle: bit k set while tier k's cells were fired since
+    /// the cycle's last range scan; the scan walks only those tiers' cells
+    /// (every tier at cycle entry: settles, rebuilds and lazy landings sit
+    /// between cycles). Cleared by the scan.
+    unsigned swe_scan_dirty_ = 0;
     /// DIFFUSIVE_WAVE: per-cell largest |surface slope| over its faces, from
     /// the last rebuild/refresh — the explicit diffusion step bound's slope.
     std::vector<double> dw_slope_;
@@ -950,6 +986,22 @@ private:
      * @note Team scan past the compaction gate, serial below it; reads only.
      */
     void checkSweRange() const;
+    /**
+     * @brief Refuse the lowest-index active cell of the given tiers whose state the FULL_SWE
+     * range test rejects.
+     * @param[in] tiers Bit k set selects cells_by_tier_[k]; the cells of a clear tier are not
+     * read.
+     * @throws std::runtime_error Naming the lowest failing cell index, which is the cell
+     * checkSweRange() would name when every cell outside the given tiers passes.
+     * @note Team scan of a tier past the compaction gate, serial below it; reads only.
+     */
+    void checkSweRange(unsigned tiers) const;
+    /**
+     * @brief Run a macro cycle's per-substep range scan over the tiers fired since the last
+     * scan (swe_scan_dirty_) and clear the mark.
+     * @note With every tier marked this is checkSweRange(); otherwise checkSweRange(tiers).
+     */
+    void checkSweRangeDue();
     /**
      * @brief Whether a macro cycle may scan the FULL_SWE range once per substep, before its
      * first face firing, instead of at every face firing.
@@ -1049,6 +1101,15 @@ private:
     std::vector<int> active_faces_;
     std::vector<uint8_t> pin_t0_; ///< cells pinned active + tier 0
                                   ///< (boundary + live coupling)
+    /// LTS_WINDOW_ALIGN YES was authored (windowAligned() adds the owners it excludes).
+    bool lts_window_align_ = false;
+    /// The window advanceImpl aligns the next rebuild's tiers to (s; 0 for none), and whether
+    /// the last rebuild aligned them: a full cycle that still fits such a window is a cliff
+    /// (perf::ProcessCounter::lts_align_cliffs).
+    double align_span_ = 0.0;
+    bool rebuild_aligned_ = false;
+    int align_j_ = 0;       ///< the halvings the aligned rebuild assigned the tiers for
+    long align_cliffs_ = 0; ///< RunStats::align_cliffs
 
     // Tiered LTS. tier_[i] = k means cell i updates every 2^k base substeps
     // with Δt = 2^k·dt0; face tier = min of its incident cells so a face
@@ -1236,6 +1297,10 @@ private:
     // volume so fill-and-spill thrash is structurally impossible.
     std::vector<double> exch_;
     std::vector<double> node_drawn_; ///< spill drawn per node this advance (m³)
+    /// #357: per node this advance (m³, at the stage weight of a second-order step), the spill
+    /// the law asked for and the share the pond budget withheld. Published to the router with
+    /// exch_; reset with node_drawn_.
+    std::vector<double> node_spill_asked_, node_spill_withheld_;
     /// C3: cumulative volume (m³) the orifice law asked a node for and the
     /// node's PONDED storage could not supply. Not an error — a spill that
     /// empties the ponded water is the physically right outcome — but it must
@@ -1258,6 +1323,24 @@ public:
      * rebuild topology or activate the experiment by itself.
      */
     void setExchangeHeadSlopes(std::vector<double> slopes) { exch_head_slope_ = std::move(slopes); }
+
+    /**
+     * @brief The face discharge as an outward unit discharge per edge slot
+     * [n_cells * kMaxCellVerts] (m²/s): +q on the cL side of each interior face, -q on the cR
+     * side, 0 on exterior edges. For the AMR state transfer (plan A3').
+     */
+    std::vector<double> faceDischargeBySlot() const;
+    /**
+     * @brief Set the face discharge from outward unit discharges per edge slot: each interior
+     * face takes the mean of its two sides (the cR side negated).
+     * @throws std::invalid_argument when the size is not n_cells * kMaxCellVerts.
+     */
+    void setFaceDischargeBySlot(const std::vector<double>& q_out);
+    /// The cell unit discharge (h·u, h·v): prognostic under FULL_SWE, Perot otherwise.
+    const std::vector<double>& cellDischargeX() const noexcept { return qcx_; }
+    const std::vector<double>& cellDischargeY() const noexcept { return qcy_; }
+    /// Set the cell unit discharge (both components, n_cells each).
+    void setCellDischarge(const std::vector<double>& qx, const std::vector<double>& qy);
 
 private:
     std::vector<double> exch_head_slope_;

@@ -2481,8 +2481,10 @@ void SubsurfaceSolver::publishCellInfiltration(int i, SurfaceStateData& surf, do
     state_.infil_interval[u] = interval;
     // Only the cells this aquifer covers take its rate: a cell that runs its own
     // infiltration kernel keeps the rate the kernel refresh just published.
-    if (covers(i) && u < surf.infil_rate.size())
+    if (covers(i) && u < surf.infil_rate.size()) {
         surf.infil_rate[u] = rate;
+        ++surf.infil_epoch;
+    }
 }
 
 /**
@@ -5736,6 +5738,7 @@ void SubsurfaceSolver::publishRk2Infiltration(SurfaceStateData& surface, double 
             state_.infil_refresh[i] = time;
             state_.infil_interval[i] = dt;
             surface.infil_rate[i] = rate;
+            ++surface.infil_epoch;
         }
 }
 

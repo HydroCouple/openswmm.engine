@@ -1,0 +1,6 @@
+[
+  {"kind": "link", "id": "C1", "change": "moved", "extent": [-50, 0, 20, 500]},
+  {"kind": "node", "id": "J1", "change": "moved", "extent": [0, 0, 20, 10]},
+  {"kind": "node", "id": "O1", "change": "moved", "extent": [1000, -40, 1000, 0]},
+  {"kind": "subcatchment", "id": "S3", "change": "moved", "extent": [-300, 100, -100, 320]}
+]

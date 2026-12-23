@@ -511,8 +511,11 @@ void initLinks(int routingModel)
             //     volume the first routing step books: the mean of the end areas
             //     at the depths the node heads give the conduit (dwflow.c
             //     findConduitFlow), not the area at the mean depth and not the
-            //     normal depth of a user-assigned initial flow (issues #256, #258)
-            if (routingModel == DW)
+            //     normal depth of a user-assigned initial flow (issues #256, #258).
+            //     A DUMMY conduit is routed as a non-conduit link (dynwave.c
+            //     isTrueConduit) and stores nothing: it keeps the 0 above, where
+            //     its TINY full area would book TINY * length that no step changes
+            if (routingModel == DW && Link[i].xsect.type != DUMMY)
                 Link[i].newVolume = initConduitVolume(i);
             Link[i].oldVolume = Link[i].newVolume;
         }

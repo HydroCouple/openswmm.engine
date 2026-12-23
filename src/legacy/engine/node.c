@@ -84,6 +84,7 @@ typedef struct {
 //  node_setOutletDepth    (called from routing_execute)
 //  node_getLosses         (called from routing_execute)
 //  node_getSystemOutflow  (called from removeOutflows in routing.c)
+//  node_overflowIsLoss    (called from massbal_updateRoutingTotals)
 //  node_getResults        (called from output_saveNodeResults)
 //  node_getPondedArea     (called from initNodeStates in dynwave.c)
 //  node_getOutflow        (called from link_getInflow & conduit_getInflow)
@@ -492,12 +493,31 @@ double node_getSystemOutflow(int j, int* isFlooded) {
     // --- otherwise node is an interior node and any
     //     overflow is considered as system outflow and flooding
     else {
-        if (Node[j].newVolume <= Node[j].fullVolume)
+        if (node_overflowIsLoss(j))
             outflow = Node[j].overflow;
         if (outflow > 0.0)
             *isFlooded = TRUE;
     }
     return outflow;
+}
+
+//=============================================================================
+
+/**
+ * @brief Tells whether an interior node's overflow leaves the system as flooding.
+ *
+ * Overflow above a node's full volume is ponded water the node keeps. A junction
+ * an open channel joins keeps the water above the channel's crown as volume
+ * (dynwave.c setNodeDepth, #272), so when it cannot pond its overflow is a loss
+ * whatever its volume.
+ *
+ * @par Implementation arguments
+ * - j (in): Node index.
+ * @return TRUE if the node's overflow is lost from the system.
+ */
+int node_overflowIsLoss(int j) {
+    return Node[j].newVolume <= Node[j].fullVolume ||
+           (Node[j].openCrown && !(AllowPonding && Node[j].pondedArea > 0.0));
 }
 
 /*!

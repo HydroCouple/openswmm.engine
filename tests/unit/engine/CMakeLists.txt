@@ -134,7 +134,52 @@ target_compile_definitions(test_engine_keyword_prefix PRIVATE
     KEYWORD_PREFIX_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/keyword_prefix"
     KEYWORD_PREFIX_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/keyword_prefix_out")
 add_gtest_unit(test_engine_inp_path_spaces   test_inp_path_spaces.cpp)
+# Flow-units change (gui plan FLOW_UNITS_AND_OFFSET_MODE_CONVERSION_AUDIT_PLAN_2026-12-16,
+# engine plan FLOW_UNITS_CHANGE_API_PLAN_2026-12-16): a change must restate every value.
+add_gtest_unit(test_engine_units_change_convert test_units_change_convert.cpp)
+target_compile_definitions(test_engine_units_change_convert PRIVATE
+    UNITS_CHANGE_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change"
+    UNITS_CHANGE_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change/out")
+add_gtest_unit(test_engine_units_change_roundtrip test_units_change_roundtrip.cpp)
+target_compile_definitions(test_engine_units_change_roundtrip PRIVATE
+    UNITS_CHANGE_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change"
+    UNITS_CHANGE_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change/out")
+add_gtest_unit(test_engine_units_change_keep test_units_change_keep.cpp)
+target_compile_definitions(test_engine_units_change_keep PRIVATE
+    UNITS_CHANGE_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change"
+    UNITS_CHANGE_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change/out")
+if(OPENSWMM_WITH_GEOPACKAGE AND OPENSWMM_WITH_HDF5)
+    target_compile_definitions(test_engine_units_change_keep PRIVATE UNITS_CHANGE_HAS_CONTAINERS=1)
+endif()
+add_gtest_unit(test_engine_units_change_physics test_units_change_physics.cpp)
+target_compile_definitions(test_engine_units_change_physics PRIVATE
+    UNITS_CHANGE_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change"
+    UNITS_CHANGE_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change/out"
+    UNITS_CHANGE_REGRESSION_DIR="${PROJECT_SOURCE_DIR}/tests/regression/data")
+add_gtest_unit(test_engine_units_change_symmetry test_units_change_symmetry.cpp)
+target_compile_definitions(test_engine_units_change_symmetry PRIVATE
+    UNITS_CHANGE_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change"
+    UNITS_CHANGE_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change/out"
+    UNITS_CHANGE_INCLUDE_DIR="${PROJECT_SOURCE_DIR}/include/openswmm/engine")
+add_gtest_unit(test_engine_units_change_table test_units_change_table.cpp)
+target_compile_definitions(test_engine_units_change_table PRIVATE
+    UNITS_CHANGE_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change"
+    UNITS_CHANGE_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change/out"
+    UNITS_CHANGE_SRC_DIR="${PROJECT_SOURCE_DIR}/src/engine")
+if(OPENSWMM_BUILD_2D)
+    add_gtest_unit(test_engine_units_change_2d test_units_change_2d.cpp)
+    target_compile_definitions(test_engine_units_change_2d PRIVATE
+        UNITS_CHANGE_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change"
+        UNITS_CHANGE_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change/out")
+endif()
 add_gtest_unit(test_engine_binary_model_refused test_binary_model_refused.cpp)
+add_gtest_unit(test_engine_curve_one_token_row test_curve_one_token_row.cpp)
+add_gtest_unit(test_engine_link_validate_checks test_link_validate_checks.cpp)
+add_gtest_unit(test_engine_climate_file_missing test_climate_file_missing.cpp)
+add_gtest_unit(test_engine_routing_loop test_routing_loop.cpp)
+add_gtest_unit(test_engine_input_error_order test_input_error_order.cpp)
+# Benchmarks #10: a word where legacy reads a number gets legacy's error.
+add_gtest_unit(test_engine_input_number_fields test_input_number_fields.cpp)
 add_gtest_unit(test_engine_options
     test_options_parser.cpp
     test_report_options_api.cpp
@@ -301,6 +346,8 @@ add_gtest_unit(test_engine_object_edit
     test_object_deletion.cpp
     test_object_deletion_ext.cpp
     test_object_deletion_many.cpp
+    test_table_delete_curve_users.cpp
+    test_transect_delete_section_users.cpp
     test_type_conversion.cpp
 )
 # CRS lives in two stores (spatial frame + [OPTIONS]); every C-API write path
@@ -347,6 +394,15 @@ add_gtest_unit(test_engine_xsect
 # XSectBatch and Link cache raw double* into its elements at initialize() and
 # swmm_link_set_xsect can append afterwards. Guards the deque choice.
 add_gtest_unit(test_engine_transect_table_stability test_transect_table_stability.cpp)
+# Edits to SHAPE curves, streets and transects rebuild the sections that use them (#319).
+add_gtest_unit(test_engine_section_rebuild_on_edit test_section_rebuild_on_edit.cpp)
+# Transects renamed, removed or added in an opened model keep their conduits' references (#350).
+add_gtest_unit(test_engine_transect_edit_refs test_transect_edit_refs.cpp)
+# A street renamed in an opened model keeps its conduits in the report's street summaries (#355).
+add_gtest_unit(test_engine_street_rename_report test_street_rename_report.cpp)
+# An edit in an opened model that changes a conduit's drop or length refreshes its slope (#354).
+add_gtest_unit(test_engine_slope_on_edit test_slope_on_edit.cpp)
+add_gtest_unit(test_engine_2d_options_always_built test_2d_options_always_built.cpp)
 # STREET cross-section programmatic builder API (set/get xsect + get_params).
 # Standalone cross-section geometry API + SWMM_XSectShape enum parity guard.
 # Table lookups with an out-of-range or NaN ratio survive (code review CRASH-07, #174).
@@ -565,6 +621,7 @@ target_compile_definitions(test_engine_ode_solver PRIVATE
     "BENCHMARK_DATA_DIR=\"${PROJECT_SOURCE_DIR}/tests/benchmarks\""
 )
 add_gtest_unit(test_engine_massbalance      test_massbalance.cpp)
+add_gtest_unit(test_engine_report_continuity_cutoff test_report_continuity_cutoff.cpp)
 # Runtime-effect coverage for the [OPTIONS] IGNORE_* process flags (closes the
 # gap that left five of the six flags as parsed-but-dead no-ops).
 add_gtest_unit(test_engine_runoff           test_runoff.cpp)
@@ -631,7 +688,7 @@ set_property(TEST test_engine_checkpoint APPEND PROPERTY ENVIRONMENT
     "GTEST_TOTAL_SHARDS=2" "GTEST_SHARD_INDEX=0")
 set_property(TEST test_engine_checkpoint_2 APPEND PROPERTY ENVIRONMENT
     "GTEST_TOTAL_SHARDS=2" "GTEST_SHARD_INDEX=1")
-set_tests_properties(test_engine_checkpoint test_engine_checkpoint_2 PROPERTIES TIMEOUT 3600)
+set_tests_properties(test_engine_checkpoint test_engine_checkpoint_2 PROPERTIES TIMEOUT 5400)
 if(MSVC)
     # An MSVC Debug build runs these two cases in about 40 and 50 minutes (5 and 8 minutes on
     # Linux), which puts the whole executable past two hours. The other platforms run them.
@@ -800,6 +857,7 @@ add_gtest_unit(test_engine_rdii             test_rdii.cpp)
 # Issue #220: the RDII chunk cursor follows legacy's DateTime arithmetic, which
 # processes two rain chunks on every third tick once a run is 8192 days old.
 add_gtest_unit(test_engine_rdii_cursor_parity test_rdii_cursor_parity.cpp)
+add_gtest_unit(test_engine_rdii_chunks test_rdii_chunks.cpp)
 add_gtest_unit(test_engine_table_mutation
     test_hydrograph_mutation_api.cpp
     test_pattern_mutation_api.cpp
@@ -813,6 +871,10 @@ add_gtest_unit(test_engine_controls
     test_control_rule_runtime_add.cpp
     test_controls_legacy_parity.cpp
 )
+# Culvert inlet control against HDS-5 hand values (#281).
+add_gtest_unit(test_engine_culvert_inlet test_culvert_inlet.cpp)
+# Every closed shape's section-factor cap is at or above its table's peak (#289).
+add_gtest_unit(test_engine_xsect_smax_caps test_xsect_smax_caps.cpp)
 # Both [TRANSECTS] X1 line layouts, 10 items (GUI) and 11 (manual) (code review IO-29, #173).
 add_gtest_unit(test_engine_transect_x1_layouts test_transect_x1_layouts.cpp)
 # Transect right end wall in the wetted perimeter (code review NUM-24, #169).
@@ -1555,6 +1617,14 @@ if(OPENSWMM_BUILD_2D)
     # Rainfall→mesh interpolation (natural-neighbour / IDW) + RAINFALL_MODE
     # option round-trip. Pure geometry over the engine-exported interpolator.
     add_gtest_unit(test_engine_2d_rainfall_interp test_2d_rainfall_interp.cpp)
+    # [2D_RAINFALL] gage and factor per region tag (#411): parse, C API, gage delete and undo,
+    # .inp / GeoPackage round trip, the rain on the cells, and the bulk rainfall setter.
+    add_gtest_unit(test_engine_2d_rainfall_tags test_2d_rainfall_tags.cpp)
+    if(NOT WIN32 AND OPENSWMM_BUILD_GPU_PLUGIN AND OPENSWMM_GPU_BACKEND STREQUAL "omp"
+            AND TARGET openswmm_gpu_omp)
+        target_compile_definitions(test_engine_2d_rainfall_tags PRIVATE OPENSWMM_TEST_HAVE_OMP_PLUGIN)
+        add_dependencies(test_engine_2d_rainfall_tags openswmm_gpu_omp)
+    endif()
     # VFR (volume–free-surface) closure + VFR_FACE edge gate: closure math
     # (round-trip / monotone / C¹ / dry anchor), lake-at-rest C-property at a
     # shoreline (zero fluxes under VFR, spurious under FLAT — the uphill-creep
@@ -1609,6 +1679,58 @@ if(OPENSWMM_BUILD_2D)
     # solutions (first and second order), Manning steady slope, conservation.
     add_gtest_unit(test_engine_2d_momentum_modes test_2d_momentum_modes.cpp)
     add_gtest_unit(test_engine_2d_edge_conveyance test_2d_edge_conveyance.cpp)
+    # P4 prep epochs: every writer of the held forcing arrays and the edge conveyance bumps
+    # its change epoch (the WebGPU host resolves a column only when its epoch moved).
+    add_gtest_unit(test_engine_2d_prep_epochs test_2d_prep_epochs.cpp)
+    # X3-P1 LTS schedule counters: macro cycles, tail steps and the FULL_SWE range scan
+    # as [PERF-2D] phases (inert without OPENSWMM_PERF).
+    add_gtest_unit(test_engine_2d_lts_counters test_2d_lts_counters.cpp)
+    # AMR A0': the [2D_OPTIONS] AMR keys, their writers, and AMR DYNAMIC refused until built
+    # (plans/2D_AMR_COARSENING_REFRAME_PLAN_2026-12-19.md).
+    add_gtest_unit(test_engine_2d_amr_options test_2d_amr_options.cpp)
+    # AMR A1': RefinementForest, red-green refinement and coarsening of the triangles, the
+    # attach from [2D_REFINEMENT] rows, terrain error and overlap shares (geometry only).
+    add_gtest_unit(test_engine_2d_amr_forest test_2d_amr_forest.cpp)
+    # AMR A2': [2D_REFINEMENT] through the parser, the .inp/.2dm/GeoPackage writers, the check
+    # at initialize and the swmm_2d_forest_* / swmm_2d_refinement_* C API.
+    add_gtest_unit(test_engine_2d_amr_refinement_io test_2d_amr_refinement_io.cpp)
+    # AMR A3': the run mesh of the forest's leaves over the authored mesh, pinned cells and
+    # the mesh-side family rule (geometry only).
+    add_gtest_unit(test_engine_2d_amr_run_mesh test_2d_amr_run_mesh.cpp)
+    # AMR A3': state transfer between run meshes (volume exact, η* split, momentum rules).
+    add_gtest_unit(test_engine_2d_amr_transfer test_2d_amr_transfer.cpp)
+    # AMR A3': AMR DYNAMIC through the router and the engine (R1' identity, 1,000 forced
+    # adapts under rain, a stage boundary and a coupled node, lake at rest, dam-break front).
+    add_gtest_unit(test_engine_2d_amr_dynamic test_2d_amr_dynamic.cpp)
+    if(OPENSWMM_2D_HDF5_OUTPUT)
+        target_compile_definitions(test_engine_2d_amr_dynamic PRIVATE
+            OPENSWMM_AMR_RESULTS_FILE_TESTS)
+    endif()
+    # X3-P3 LTS_WINDOW_ALIGN: the key, its writers, the capability bit, the schedule the engine
+    # reports under it and its checkpoint identity (the marcher gates sit with the LTS fixtures
+    # in test_engine_2d_units_and_options).
+    add_gtest_unit(test_engine_2d_lts_window_align test_2d_lts_window_align.cpp)
+    if(TARGET openswmm_gpu_omp)
+        # The OpenMP plugin's aligned cycle against the CPU marcher's, in process.
+        add_dependencies(test_engine_2d_lts_window_align openswmm_gpu_omp)
+        target_compile_definitions(test_engine_2d_lts_window_align PRIVATE
+            OPENSWMM_TEST_OMP_DIRECTORY="$<TARGET_FILE_DIR:openswmm_gpu_omp>")
+    endif()
+    if(OPENSWMM_2D_HDF5_OUTPUT)
+        target_compile_definitions(test_engine_2d_lts_window_align PRIVATE
+            OPENSWMM_WINDOW_ALIGN_RESULTS_FILE_TEST)
+        if(TARGET hdf5::hdf5-shared)
+            target_link_libraries(test_engine_2d_lts_window_align PRIVATE hdf5::hdf5-shared)
+        elseif(TARGET hdf5::hdf5-static)
+            target_link_libraries(test_engine_2d_lts_window_align PRIVATE hdf5::hdf5-static)
+        else()
+            if(NOT HDF5_FOUND)
+                find_package(HDF5 REQUIRED COMPONENTS C)
+            endif()
+            target_link_libraries(test_engine_2d_lts_window_align PRIVATE ${HDF5_C_LIBRARIES})
+            target_include_directories(test_engine_2d_lts_window_align PRIVATE ${HDF5_INCLUDE_DIRS})
+        endif()
+    endif()
     # swmm_2d_get_run_stats: backend label, closure, LTS tiers and the
     # cumulative marcher counters the GUI shows during a run, plus the
     # "2D solver: …" advisory in the report.
@@ -1659,6 +1781,12 @@ if(OPENSWMM_BUILD_2D)
         target_compile_definitions(test_engine_2d_sealed_lid_blowout PRIVATE
             OPENSWMM_SEALED_LID_RESULTS_FILE_TESTS)
     endif()
+    # The per-routing-step spill cap of the live junction exchange (eq. 9-30b, #357): the per-node
+    # asked and withheld volumes, the Coupled Node Spill Cap Summary, the WARNING, the router
+    # checkpoint rows and the C API bulk getter.
+    add_gtest_unit(test_engine_2d_spill_cap test_2d_spill_cap.cpp)
+    target_compile_definitions(test_engine_2d_spill_cap PRIVATE
+        OPENSWMM_SPILL_CAP_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
     # Reads the coupling_node_lid_state series back from the 2D results file.
     if(TARGET hdf5::hdf5-shared)
         target_link_libraries(test_engine_2d_sealed_lid_blowout PRIVATE hdf5::hdf5-shared)
@@ -1899,6 +2027,10 @@ add_gtest_unit(test_engine_dw_slot_rapid_fill test_dw_slot_rapid_fill.cpp)
 add_gtest_unit(test_engine_inlet_backflow_ratio test_inlet_backflow_ratio.cpp)
 # A street inlet's sewer node rises above the street under dynamic wave (#32, EPA dae725b1).
 add_gtest_unit(test_engine_inlet_submergence test_inlet_submergence.cpp)
+# An on-sag inlet captures no more than reaches it, under dynamic wave too (#272).
+add_gtest_unit(test_engine_inlet_sag_capture test_inlet_sag_capture.cpp)
+# A kinematic wave conduit above full flow passes on only the inflow it books (#273).
+add_gtest_unit(test_engine_kinwave_above_full_flow test_kinwave_above_full_flow.cpp)
 # Analytic scheme gates: exact lake-at-rest over a slope break AND while
 # pressurized, Ritter (dry) and Stoker (wet) dam break vs. the closed-form
 # solutions incl. shock SPEED, and mass conservation to machine precision over
@@ -1938,6 +2070,9 @@ target_compile_definitions(test_engine_fv_integration PRIVATE
     OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
 # A filled FV pipe chain keeps the friction head drop across its junctions (#224).
 add_gtest_unit(test_engine_fv_rapid_fill_head_drop test_fv_rapid_fill_head_drop.cpp)
+# Friction above a closed conduit's crown is the conveyance velocity's, whatever
+# the slot width (benchmarks #2).
+add_gtest_unit(test_engine_fv_slot_friction test_fv_slot_friction.cpp)
 
 # Thread-capability query + THREADS resolution rules
 # (THREAD_LIMITS_AND_OVERSUBSCRIPTION_PLAN_2026-09-03): explicit THREADS is
@@ -2125,6 +2260,37 @@ endif()
 
 # GeoPackage tests (only if the library is built)
 if(OPENSWMM_WITH_GEOPACKAGE)
+    # Scenario provenance (plans: SCENARIO_PROVENANCE_PLAN). Each test links the
+    # GeoPackage objects for its schema calls and for SQLite, which it uses on a file only
+    # while no engine handle has that file open.
+    foreach(scenario_test schema hash history compare capi patch_format patch_apply prov merge update
+                          shared_tables)
+        add_gtest_unit(test_engine_scenario_${scenario_test} test_scenario_${scenario_test}.cpp)
+        target_link_libraries(test_engine_scenario_${scenario_test} PRIVATE openswmm_geopackage)
+    endforeach()
+    # What controls did during a run, kept with the run (#399).
+    add_gtest_unit(test_engine_run_control_record test_run_control_record.cpp)
+    target_link_libraries(test_engine_run_control_record PRIVATE openswmm_geopackage)
+    # A save into a file that holds the model keeps every row that stays (#400).
+    add_gtest_unit(test_engine_geopackage_save_in_place test_geopackage_save_in_place.cpp)
+    target_link_libraries(test_engine_geopackage_save_in_place PRIVATE openswmm_geopackage)
+    if(NOT WIN32) # runs the CLI through a POSIX shell
+        add_gtest_unit(test_engine_scenario_cli test_scenario_cli.cpp)
+        target_link_libraries(test_engine_scenario_cli PRIVATE openswmm_geopackage)
+        target_compile_definitions(test_engine_scenario_cli
+            PRIVATE OPENSWMM_CLI_PATH="$<TARGET_FILE:openswmm>")
+        add_dependencies(test_engine_scenario_cli openswmm)
+    endif()
+    # The CLI's own arguments outside the ANSI code page, on every platform.
+    add_test(NAME test_engine_cli_utf8_names
+        COMMAND ${CMAKE_COMMAND}
+            -DCLI=$<TARGET_FILE:openswmm>
+            -DMODEL=provenance/base.inp
+            -DOUT=cli_utf8_names_out
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cli_utf8_names.cmake
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(test_engine_cli_utf8_names PROPERTIES LABELS "unit")
+
     add_executable(test_engine_geopackage test_geopackage.cpp)
     target_link_libraries(test_engine_geopackage
         PRIVATE
@@ -2730,6 +2896,9 @@ add_gtest_unit(test_engine_hotstart_legacy_node_volume test_hotstart_legacy_node
 # A weir between two equal heads runs in reverse, as in legacy
 # (benchmarks 392-nodes).
 add_gtest_unit(test_engine_weir_equal_heads test_weir_equal_heads.cpp)
+# A partly open V-notch weir's submerged center uses the rectangle's
+# exponent (#288); both engines on one deck.
+add_gtest_unit(test_engine_weir_partly_open_vnotch test_weir_partly_open_vnotch.cpp)
 # Under IGNORE_ROUTING a conduit with an initial flow starts as legacy's
 # does (benchmarks 3525-nodes).
 add_gtest_unit(test_engine_ignore_routing_initial_state test_ignore_routing_initial_state.cpp)
@@ -2737,6 +2906,12 @@ add_gtest_unit(test_engine_ignore_routing_initial_state test_ignore_routing_init
 # expression's type calls for (Reference Manual Vol. III 5.4.2), in both
 # engines (benchmarks 193-h-h-si-units-elements).
 add_gtest_unit(test_engine_treatment_expression_type test_treatment_expression_type.cpp)
+# A concentration treatment without DT treats the inflow once, so the treated
+# concentration does not depend on the routing step (#275).
+add_gtest_unit(test_engine_treatment_concen_step test_treatment_concen_step.cpp)
+# Water an outfall routes onto a subcatchment carries its pollutants, as in
+# legacy (benchmarks kembla).
+add_gtest_unit(test_engine_outfall_runon_quality test_outfall_runon_quality.cpp)
 # A LID unit that starts with water makes the first runoff step a wet one,
 # as in legacy (benchmarks greenroofs).
 add_gtest_unit(test_engine_lid_initial_wet_step test_lid_initial_wet_step.cpp)

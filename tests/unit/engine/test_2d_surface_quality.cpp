@@ -443,7 +443,7 @@ TEST(SurfaceQuality2D_S7, LedgerClosesUnderRainWithSweepingAndBmp) {
     o.h0 = 0.0; // dry pan, rain fills and drains it
     o.rain = true;
     o.quality = "\n[POLLUTANTS]\nTSS  MG/L  0  0  0  0  NO  *  0.0  0  0\n"
-                "\n[LANDUSES]\nLU1  0.05  60  0\n" // sweep every 1.2 h dry
+                "\n[LANDUSES]\nLU1  0.05  0.6  0\n" // sweep every 1.2 h dry, 60%
                 "\n[BUILDUP]\nLU1  TSS  POW  100  2  1  AREA\n"
                 "\n[WASHOFF]\nLU1  TSS  EXP  0.5  1.0  50  20\n";
     o.coverages = "\n[2D_COVERAGES]\n*  LU1  100\n";

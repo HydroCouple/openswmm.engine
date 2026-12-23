@@ -217,6 +217,8 @@ int swmm_coupling_apply_frame(SWMM_Engine h, const SWMM_CouplingFrame* f) {
     int rc = ready(eng);
     if (rc)
         return rc;
+    if (eng->surfaceRouter2D().amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: runtime sources and boundaries are per run cell
     if (!f || f->struct_size != sizeof(*f) || f->version != SWMM_COUPLING_FRAME_VERSION ||
         f->source_count < 0 || f->boundary_count < 0 || f->forcing_count < 0 ||
         f->clear_count < 0 || (f->source_count && !f->sources) ||

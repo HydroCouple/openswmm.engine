@@ -576,7 +576,16 @@ void StructureSolver::computePumpFlowK(SimulationContext& ctx, double dt,
                 }
                 if (q < 0.0)
                     q = 0.0;
-            } else if (ct == 2 || ct == 3 || ct == 4) {
+            } else if ((ct == 2 || ct == 3 || ct == 4) &&
+                       ctx.options.routing_model != RoutingModel::FV) {
+                // Not under FV: the solver pays a pump only what its wet well
+                // holds (ExplicitFvSolver::limitStructureFlows), and this test
+                // reads the dynamic wave's step ledger. FV evaluates the pumps
+                // at every substep and each pass adds its draw to the node's
+                // outflow again, so the test fired and handed every pump the
+                // well's whole inflow: Bellinge's G70F11Pp1 and G70F11Pp2 each
+                // moved 0.52 m3/s against curves of 0.021 and 0.011.
+                //
                 // Non-storage TYPE2/3/4 pump: if pumping would make depth
                 // negative, clamp q to inflow.
                 // PARITY: legacy getModPumpFlow (dynwave.c:477-484) applies
@@ -962,18 +971,12 @@ void StructureSolver::computeOrificeFlowK(SimulationContext& ctx, double* node_n
                 }
                 const double f_cur = std::min(head_cur / hCrit, 1.0);
                 if (f_cur < 1.0) {
-                    double qb = cWeir * std::pow(f_cur, 1.5);
+                    const double qb = cWeir * std::pow(f_cur, 1.5);
                     out_dqdh = 1.5 * qb / (f_cur * hCrit);
-                    // Under SEMI_IMPLICIT a bottom orifice whose head is already h1 - h2 skips
-                    // Villemonte: legacy corrects it for submergence twice.
-                    if (head_is_diff && !si) {
-                        const double ratio = (h2_cur - hcrest) / (h1_cur - hcrest);
-                        if (ratio >= 1.0) {
-                            out_dqdh = 0.0;
-                            return 0.0;
-                        }
-                        qb *= std::pow(1.0 - std::pow(ratio, 1.5), 0.385);
-                    }
+                    // A bottom orifice whose head is already h1 - h2 carries its tailwater in
+                    // that head; EPA SWMM 5.2.4 also multiplies by Villemonte's factor, counting
+                    // it twice, and its weir-regime flow then jumps by 1/F where the orifice
+                    // regime takes over (470 flow reversals in 6 h on a submerged pan, #282).
                     return qb;
                 }
                 return evalFullOrificeFlow(head_cur, head_is_diff, out_dqdh);
@@ -1447,14 +1450,17 @@ void StructureSolver::computeWeirFlowK(SimulationContext& ctx, double* node_new_
             }
 
             // Villemonte submergence correction — legacy weir_getInflow
-            // link.c:2306-2315: applied PER COMPONENT with the weir-type
-            // power {1.5, 5/3, 2.5, 1.5} for q1 and the V-notch power 2.5
-            // for q2; the ratio uses the RAW heads above the crest (not the
-            // surcharge-capped head).
+            // link.c:2306-2315: applied PER COMPONENT with the effective
+            // weir type's power {1.5, 5/3, 2.5, 1.5} for q1 and the V-notch
+            // power 2.5 for q2; the ratio uses the RAW heads above the crest
+            // (not the surcharge-capped head). A partly open V-notch is
+            // routed as a trapezoid, so its center takes the rectangle's 1.5,
+            // not the notch's 2.5 (#288).
             if (hgl2 > hcrest) {
                 static const double weirPower[4] = {1.5, 5.0 / 3.0, 2.5, 1.5};
                 double ratio = (hgl2 - hcrest) / (hgl1 - hcrest);
-                double wp = (wt >= 0 && wt < 4) ? weirPower[wt] : 1.5;
+                const int wt_eff = (wt == 2 && setting < 1.0) ? 3 : wt;
+                double wp = (wt_eff >= 0 && wt_eff < 4) ? weirPower[wt_eff] : 1.5;
                 if (!siStructureLaws(ctx)) {
                     q1 *= std::pow(1.0 - std::pow(ratio, wp), 0.385);
                     if (q2 > 0.0)

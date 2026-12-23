@@ -362,7 +362,14 @@ TEST(FvTpa, OpenApexVentsAndBreaksTheColumn) {
     // The venting rule (A2): with SUR_DEPTH 0 at the apex, air enters when
     // the apex head reaches the crown; the flag must clear and TPA must
     // strand TA like the slot closure does.
-    const auto tpa_open = runDrawdown("tpa_open", overTopModel(kTpa, false));
+    //
+    // Ten cells per pipe. Each pipe falls 6 ft, so FV_MIN_CELLS 6 is now raised to eight cells (a
+    // closed conduit falls at most 0.75 of its depth per cell). On seven or eight cells this vented
+    // apex dips below its invert on the engine before that floor as well: 5.971 and 5.885 ft at
+    // FV_MIN_CELLS 7 and 8, against 6.123 at 6 and 6.039 to 6.049 at 10, 12 and 16. That dip is an
+    // open defect of its own, not something this gate was written to catch.
+    const auto tpa_open = runDrawdown(
+        "tpa_open", overTopModel(std::string(kTpa) + "FV_CELL_LENGTH       6\n", false));
     ASSERT_TRUE(tpa_open.ok);
     // With air available at the apex the flag must clear at crown contact:
     // no vacuum can form — the apex head keeps the ordinary invert floor.

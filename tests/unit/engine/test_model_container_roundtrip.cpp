@@ -36,6 +36,11 @@
  *          local sweep over larger example sets. Each model's files and a diff report are
  *          kept under data/container_roundtrip_out/<model>/ for review.
  *
+ *          A second check saves each model as a GeoPackage, reads that and saves it under
+ *          another name, and compares the model rows of the two files: a container must store
+ *          the same rows whichever file the model came from (#346). Its files are kept under
+ *          data/container_roundtrip_out/<model>_second_save/.
+ *
  * @author    Caleb Buahin <caleb.buahin@gmail.com>
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
  * @license   Apache-2.0
@@ -44,7 +49,9 @@
 #include <gtest/gtest.h>
 
 #include <openswmm/engine/openswmm_engine.h>
+#include <openswmm/engine/openswmm_geopackage.h>
 #include <openswmm/engine/openswmm_model.h>
+#include <openswmm/engine/openswmm_nodes.h>
 #include <sqlite3.h>
 
 #include <algorithm>
@@ -656,6 +663,173 @@ TEST_P(ContainerRoundTrip, KeepsTheModelAndItsInputs) {
     EXPECT_TRUE(report.empty()) << model.string() << "\n" << report;
 }
 
+/**
+ * @brief Every model row of a GeoPackage as text, table by table, in stored order.
+ *
+ * Takes each table with a simulation_id column except the run catalogue and run output, and
+ * every column except fid (a save deletes and re-inserts, so fid values move). Numbers print
+ * with 17 significant digits and BLOBs as hex.
+ *
+ * @param[in] container Existing GeoPackage, not open elsewhere in this process.
+ * @param[in] only When not empty, the only tables to read.
+ * @return Rows by table name; a table that cannot be read holds its SQLite error as one row.
+ */
+std::map<std::string, std::vector<std::string>> modelRows(const fs::path& container,
+                                                          const std::set<std::string>& only = {}) {
+    std::map<std::string, std::vector<std::string>> rows;
+    sqlite3* db = nullptr;
+    if (sqlite3_open_v2(container.string().c_str(), &db, SQLITE_OPEN_READONLY, nullptr) !=
+        SQLITE_OK) {
+        rows["(open)"].push_back(db ? sqlite3_errmsg(db) : "cannot open");
+        sqlite3_close(db);
+        return rows;
+    }
+    const std::set<std::string> runOutput = {
+        "simulations",           "result_timeseries",      "result_summary",   "restart_records",
+        "restart_record_chunks", "result_control_actions", "result_run_events"};
+    std::vector<std::string> tables;
+    sqlite3_stmt* list = nullptr;
+    sqlite3_prepare_v2(db,
+                       "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE "
+                       "'sqlite_%' AND name NOT LIKE 'gpkg_%' AND name NOT LIKE 'rtree_%'",
+                       -1, &list, nullptr);
+    while (list && sqlite3_step(list) == SQLITE_ROW)
+        tables.emplace_back(reinterpret_cast<const char*>(sqlite3_column_text(list, 0)));
+    sqlite3_finalize(list);
+    for (const auto& table : tables) {
+        if (runOutput.contains(table) || (!only.empty() && !only.contains(table)))
+            continue;
+        std::string columns;
+        bool partitioned = false;
+        sqlite3_stmt* info = nullptr;
+        sqlite3_prepare_v2(db, ("PRAGMA table_info(" + table + ")").c_str(), -1, &info, nullptr);
+        while (info && sqlite3_step(info) == SQLITE_ROW) {
+            const std::string column = reinterpret_cast<const char*>(sqlite3_column_text(info, 1));
+            partitioned |= column == "simulation_id";
+            if (column != "fid")
+                columns += (columns.empty() ? "\"" : ", \"") + column + "\"";
+        }
+        sqlite3_finalize(info);
+        if (!partitioned)
+            continue;
+        auto& out = rows[table];
+        sqlite3_stmt* select = nullptr;
+        if (sqlite3_prepare_v2(db,
+                               ("SELECT " + columns + " FROM " + table + " ORDER BY rowid").c_str(),
+                               -1, &select, nullptr) != SQLITE_OK) {
+            out.push_back(sqlite3_errmsg(db));
+            sqlite3_finalize(select);
+            continue;
+        }
+        while (sqlite3_step(select) == SQLITE_ROW) {
+            std::string row;
+            for (int c = 0; c < sqlite3_column_count(select); ++c) {
+                row += c ? " | " : "";
+                switch (sqlite3_column_type(select, c)) {
+                case SQLITE_NULL:
+                    row += "NULL";
+                    break;
+                case SQLITE_FLOAT: {
+                    char number[40];
+                    std::snprintf(number, sizeof(number), "%.17g",
+                                  sqlite3_column_double(select, c));
+                    row += number;
+                    break;
+                }
+                case SQLITE_BLOB: {
+                    const auto* bytes =
+                        static_cast<const unsigned char*>(sqlite3_column_blob(select, c));
+                    row += "x";
+                    for (int k = 0; k < sqlite3_column_bytes(select, c); ++k) {
+                        char hex[3];
+                        std::snprintf(hex, sizeof(hex), "%02x", bytes[k]);
+                        row += hex;
+                    }
+                    break;
+                }
+                default:
+                    row += reinterpret_cast<const char*>(sqlite3_column_text(select, c));
+                }
+            }
+            out.push_back(std::move(row));
+        }
+        sqlite3_finalize(select);
+    }
+    sqlite3_close(db);
+    return rows;
+}
+
+/**
+ * @brief Describe how two containers' model rows differ.
+ * @param[in] first Rows of the first container, from modelRows().
+ * @param[in] second Rows of the second container.
+ * @return Empty when equal; else one entry per differing table, with its first differing row.
+ */
+std::string compareRows(const std::map<std::string, std::vector<std::string>>& first,
+                        const std::map<std::string, std::vector<std::string>>& second) {
+    std::string report;
+    const auto clip = [](const std::string& row) {
+        return row.size() > 400 ? row.substr(0, 400) + " ..." : row;
+    };
+    std::set<std::string> tables;
+    for (const auto& [table, rows] : first)
+        tables.insert(table);
+    for (const auto& [table, rows] : second)
+        tables.insert(table);
+    for (const auto& table : tables) {
+        static const std::vector<std::string> none;
+        const auto a = first.find(table), b = second.find(table);
+        const auto& want = a == first.end() ? none : a->second;
+        const auto& got = b == second.end() ? none : b->second;
+        if (want == got)
+            continue;
+        report += "  " + table + ": " + std::to_string(want.size()) + " rows, then " +
+                  std::to_string(got.size()) + "\n";
+        for (std::size_t i = 0; i < std::max(want.size(), got.size()); ++i) {
+            const std::string x = i < want.size() ? want[i] : "(no row)";
+            const std::string y = i < got.size() ? got[i] : "(no row)";
+            if (x != y) {
+                report += "    row " + std::to_string(i + 1) + " first:  " + clip(x) + "\n" +
+                          "    row " + std::to_string(i + 1) + " second: " + clip(y) + "\n";
+                break;
+            }
+        }
+    }
+    return report;
+}
+
+// A GeoPackage is a fixed point of read and save: a model read from one container and saved
+// under another name stores the same rows (#346). Row order counts, and so does every byte of
+// a geometry.
+TEST_P(ContainerRoundTrip, ASecondGeoPackageStoresTheSameRows) {
+    const fs::path model = GetParam();
+    const fs::path out = fs::path("container_roundtrip_out") / (caseName(model) + "_second_save");
+    std::error_code ec;
+    fs::remove_all(out, ec);
+    fs::create_directories(out, ec);
+    const fs::path first = out / "first.gpkg", second = out / "second.gpkg";
+    {
+        Engine source;
+        const std::string err = openModel(source, model, nullptr);
+        if (!err.empty())
+            GTEST_SKIP() << "the source model does not open, so it is not a container case: "
+                         << err;
+        ASSERT_EQ(swmm_model_write_with_plugin(source.handle, first.string().c_str(), kGeoPackage),
+                  0)
+            << engineErrors(source.handle);
+    }
+    {
+        Engine reopened;
+        ASSERT_EQ(openModel(reopened, first, kGeoPackage), "");
+        ASSERT_EQ(
+            swmm_model_write_with_plugin(reopened.handle, second.string().c_str(), kGeoPackage), 0)
+            << engineErrors(reopened.handle);
+    }
+    const std::string report = compareRows(modelRows(first), modelRows(second));
+    std::ofstream(out / "diff.txt") << (report.empty() ? "no differences\n" : report);
+    EXPECT_TRUE(report.empty()) << model.string() << "\n" << report;
+}
+
 INSTANTIATE_TEST_SUITE_P(Corpus, ContainerRoundTrip, ::testing::ValuesIn(corpus()),
                          [](const ::testing::TestParamInfo<fs::path>& info) {
                              return caseName(info.param);
@@ -691,6 +865,137 @@ TEST(ContainerSave, AnUnreadableInputFailsTheSaveAndLeavesNoFile) {
     }
     fs::permissions(rain, fs::perms::owner_read | fs::perms::owner_write, ec);
 #endif
+}
+
+/// Removes write permission from a folder for the scope of a check.
+struct ReadOnlyFolder {
+    fs::path folder;
+    explicit ReadOnlyFolder(fs::path path) : folder(std::move(path)) {
+        fs::permissions(folder, fs::perms::owner_read | fs::perms::owner_exec);
+    }
+    ReadOnlyFolder(const ReadOnlyFolder&) = delete;
+    ReadOnlyFolder& operator=(const ReadOnlyFolder&) = delete;
+    ~ReadOnlyFolder() {
+        std::error_code ec;
+        fs::permissions(folder, fs::perms::owner_all, ec);
+    }
+    /// False for a user, such as root, whom permissions do not stop.
+    [[nodiscard]] bool holds() const { return !std::ofstream(folder / "probe").is_open(); }
+};
+
+/// The temporary folder an engine warning names, or empty when no warning names one.
+fs::path unpackedIn(SWMM_Engine engine) {
+    for (int i = 0; i < swmm_get_warning_count(engine); ++i) {
+        const std::string text = swmm_get_warning_at(engine, i);
+        const std::string before = "are unpacked in '";
+        if (const auto at = text.find(before); at != std::string::npos) {
+            const auto from = at + before.size();
+            return text.substr(from, text.find('\'', from) - from);
+        }
+    }
+    return {};
+}
+
+// A container opens from a folder that cannot be written, with the model its .inp gives. The
+// files it carries are unpacked into a temporary folder, which a warning names and which goes
+// when the engine closes; a container that carries none needs no such folder. An older
+// GeoPackage, whose input files are rebuilt from tables, opens the same way.
+TEST(ContainerSave, AContainerInAReadOnlyFolderOpens) {
+#ifdef _WIN32
+    GTEST_SKIP() << "Windows has no folder write permission to remove this way";
+#else
+    struct Case {
+        std::string model, extension;
+        const char* plugin;
+        bool unpacks, older;
+    };
+    for (const auto& c : std::vector<Case>{
+             {"dummy_conduit", ".gpkg", kGeoPackage, false, false},
+             {"two_station_rain", ".gpkg", kGeoPackage, true, false},
+             {"two_station_rain", ".gpkg", kGeoPackage, true, true},
+             {"process_component", ".gpkg", kGeoPackage, true, false},
+             {"dummy_conduit", ".h5", kHdf5, false, false},
+             {"two_station_rain", ".h5", kHdf5, true, false},
+             {"process_component", ".h5", kHdf5, true, false},
+         }) {
+        SCOPED_TRACE(c.model + c.extension + (c.older ? " (older)" : ""));
+        const fs::path out = fs::path("container_roundtrip_out") / "read_only_folder" /
+                             (c.model + c.extension + (c.older ? "_older" : ""));
+        std::error_code ec;
+        fs::permissions(out / "locked", fs::perms::owner_all, ec);
+        fs::remove_all(out, ec);
+        fs::create_directories(out / "locked");
+        const fs::path container = out / "locked" / ("model" + c.extension);
+        {
+            Engine source;
+            ASSERT_EQ(openModel(source, "container_roundtrip/" + c.model + ".inp", nullptr), "");
+            ASSERT_EQ(swmm_model_write(source.handle, (out / "A.inp").string().c_str()), 0);
+            ASSERT_EQ(
+                swmm_model_write_with_plugin(source.handle, container.string().c_str(), c.plugin),
+                0)
+                << engineErrors(source.handle);
+        }
+        if (c.older) {
+            sqlite3* db = nullptr;
+            ASSERT_EQ(sqlite3_open(container.string().c_str(), &db), SQLITE_OK);
+            const int rc = sqlite3_exec(db, "UPDATE model_supplement SET version = 1", nullptr,
+                                        nullptr, nullptr);
+            sqlite3_close(db);
+            ASSERT_EQ(rc, SQLITE_OK);
+        }
+        fs::path temporary;
+        {
+            const ReadOnlyFolder locked(out / "locked");
+            if (!locked.holds())
+                GTEST_SKIP() << "this user can write to a read-only folder";
+            Engine reopened;
+            ASSERT_EQ(openModel(reopened, container, c.plugin), "");
+            temporary = unpackedIn(reopened.handle);
+            EXPECT_EQ(!temporary.empty(), c.unpacks);
+            if (c.unpacks) {
+                EXPECT_TRUE(fs::is_directory(temporary)) << temporary;
+            }
+            ASSERT_EQ(swmm_model_write(reopened.handle, (out / "B.inp").string().c_str()), 0)
+                << engineErrors(reopened.handle);
+            Sections expected, actual;
+            readSections(out / "A.inp", expected);
+            readSections(out / "B.inp", actual);
+            // An older file names its rebuilt copies by gage, so only its content is compared.
+            if (c.older)
+                EXPECT_EQ(actual["SUBCATCHMENTS"], expected["SUBCATCHMENTS"]);
+            else
+                EXPECT_EQ(compareSections(expected, actual), "");
+            EXPECT_EQ(std::distance(fs::directory_iterator(out / "locked"), {}), 1)
+                << "something was written beside the container";
+        }
+        EXPECT_FALSE(c.unpacks && fs::exists(temporary)) << temporary << " was left behind";
+    }
+#endif
+}
+
+// A container that cannot be read gives its reason: a missing file and a file of another kind.
+TEST(ContainerSave, AContainerThatCannotBeReadSaysWhy) {
+    const fs::path out = fs::path("container_roundtrip_out") / "unreadable_container";
+    std::error_code ec;
+    fs::remove_all(out, ec);
+    fs::create_directories(out);
+    for (const auto& [extension, plugin] :
+         {std::pair<std::string, const char*>{".gpkg", kGeoPackage}, {".h5", kHdf5}}) {
+        std::ofstream(out / ("text" + extension)) << std::string(2000, 'x');
+        for (const std::string name : {"missing", "text"}) {
+            const fs::path container = out / (name + extension);
+            SCOPED_TRACE(container);
+            Engine engine;
+            EXPECT_NE(swmm_engine_open(engine.handle, container.string().c_str(), nullptr, nullptr,
+                                       plugin),
+                      0);
+            const std::string last = swmm_get_last_error_msg(engine.handle);
+            EXPECT_FALSE(last.empty());
+            if (extension == ".gpkg") {
+                EXPECT_NE(last.find(container.filename().string()), std::string::npos) << last;
+            }
+        }
+    }
 }
 
 // A .gpkg written before model_supplement version 2 stored pump startup/shutoff depths in
@@ -743,6 +1048,184 @@ TEST(ContainerSave, AnOlderGeoPackageGivesBackItsPumpDepths) {
                     << want[i] << " | " << got[i];
         }
     }
+}
+
+// A junction's max depth is saved as authored (scenario provenance, phase 2 finding 6). The open
+// raises it to the crown of a connected link, as legacy link_validate does for the run, and a save
+// wrote the raised depth, so a load and a save changed a depth nobody edited. A depth set through
+// the API is saved as set.
+TEST(ContainerSave, AJunctionKeepsItsAuthoredMaxDepth) {
+    const fs::path out = fs::path("container_roundtrip_out") / "authored_max_depth";
+    std::error_code ec;
+    fs::remove_all(out, ec);
+    fs::create_directories(out, ec);
+    auto depthIn = [](const fs::path& inp) {
+        const auto depths = rawField(inp, "JUNCTIONS", 2);
+        return depths.size() == 1 ? std::strtod(depths[0].c_str(), nullptr) : -1.0;
+    };
+    for (const std::string units : {"CFS", "CMS"}) {
+        SCOPED_TRACE(units);
+        const fs::path dir = out / units;
+        fs::create_directories(dir, ec);
+        const fs::path model = dir / "model.inp";
+        std::ofstream(model) << "[OPTIONS]\nFLOW_UNITS " << units
+                             << "\nFLOW_ROUTING DYNWAVE\nSTART_DATE 01/01/2026\n"
+                                "START_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 01:00:00\n"
+                                "ROUTING_STEP 5\nREPORT_STEP 00:05:00\n\n"
+                                "[JUNCTIONS]\nJ0 10.0 1.0 0 0 0\n\n[OUTFALLS]\nOUT 7.0 FREE NO\n\n"
+                                "[CONDUITS]\nC1 J0 OUT 400 0.013 0 0 0\n\n"
+                                "[XSECTIONS]\nC1 CIRCULAR 1.5 0 0 0\n";
+        Engine source;
+        ASSERT_EQ(openModel(source, model, nullptr), "");
+        const int j0 = swmm_node_index(source.handle, "J0");
+        double depth = 0.0;
+        ASSERT_EQ(swmm_node_get_max_depth(source.handle, j0, &depth), 0);
+        EXPECT_NEAR(depth, 1.5, 1e-9) << "the run uses the crown";
+
+        const fs::path written = dir / "written.inp";
+        ASSERT_EQ(swmm_model_write(source.handle, written.string().c_str()), 0);
+        EXPECT_NEAR(depthIn(written), 1.0, 1e-9) << "the .inp keeps the authored depth";
+
+        const fs::path container = dir / "model.gpkg";
+        ASSERT_EQ(
+            swmm_model_write_with_plugin(source.handle, container.string().c_str(), kGeoPackage), 0)
+            << engineErrors(source.handle);
+        {
+            sqlite3* db = nullptr;
+            ASSERT_EQ(sqlite3_open(container.string().c_str(), &db), SQLITE_OK);
+            sqlite3_stmt* q = nullptr;
+            ASSERT_EQ(sqlite3_prepare_v2(db, "SELECT max_depth FROM nodes WHERE node_id = 'J0'", -1,
+                                         &q, nullptr),
+                      SQLITE_OK);
+            ASSERT_EQ(sqlite3_step(q), SQLITE_ROW);
+            // The GeoPackage stores lengths in feet.
+            EXPECT_NEAR(sqlite3_column_double(q, 0), units == "CMS" ? 1.0 / 0.3048 : 1.0, 1e-9)
+                << "the GeoPackage keeps the authored depth";
+            sqlite3_finalize(q);
+            sqlite3_close(db);
+        }
+
+        Engine reopened;
+        ASSERT_EQ(openModel(reopened, container, kGeoPackage), "");
+        ASSERT_EQ(swmm_node_get_max_depth(reopened.handle, j0, &depth), 0);
+        EXPECT_NEAR(depth, 1.5, 1e-9) << "the reopened model's run uses the crown";
+        const fs::path again = dir / "from_gpkg.inp";
+        ASSERT_EQ(swmm_model_write(reopened.handle, again.string().c_str()), 0);
+        EXPECT_NEAR(depthIn(again), 1.0, 1e-9);
+
+        ASSERT_EQ(swmm_node_set_max_depth(reopened.handle, j0, 1.25), 0);
+        const fs::path edited = dir / "edited.inp";
+        ASSERT_EQ(swmm_model_write(reopened.handle, edited.string().c_str()), 0);
+        EXPECT_NEAR(depthIn(edited), 1.25, 1e-9) << "a depth set through the API is saved as set";
+    }
+}
+
+// A GeoPackage written before #346 keyed its triangle-coupling and boundary-condition rows to
+// mesh_2d_triangles and stopped boundary edges at 2, so it refused a quad cell; one written
+// before #347 carries a second index on raingage_data. Opening such a file for writing rebuilds
+// the two tables with their rows and drops the index.
+TEST(ContainerSave, AnOlderGeoPackageGivesUpItsTriangleKeysAndKeepsItsRows) {
+    const fs::path out = fs::path("container_roundtrip_out") / "older_mesh_tables";
+    std::error_code ec;
+    fs::remove_all(out, ec);
+    fs::create_directories(out, ec);
+    const fs::path container = out / "model.gpkg";
+    {
+        Engine source;
+        ASSERT_EQ(openModel(source, "container_roundtrip/quad_cells.inp", nullptr), "");
+        ASSERT_EQ(
+            swmm_model_write_with_plugin(source.handle, container.string().c_str(), kGeoPackage), 0)
+            << engineErrors(source.handle);
+    }
+    const std::set<std::string> tables = {"mesh_2d_triangle_coupling",
+                                          "mesh_2d_boundary_conditions"};
+    const auto scalar = [&](const char* sql) {
+        sqlite3* db = nullptr;
+        sqlite3_stmt* statement = nullptr;
+        std::string text;
+        sqlite3_open_v2(container.string().c_str(), &db, SQLITE_OPEN_READONLY, nullptr);
+        if (sqlite3_prepare_v2(db, sql, -1, &statement, nullptr) == SQLITE_OK &&
+            sqlite3_step(statement) == SQLITE_ROW && sqlite3_column_text(statement, 0))
+            text = reinterpret_cast<const char*>(sqlite3_column_text(statement, 0));
+        sqlite3_finalize(statement);
+        sqlite3_close(db);
+        return text;
+    };
+    {
+        // As an older writer left them. The quad's rows are kept: such a file could not hold
+        // them, but the rebuild must carry whatever it finds. One flag is cleared to show that
+        // the "authored" columns travel too.
+        sqlite3* db = nullptr;
+        ASSERT_EQ(sqlite3_open(container.string().c_str(), &db), SQLITE_OK);
+        char* error = nullptr;
+        const int rc = sqlite3_exec(
+            db,
+            "PRAGMA foreign_keys=OFF; PRAGMA ignore_check_constraints=ON;"
+            "ALTER TABLE mesh_2d_triangle_coupling RENAME TO coupling_new;"
+            "CREATE TABLE mesh_2d_triangle_coupling ("
+            " fid INTEGER PRIMARY KEY AUTOINCREMENT, simulation_id TEXT NOT NULL,"
+            " tri_idx INTEGER NOT NULL, node_id TEXT NOT NULL,"
+            " coupling_cd REAL NOT NULL DEFAULT 0.65, coupling_area REAL NOT NULL DEFAULT 1.0,"
+            " FOREIGN KEY (simulation_id, tri_idx)"
+            "  REFERENCES mesh_2d_triangles(simulation_id, tri_idx)"
+            "  ON DELETE CASCADE ON UPDATE CASCADE,"
+            " FOREIGN KEY (simulation_id, node_id) REFERENCES nodes(simulation_id, node_id)"
+            "  ON DELETE CASCADE ON UPDATE CASCADE);"
+            "ALTER TABLE mesh_2d_triangle_coupling ADD COLUMN coupling_cd_set INTEGER;"
+            "ALTER TABLE mesh_2d_triangle_coupling ADD COLUMN coupling_area_set INTEGER;"
+            "INSERT INTO mesh_2d_triangle_coupling SELECT fid, simulation_id, tri_idx, node_id,"
+            " coupling_cd, coupling_area, coupling_cd_set, 0 FROM coupling_new;"
+            "DROP TABLE coupling_new;"
+            "ALTER TABLE mesh_2d_boundary_conditions RENAME TO bc_new;"
+            "CREATE TABLE mesh_2d_boundary_conditions ("
+            " fid INTEGER PRIMARY KEY AUTOINCREMENT, simulation_id TEXT NOT NULL,"
+            " tri_idx INTEGER NOT NULL, edge INTEGER NOT NULL CHECK (edge BETWEEN 0 AND 2),"
+            " bc_type TEXT NOT NULL, param1 REAL, ref_name TEXT, bc_group TEXT,"
+            " UNIQUE(simulation_id, tri_idx, edge),"
+            " FOREIGN KEY (simulation_id, tri_idx)"
+            "  REFERENCES mesh_2d_triangles(simulation_id, tri_idx)"
+            "  ON DELETE CASCADE ON UPDATE CASCADE);"
+            "INSERT INTO mesh_2d_boundary_conditions SELECT * FROM bc_new;"
+            "DROP TABLE bc_new;"
+            "CREATE INDEX idx_raingage_data ON raingage_data(simulation_id, gage_id, record_time);",
+            nullptr, nullptr, &error);
+        const std::string message = error ? error : "";
+        sqlite3_free(error);
+        sqlite3_close(db);
+        ASSERT_EQ(rc, SQLITE_OK) << message;
+    }
+    const auto before = modelRows(container, tables);
+    ASSERT_EQ(before.at("mesh_2d_triangle_coupling").size(), 1u);
+    ASSERT_EQ(before.at("mesh_2d_boundary_conditions").size(), 2u);
+    ASSERT_NE(scalar("SELECT sql FROM sqlite_master WHERE name='mesh_2d_boundary_conditions'")
+                  .find("mesh_2d_triangles"),
+              std::string::npos);
+
+    SWMM_Gpkg opened = swmm_gpkg_open(container.string().c_str());
+    ASSERT_NE(opened, nullptr);
+    swmm_gpkg_close(opened);
+
+    EXPECT_EQ(compareRows(before, modelRows(container, tables)), "");
+    for (const auto& table : tables) {
+        const std::string sql =
+            scalar(("SELECT sql FROM sqlite_master WHERE name='" + table + "'").c_str());
+        EXPECT_EQ(sql.find("mesh_2d_triangles"), std::string::npos) << sql;
+    }
+    EXPECT_NE(scalar("SELECT sql FROM sqlite_master WHERE name='mesh_2d_boundary_conditions'")
+                  .find("BETWEEN 0 AND 3"),
+              std::string::npos);
+    EXPECT_EQ(scalar("SELECT count(*) FROM sqlite_master WHERE name='idx_raingage_data'"), "0");
+    EXPECT_EQ(scalar("SELECT count(*) FROM sqlite_master WHERE name='idx_mesh2d_tc_node'"), "1");
+    EXPECT_EQ(scalar("SELECT count(*) FROM sqlite_master WHERE type='table' AND name LIKE "
+                     "'%\\_v1' ESCAPE '\\'"),
+              "0");
+
+    // The model still opens from the rebuilt file, and saves into it again.
+    Engine reopened;
+    ASSERT_EQ(openModel(reopened, container, kGeoPackage), "");
+    EXPECT_EQ(
+        swmm_model_write_with_plugin(reopened.handle, container.string().c_str(), kGeoPackage), 0)
+        << engineErrors(reopened.handle);
 }
 
 /**
@@ -813,7 +1296,8 @@ TEST_P(ContainerRuns, ExactlyAsItsInp) {
 }
 
 INSTANTIATE_TEST_SUITE_P(Models, ContainerRuns,
-                         ::testing::Values("si_xsections.inp", "polygon_sections.inp"),
+                         ::testing::Values("si_xsections.inp", "polygon_sections.inp",
+                                           "dummy_conduit.inp"),
                          [](const ::testing::TestParamInfo<const char*>& info) {
                              return fs::path(info.param).stem().string();
                          });

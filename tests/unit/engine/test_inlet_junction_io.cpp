@@ -395,13 +395,22 @@ TEST(InletJunctionIO, ComboMergeFromTwoLines) {
     destroy(e2);
 }
 
-// A third line with the same name is an ordinary duplicate ID.
-TEST(InletJunctionIO, DuplicateInletNameRejected) {
-    expectOpenError("inlet_dup",
-                    designModel("[INLETS]\n"
-                                "G1  GRATE  2.0  2.0  P_BAR-50\n"
-                                "G1  GRATE  3.0  3.0  P_BAR-30\n"),
-                    "207");
+// A design named on another row is read as legacy inlet_readDesignParams reads it: the later row
+// over the earlier, in one design (owner, 2026-12-11, benchmarks #10; it was ERROR 207).
+TEST(InletJunctionIO, RepeatedInletNameReadsTheLaterRow) {
+    SWMM_Engine e = openModel("inlet_dup",
+                              designModel("[INLETS]\n"
+                                          "G1  GRATE  2.0  2.0  P_BAR-50\n"
+                                          "G1  GRATE  3.0  3.0  P_BAR-30\n"),
+                              true);
+    ASSERT_EQ(swmm_inlet_count(e), 1);
+    SWMM_InletDesign d{};
+    ASSERT_EQ(swmm_inlet_get_design(e, 0, &d), SWMM_OK);
+    EXPECT_EQ(d.type, SWMM_INLET_GRATE);
+    EXPECT_DOUBLE_EQ(d.grate_length, 3.0);
+    EXPECT_DOUBLE_EQ(d.grate_width, 3.0);
+    EXPECT_EQ(d.grate_type, SWMM_GRATE_P_BAR_30);
+    destroy(e);
 }
 
 TEST(InletJunctionIO, CurbThroatParses) {

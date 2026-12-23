@@ -213,6 +213,8 @@ struct DWNodeArrays {
         sumdqdh_cond; ///< Summed |dqdh| from dt-scaled conduits (EXPLICIT SLOT/DYNAMIC_SLOT/TPA)
     std::vector<double>
         sumdqdh_reg; ///< Summed |dqdh| from dt-independent links (EXPLICIT SLOT/DYNAMIC_SLOT/TPA)
+    /// ft2/s of sumdqdh the 2D exchange added this iteration: damping only, its flow is held (#328)
+    std::vector<double> coupling_dqdh;
     std::vector<double> dYdT;
     /// ft3 of this iteration's conduit fill from an outfall that a LID node could not pay (#295).
     std::vector<double> unpaid_fill;
@@ -220,6 +222,8 @@ struct DWNodeArrays {
     std::vector<double> loss_factor;  ///< Affordable fraction of conduit loss
     std::vector<uint8_t> converged;
     std::vector<uint8_t> is_surcharged; ///< TRUE when node depth > crown elevation
+    /// ft2 the last depth update spread its volume change over (books an open-crown junction, #272)
+    std::vector<double> depth_area;
 
     /**
      * @brief Reset per-node Picard geometry, derivative and convergence state.
@@ -237,11 +241,13 @@ struct DWNodeArrays {
         sumdqdh.assign(n, 0.0);
         sumdqdh_cond.assign(n, 0.0);
         sumdqdh_reg.assign(n, 0.0);
+        coupling_dqdh.assign(n, 0.0);
         dYdT.assign(n, 0.0);
         conduit_loss.assign(n, 0.0);
         loss_factor.assign(n, 1.0);
         converged.assign(n, 0);
         is_surcharged.assign(n, 0);
+        depth_area.assign(n, 0.0);
     }
 };
 
@@ -448,6 +454,21 @@ public:
     }
 
     /**
+     * @brief Tell whether a node is a plain junction an open channel joins whose full depth rises
+     *        above the channel's crown, with no surcharge depth (#272).
+     *
+     * Such a junction does not surcharge above its crown: the water there spreads and is booked
+     * as the junction's volume (legacy Node.openCrown, dynwave.c). Set from the first execute on.
+     *
+     * @param[in] node Node index; out of range reads false.
+     * @return True for an open-crown junction.
+     */
+    bool openCrown(int node) const noexcept {
+        const auto un = static_cast<std::size_t>(node);
+        return un < node_tile_.size() && node_tile_[un].open_crown != 0;
+    }
+
+    /**
      * @brief Report the final Picard convergence flag from the most recent execute.
      *
      * Iteration count alone does not indicate failure; an exhausted trial budget is non-converged only
@@ -546,18 +567,37 @@ private:
     /// no-op and is skipped.
     bool losses_all_zero_ = true;
 
+    /// Whether gatherConduitNodeFlows books conduit evap/seep losses this step.
+    /// False only while losses_all_zero_ holds (nothing then rewrites the rates
+    /// inside execute()) and every stored rate is zero; set at the top of execute().
+    bool gather_losses_ = true;
+
+    /// Whether any storage node carries LID cells, refreshed once per execute(). False lets the
+    /// Picard loop skip the per-conduit lidnode::active / portDepth calls: with no cells,
+    /// active() is false and portDepth() returns the node depth. True until the first execute().
+    bool any_lid_active_ = true;
+
     // Pre-built conduit index list for skipping non-conduits in inner loops
     std::vector<int> conduit_idx_;
 
     // Pre-computed per-link invariants (populated once at first execute, reused)
     // Using uint8_t instead of bool to allow .data() pointer access for SIMD/restrict
-    std::vector<uint8_t> is_open_;       ///< Shape is open (RECT_OPEN/TRAP/TRI/PARA)
-    std::vector<uint8_t> is_force_main_; ///< Shape is FORCE_MAIN
+    std::vector<uint8_t> is_open_;        ///< Shape is open (RECT_OPEN/TRAP/TRI/PARA)
+    std::vector<uint8_t> is_force_main_;  ///< Shape is FORCE_MAIN
     std::vector<uint8_t> regulator_node_; ///< Node has an orifice, weir or outlet attached
-    std::vector<uint8_t> has_losses_;    ///< Any minor loss coeff != 0
-    std::vector<double> barrels_d_;      ///< double(max(barrels, 1))
-    std::vector<double> cached_length_;  ///< max(mod_length, length)
-    std::vector<double> inv_length_;     ///< 1.0 / cached_length_
+    /// Joint Newton step of adjoining slot-sealed junctions (solveSlotSealedHeads, #387)
+    std::vector<double> slot_dy_;      ///< Head change of each jointly solved node this trial (ft)
+    std::vector<uint8_t> slot_solved_; ///< 2: node's head change is in slot_dy_ (1: work flag)
+    std::vector<int> slot_nodes_;      ///< Nodes solved together this trial, ascending
+    std::vector<int> slot_edges_;      ///< Conduit tile slots joining two of them, ascending
+    std::vector<double> slot_diag_, slot_res_, slot_dir_, slot_ap_; ///< CG work arrays, per node
+    std::vector<uint8_t> has_losses_;     ///< Any minor loss coeff != 0
+    std::vector<double> barrels_d_;       ///< double(max(barrels, 1))
+    std::vector<double> cached_length_;   ///< max(mod_length, length)
+    std::vector<double> inv_length_;      ///< 1.0 / cached_length_
+
+    /// Per node: an open-channel conduit joins it (#272)
+    std::vector<uint8_t> node_open_link_;
 
     // ------------------------------------------------------------------------
     // Phase A — Conduit-dense "hot tile" of timestep-invariant data.
@@ -723,6 +763,8 @@ private:
     std::vector<int32_t> csr_link_;          ///< incident conduit link index j
     std::vector<uint8_t> csr_is_n2_;         ///< 0 = node1 end, 1 = node2 end
     std::vector<uint8_t> csr_other_outfall_; ///< other-end node is an OUTFALL
+    std::vector<int> csr_crow_;              ///< ConduitData row of link j (its tile_crow_)
+    std::vector<double> csr_barrels_d_;      ///< barrel count of link j (its tile_barrels_d_)
 
     // ------------------------------------------------------------------------
     // Virtual junctions — zero-storage, momentum-transmitting pair nodes
@@ -827,12 +869,31 @@ private:
         uint8_t is_storage;
         uint8_t is_outfall;
         uint8_t is_virtual; ///< zero-storage virtual junction (see vjunc_)
+        uint8_t open_crown; ///< plain junction an open channel joins (openCrown(), #272)
     };
     std::vector<NodeTile> node_tile_;
     // Unit system for node volume/surf-area table dispatch, hoisted from the
     // per-call ucf::getUnitSystem(options.flow_units) (options are fixed
     // during a run).
     int unit_sys_ = 0;
+    // Step-constant node classes the Picard loop tests per node per iteration,
+    // rebuilt with node_tile_ at the top of execute() (NodeTile is exactly one
+    // cache line, so these sit in a parallel byte array). Each bit holds the
+    // expression its readers formerly evaluated in place; the inputs
+    // (ALLOW_PONDING, the 2D coupling and sealed-lid tables, the inlet tables,
+    // the node storage areas) are written only between routing steps.
+    enum : uint8_t {
+        kNodeMayPond = 1,  ///< ctx.nodeMayPond(i)
+        kNodePondOpen = 2, ///< ctx.coupledPondOpen(i)
+        kNodeCapture = 4,  ///< street inlet capture node (ctx.inlet_capture_node)
+        kNodeInlet = 8,    ///< inlet junction (nodes.is_inlet)
+        kNodeChamber = 16, ///< nodes.storage_area > 0
+        kNodeNoArea = 32   ///< nodes.storage_area == 0
+    };
+    std::vector<uint8_t> node_flags_;
+    /// Whether any node has storage_area > 0 this step; false lets momentumKernels
+    /// skip its per-conduit chamber-end test.
+    bool any_chamber_node_ = true;
 
     // Per-link surface area contributions to upstream/downstream nodes
     // (matching legacy Link[].surfArea1/surfArea2 from dwflow.c findSurfArea)
@@ -1145,6 +1206,16 @@ private:
      * @param[in,out] unconv_shared Shared integer tally; caller must zero it before the team entry
      *     behind a barrier. Each worker atomically adds its disjoint nonconverged count.
      */
+    /// Node takes the slot-sealed Newton step in setNodeDepth (SLOT or DYNAMIC_SLOT).
+    bool slotSealed(const SimulationContext& ctx, std::size_t ui) const noexcept;
+    /**
+     * @brief Joint Newton head change of slot-sealed junctions that share a conduit (#387).
+     * @details Fills slot_dy_ for those nodes (slot_solved_ == 2) from this trial's gathered
+     *          flows; setNodeDepth's sealed step reads it. EXPLICIT node continuity only.
+     */
+    void solveSlotSealedHeads(const SimulationContext& ctx, double dt);
+    /// slotSealed and below its flood cap: a free unknown of the joint step (#387).
+    bool slotNewtonNode(const SimulationContext& ctx, std::size_t ui) const noexcept;
     void updateNodeDepthsTeam(SimulationContext& ctx, double dt, int step, int& unconv_shared);
     /**
      * @brief Solve and commit one current node-continuity update.
@@ -1311,6 +1382,18 @@ public:
      * @return Reference to the current sumdqdh entry in ft2/s.
      */
     double& nodeSumDqdh(int n) { return xnode_.sumdqdh[static_cast<std::size_t>(n)]; }
+
+    /**
+     * @brief Borrow the share of a node's sumdqdh the 2D exchange contributed this iteration.
+     *
+     * The exchange flow is an explicit source held through the step's iterations, so its head
+     * sensitivity only damps the Picard churn; setNodeDepth subtracts it to learn how fast the links
+     * alone answer a head change (#328). Same lifetime and serialization rules as nodeSumDqdh().
+     *
+     * @param[in] n Valid nonnegative initialized node index, unchecked.
+     * @return Reference to the current coupling_dqdh entry in ft2/s.
+     */
+    double& nodeCouplingDqdh(int n) { return xnode_.coupling_dqdh[static_cast<std::size_t>(n)]; }
 
     /**
      * @brief Whether the solver tracks dt-scaled/unscaled dqdh for the explicit pressure-step bound.

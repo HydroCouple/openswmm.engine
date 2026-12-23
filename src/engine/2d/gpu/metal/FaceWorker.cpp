@@ -162,6 +162,8 @@ class WindowServer {
         own_bc_last_flow,
         own_bc_last_dt,
         own_drawn,
+        own_spill_asked,
+        own_spill_withheld,
         // The window sums, int64 depth units of their cell (two words an element).
         own_dv,
         own_evap,
@@ -308,6 +310,8 @@ class WindowServer {
         case own_bc_req:
             return sizes_.n_bc_slots;
         case own_drawn:
+        case own_spill_asked:
+        case own_spill_withheld:
             return sizes_.n_nodes;
         case own_exch:
             return sizes_.n_points;
@@ -436,6 +440,8 @@ class WindowServer {
         w.bc_last_flow = own(own_bc_last_flow);
         w.bc_last_dt = own(own_bc_last_dt);
         w.drawn = own(own_drawn);
+        w.spill_asked = own(own_spill_asked);
+        w.spill_withheld = own(own_spill_withheld);
         w.dv = own<std::int64_t>(own_dv);
         w.evap_app = own<std::int64_t>(own_evap);
         w.infil_app = own<std::int64_t>(own_infil);
@@ -535,7 +541,9 @@ class WindowServer {
             {"bc_last_dt", own_bc_last_dt, Units::none},
             {"evap_applied", own_evap, Units::cells},
             {"infil_applied", own_infil, Units::cell_depth},
-            {"coupling_applied", own_coup, Units::cells}};
+            {"coupling_applied", own_coup, Units::cells},
+            {"spill_asked", own_spill_asked, Units::none},
+            {"spill_withheld", own_spill_withheld, Units::none}};
         const std::string_view name = kWindowArrays[id].name;
         if (name == "qx_out")
             return {device_[window_array("qx")], Units::none};

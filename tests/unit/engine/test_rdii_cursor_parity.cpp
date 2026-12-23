@@ -16,24 +16,26 @@
 
 /**
  * @file      test_rdii_cursor_parity.cpp
- * @brief     Issue #220: the RDII chunk cursor follows legacy's DateTime arithmetic
- *            across the 8192nd elapsed day of a run.
+ * @brief     Issues #220 and #344: the RDII chunk cursor takes one chunk per tick
+ *            across the 8192nd elapsed day of a run, in both engines.
  *
- * @details Legacy createRdiiFile() forms each tick's date as
- *          `StartDateTime + elapsedTime / SECperDAY` and advances its rain-chunk
- *          cursor with datetime_addSeconds(), which re-quantizes to whole seconds.
- *          Once the elapsed days pass 2^13 the quotient's rounding error can tip
- *          the tick date past the cursor: legacy then processes two rain chunks on
- *          every third 900-s tick and none on the next, and the RDII row generated
- *          on such a tick is really the following row's. The deck starts on
- *          05/01/1948 like the 1000-year corpus case and carries only that case's
- *          3-4 Oct 1970 storm, so the recession runs across 05 Oct 1970 00:00, the
- *          8192nd elapsed day. The pins are openswmm-legacy 5.3.0's reported
- *          lateral inflows on this deck (float32 as written to its .out; evidence in
- *          tests/verification/issue220_2026-11-29/gate_deck_legacy). A report at
- *          time t carries the routing step that started at t - 15 min, i.e. the row
- *          generated at that tick. Before the fix v6 reported the smooth recession
- *          (0.00278 at 00:45 instead of 0.00276) and failed every anomalous pin.
+ * @details Legacy createRdiiFile() forms each tick's date as `StartDateTime +
+ *          elapsedTime / SECperDAY` and advances each rain chunk's date with
+ *          datetime_addSeconds(), which re-quantizes to whole seconds. Its cursor
+ *          compared the two: once the elapsed days passed 2^13 the quotient's rounding
+ *          error could tip the tick date past the chunk date, and legacy then processed
+ *          two rain chunks on every third 900-s tick and none on the next, and the RDII
+ *          row generated on such a tick was really the following row's. #220 made 6.0
+ *          do the same; since #344 both engines compare the cursor with the tick in
+ *          exact elapsed seconds, so every tick takes the one chunk ending at it. The
+ *          deck starts on 05/01/1948 like the 1000-year corpus case and carries only
+ *          that case's 3-4 Oct 1970 storm, so the recession runs across 05 Oct 1970
+ *          00:00, the 8192nd elapsed day. The pins are openswmm-legacy 5.3.0's reported
+ *          lateral inflows on this deck after #344 (float32 as written to its .out; 6.0
+ *          writes the same). A report at time t carries the routing step that started
+ *          at t - 15 min, i.e. the row generated at that tick. Before #344 every third
+ *          row from 00:30 on was the next row's (0.00276 at 00:45 instead of the
+ *          recession's 0.00278).
  *
  * @author    Caleb Buahin <caleb.buahin@gmail.com>
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -73,11 +75,11 @@ struct LegacyPin {
 const LegacyPin kPins[] = {
     {0, 15, 0.00282946345f, "row 00:00: smooth, before the day's first tipped tick"},
     {0, 30, 0.00280682649f, "row 00:15: smooth"},
-    {0, 45, 0.00276155281f, "row 00:30: two chunks on this tick, the row is 00:45's"},
-    {1, 0, 0.00276155281f, "row 00:45: no chunk on this tick, unchanged from 00:30"},
-    {1, 30, 0.00269364216f, "row 01:15: two chunks"},
-    {2, 15, 0.00262573152f, "row 02:00: two chunks"},
-    {3, 0, 0.00255782087f, "row 02:45: two chunks (the first divergent hourly report of #220)"},
+    {0, 45, 0.00278418977f, "row 00:30: one chunk (two before #344, the row was 00:45's)"},
+    {1, 0, 0.00276155281f, "row 00:45: one chunk (none before #344)"},
+    {1, 30, 0.00271627912f, "row 01:15: one chunk (two before #344)"},
+    {2, 15, 0.00264836848f, "row 02:00: one chunk (two before #344)"},
+    {3, 0, 0.00258045783f, "row 02:45: one chunk (the first divergent hourly report of #220)"},
 };
 
 constexpr double kOct5_1970 = 25846.0; ///< SWMM DateTime of 1970-10-05 00:00
@@ -116,7 +118,7 @@ void runDeck(const fs::path& inp, const fs::path& rpt, const fs::path& out) {
 
 } // namespace
 
-TEST(RdiiCursorParity, TwoChunksOnEveryThirdTickAfterDay8192) {
+TEST(RdiiCursorParity, OneChunkPerTickAcrossDay8192) {
     fs::create_directories(kOut);
     const fs::path rpt = kOut / "model.rpt", out = kOut / "model.out";
     runDeck(kDeck, rpt, out);
@@ -173,8 +175,8 @@ TEST(RdiiCursorParity, SaveRdiiFileMatchesLegacyRecords) {
     if (HasFatalFailure())
         return;
 
-    // Legacy's records (tests/verification/issue220_2026-11-29/rdii_file_to_csv.py
-    // dumped them from its interface file with exact round-trip precision).
+    // Legacy's records after #344, dumped from its interface file with exact
+    // round-trip precision (6.0's file is byte-identical).
     std::vector<std::pair<double, float>> expected;
     {
         std::ifstream csv(kDeck.parent_path() / "legacy_rdii_records.csv");

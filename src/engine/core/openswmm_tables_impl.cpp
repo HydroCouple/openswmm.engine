@@ -28,9 +28,11 @@
 
 #include "openswmm_api_common.hpp"
 #include "../edit/ObjectDeleter.hpp"
+#include "../edit/UnitsChange.hpp"
 #include "../../../include/openswmm/engine/openswmm_tables.h"
 #include "StringCase.hpp"
 #include "../hydraulics/XSectBoundary.hpp"
+#include "../input/PostParseResolver.hpp"
 #include <cmath>
 #include <vector>
 #include "openswmm/engine/openswmm_model.h"
@@ -229,6 +231,7 @@ SWMM_ENGINE_API int swmm_table_add_point(SWMM_Engine engine, int idx, double x, 
     // a plain point is a vertex with a straight segment to the next.
     if (tbl.type == openswmm::TableType::CURVE_XPOLYGON)
         tbl.bulge.push_back(0.0);
+    openswmm::input::rebuild_shape_curve_sections(ctx, idx);
     return SWMM_OK;
 }
 
@@ -332,6 +335,7 @@ SWMM_ENGINE_API int swmm_table_clear(SWMM_Engine engine, int idx) {
     // swmm_timeseries_set_relative_info() after re-adding points.
     tbl.n_relative = 0;
     tbl.rel_anchor = 0.0;
+    openswmm::input::rebuild_shape_curve_sections(ctx, idx);
     return SWMM_OK;
 }
 
@@ -388,6 +392,9 @@ SWMM_ENGINE_API int swmm_table_replace_points(SWMM_Engine engine, int idx, const
     table.row_offsets.clear();
     table.n_relative = relative_count;
     table.rel_anchor = anchor;
+    // An opened model's CUSTOM conduits drawn from a SHAPE curve take the new
+    // section at once (#319).
+    openswmm::input::rebuild_shape_curve_sections(to_engine(engine)->context(), idx);
     return SWMM_OK;
 }
 
@@ -419,6 +426,15 @@ SWMM_ENGINE_API int swmm_timeseries_set_relative_info(SWMM_Engine engine, int id
     tbl.n_relative = std::min(n_relative, static_cast<int>(tbl.x.size()));
     tbl.rel_anchor = anchor;
     return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_timeseries_get_quantity(SWMM_Engine engine, int idx, int* quantity) {
+    CHECK_HANDLE(engine);
+    auto* eng = to_engine(engine);
+    CHECK_INDEX(idx >= 0 && idx < eng->context().n_tables());
+    if (!quantity)
+        return SWMM_ERR_BADPARAM;
+    return openswmm::edit::units::seriesQuantity(*eng, idx, *quantity);
 }
 
 // ============================================================================
@@ -588,6 +604,7 @@ SWMM_ENGINE_API int swmm_table_set_type(SWMM_Engine engine, int idx, int type) {
     } else {
         tbl.bulge.clear();
     }
+    openswmm::input::rebuild_shape_curve_sections(ctx, idx);
     return SWMM_OK;
 }
 

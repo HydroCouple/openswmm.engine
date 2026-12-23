@@ -257,7 +257,11 @@ SWMM_ENGINE_API int swmm_link_get_to_node(SWMM_Engine engine, int idx, int* node
  *          editing host that displays and saves the live context should call
  *          this once after open so the user sees and edits the orientation
  *          they authored. Not needed for simulation-only hosts. The .inp
- *          writer undoes the reversal on its own regardless.
+ *          writer undoes the reversal on its own regardless. A run started
+ *          from the same engine reverses these conduits again internally, as
+ *          the open of the saved model would; its results report each one's
+ *          flow in the authored direction, negative when the water runs
+ *          against it.
  * @param[in] engine Engine handle.
  * @param[out] count Optional; receives the number of conduits restored.
  * @returns SWMM_OK on success, or an error code.
@@ -277,7 +281,8 @@ SWMM_ENGINE_API int swmm_links_restore_authored_orientation(SWMM_Engine engine, 
  * @param[in] engine Engine handle.
  * @param[in] idx Zero-based link index.
  * @param[in] length Conduit length in project length units.
- * @returns SWMM_OK on success, or an error code.
+ * @returns SWMM_OK on success; SWMM_ERR_BADPARAM when the link is not a conduit (the value is
+ *     not stored), or another error code.
  *
  *
  * @note Requires BUILDING or OPENED; other states return SWMM_ERR_LIFECYCLE. A null engine returns
@@ -290,7 +295,8 @@ SWMM_ENGINE_API int swmm_link_set_length(SWMM_Engine engine, int idx, double len
  * @param[in] engine Engine handle.
  * @param[in] idx Zero-based link index.
  * @param[in] n Manning's n value.
- * @returns SWMM_OK on success, or an error code.
+ * @returns SWMM_OK on success; SWMM_ERR_BADPARAM when the link is not a conduit (the value is
+ *     not stored), or another error code.
  *
  *
  * @note Requires BUILDING or OPENED; other states return SWMM_ERR_LIFECYCLE. A null engine returns
@@ -1004,11 +1010,12 @@ SWMM_ENGINE_API int swmm_link_get_pump_init_state(SWMM_Engine engine, int idx, i
  * ========================================================================= */
 
 /**
- * @brief Set the crest height for a weir link.
+ * @brief Set the crest height for a weir or outlet link.
  * @param[in] engine Engine handle.
- * @param[in] idx Zero-based link index (must be SWMM_LINK_WEIR).
+ * @param[in] idx Zero-based link index (must be SWMM_LINK_WEIR or SWMM_LINK_OUTLET).
  * @param[in] h Crest height in project length units.
- * @returns SWMM_OK on success, or an error code.
+ * @returns SWMM_OK on success; SWMM_ERR_BADPARAM when the link is not a weir or an outlet (the
+ *     value is not stored), or another error code.
  *
  *
  * @note Requires BUILDING or OPENED; other states return SWMM_ERR_LIFECYCLE. A null engine returns
@@ -1030,11 +1037,12 @@ SWMM_ENGINE_API int swmm_link_set_crest_height(SWMM_Engine engine, int idx, doub
 SWMM_ENGINE_API int swmm_link_get_crest_height(SWMM_Engine engine, int idx, double* h);
 
 /**
- * @brief Set the discharge coefficient for a weir link.
+ * @brief Set the discharge coefficient of an orifice, weir or outlet link.
  * @param[in] engine Engine handle.
- * @param[in] idx Zero-based link index (must be SWMM_LINK_WEIR).
- * @param[in] cd Discharge coefficient (dimensionless).
- * @returns SWMM_OK on success, or an error code.
+ * @param[in] idx Zero-based link index (SWMM_LINK_ORIFICE, SWMM_LINK_WEIR or SWMM_LINK_OUTLET).
+ * @param[in] cd Discharge coefficient (an outlet's rating coefficient).
+ * @returns SWMM_OK on success; SWMM_ERR_BADPARAM for a conduit or a pump (the value is not
+ *     stored), or another error code.
  *
  *
  * @note Requires BUILDING or OPENED; other states return SWMM_ERR_LIFECYCLE. A null engine returns
@@ -1064,7 +1072,8 @@ SWMM_ENGINE_API int swmm_link_get_discharge_coeff(SWMM_Engine engine, int idx, d
  * @param[in] engine Engine handle.
  * @param[in] idx Zero-based link index (must be SWMM_LINK_WEIR).
  * @param[in] n Number of end contractions.
- * @returns SWMM_OK on success, or an error code.
+ * @returns SWMM_OK on success; SWMM_ERR_BADPARAM when the link is not a weir (the value is not
+ *     stored), or another error code.
  *
  *
  * @note Requires BUILDING or OPENED; other states return SWMM_ERR_LIFECYCLE. A null engine returns
@@ -1156,7 +1165,8 @@ SWMM_ENGINE_API int swmm_link_get_flap_gate(SWMM_Engine engine, int idx, int* ha
  * @param[in] engine Engine handle.
  * @param[in] idx Zero-based link index.
  * @param[in] rate Seepage rate in project length/time units.
- * @returns SWMM_OK on success, or an error code.
+ * @returns SWMM_OK on success; SWMM_ERR_BADPARAM when the link is not a conduit (the value is
+ *     not stored), or another error code.
  *
  *
  * @note Requires BUILDING or OPENED; other states return SWMM_ERR_LIFECYCLE. A null engine returns
@@ -1243,6 +1253,9 @@ SWMM_ENGINE_API int swmm_link_get_barrels(SWMM_Engine engine, int idx, int* n);
  *
  * @note slope may be NULL to suppress that output. A null engine returns SWMM_ERR_BADHANDLE. A
  *     failed link/pollutant index check returns SWMM_ERR_BADINDEX.
+ * @note In an opened model, a length, offset, end-node, node invert or transect length-factor
+ *     edit gives the conduit the slope of its new ends and length. An adverse conduit's slope is
+ *     then negative: the edit keeps its ends, and only a model opened again reverses it.
  */
 SWMM_ENGINE_API int swmm_link_get_slope(SWMM_Engine engine, int idx, double* slope);
 

@@ -1,0 +1,87 @@
+[TITLE]
+Benchmarks #10 field sweep: hydrology fields the keyword_prefix hydrology deck lacks
+
+[OPTIONS]
+FLOW_UNITS           CFS
+INFILTRATION         HORTON
+FLOW_ROUTING         KINWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+END_DATE             01/01/2020
+END_TIME             01:00:00
+REPORT_STEP          00:05:00
+WET_STEP             00:05:00
+DRY_STEP             01:00:00
+ROUTING_STEP         0:00:30
+
+[EVAPORATION]
+CONSTANT      0.1
+TIMESERIES    TE
+
+[RAINGAGES]
+G1   INTENSITY    0:15   1.0   TIMESERIES   TS1
+
+[SUBCATCHMENTS]
+S1   G1   J1   5   50   500   0.5   0
+S2   G1   J1   5   50   500   0.5   0
+
+[SUBAREAS]
+S1   0.01   0.1   0.05   0.05   25   OUTLET
+S2   0.01   0.1   0.05   0.05   25   OUTLET
+
+[INFILTRATION]
+S1   3.0   0.5   4   7   0
+S2   3.0   0.5   4   7   0
+
+[SNOWPACKS]
+SP1   REMOVAL      1.0     0.1     0.0    0.0    0.0    0.5   S2
+
+[AQUIFERS]
+A1   0.5   0.15   0.30   0.1   12   15.0   0.35   14.0   0.002   0.0   3.5   0.40   PM
+
+[GROUNDWATER]
+S1   A1   J1   10   0.001   1.5   0   0   0   0   5   0   3.5   0.4
+
+[LID_CONTROLS]
+LB   BC
+LB   SURFACE    6     0.0    0.1   1.0   5
+LB   SOIL       12    0.5    0.2   0.1   0.5   10   3.5
+LB   STORAGE    12    0.75   0.5   0
+LB   DRAIN      1     0.5    6     6     2     1     DC
+LB   DRAINMAT   1     0.5    0.1
+LP   PP
+LP   PAVEMENT   6     0.15   0     100   0     2     0.5
+LV   VS
+LV   SURFACE    6     0.25   0.1   1     5
+
+[LID_USAGE]
+S1   LB   1   1000   10   0   50   0   "*"   J1   20
+S2   LV   1   100    10   0   20   0
+
+[JUNCTIONS]
+J1   100   10   0   0   0
+
+[OUTFALLS]
+O1   80   FREE   NO
+
+[CONDUITS]
+C1   J1   O1   400   0.013   0   0   0   0
+
+[XSECTIONS]
+C1   CIRCULAR   1   0   0   0
+
+[POLLUTANTS]
+TSS   MG/L   0   0   0   0   NO
+
+[PATTERNS]
+PM   MONTHLY   1   1   1   1   1   1   1   1   1   1   1   1
+PD   DAILY     1   1   1   1   1   1   1
+
+[CURVES]
+DC   CONTROL   0   0   1   1
+
+[TIMESERIES]
+TS1   0:00   1.0
+TS1   1:00   0.0
+TE    0:00   0.1
+TE    1:00   0.1

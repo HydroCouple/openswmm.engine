@@ -139,10 +139,27 @@ TEST(RainInterval, MinimumLimbDuration) {
 
 TEST(RainInterval, ShortPeakDeterminesInterval) {
     // UH with tPeak=120s, tBase=600s → min limb = 120s
-    // With wet_step=300, should return 120
+    // With wet_step=300, 120 does not divide the wet step: gcd(300, 120) = 60 (#279)
     UnitHydParams uh = makeUniformUH(0.5, 120.0, 600.0);
     int ri = RDIISolver::getRainInterval(uh, 300.0);
-    EXPECT_EQ(ri, 120);
+    EXPECT_EQ(ri, 60);
+}
+
+TEST(RainInterval, DividesTheWetStep) {
+    // UH with tPeak=720s, tBase=1440s → min limb = 720s
+    // With wet_step=900, chunks must tile every wet step: gcd(900, 720) = 180 (#279)
+    UnitHydParams uh = makeUniformUH(0.5, 720.0, 1440.0);
+    int ri = RDIISolver::getRainInterval(uh, 900.0);
+    EXPECT_EQ(ri, 180);
+}
+
+TEST(RainInterval, OddLimbKeepsChunksLong) {
+    // UH with tPeak=233s, tBase=466s → min limb = 233s
+    // With wet_step=900, gcd(900, 233) = 1 s would convolve 233x the chunks: the
+    // largest divisor of the wet step not above 233 s is used instead (#279)
+    UnitHydParams uh = makeUniformUH(0.5, 233.0, 466.0);
+    int ri = RDIISolver::getRainInterval(uh, 900.0);
+    EXPECT_EQ(ri, 225);
 }
 
 TEST(RainInterval, WetStepCapsInterval) {
@@ -1022,9 +1039,12 @@ TEST(MassBalance, QualRoutingIiInResetToZero) {
 // ============================================================================
 // Tests for the new exponential / temperature-dependent IA model.
 // @see docs/RDII_ExpDecay_Implementation.md
+// Each test declares its unit hydrographs, as their [HYDROGRAPHS] rows would: a row naming an
+// undeclared one is ERROR 209 (benchmarks #10).
 
 TEST(RdiiDecayParse, EightTokenRowPopulatesEntry) {
     SimulationContext ctx;
+    ctx.declared_unit_hyds.insert("SanSewer");
     std::vector<std::string> lines = {"SanSewer  SHORT   0.15  0.010  0.070  10.0  0.055  0.0"};
     input::handle_rdii_decay(ctx, lines);
     ASSERT_EQ(ctx.rdii_decay.count(), 1);
@@ -1042,6 +1062,7 @@ TEST(RdiiDecayParse, EightTokenRowPopulatesEntry) {
 
 TEST(RdiiDecayParse, AllThreeResponses) {
     SimulationContext ctx;
+    ctx.declared_unit_hyds.insert("G1");
     std::vector<std::string> lines = {
         "G1  SHORT   0.10  0.01  0.07  10.0  0.05  0.0",
         "G1  MEDIUM  0.08  0.01  0.04  10.0  0.05  0.0",
@@ -1056,6 +1077,7 @@ TEST(RdiiDecayParse, AllThreeResponses) {
 
 TEST(RdiiDecayParse, SkipsRowsWithTooFewTokens) {
     SimulationContext ctx;
+    ctx.declared_unit_hyds.insert("Good");
     std::vector<std::string> lines = {
         "TooShort SHORT 0.1",
         "Good     SHORT 0.10 0.01 0.07 10.0 0.05 0.0",
@@ -1067,6 +1089,7 @@ TEST(RdiiDecayParse, SkipsRowsWithTooFewTokens) {
 
 TEST(RdiiDecayParse, SkipsUnknownResponse) {
     SimulationContext ctx;
+    ctx.declared_unit_hyds.insert("G1");
     std::vector<std::string> lines = {
         "G1 BOGUS  0.10 0.01 0.07 10.0 0.05 0.0",
         "G1 MEDIUM 0.10 0.01 0.07 10.0 0.05 0.0",
@@ -1078,6 +1101,7 @@ TEST(RdiiDecayParse, SkipsUnknownResponse) {
 
 TEST(RdiiDecayParse, SkipsNegativeRates) {
     SimulationContext ctx;
+    ctx.declared_unit_hyds.insert("G1");
     std::vector<std::string> lines = {
         "G1 SHORT -0.1  0.01  0.07 10.0 0.05 0.0", // k_dep < 0
         "G1 SHORT  0.1 -0.01  0.07 10.0 0.05 0.0", // k_0 < 0
@@ -1090,6 +1114,7 @@ TEST(RdiiDecayParse, SkipsNegativeRates) {
 
 TEST(RdiiDecayParse, SnowClauseParsed) {
     SimulationContext ctx;
+    ctx.declared_unit_hyds.insert("G1");
     std::vector<std::string> lines = {
         "G1 SHORT 0.15 0.010 0.070 10.0 0.055 0.0 SNOW 1.0 3.0",
     };
@@ -1103,6 +1128,7 @@ TEST(RdiiDecayParse, SnowClauseParsed) {
 
 TEST(RdiiDecayParse, MalformedSnowClauseSkipsRow) {
     SimulationContext ctx;
+    ctx.declared_unit_hyds.insert("G1");
     std::vector<std::string> lines = {
         "G1 SHORT  0.15 0.01 0.07 10.0 0.05 0.0 SNOW 1.0",      // missing ddf
         "G1 MEDIUM 0.15 0.01 0.07 10.0 0.05 0.0 SNOW 1.0 -3.0", // ddf < 0

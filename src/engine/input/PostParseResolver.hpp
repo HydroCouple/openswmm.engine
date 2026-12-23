@@ -41,12 +41,16 @@
 #ifndef OPENSWMM_ENGINE_POST_PARSE_RESOLVER_HPP
 #define OPENSWMM_ENGINE_POST_PARSE_RESOLVER_HPP
 
+#include <span>
 #include <string>
 
 namespace openswmm {
 struct SimulationContext;
 enum class XsectGeometryMode : int; // SimulationOptions.hpp
+namespace transect {
+struct TransectData; // Transect.hpp
 }
+} // namespace openswmm
 
 namespace openswmm::input {
 
@@ -114,8 +118,9 @@ void convert_internal_to_display(SimulationContext& ctx);
 
 /**
  * @brief True when the context holds parse-time normalisations that the .inp
- *        writer must undo: LINK_OFFSETS=ELEVATION (offsets stored as depths)
- *        or any conduit reversed for adverse slope (direction == -1).
+ *        writer must undo: LINK_OFFSETS=ELEVATION (offsets stored as depths),
+ *        any conduit reversed for adverse slope (direction == -1), or a node
+ *        full depth raised to a link's crown (NodeData::full_depth_authored).
  */
 bool needs_authored_conversion(const SimulationContext& ctx);
 
@@ -126,6 +131,20 @@ bool needs_authored_conversion(const SimulationContext& ctx);
  * @returns Number of conduits restored.
  */
 int restore_authored_orientation(SimulationContext& ctx);
+
+/**
+ * @brief Reverse every conduit the open would reverse for an adverse slope: under DYNWAVE or FV,
+ *        each non-DUMMY conduit whose stored slope is negative (#358).
+ *
+ * @details The open reverses such a conduit (node1/node2, offset1/offset2, q0 sign, inlet/outlet
+ *          losses, slope sign, direction). An edit in an opened model keeps the conduit's ends
+ *          and changes the sign of its slope only, and restore_authored_orientation() undoes the
+ *          open's reversal, so a model edited in place can hold negative slopes the open of the
+ *          saved model would reverse. Called when a run initializes, so the run routes each
+ *          conduit as the saved model would. Does nothing on a model as opened.
+ * @returns Number of conduits reversed.
+ */
+int reverse_adverse_conduits(SimulationContext& ctx);
 
 /**
  * @brief Restore authored link data for writing: un-reverse adverse-slope
@@ -249,6 +268,46 @@ int resolve_circle_link(SimulationContext& ctx, int j);
 int resolve_custom_link(SimulationContext& ctx, int j);
 
 /**
+ * @brief Tabulate street @p s into @p td as the deck open does (lengths divided by UCF).
+ *
+ * @param ctx  Simulation context (borrowed).
+ * @param s    Street index into @c ctx.streets.
+ * @param td   Filled with the street's section; its name is left to the caller.
+ */
+void build_street_table(const SimulationContext& ctx, int s, transect::TransectData& td);
+
+/**
+ * @brief Set a CUSTOM, IRREGULAR or STREET link's full values from the section table it points
+ *        at, as the deck open sets them, and recompute a conduit's flow scalars.
+ *
+ * @param ctx  Simulation context (mutated in place).
+ * @param j    Link index; a link without a table in @c ctx.transect_tables is left alone.
+ */
+void refresh_tabulated_link(SimulationContext& ctx, int j);
+
+/**
+ * @brief Rebuild, on an opened model, the sections drawn from one SHAPE curve, street or
+ *        transect after an edit to it (#319).
+ *
+ * @details Each table of @c ctx.transect_tables that a link of the matching shape draws from
+ *          the source is rebuilt in place from the source's current data, and every such link
+ *          gets its full values and flow scalars again (@ref refresh_tabulated_link). A table
+ *          the new data cannot build (an unfinished edit: too few points or stations, no
+ *          channel roughness, a curve that is no longer a SHAPE curve) is kept as it was. No
+ *          table is appended. Only while the model is OPENED: initialize caches pointers into
+ *          the tables, so from then on an edit is stored for the next open only.
+ *
+ * @param ctx     Simulation context (mutated in place).
+ * @param source  Table index (shape curve), street index or transect index.
+ * @returns The number of links whose section was rebuilt.
+ */
+int rebuild_shape_curve_sections(SimulationContext& ctx, int source);
+/// @copydoc rebuild_shape_curve_sections
+int rebuild_street_sections(SimulationContext& ctx, int source);
+/// @copydoc rebuild_shape_curve_sections
+int rebuild_transect_sections(SimulationContext& ctx, int source);
+
+/**
  * @brief Switch an opened model between XSECT_GEOMETRY LEGACY and EXACT.
  *
  * @details Sets the option and recomputes every CIRCULAR and FORCE_MAIN conduit, orifice and
@@ -300,6 +359,23 @@ int take_cheb_slot(SimulationContext& ctx, int j, bool reuse_own);
 void release_cheb_slot(SimulationContext& ctx, int slot);
 
 /**
+ * @brief The transect an IRREGULAR conduit draws, found by the name it holds.
+ *
+ * @details The conduit names its transect in @c links.pump_curve_name;
+ *          @c links.xsect_curve is the index of its section table, which is
+ *          the transect's index for every table the open built, so it is
+ *          tried first. A transect added, removed or renamed after open is
+ *          found by name (#350). A conduit holding no name keeps its table
+ *          index.
+ *
+ * @param ctx Simulation context.
+ * @param j   Existing link index.
+ * @return The index in @c ctx.transects, or -1 for a link that is not
+ *         IRREGULAR or whose transect is not in the store.
+ */
+int conduit_transect(const SimulationContext& ctx, int j);
+
+/**
  * @brief The Manning's n a conduit actually routes with, before any Courant
  *        lengthening adjustment — legacy conduit_validate's @c roughness.
  *
@@ -332,6 +408,53 @@ double conduit_manning_n(const SimulationContext& ctx, int j);
  * @return The routing length (ft), or 0 for a non-conduit / missing row.
  */
 double conduit_true_length(const SimulationContext& ctx, int j);
+
+/**
+ * @brief The slope legacy conduit_getSlope gives a conduit over its routing length.
+ *
+ * Reads the stored offsets (depths, any sediment bump included) and the end nodes' inverts. The
+ * drop is at least MIN_DELTA_Z; a drop at least as long as the conduit gives drop / length;
+ * MIN_SLOPE (percent) is the floor; an adverse conduit's slope is negative unless KINWAVE or
+ * STEADY routing raised it to MIN_SLOPE. Converts, bumps and reverses nothing, so the open and an
+ * edit in an opened model get the same slope from the same ends (#354).
+ *
+ * @param[in,out] ctx Model; WARNING 04, 08 and 05 go to ctx.warnings when @p warn is set.
+ * @param[in] j Conduit index whose two end nodes exist.
+ * @param[in] length Positive routing length (ft): conduit_true_length.
+ * @param[in] warn Push the open's warnings; an edit passes false.
+ * @return The slope (ft/ft), negative for an adverse conduit.
+ */
+double conduit_slope(SimulationContext& ctx, int j, double length, bool warn);
+
+/**
+ * @brief Give a conduit of an opened model the slope and flow scalars of its current ends and
+ *        routing length, after an edit (#354).
+ *
+ * Does nothing unless the model is OPENED (a BUILDING model gets its slopes at finalize) or for a
+ * link that is not a connected conduit with a positive length, as the open skips those. An
+ * adverse result keeps the conduit's ends: only a model opened again reverses it.
+ *
+ * @param[in,out] ctx Model.
+ * @param[in] j Link index; any value.
+ */
+void refresh_conduit_slope(SimulationContext& ctx, int j);
+
+/**
+ * @brief The links ending at @p node, in increasing index, from ctx.node_link_index.
+ *
+ * Rebuilds the index first when an edit has changed the links' ends or the node or link count
+ * since it was built. The view lasts until the next call or edit.
+ *
+ * @param[in,out] ctx Model.
+ * @param[in] node Node index; any value (none for one outside the table).
+ */
+std::span<const int> node_links(SimulationContext& ctx, int node);
+
+/// refresh_conduit_slope for every link ending at @p node; nothing unless OPENED.
+void refresh_node_conduit_slopes(SimulationContext& ctx, int node);
+
+/// refresh_conduit_slope for every IRREGULAR conduit on transect @p transect; nothing unless OPENED.
+void refresh_transect_conduit_slopes(SimulationContext& ctx, int transect);
 
 } /* namespace openswmm::input */
 

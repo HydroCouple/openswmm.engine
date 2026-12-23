@@ -10,6 +10,7 @@
 
 #include "GeoPackageSchema.hpp"
 #include "GpkgUtils.hpp"
+#include "ProvenanceSchema.hpp"
 
 namespace openswmm::gpkg {
 
@@ -523,6 +524,7 @@ CREATE TABLE IF NOT EXISTS climate_settings (
     snow_dtlong     REAL DEFAULT 0.0,
     adc_imperv      TEXT,
     adc_perv        TEXT,
+    snow_lat_revision INTEGER,
     UNIQUE(simulation_id)
 );
 
@@ -866,13 +868,16 @@ CREATE TABLE IF NOT EXISTS simulations (
     restart_source             TEXT   -- file the restart record was read from
 );
 
--- Variable catalog
+-- Variable catalog. A time series is stored in its run's display units: units names them for
+-- an SI run, units_us for a US one (FLOW_UNITS: the model's flow units). A summary (STAT) is
+-- stored in internal units, the same in both columns.
 CREATE TABLE IF NOT EXISTS variables (
     variable_id    INTEGER PRIMARY KEY AUTOINCREMENT,
     name           TEXT NOT NULL,
     object_type    TEXT NOT NULL,
     category       TEXT NOT NULL,
     units          TEXT,
+    units_us       TEXT,
     description    TEXT,
     UNIQUE(name, object_type)
 );
@@ -883,7 +888,7 @@ CREATE TABLE IF NOT EXISTS result_timeseries (
     object_type    TEXT NOT NULL,
     object_id      TEXT NOT NULL,
     variable_id    INTEGER NOT NULL,
-    elapsed_time   REAL NOT NULL,
+    elapsed_time   REAL NOT NULL,  -- report date: days since 12/30/1899, not elapsed seconds
     value          REAL NOT NULL
 );
 
@@ -895,6 +900,36 @@ CREATE TABLE IF NOT EXISTS result_summary (
     variable_id    INTEGER NOT NULL,
     value          REAL NOT NULL,
     PRIMARY KEY (simulation_id, object_type, object_id, variable_id)
+);
+
+-- What controls did during a run, in the order they did it: rule actions and settings made
+-- through the API (#399). Times are seconds from the start date and the date in days since
+-- 12/30/1899. A status set through the API is 1 open, 0 closed.
+CREATE TABLE IF NOT EXISTS result_control_actions (
+    simulation_id   TEXT NOT NULL REFERENCES simulations(simulation_id) ON DELETE CASCADE,
+    seq             INTEGER NOT NULL,
+    elapsed_seconds REAL NOT NULL,
+    date_time       REAL NOT NULL,
+    link_id         TEXT,
+    source          TEXT NOT NULL CHECK(source IN ('rule','api')),
+    rule_name       TEXT,
+    action_kind     TEXT NOT NULL,
+    setting_before  REAL NOT NULL,
+    setting_after   REAL NOT NULL,
+    PRIMARY KEY (simulation_id, seq)
+);
+
+-- Rules added, replaced or removed while a run was going (#399).
+CREATE TABLE IF NOT EXISTS result_run_events (
+    simulation_id    TEXT NOT NULL REFERENCES simulations(simulation_id) ON DELETE CASCADE,
+    seq              INTEGER NOT NULL,
+    elapsed_seconds  REAL NOT NULL,
+    date_time        REAL NOT NULL,
+    api_call         TEXT NOT NULL,
+    rule_name        TEXT,
+    rule_text_before TEXT,
+    rule_text_after  TEXT,
+    PRIMARY KEY (simulation_id, seq)
 );
 )SQL";
 static_assert(sizeof(PART_B_DDL) <= 16380, "MSVC C2026: split this DDL chunk");
@@ -1119,8 +1154,6 @@ CREATE TABLE IF NOT EXISTS raingage_data (
         REFERENCES rain_gages(simulation_id, gage_id)
         ON DELETE CASCADE ON UPDATE CASCADE
 );
-CREATE INDEX IF NOT EXISTS idx_raingage_data
-    ON raingage_data(simulation_id, gage_id, record_time);
 
 -- ----------------------------------------------------------------------------
 -- Climate observations (Tmin/Tmax/evap/wind/sky/humidity). Daily-grain
@@ -1325,30 +1358,6 @@ CREATE TABLE IF NOT EXISTS mesh_2d_quads (
 );
 
 -- ----------------------------------------------------------------------------
--- Per-edge boundary conditions; canonical (tri_idx, edge) form matching
--- [2D_BOUNDARY_CONDITIONS]. Rows exist only for non-default edges (absent
--- row == WALL). bc_type uses the .inp grammar tokens (WALL | NORMAL_FLOW |
--- SPECIFIED_STAGE | TS_STAGE | SPECIFIED_FLOW | TS_FLOW | RATING_CURVE).
--- param1 = slope / head / unit-flow; ref_name = timeseries or rating-curve
--- name (mutually exclusive with param1 by type); bc_group = optional GROUP
--- label ("group" is an SQL keyword).
--- ----------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS mesh_2d_boundary_conditions (
-    fid             INTEGER PRIMARY KEY AUTOINCREMENT,
-    simulation_id   TEXT NOT NULL,
-    tri_idx         INTEGER NOT NULL,
-    edge            INTEGER NOT NULL CHECK (edge BETWEEN 0 AND 2),
-    bc_type         TEXT NOT NULL,
-    param1          REAL,
-    ref_name        TEXT,
-    bc_group        TEXT,
-    UNIQUE(simulation_id, tri_idx, edge),
-    FOREIGN KEY (simulation_id, tri_idx)
-        REFERENCES mesh_2d_triangles(simulation_id, tri_idx)
-        ON DELETE CASCADE ON UPDATE CASCADE
-);
-
--- ----------------------------------------------------------------------------
 -- Edge conveyance; canonical undirected vertex-pair form matching
 -- [2D_EDGE_CONVEYANCE] (resolution-independent; interior-edge mirroring is
 -- re-derived in SurfaceRouter2D::initialize). Rows exist only for
@@ -1368,6 +1377,24 @@ CREATE TABLE IF NOT EXISTS mesh_2d_edge_conveyance (
     FOREIGN KEY (simulation_id, v_to)
         REFERENCES mesh_2d_vertices(simulation_id, vertex_idx)
         ON DELETE CASCADE ON UPDATE CASCADE
+);
+
+-- ----------------------------------------------------------------------------
+-- [2D_REFINEMENT]: the refinement tree behind the triangles (AMR A2'). One row
+-- per BASE or SPLIT line in file order. A BASE row's v1..v3 are the base
+-- triangle's vertices (node NULL); a SPLIT row's node is the tree node and
+-- v1..v3 the vertices at its edge midpoints M12, M23, M31.
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS mesh_2d_refinement (
+    fid             INTEGER PRIMARY KEY AUTOINCREMENT,
+    simulation_id   TEXT NOT NULL,
+    row_idx         INTEGER NOT NULL,
+    kind            TEXT NOT NULL CHECK (kind IN ('BASE', 'SPLIT')),
+    node            INTEGER,
+    v1              INTEGER NOT NULL,
+    v2              INTEGER NOT NULL,
+    v3              INTEGER NOT NULL,
+    UNIQUE(simulation_id, row_idx)
 );
 
 -- ----------------------------------------------------------------------------
@@ -1413,10 +1440,41 @@ CREATE TABLE IF NOT EXISTS node_2d_coupling (
 );
 )SQL";
 
+// Per-edge boundary conditions; canonical (tri_idx, edge) form matching
+// [2D_BOUNDARY_CONDITIONS]. Rows exist only for non-default edges (absent
+// row == WALL). bc_type uses the .inp grammar tokens (WALL | NORMAL_FLOW |
+// SPECIFIED_STAGE | TS_STAGE | SPECIFIED_FLOW | TS_FLOW | RATING_CURVE).
+// param1 = slope / head / unit-flow; ref_name = timeseries or rating-curve
+// name (mutually exclusive with param1 by type); bc_group = optional GROUP
+// label ("group" is an SQL keyword).
+//
+// tri_idx is the CELL index: a triangle's tri_idx, or the number of triangles
+// plus a quad's quad_idx. So it has no foreign key onto mesh_2d_triangles, and
+// edge runs to 3. Files written before this had that key and edge 0..2, which
+// refused a row on a quad cell (#346); create_schema() rebuilds those in place.
+static const char* MESH_2D_BC_DDL = R"SQL(
+CREATE TABLE IF NOT EXISTS mesh_2d_boundary_conditions (
+    fid             INTEGER PRIMARY KEY AUTOINCREMENT,
+    simulation_id   TEXT NOT NULL,
+    tri_idx         INTEGER NOT NULL,
+    edge            INTEGER NOT NULL CHECK (edge BETWEEN 0 AND 3),
+    bc_type         TEXT NOT NULL,
+    param1          REAL,
+    ref_name        TEXT,
+    bc_group        TEXT,
+    UNIQUE(simulation_id, tri_idx, edge)
+);
+)SQL";
+
 // Repeated-row [2D_TRIANGLE_NODE_MAP]: one table row per coupling row, as
 // the model holds them (several nodes may couple to one triangle). Files
 // written before this were keyed by triangle alone; create_schema() rebuilds
 // those in place.
+//
+// tri_idx is the CELL index, as in mesh_2d_boundary_conditions, so it has no
+// foreign key onto mesh_2d_triangles: with that key a model that couples a
+// node to a quad cell could not be saved (#346). create_schema() rebuilds
+// tables that still have it.
 static const char* MESH_2D_TRI_COUPLING_DDL = R"SQL(
 CREATE TABLE IF NOT EXISTS mesh_2d_triangle_coupling (
     fid             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1425,9 +1483,6 @@ CREATE TABLE IF NOT EXISTS mesh_2d_triangle_coupling (
     node_id         TEXT NOT NULL,
     coupling_cd     REAL NOT NULL DEFAULT 0.65,
     coupling_area   REAL NOT NULL DEFAULT 1.0,
-    FOREIGN KEY (simulation_id, tri_idx)
-        REFERENCES mesh_2d_triangles(simulation_id, tri_idx)
-        ON DELETE CASCADE ON UPDATE CASCADE,
     FOREIGN KEY (simulation_id, node_id)
         REFERENCES nodes(simulation_id, node_id)
         ON DELETE CASCADE ON UPDATE CASCADE
@@ -1465,6 +1520,16 @@ void create_schema(sqlite3* db) {
     exec(db, "PRAGMA journal_mode=WAL");
     exec(db, "PRAGMA foreign_keys=ON");
     exec(db, "PRAGMA application_id=0x47504B47"); // 'GPKG'
+    // GeoPackage 1.2 and later name their version in user_version; a file without one makes
+    // GDAL warn on every open (#410). A file that names a version already keeps it.
+    {
+        auto version = prepare(db, "PRAGMA user_version");
+        const bool unset =
+            sqlite3_step(version.get()) == SQLITE_ROW && sqlite3_column_int(version.get(), 0) == 0;
+        version.reset();
+        if (unset)
+            exec(db, "PRAGMA user_version=10200"); // GeoPackage 1.2
+    }
 
     exec(db, GPKG_METADATA_DDL);
     exec(db, PART_A1_DDL);
@@ -1511,6 +1576,9 @@ void create_schema(sqlite3* db) {
     exec(db, PART_B_DDL);
     exec(db, PART_C_DDL);
     exec(db, PART_D_DDL);
+    // raingage_data's primary key already indexes these three columns; files written before
+    // #347 carry a second, identical index.
+    exec(db, "DROP INDEX IF EXISTS idx_raingage_data");
     // Older databases lack the newer hot-start columns. Their rows read back
     // as they were written: format AUTO (NULL), no subcatchment section, no
     // trailer, no residence times.
@@ -1524,6 +1592,8 @@ void create_schema(sqlite3* db) {
             exec(db, std::string("ALTER TABLE ") + table + " ADD COLUMN " + column + " " + type);
     };
     add_missing("nodes", "storage_area", "REAL NOT NULL DEFAULT 0");
+    // Rows without it stored an unset latitude as 0 (GeoPackageReader read_climate_settings).
+    add_missing("climate_settings", "snow_lat_revision", "INTEGER");
     add_missing("pollutants", "inflow_conc", "REAL DEFAULT 0");
     add_missing("curves", "bulge", "REAL DEFAULT 0");
     add_missing("hotstart_slots", "save_format", "TEXT CHECK(save_format IN ('LEGACY','NATIVE'))");
@@ -1549,32 +1619,69 @@ void create_schema(sqlite3* db) {
                  "simulation_id, object_type, object_id, variable_id, elapsed_time)");
     add_missing("input_timeseries", "is_relative", "INTEGER");
     add_missing("input_timeseries", "rel_anchor", "REAL");
+    // US labels of the variable catalog; populate_default_variables() fills them.
+    add_missing("variables", "units_us", "TEXT");
     exec(db, MESH_2D_DDL);
     // Older databases lack the initial water-surface elevation column.
     add_missing("mesh_2d_triangles", "init_hgl", "REAL");
     add_missing("mesh_2d_quads", "init_hgl", "REAL");
-    // An older triangle-coupling table is keyed by triangle alone and would
-    // refuse a second node on the same triangle: rebuild it without that
-    // key, keeping its rows.
-    {
+    // Rebuild a table whose stored definition still holds one of `markers`, keeping its rows
+    // (the named columns, in fid order) in one savepoint. A column of `later` is one that
+    // add_missing appends: the new table gets it and the copy carries it when the old table has
+    // it. The DDL runs again after the old table is dropped: its indexes carry the old table's
+    // index names until then.
+    auto rebuild = [&](const char* table, const char* ddl, std::string columns,
+                       std::initializer_list<const char*> later,
+                       std::initializer_list<const char*> markers) {
         std::string sql;
-        auto old = prepare(db, "SELECT sql FROM sqlite_master WHERE type='table' "
-                               "AND name='mesh_2d_triangle_coupling'");
+        auto old = prepare(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name=?");
+        bind_text(old.get(), 1, table);
         if (sqlite3_step(old.get()) == SQLITE_ROW)
             sql = column_text(old.get(), 0);
         old.reset();
-        if (sql.find("UNIQUE(simulation_id, tri_idx),") != std::string::npos) {
-            exec(db,
-                 "ALTER TABLE mesh_2d_triangle_coupling RENAME TO mesh_2d_triangle_coupling_v1");
-            exec(db, MESH_2D_TRI_COUPLING_DDL);
-            exec(db, "INSERT INTO mesh_2d_triangle_coupling "
-                     "(fid, simulation_id, tri_idx, node_id, coupling_cd, coupling_area) "
-                     "SELECT fid, simulation_id, tri_idx, node_id, coupling_cd, coupling_area "
-                     "FROM mesh_2d_triangle_coupling_v1");
-            exec(db, "DROP TABLE mesh_2d_triangle_coupling_v1");
+        bool stale = false;
+        for (const char* marker : markers)
+            stale |= sql.find(marker) != std::string::npos;
+        if (stale) {
+            const std::string name = table, v1 = name + "_v1";
+            exec(db, "SAVEPOINT " + v1);
+            try {
+                exec(db, "ALTER TABLE " + name + " RENAME TO " + v1);
+                exec(db, ddl);
+                for (const char* column : later) {
+                    bool had = false;
+                    auto cols = prepare(db, "PRAGMA table_info(" + v1 + ")");
+                    while (sqlite3_step(cols.get()) == SQLITE_ROW)
+                        had |= column_text(cols.get(), 1) == column;
+                    cols.reset();
+                    if (had) {
+                        add_missing(table, column, "INTEGER");
+                        columns += std::string(", ") + column;
+                    }
+                }
+                exec(db, "INSERT INTO " + name + " (" + columns + ") SELECT " + columns + " FROM " +
+                             v1 + " ORDER BY fid");
+                exec(db, "DROP TABLE " + v1);
+            } catch (...) {
+                exec(db, "ROLLBACK TO " + v1);
+                exec(db, "RELEASE " + v1);
+                throw;
+            }
+            exec(db, "RELEASE " + v1);
         }
-    }
-    exec(db, MESH_2D_TRI_COUPLING_DDL);
+        exec(db, ddl);
+    };
+    // An older triangle-coupling table is keyed by triangle alone and would
+    // refuse a second node on the same triangle; one with a foreign key onto
+    // mesh_2d_triangles refuses a quad cell, and so does an older
+    // boundary-condition table, which also stops at edge 2 (#346).
+    rebuild("mesh_2d_triangle_coupling", MESH_2D_TRI_COUPLING_DDL,
+            "fid, simulation_id, tri_idx, node_id, coupling_cd, coupling_area",
+            {"coupling_cd_set", "coupling_area_set"},
+            {"UNIQUE(simulation_id, tri_idx),", "REFERENCES mesh_2d_triangles"});
+    rebuild("mesh_2d_boundary_conditions", MESH_2D_BC_DDL,
+            "fid, simulation_id, tri_idx, edge, bc_type, param1, ref_name, bc_group", {},
+            {"REFERENCES mesh_2d_triangles"});
     // Whether CD / AREA were authored (1) or are defaults (0). NULL — files
     // written before these columns — reads as authored: their writers stored
     // an explicit value for every row.
@@ -1586,6 +1693,9 @@ void create_schema(sqlite3* db) {
     exec(
         db,
         "CREATE TABLE IF NOT EXISTS surface_ownership_2d_input (simulation_id TEXT PRIMARY KEY, sections TEXT NOT NULL)");
+    // Scenario provenance: the prov_ tables, the run columns that point at snapshots, and the
+    // schema version.
+    create_provenance_schema(db);
 }
 
 void register_crs(sqlite3* db, int srs_id, const std::string& org, int org_id,
@@ -1631,63 +1741,92 @@ void register_feature_table(sqlite3* db, const std::string& table_name,
     sqlite3_step(stmt2.get());
 }
 
-void populate_default_variables(sqlite3* db) {
-    auto stmt = prepare(
-        db, "INSERT OR IGNORE INTO variables (name, object_type, category, units, description) "
-            "VALUES (?, ?, ?, ?, ?)");
+void register_current_views(sqlite3* db, int srs_id, double min_x, double min_y, double max_x,
+                            double max_y) {
+    struct View {
+        const char *table, *geom_type, *identifier, *description;
+    };
+    static const View views[] = {
+        {"nodes", "POINT", "Network Nodes (saved model)", "Nodes of the saved model only"},
+        {"links", "LINESTRING", "Network Links (saved model)", "Links of the saved model only"},
+        {"subcatchments", "MULTIPOLYGON", "Subcatchments (saved model)",
+         "Subcatchments of the saved model only"},
+        {"rain_gages", "POINT", "Rain Gages (saved model)", "Rain gages of the saved model only"},
+    };
+    for (const View& v : views) {
+        const std::string name = std::string(v.table) + "_current";
+        exec(db, "CREATE VIEW IF NOT EXISTS " + name + " AS SELECT * FROM " + v.table +
+                     " WHERE simulation_id = 'default'");
+        register_feature_table(db, name, v.geom_type, srs_id, v.identifier, v.description, min_x,
+                               min_y, max_x, max_y);
+    }
+}
 
+void populate_default_variables(sqlite3* db) {
+    // A file written with other labels gets these: each row keeps its ID, and a row whose labels
+    // already match is not written.
+    auto stmt = prepare(
+        db, "INSERT INTO variables (name, object_type, category, units, units_us, description) "
+            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(name, object_type) DO UPDATE SET "
+            "units = excluded.units, units_us = excluded.units_us "
+            "WHERE units IS NOT excluded.units OR units_us IS NOT excluded.units_us");
+
+    // Time series: SI label, US label; FLOW_UNITS is the model's flow units. Summaries (STAT):
+    // internal units, the same in both.
     struct VarDef {
-        const char *name, *obj, *cat, *units, *desc;
+        const char *name, *obj, *cat, *units, *units_us, *desc;
     };
     static const VarDef defs[] = {
         // --- NODE ---
-        {"depth", "NODE", "STATE", "m", "Water depth above invert"},
-        {"head", "NODE", "STATE", "m", "Hydraulic head"},
-        {"volume", "NODE", "STATE", "m3", "Stored water volume"},
-        {"lateral_inflow", "NODE", "STATE", "CMS", "Lateral inflow rate"},
-        {"total_inflow", "NODE", "STATE", "CMS", "Total inflow rate"},
-        {"overflow", "NODE", "STATE", "CMS", "Overflow rate"},
-        {"max_depth", "NODE", "STAT", "m", "Maximum water depth"},
-        {"max_overflow", "NODE", "STAT", "CMS", "Maximum overflow rate"},
-        {"time_flooded", "NODE", "STAT", "hours", "Duration of flooding"},
+        {"depth", "NODE", "STATE", "m", "ft", "Water depth above invert"},
+        {"head", "NODE", "STATE", "m", "ft", "Hydraulic head"},
+        {"volume", "NODE", "STATE", "m3", "ft3", "Stored water volume"},
+        {"lateral_inflow", "NODE", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Lateral inflow rate"},
+        {"total_inflow", "NODE", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Total inflow rate"},
+        {"overflow", "NODE", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Overflow rate"},
+        {"max_depth", "NODE", "STAT", "ft", "ft", "Maximum water depth"},
+        {"max_overflow", "NODE", "STAT", "cfs", "cfs", "Maximum overflow rate"},
+        {"time_flooded", "NODE", "STAT", "s", "s", "Duration of flooding"},
         // --- LINK ---
-        {"flow", "LINK", "STATE", "CMS", "Flow rate"},
-        {"depth", "LINK", "STATE", "m", "Flow depth"},
-        {"velocity", "LINK", "STATE", "m/s", "Flow velocity"},
-        {"volume", "LINK", "STATE", "m3", "Stored volume"},
-        {"capacity", "LINK", "STATE", "-", "Full-flow capacity fraction"},
-        {"froude", "LINK", "STATE", "-", "Froude number"},
-        {"max_flow", "LINK", "STAT", "CMS", "Maximum flow rate"},
-        {"max_velocity", "LINK", "STAT", "m/s", "Maximum flow velocity"},
-        {"max_filling", "LINK", "STAT", "frac", "Maximum depth/full depth"},
-        {"time_surcharged", "LINK", "STAT", "hours", "Duration of surcharge"},
+        {"flow", "LINK", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Flow rate"},
+        {"depth", "LINK", "STATE", "m", "ft", "Flow depth"},
+        {"velocity", "LINK", "STATE", "m/s", "ft/s", "Flow velocity"},
+        {"volume", "LINK", "STATE", "m3", "ft3", "Stored volume"},
+        {"capacity", "LINK", "STATE", "-", "-", "Full-flow capacity fraction"},
+        {"froude", "LINK", "STATE", "-", "-", "Froude number"},
+        {"max_flow", "LINK", "STAT", "cfs", "cfs", "Maximum flow rate"},
+        {"max_velocity", "LINK", "STAT", "ft/s", "ft/s", "Maximum flow velocity"},
+        {"max_filling", "LINK", "STAT", "frac", "frac", "Maximum depth/full depth"},
+        {"time_surcharged", "LINK", "STAT", "s", "s", "Duration of surcharge"},
         // --- SUBCATCH ---
-        {"rainfall", "SUBCATCH", "STATE", "mm/hr", "Rainfall intensity"},
-        {"snow_depth", "SUBCATCH", "STATE", "mm", "Snow depth"},
-        {"evap_loss", "SUBCATCH", "STATE", "mm", "Evaporation loss"},
-        {"infil_loss", "SUBCATCH", "STATE", "mm", "Infiltration loss"},
-        {"runoff", "SUBCATCH", "STATE", "CMS", "Runoff flow rate"},
-        {"gw_flow", "SUBCATCH", "STATE", "CMS", "Groundwater outflow"},
-        {"gw_elev", "SUBCATCH", "STATE", "m", "Groundwater elevation"},
-        {"soil_moist", "SUBCATCH", "STATE", "-", "Soil moisture"},
-        {"precip_volume", "SUBCATCH", "STAT", "m3", "Total precipitation volume"},
-        {"runoff_volume", "SUBCATCH", "STAT", "m3", "Total runoff volume"},
+        {"rainfall", "SUBCATCH", "STATE", "mm/hr", "in/hr", "Rainfall intensity"},
+        {"snow_depth", "SUBCATCH", "STATE", "mm", "in", "Snow depth"},
+        {"evap_loss", "SUBCATCH", "STATE", "mm/day", "in/day", "Evaporation loss"},
+        {"infil_loss", "SUBCATCH", "STATE", "mm/hr", "in/hr", "Infiltration loss"},
+        {"runoff", "SUBCATCH", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Runoff flow rate"},
+        {"gw_flow", "SUBCATCH", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Groundwater outflow"},
+        {"gw_elev", "SUBCATCH", "STATE", "m", "ft", "Groundwater elevation"},
+        {"soil_moist", "SUBCATCH", "STATE", "-", "-", "Soil moisture"},
+        {"precip_volume", "SUBCATCH", "STAT", "ft3", "ft3", "Total precipitation volume"},
+        {"runoff_volume", "SUBCATCH", "STAT", "ft3", "ft3", "Total runoff volume"},
         // --- SYSTEM ---
-        {"air_temp", "SYSTEM", "CLIMATE", "C", "Air temperature"},
-        {"rainfall", "SYSTEM", "CLIMATE", "mm/hr", "System rainfall"},
-        {"snow_depth", "SYSTEM", "CLIMATE", "mm", "System snow depth"},
-        {"infil", "SYSTEM", "STATE", "mm/hr", "Total infiltration rate"},
-        {"runoff", "SYSTEM", "STATE", "CMS", "Total runoff flow"},
-        {"dw_inflow", "SYSTEM", "STATE", "CMS", "Total dry weather inflow"},
-        {"gw_inflow", "SYSTEM", "STATE", "CMS", "Total groundwater inflow"},
-        {"ii_inflow", "SYSTEM", "STATE", "CMS", "Total RDII inflow"},
-        {"ext_inflow", "SYSTEM", "STATE", "CMS", "Total external inflow"},
-        {"total_inflow", "SYSTEM", "STATE", "CMS", "Total lateral inflow"},
-        {"flooding", "SYSTEM", "STATE", "CMS", "Total flooding"},
-        {"outflow", "SYSTEM", "STATE", "CMS", "Total outflow"},
-        {"storage", "SYSTEM", "STATE", "m3", "Total storage volume"},
-        {"evap", "SYSTEM", "STATE", "mm/day", "Total evaporation rate"},
-        {"pet", "SYSTEM", "STATE", "mm/day", "Potential evapotranspiration"},
+        {"air_temp", "SYSTEM", "CLIMATE", "C", "F", "Air temperature"},
+        {"rainfall", "SYSTEM", "CLIMATE", "mm/hr", "in/hr", "System rainfall"},
+        {"snow_depth", "SYSTEM", "CLIMATE", "mm", "in", "System snow depth"},
+        {"infil", "SYSTEM", "STATE", "mm/hr", "in/hr", "Total infiltration rate"},
+        {"runoff", "SYSTEM", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Total runoff flow"},
+        {"dw_inflow", "SYSTEM", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Total dry weather inflow"},
+        {"gw_inflow", "SYSTEM", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Total groundwater inflow"},
+        {"ii_inflow", "SYSTEM", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Total RDII inflow"},
+        {"ext_inflow", "SYSTEM", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Total external inflow"},
+        {"total_inflow", "SYSTEM", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Total lateral inflow"},
+        {"flooding", "SYSTEM", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Total flooding"},
+        {"outflow", "SYSTEM", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Total outflow"},
+        {"storage", "SYSTEM", "STATE", "m3", "ft3", "Total storage volume"},
+        {"evap", "SYSTEM", "STATE", "mm/day", "in/day", "Total evaporation rate"},
+        {"pet", "SYSTEM", "STATE", "mm/day", "in/day", "Potential evapotranspiration"},
+        // Added after the list above, so the IDs it gives a new file stay as they were.
+        {"volume_flooded", "NODE", "STAT", "ft3", "ft3", "Volume of flooding"},
     };
 
     for (const auto& v : defs) {
@@ -1697,7 +1836,8 @@ void populate_default_variables(sqlite3* db) {
         bind_text(stmt.get(), 2, v.obj);
         bind_text(stmt.get(), 3, v.cat);
         bind_text(stmt.get(), 4, v.units);
-        bind_text(stmt.get(), 5, v.desc);
+        bind_text(stmt.get(), 5, v.units_us);
+        bind_text(stmt.get(), 6, v.desc);
         sqlite3_step(stmt.get());
     }
 }

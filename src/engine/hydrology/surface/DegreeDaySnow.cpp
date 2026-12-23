@@ -687,8 +687,12 @@ void DegreeDaySnow::plowSnow(SimulationContext& ctx, double dt, const double* sn
                 auto target_perv = static_cast<std::size_t>(m * N_SUBAREAS + SNOW_PERV);
                 if (soa_.fArea[target_perv] > 0.0) {
                     double f = soa_.fArea[plow_idx] / soa_.fArea[target_perv];
-                    if (soa_.conservative_plowing ||
-                        (m < int(soa_.external.size()) && soa_.external[m])) {
+                    // The snow moves as a depth, so the donor/receiver area ratio
+                    // is part of the conversion for every receiver (#286; EPA
+                    // SWMM 5.2.4 scales only by the subarea fractions, which
+                    // creates or loses water when the two subcatchments differ
+                    // in size).
+                    {
                         const auto actualArea = [&](int sc) {
                             const double lid = sc < int(ctx.subcatches.total_lid_area_ft2.size())
                                                    ? ctx.subcatches.total_lid_area_ft2[sc]

@@ -191,6 +191,19 @@ else()
         set(OPENSWMM_GPU_PLUGIN_INSTALL_DESTINATION "openswmm/engine"
             CACHE STRING "" FORCE)
     endif()
+    # A wheel build has one GPU backend. The release wheels for Linux x86_64 and
+    # Windows also carry the CUDA plugin: scripts/build_wheel_cuda_plugin.py
+    # builds it from this project in a second build tree and stages it in the
+    # directory this environment variable names, and openswmm/CMakeLists.txt
+    # installs the staged files beside the engine. cibuildwheel sets the variable
+    # for every Linux container of a run, and only the container that built the
+    # plugin has the directory, so a directory that does not exist adds nothing;
+    # the release workflow checks the wheels that must carry the plugin.
+    if(NOT OPENSWMM_GPU_EXTRA_PLUGIN_DIR
+       AND IS_DIRECTORY "$ENV{OPENSWMM_WHEEL_GPU_PLUGIN_DIR}")
+        set(OPENSWMM_GPU_EXTRA_PLUGIN_DIR "$ENV{OPENSWMM_WHEEL_GPU_PLUGIN_DIR}"
+            CACHE PATH "" FORCE)
+    endif()
 
     # Disable WINDOWS_EXPORT_ALL_SYMBOLS: the cmake -E __create_def step
     # cannot parse /GL (LTCG) object files on Windows CI.

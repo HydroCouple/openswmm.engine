@@ -451,6 +451,7 @@ void Infil2D::updateRates(const MeshData& mesh, SurfaceStateData& state, double 
     } else
         for (std::size_t i = 0; i < n; ++i)
             update_cell(i);
+    ++state.infil_epoch;
 }
 
 void Infil2D::commitApplied(const std::vector<double>& applied, const std::vector<double>& offered,

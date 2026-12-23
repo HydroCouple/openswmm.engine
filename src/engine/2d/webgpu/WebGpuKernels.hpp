@@ -262,7 +262,10 @@ struct Params {
     std::uint32_t nruns, off_bc_idx, off_bc_g, off_bc_s, off_bc_u, tiers, nsub, ncp;
     std::uint32_t ncp_groups, ncp_nodes, nst, off_cp_idx, off_cp_g, off_cp_u, off_wall_ptr,
         off_wall_g;
-    float beta, dh_eps, dispersion, pad4;
+    float beta, dh_eps, dispersion;
+    /// RECONSTRUCTION_ORDER 2: cellU + off_vt: per vertex the finest tier among its active cells
+    /// (vertexTier; tiers when none).
+    std::uint32_t off_vt;
     std::uint32_t nw, off_mom, nv, off_vs_ptr;
     /// RECONSTRUCTION_ORDER 2: idx + off_vs_ptr: vertex stencil pointers (nv+1), cells; faceG +
     /// off_vs_off: per stencil entry the cell's reference bed minus the vertex bed; idx +
@@ -383,7 +386,7 @@ struct Params {
   offBcU: u32, tiers: u32, nsub: u32, ncp: u32,
   ncpGroups: u32, ncpNodes: u32, nst: u32, offCpIdx: u32,
   offCpG: u32, offCpU: u32, offWallPtr: u32, offWallG: u32,
-  beta: f32, dhEps: f32, dispersion: f32, pad4: f32,
+  beta: f32, dhEps: f32, dispersion: f32, offVt: u32,
   nw: u32, offMom: u32, nv: u32, offVsPtr: u32,
   offVsOff: u32, offCellV: u32, offCellArm: u32, offCsrArm: u32,
   offVb: u32, ncsr: u32, offPhU: u32, offPhF: u32,
@@ -510,10 +513,21 @@ fn setFtier(e: u32, t: u32) { faceU[4u * P.ne + e] = t; }
 // signs, on both sides of a face) into the step's half accumulators and ledgers, so the step
 // ends exactly at V0 + the sum of halves (W5 notes, decision 5). Under ORDER2_TIME_SCHEME
 // HANCOCK (hancock()) the step is one Euler stage from half-step-advanced traces (the predictor
-// kernel), booked whole like a first-order step.
+// kernel), booked whole like a first-order step; under LTS each cell is fitted at its own cadence
+// and a face scales a coarser side's increments to its time lag (fitDue, hancockLagFactor).
 fn order2() -> bool { return (P.flags & FLAG_ORDER2) != 0u; }
 fn hancock() -> bool { return (P.flags & FLAG_HANCOCK) != 0u; }
 fn rk2() -> bool { return order2() && !hancock(); }
+// HANCOCK under LTS (== swe::hancockLagFactor): takes a cell's half-step increments, fitted at the
+// start of its own interval of 2^t base substeps, to the mid-time of a face step of 2^k base
+// substeps that starts at base substep s: (2 (s - start) + 2^k) / 2^t; 1 when t == k.
+fn hancockLagFactor(t: u32, k: u32, s: u32) -> f32 {
+  let start = (s >> t) << t;
+  return f32(2u * (s - start) + (1u << k)) / f32(1u << t);
+}
+// A cell's gradients and half-step increments are fitted at the start of its own interval: in a
+// marching cycle only when its tier is due at this base substep (the tail steps every cell).
+fn fitDue(i: u32) -> bool { return C.mode == 1u || (S.x & ((1u << cu(11u, i)) - 1u)) == 0u; }
 fn half64(a: vec2<u32>) -> vec2<u32> { return vec2<u32>((a.x >> 1u) | (a.y << 31u), u32(i32(a.y) >> 1u)); }
 fn accHL(e: u32) -> vec2<u32> { return vec2<u32>(faceU[5u * P.ne + e], faceU[6u * P.ne + e]); }
 fn accHR(e: u32) -> vec2<u32> { return vec2<u32>(faceU[7u * P.ne + e], faceU[8u * P.ne + e]); }
@@ -1381,9 +1395,20 @@ fn sweFace(e: u32, dt: f32, kf: u32) {
     uA = uA + vec2<f32>(gradAt(10u, a, armA), gradAt(12u, a, armA));
     uB = uB + vec2<f32>(gradAt(10u, b, armB), gradAt(12u, b, armB));
     if (hancock()) {
-      dA = cf(16u, a); dB = cf(16u, b);
-      uA = uA + vec2<f32>(cf(17u, a), cf(18u, a));
-      uB = uB + vec2<f32>(cf(17u, b), cf(18u, b));
+      // Under LTS a coarser side's increments (fitted at the start of its own interval) are
+      // scaled to this face step's time lag; a side the scaled depth would dry keeps its
+      // step-start trace (== fireFacesSwe). One tier: both factors 1.
+      var fa = 1.0; var fb = 1.0;
+      if (C.mode != 1u && P.tiers > 1u) {
+        let ta = cu(11u, a); let tb = cu(11u, b);
+        if (ta != kf) { fa = hancockLagFactor(ta, kf, S.x); }
+        if (tb != kf) { fb = hancockLagFactor(tb, kf, S.x); }
+        if (hA + fa * cf(16u, a) <= P.dry) { fa = 0.0; }
+        if (hB + fb * cf(16u, b) <= P.dry) { fb = 0.0; }
+      }
+      dA = fa * cf(16u, a); dB = fb * cf(16u, b);
+      uA = uA + fa * vec2<f32>(cf(17u, a), cf(18u, a));
+      uB = uB + fb * vec2<f32>(cf(17u, b), cf(18u, b));
     }
   }
   // The step-start traces give the face beds; the Riemann states see the advanced surfaces.
@@ -1604,8 +1629,13 @@ fn cells(@builtin(global_invocation_id) id: vec3<u32>) {
   if ((P.flags & FLAG_FRONT) != 0u && cu(14u, i) != 0u && cf(2u, i) >= P.hOn) {
     atomicStore(&C.breach, 1u); // the wetting front reached the halo's outer ring
   }
-  if ((P.flags & FLAG_SWE) != 0u) { sweMomentum(i, h0, m, dt); return; }
-  perotRefresh(i);
+  if ((P.flags & FLAG_SWE) != 0u) { sweMomentum(i, h0, m, dt); } else { perotRefresh(i); }
+  // The cell's boundary edges, after its own update: a boundary cell's pin word holds its run
+  // r + 1. They read and write only this cell and their own edges, and no cells() thread reads
+  // another cell's state, so none sees them early. Boundary cells stay on tier 0, so they fire
+  // with every base substep (or tail step) and never in the S.y == 2 firing.
+  let pin = cu(10u, i);
+  if (pin != 0u && pin <= P.nruns) { boundaryRun(pin - 1u, select(C.dt0, C.dtTail, C.mode == 1u)); }
 }
 // Signed comparisons of 64-bit integers (|a - b| < 2^63).
 fn lt64(a: vec2<u32>, b: vec2<u32>) -> bool { return isNeg64(add64(a, neg64(b))); }
@@ -1719,15 +1749,9 @@ fn sweBoundary(i: u32, k: u32, ty: u32, L: f32, nMan: f32, dt: f32) -> vec3<f32>
   let dq = book * (L * dt / cg(0u, i));
   return vec3<f32>(flow, dq.x, dq.y);
 }
-@compute @workgroup_size(WG)
-fn boundary(@builtin(global_invocation_id) id: vec3<u32>) {
-  let r = id.x; if (r >= P.nruns || C.doFire == 0u) { return; }
-  // With the tier-0 cells: every base substep, or every tail step.
-  var dt = C.dt0;
-  if (C.mode == 1u) {
-    if (S.x >= C.tailLeft) { return; }
-    dt = C.dtTail;
-  }
+// Run r's boundary edges (one cell's), from cells() after that cell's update: dt0 with the tier-0
+// cells at every base substep, or dtTail at every tail step.
+fn boundaryRun(r: u32, dt: f32) {
   let runs = P.offBcIdx + P.nbc;
   let types = runs + P.nruns + 1u;
   for (var k = idx[runs + r]; k < idx[runs + r + 1u]; k = k + 1u) {
@@ -1971,9 +1995,12 @@ fn exchangeRate(k: u32, ci: u32) -> f32 {
   return q;
 }
 // faceU tail of the exchange: exchanged per point (2 ncp) | drawn per node (2 nn) | drawn at
-// half weight over an RK2 step (2 nn) | the rate kept at an RK2 stage's start (ncp, f32 bits).
+// half weight over an RK2 step (2 nn) | the rate kept at an RK2 stage's start (ncp, f32 bits) |
+// per node the spill the law asked for (2 nn) and the budget withheld (2 nn) this advance (#357).
 fn drawnHalfAt() -> u32 { return P.offCpU + 2u * P.ncp + 2u * P.ncpNodes; }
 fn keptAt() -> u32 { return P.offCpU + 2u * P.ncp + 4u * P.ncpNodes; }
+fn askedAt() -> u32 { return P.offCpU + 3u * P.ncp + 4u * P.ncpNodes; }
+fn withheldAt() -> u32 { return P.offCpU + 3u * P.ncp + 6u * P.ncpNodes; }
 // One pass of the junction exchange (fireExchange). S.y selects it under RECONSTRUCTION_ORDER 2:
 // 3 evaluates every point's rate at the stage's start and keeps it; 4 applies the kept rates,
 // booking half of what moves (the step is the average of its two stages). Otherwise the rate is
@@ -2008,8 +2035,16 @@ fn exchange(@builtin(global_invocation_id) id: vec3<u32>) {
       // 1D -> 2D spill: at most the node's ponded water not yet spilled this advance.
       let n = cpI(1u, k);
       let avail = add64(nodeBudget(n), neg64(vec2<u32>(faceU[drawnAt + n], faceU[drawnAt + P.ncpNodes + n])));
-      if (!lt64(zero, avail)) { continue; }
-      dU = min64(fromUnits(quantize(-q * dt)), avail);
+      // #357: what the law asked for and what the budget withheld, at the stage weight.
+      let asked = fromUnits(quantize(-q * dt));
+      var askedBooked = asked;
+      if (S.y == 4u) { askedBooked = half64(asked); }
+      addCpU(askedAt() + n, P.ncpNodes, askedBooked);
+      if (!lt64(zero, avail)) { addCpU(withheldAt() + n, P.ncpNodes, askedBooked); continue; }
+      dU = min64(asked, avail);
+      var withheld = add64(asked, neg64(dU));
+      if (S.y == 4u) { withheld = half64(withheld); }
+      addCpU(withheldAt() + n, P.ncpNodes, withheld);
       addCpU(drawnAt + n, P.ncpNodes, dU);
       if (S.y == 4u) { addCpU(drawnHalfAt() + n, P.ncpNodes, half64(dU)); }
     }
@@ -2074,10 +2109,27 @@ fn rkAverage(@builtin(global_invocation_id) id: vec3<u32>) {
   for (var s = 0u; s < P.ns; s = s + 1u) { setSpMass(s, i, 0.5 * (faceS[spMass0(s, i)] + spMass(s, i))); }
 }
 fn vb(v: u32, m: u32) -> f32 { return cellF[P.offVb + 4u * v + m]; }
-// Velocity bounds at each vertex over the wet active cells that reach it (above its bed).
+// At a rebuild, per vertex the finest tier among its active cells (P.tiers when none): only a
+// due cell's gradients read a vertex's bounds, and every cell is in its vertices' stencils.
+@compute @workgroup_size(WG)
+fn vertexTier(@builtin(global_invocation_id) id: vec3<u32>) {
+  let v = id.x; if (v >= P.nv || C.doRebuild == 0u) { return; }
+  var k = P.tiers;
+  let base = P.offVsPtr + P.nv + 1u;
+  for (var p = idx[P.offVsPtr + v]; p < idx[P.offVsPtr + v + 1u]; p = p + 1u) {
+    let j = idx[base + p];
+    if (cu(8u, j) != 0u) { k = min(k, cu(11u, j)); }
+  }
+  cellU[P.offVt + v] = k;
+}
+// Velocity bounds at each vertex over the wet active cells that reach it (above its bed), for
+// the vertices whose finest active tier is due (fitDue; every one beside an active cell at one
+// tier or in the tail). The others keep stale bounds that no gradients call reads now.
 @compute @workgroup_size(WG)
 fn vertexBounds(@builtin(global_invocation_id) id: vec3<u32>) {
   let v = id.x; if (v >= P.nv || C.doFire == 0u) { return; }
+  let kv = cellU[P.offVt + v];
+  if (kv >= P.tiers || (C.mode != 1u && (S.x & ((1u << kv) - 1u)) != 0u)) { return; }
   var ulo = 1.0e30; var uhi = -1.0e30; var vlo = 1.0e30; var vhi = -1.0e30;
   let base = P.offVsPtr + P.nv + 1u;
   for (var p = idx[P.offVsPtr + v]; p < idx[P.offVsPtr + v + 1u]; p = p + 1u) {
@@ -2100,12 +2152,14 @@ fn bj(w: f32, wf: f32, wmin: f32, wmax: f32) -> f32 {
 fn cellArm(i: u32, k: u32, c: u32) -> f32 { return faceG[P.offCellArm + (3u * k + c) * P.nc + i]; }
 // Limited gradients of (eta, u, v, h) (computeLimitedGradientsSwe): weighted least squares over
 // the connected wet neighbors, Barth-Jespersen limited at the face midpoints, velocities also at
-// the vertices against the vertex bounds, depth kept positive at the edge midpoints. eta is
+// the vertices against the vertex bounds, the depth the limited eta less the cell's bed slope
+// (#388) and kept positive at the edge midpoints. eta is
 // taken relative to the cell's own head (neighbors through the face's reference-bed step), so
 // the differences are formed from small numbers.
 @compute @workgroup_size(WG)
 fn gradients(@builtin(global_invocation_id) id: vec3<u32>) {
   let i = id.x; if (i >= P.nc || C.doFire == 0u || cu(8u, i) == 0u) { return; }
+  if (!fitDue(i)) { return; } // a frozen coarser cell keeps the fit of its own start
   for (var f = 6u; f < 14u; f = f + 1u) { setCf(f, i, 0.0); }
   let hi = cf(2u, i);
   if (hi <= 10.0 * P.dry) { return; }
@@ -2137,8 +2191,7 @@ fn gradients(@builtin(global_invocation_id) id: vec3<u32>) {
   }
   // A shoreline cell with two wet neighbors borrows their wet, sill-connected neighbors so its
   // plane is a least-squares fit, not an exact interpolant whose connected face values take
-  // negative weights (#228 emerged bump; == serial). ring1 still drives the positivity scaling.
-  let ring1 = count;
+  // negative weights (#228 emerged bump; == serial).
   let nvc = select(3u, 4u, isQuad(i));
   if (shore && count >= 1u && count < nvc) {
     var seen: array<u32, 16>; var nseen = 0u;
@@ -2188,10 +2241,11 @@ fn gradients(@builtin(global_invocation_id) id: vec3<u32>) {
     gx[m] = (yy * bx[m] - xy * by[m]) / det;
     gy[m] = (xx * by[m] - xy * bx[m]) / det;
   }
+  // The depth is not limited on its own: it follows the limited eta (below).
   for (var p = begin; p < rowEnd(i); p = p + 1u) {
     if ((connected & (1u << (p - begin))) == 0u) { continue; }
     let ax = faceG[P.offCsrArm + p]; let ay = faceG[P.offCsrArm + P.ncsr + p];
-    for (var m = 0u; m < 4u; m = m + 1u) {
+    for (var m = 0u; m < 3u; m = m + 1u) {
       phi[m] = min(phi[m], bj(wi[m], wi[m] + gx[m] * ax + gy[m] * ay, lo[m], hw[m]));
     }
   }
@@ -2201,7 +2255,7 @@ fn gradients(@builtin(global_invocation_id) id: vec3<u32>) {
   for (var w = idx[P.offWallPtr + i]; w < idx[P.offWallPtr + i + 1u]; w = w + 1u) {
     let ax = faceG[P.offWallG + 3u * P.nw + w] - cg(2u, i);
     let ay = faceG[P.offWallG + 4u * P.nw + w] - cg(3u, i);
-    for (var m = 0u; m < 4u; m = m + 1u) {
+    for (var m = 0u; m < 3u; m = m + 1u) {
       phi[m] = min(phi[m], bj(wi[m], wi[m] + gx[m] * ax + gy[m] * ay, lo[m], hw[m]));
     }
   }
@@ -2214,17 +2268,29 @@ fn gradients(@builtin(global_invocation_id) id: vec3<u32>) {
       phi[2] = min(phi[2], bj(wi[2], wi[2] + gx[2] * ax + gy[2] * ay, min(vb(v, 2u), wi[2]), max(wi[2], vb(v, 3u))));
     }
   }
-  if (ring1 < nvc) {
-    var positive = 1.0;
-    for (var k = 0u; k < nvc; k = k + 1u) {
-      let k2 = (k + 1u) % nvc;
-      let ax = 0.5 * (cellArm(i, k, 0u) + cellArm(i, k2, 0u));
-      let ay = 0.5 * (cellArm(i, k, 1u) + cellArm(i, k2, 1u));
-      let dh = phi[3] * (gx[3] * ax + gy[3] * ay);
-      if (dh < -hi) { positive = min(positive, -hi / dh); }
-    }
-    phi[0] = phi[0] * positive; phi[3] = phi[3] * positive;
+  // The depth is the limited eta less the cell's own bed slope (#388; == serial): the
+  // Green-Gauss slope from the vertex elevations (relative to the cell's reference bed), the
+  // exact plane on a triangle.
+  var bsx = 0.0; var bsy = 0.0; var ba2 = 0.0;
+  for (var k = 0u; k < nvc; k = k + 1u) {
+    let k2 = (k + 1u) % nvc;
+    let zs = -(cellArm(i, k, 2u) + cellArm(i, k2, 2u));
+    let xk = cellArm(i, k, 0u); let yk = cellArm(i, k, 1u);
+    let xl = cellArm(i, k2, 0u); let yl = cellArm(i, k2, 1u);
+    bsx = bsx + zs * (yl - yk); bsy = bsy - zs * (xl - xk);
+    ba2 = ba2 + xk * yl - xl * yk;
   }
+  gx[3] = phi[0] * gx[0] - bsx / ba2; gy[3] = phi[0] * gy[0] - bsy / ba2; phi[3] = 1.0;
+  // No face depth below zero, at every cell now that the depth follows eta (== serial).
+  var positive = 1.0;
+  for (var k = 0u; k < nvc; k = k + 1u) {
+    let k2 = (k + 1u) % nvc;
+    let ax = 0.5 * (cellArm(i, k, 0u) + cellArm(i, k2, 0u));
+    let ay = 0.5 * (cellArm(i, k, 1u) + cellArm(i, k2, 1u));
+    let dh = phi[3] * (gx[3] * ax + gy[3] * ay);
+    if (dh < -hi) { positive = min(positive, -hi / dh); }
+  }
+  phi[0] = phi[0] * positive; phi[3] = phi[3] * positive;
   setCf(6u, i, phi[0] * gx[0]); setCf(7u, i, phi[0] * gy[0]);
   setCf(8u, i, phi[3] * gx[3]); setCf(9u, i, phi[3] * gy[3]);
   setCf(10u, i, phi[1] * gx[1]); setCf(11u, i, phi[1] * gy[1]);
@@ -2238,7 +2304,9 @@ fn gradients(@builtin(global_invocation_id) id: vec3<u32>) {
 @compute @workgroup_size(WG)
 fn predictor(@builtin(global_invocation_id) id: vec3<u32>) {
   let i = id.x; if (i >= P.nc || C.doFire == 0u || cu(8u, i) == 0u) { return; }
-  var dt = C.dt0;
+  if (!fitDue(i)) { return; }
+  // Over the cell's own step: dt0 2^tier in a marching cycle, the tail step in the tail.
+  var dt = C.dt0 * f32(1u << cu(11u, i));
   if (C.mode == 1u) { dt = C.dtTail; }
   setCf(16u, i, 0.0); setCf(17u, i, 0.0); setCf(18u, i, 0.0);
   let h = cf(2u, i);

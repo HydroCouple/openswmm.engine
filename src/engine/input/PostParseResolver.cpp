@@ -43,6 +43,7 @@
 #include "../hydraulics/XSectBatch.hpp"
 #include "../hydraulics/LegacyShapeBoundary.hpp"
 #include "../hydraulics/Link.hpp"
+#include "../hydraulics/Node.hpp"
 #include "../hydraulics/Street.hpp"
 #include "../hydraulics/ForceMain.hpp"
 #include "../edit/VirtualJunctionOps.hpp"
@@ -56,6 +57,7 @@
 // SolverOptions2D is only forward-declared in SimulationContext.hpp; the full
 // definition is needed to resolve its mesh_file / output_file slots.
 #include "../2d/data/SolverOptions2D.hpp"
+#include "../2d/data/MeshData.hpp"
 #endif
 #include <algorithm>
 #include <cctype>
@@ -365,6 +367,22 @@ void resolve_external_file_slots(SimulationContext& ctx, const std::string& anch
  * @param[in,out] file_cache Borrowed per-resolution cache shared by gages and time-series
  *     consumers; parsed file objects remain cache-owned.
  */
+/** @brief The section a link of type @p type is defined in (where its row errors belong). */
+static const char* link_section(LinkType type) {
+    switch (type) {
+    case LinkType::PUMP:
+        return "PUMPS";
+    case LinkType::ORIFICE:
+        return "ORIFICES";
+    case LinkType::WEIR:
+        return "WEIRS";
+    case LinkType::OUTLET:
+        return "OUTLETS";
+    default:
+        return "CONDUITS";
+    }
+}
+
 static void load_external_timeseries_files(SimulationContext& ctx, const std::string& inp_dir,
                                            MultiColumnFileCache& file_cache) {
     for (std::size_t t = 0; t < ctx.tables.tables.size(); ++t) {
@@ -433,15 +451,17 @@ static void load_external_timeseries_files(SimulationContext& ctx, const std::st
             if (!pf) {
                 // Loud, not silent: an unreadable FILE series previously
                 // loaded as empty and read 0.0 at every lookup.
-                ctx.errors.push_back(format_error(st == SeriesFileStatus::OPEN_FAILED
-                                                      ? openswmm::ERR_TABLE_FILE_OPEN
-                                                      : openswmm::ERR_TABLE_FILE_READ,
-                                                  tbl.id));
+                ctx.validation_errors.emplace_back(SimulationContext::ValidationStage::TABLES,
+                                                   format_error(st == SeriesFileStatus::OPEN_FAILED
+                                                                    ? openswmm::ERR_TABLE_FILE_OPEN
+                                                                    : openswmm::ERR_TABLE_FILE_READ,
+                                                                tbl.id));
                 continue;
             }
             const int col = col_name.empty() ? pf->first_data_column() : pf->find_column(col_name);
             if (col < 0) {
-                ctx.errors.push_back(
+                ctx.validation_errors.emplace_back(
+                    SimulationContext::ValidationStage::TABLES,
                     format_error(openswmm::ERR_TABLE_FILE_READ, tbl.id,
                                  "column \"" + col_name + "\" not found in " + file_path));
                 continue;
@@ -456,7 +476,8 @@ static void load_external_timeseries_files(SimulationContext& ctx, const std::st
                 tbl.y.push_back(vals[i]);
             }
             if (tbl.x.empty()) {
-                ctx.errors.push_back(
+                ctx.validation_errors.emplace_back(
+                    SimulationContext::ValidationStage::TABLES,
                     format_error(openswmm::ERR_TABLE_FILE_READ, tbl.id, file_path));
                 continue;
             }
@@ -477,7 +498,9 @@ static void load_external_timeseries_files(SimulationContext& ctx, const std::st
                 // Was a silent skip; legacy reports ERROR 361 and fails the
                 // open, so match it — an unloadable series otherwise reads
                 // as 0.0 everywhere with a clean-looking report.
-                ctx.errors.push_back(format_error(openswmm::ERR_TABLE_FILE_OPEN, tbl.id));
+                ctx.validation_errors.emplace_back(
+                    SimulationContext::ValidationStage::TABLES,
+                    format_error(openswmm::ERR_TABLE_FILE_OPEN, tbl.id));
                 continue;
             }
         }
@@ -626,7 +649,9 @@ static void load_external_timeseries_files(SimulationContext& ctx, const std::st
         // rows (wrong delimiter, wrong format) previously produced an
         // empty series that read as 0.0 at every lookup.
         if (tbl.x.empty()) {
-            ctx.errors.push_back(format_error(openswmm::ERR_TABLE_FILE_READ, tbl.id, file_path));
+            ctx.validation_errors.emplace_back(
+                SimulationContext::ValidationStage::TABLES,
+                format_error(openswmm::ERR_TABLE_FILE_READ, tbl.id, file_path));
             continue;
         }
 
@@ -698,10 +723,10 @@ static void load_rain_file_user_csv(SimulationContext& ctx, int g, const std::st
         pf = file_cache.get_or_parse(ctx.gages.file_path[ug].str(), file_errors, &st);
     }
     if (!pf) {
-        ctx.errors.push_back(format_error(st == SeriesFileStatus::OPEN_FAILED
-                                              ? openswmm::ERR_RAIN_FILE_OPEN
-                                              : openswmm::ERR_RAIN_FILE_FORMAT,
-                                          path));
+        ctx.start_errors.push_back(format_error(st == SeriesFileStatus::OPEN_FAILED
+                                                    ? openswmm::ERR_RAIN_FILE_OPEN
+                                                    : openswmm::ERR_RAIN_FILE_FORMAT,
+                                                path));
         return;
     }
 
@@ -710,7 +735,7 @@ static void load_rain_file_user_csv(SimulationContext& ctx, int g, const std::st
     // the documented default (GageData.hpp col_name) instead of erroring.
     const int col = want.empty() ? pf->first_data_column() : pf->find_column(want);
     if (col < 0) {
-        ctx.errors.push_back(
+        ctx.start_errors.push_back(
             format_error(openswmm::ERR_RAIN_FILE_FORMAT, path + " (column \"" + want + "\")"));
         return;
     }
@@ -1200,8 +1225,9 @@ static void load_external_rain_files_impl(SimulationContext& ctx,
                 // renamed, or left behind by a save-to-another-folder produces a
                 // clean-looking result with no precipitation anywhere. Collect
                 // and continue so every unopenable gage is named, then let the
-                // open-time gate in SWMMEngine fail the load.
-                ctx.errors.push_back(format_error(openswmm::ERR_RAIN_FILE_OPEN, path));
+                // open-time gate in SWMMEngine fail the load. Legacy raises it at
+                // swmm_start (rain_open), after validation, hence start_errors.
+                ctx.start_errors.push_back(format_error(openswmm::ERR_RAIN_FILE_OPEN, path));
                 continue;
             }
         }
@@ -1354,6 +1380,23 @@ void load_external_rain_files(SimulationContext& ctx) {
     load_external_rain_files_impl(ctx, file_cache);
 }
 
+int conduit_transect(const SimulationContext& ctx, int j) {
+    const auto uj = static_cast<std::size_t>(j);
+    if (ctx.links.xsect_shape[uj] != XsectShape::IRREGULAR)
+        return -1;
+    const int ti = ctx.links.xsect_curve[uj];
+    const bool in_store = ti >= 0 && ti < ctx.transects.count();
+    const std::string& name = ctx.links.pump_curve_name[uj];
+    if (name.empty())
+        return in_store ? ti : -1;
+    if (in_store && ieq(ctx.transects.names[static_cast<std::size_t>(ti)], name))
+        return ti;
+    for (int t = 0; t < ctx.transects.count(); ++t)
+        if (ieq(ctx.transects.names[static_cast<std::size_t>(t)], name))
+            return t;
+    return -1;
+}
+
 /**
  * @brief Resolve effective conduit Manning roughness for the current routing/section model.
  *
@@ -1387,7 +1430,7 @@ double conduit_manning_n(const SimulationContext& ctx, int j) {
     // n_conduit/n_transect — e.g. user5's LIB transects (conduit n=0.014 vs
     // transect n=0.04) conveyed ~2.9× too much flow; 50-transects authors 1.0
     // against a transect n of 0.1.
-    const int ti = (shape == XsectShape::IRREGULAR) ? ctx.links.xsect_curve[uj] : -1;
+    const int ti = conduit_transect(ctx, j);
     if (ti >= 0 && static_cast<std::size_t>(ti) < ctx.transects.n_channel.size()) {
         const double nch = ctx.transects.n_channel[static_cast<std::size_t>(ti)];
         if (nch > 0.0)
@@ -1442,14 +1485,136 @@ double conduit_true_length(const SimulationContext& ctx, int j) {
     if (cr < 0)
         return 0.0;
     const double len = ctx.link_subtypes.conduits.length[static_cast<std::size_t>(cr)];
-    if (ctx.links.xsect_shape[uj] != XsectShape::IRREGULAR)
-        return len;
-    const int ti = ctx.links.xsect_curve[uj];
+    const int ti = conduit_transect(ctx, j);
     if (ti < 0 || static_cast<std::size_t>(ti) >= ctx.transects.length_factor.size())
         return len;
     const double lf = ctx.transects.length_factor[static_cast<std::size_t>(ti)];
     // legacy defaults a 0 on the X1 line to 1.0 (transect.c:377).
     return (lf > 0.0) ? len / lf : len;
+}
+
+double conduit_slope(SimulationContext& ctx, int j, double length, bool warn) {
+    using constants::MIN_DELTA_Z;
+    const auto uj = static_cast<std::size_t>(j);
+    const auto n1 = static_cast<std::size_t>(ctx.links.node1[uj]);
+    const auto n2 = static_cast<std::size_t>(ctx.links.node2[uj]);
+    double elev1 = ctx.links.offset1[uj] + ctx.nodes.invert_elev[n1];
+    double elev2 = ctx.links.offset2[uj] + ctx.nodes.invert_elev[n2];
+    double delta = std::fabs(elev1 - elev2);
+
+    // Enforce minimum elevation change (matches legacy WARNING 04)
+    if (delta < MIN_DELTA_Z) {
+        delta = MIN_DELTA_Z;
+        if (warn)
+            ctx.warnings.push_back(format_warning(WARN_MIN_ELEV_DROP, ctx.link_names.name_of(j)));
+    }
+
+    double slope;
+    if (delta >= length) {
+        // Elevation drop meets or exceeds the conduit length (legacy WARNING 08)
+        slope = delta / length;
+        if (warn)
+            ctx.warnings.push_back(
+                format_warning(WARN_ELEV_DROP_EXCEEDS, ctx.link_names.name_of(j)));
+    } else {
+        // slope = elev drop / horizontal distance
+        slope = delta / std::sqrt(length * length - delta * delta);
+    }
+
+    // Apply minimum slope (legacy WARNING 05). Legacy conduit_getSlope
+    // (link.c:1291-1298) RETURNS the positive MinSlope for SF/KW routing
+    // before the adverse-sign flip — a sub-MinSlope adverse conduit is
+    // sanitized to a positive slope under those models.
+    // MIN_SLOPE is written in PERCENT (legacy project.c:737 `MinSlope
+    // /= 100.0` at read; the option keeps the percent here so the
+    // writers echo it): a deck's `MIN_SLOPE 0.1` is a slope of 0.001.
+    // Applied as 0.1 it clamped force-main-reynolds' 0.03 conduits to
+    // 0.1 and put the normal-flow limit (beta) 10x high.
+    const double min_slope = ctx.options.min_slope / 100.0;
+    bool min_slope_kw_sf = false;
+    if (min_slope > 0.0 && slope < min_slope) {
+        slope = min_slope;
+        if (warn)
+            ctx.warnings.push_back(format_warning(WARN_MIN_SLOPE, ctx.link_names.name_of(j)));
+        min_slope_kw_sf = (ctx.options.routing_model == RoutingModel::STEADY ||
+                           ctx.options.routing_model == RoutingModel::KINWAVE);
+    }
+
+    // Negative slope for adverse gradient
+    if (elev1 < elev2 && !min_slope_kw_sf)
+        slope = -slope;
+    return slope;
+}
+
+void refresh_conduit_slope(SimulationContext& ctx, int j) {
+    if (ctx.state != EngineState::OPENED || j < 0 || j >= ctx.n_links())
+        return;
+    const auto uj = static_cast<std::size_t>(j);
+    const int n1 = ctx.links.node1[uj];
+    const int n2 = ctx.links.node2[uj];
+    const int cr = ctx.link_subtypes.conduit_row(j);
+    if (ctx.links.type[uj] != LinkType::CONDUIT || cr < 0 || n1 < 0 || n2 < 0 ||
+        n1 >= ctx.n_nodes() || n2 >= ctx.n_nodes())
+        return;
+    // The open's guards: a conduit without a length gets no slope.
+    const auto ucr = static_cast<std::size_t>(cr);
+    if (ctx.link_subtypes.conduits.length[ucr] <= 0.0)
+        return;
+    const double length = conduit_true_length(ctx, j);
+    if (length <= 0.0)
+        return;
+    ctx.link_subtypes.conduits.slope[ucr] = conduit_slope(ctx, j, length, false);
+    recompute_conduit_flow_properties(ctx, j);
+}
+
+std::span<const int> node_links(SimulationContext& ctx, int node) {
+    auto& index = ctx.node_link_index;
+    const int n_nodes = ctx.n_nodes();
+    const int n_links = ctx.n_links();
+    if (index.generation != ctx.link_ends_generation || index.n_links != n_links ||
+        index.start.size() != static_cast<std::size_t>(n_nodes) + 1) {
+        const auto ends = [&](int j, auto&& visit) {
+            const auto uj = static_cast<std::size_t>(j);
+            const int a = ctx.links.node1[uj];
+            const int b = ctx.links.node2[uj];
+            if (a >= 0 && a < n_nodes)
+                visit(static_cast<std::size_t>(a));
+            if (b >= 0 && b < n_nodes && b != a)
+                visit(static_cast<std::size_t>(b));
+        };
+        auto& start = index.start;
+        start.assign(static_cast<std::size_t>(n_nodes) + 1, 0);
+        for (int j = 0; j < n_links; ++j)
+            ends(j, [&](std::size_t n) { ++start[n + 1]; });
+        for (std::size_t n = 0; n + 1 < start.size(); ++n)
+            start[n + 1] += start[n];
+        index.links.resize(static_cast<std::size_t>(start.back()));
+        std::vector<int> next(start.begin(), start.end() - 1);
+        for (int j = 0; j < n_links; ++j)
+            ends(j, [&](std::size_t n) { index.links[static_cast<std::size_t>(next[n]++)] = j; });
+        index.generation = ctx.link_ends_generation;
+        index.n_links = n_links;
+    }
+    if (node < 0 || node >= n_nodes)
+        return {};
+    const auto first = static_cast<std::size_t>(index.start[static_cast<std::size_t>(node)]);
+    const auto last = static_cast<std::size_t>(index.start[static_cast<std::size_t>(node) + 1]);
+    return std::span<const int>(index.links).subspan(first, last - first);
+}
+
+void refresh_node_conduit_slopes(SimulationContext& ctx, int node) {
+    if (ctx.state != EngineState::OPENED)
+        return;
+    for (const int j : node_links(ctx, node))
+        refresh_conduit_slope(ctx, j);
+}
+
+void refresh_transect_conduit_slopes(SimulationContext& ctx, int transect) {
+    if (ctx.state != EngineState::OPENED)
+        return;
+    for (int j = 0; j < ctx.n_links(); ++j)
+        if (conduit_transect(ctx, j) == transect)
+            refresh_conduit_slope(ctx, j);
 }
 
 void recompute_conduit_flow_properties(SimulationContext& ctx, int j) {
@@ -1774,6 +1939,9 @@ void convert_internal_to_display(SimulationContext& ctx) {
         const auto ui = static_cast<std::size_t>(i);
         ctx.nodes.invert_elev[ui] *= len;
         ctx.nodes.full_depth[ui] *= len;
+        // Not an input field (the open records it, already internal), but the writers restore it.
+        if (ui < ctx.nodes.full_depth_authored.size())
+            ctx.nodes.full_depth_authored[ui] *= len;
         ctx.nodes.init_depth[ui] *= len;
         ctx.nodes.sur_depth[ui] *= len;
         ctx.nodes.ponded_area[ui] *= area;
@@ -1864,14 +2032,18 @@ void convert_internal_to_display(SimulationContext& ctx) {
  * conversion.
  *
  * @param[in] ctx Borrowed coherent base link/type/direction/shape arrays and offset convention.
- * @return True for ELEVATION offsets, any negative direction flag or positive sediment depth on
- *     FILLED_CIRCULAR conduit.
+ * @return True for ELEVATION offsets, any negative direction flag, positive sediment depth on
+ *     FILLED_CIRCULAR conduit or a node full depth the open raised to a link's crown.
  */
 bool needs_authored_conversion(const SimulationContext& ctx) {
     if (ctx.options.link_offsets == 1)
         return true;
     for (int j = 0; j < ctx.n_links(); ++j)
         if (ctx.links.direction[static_cast<std::size_t>(j)] < 0)
+            return true;
+    // A node the open raised to a link's crown is saved at the depth it states.
+    for (const double d : ctx.nodes.full_depth_authored)
+        if (!std::isnan(d))
             return true;
     // A partly filled circular conduit carries its sediment bump in offset1/2
     // (resolve_cross_references, legacy link.c:1072-1077); the file must get
@@ -1885,6 +2057,34 @@ bool needs_authored_conversion(const SimulationContext& ctx) {
     }
     return false;
 }
+
+namespace {
+
+/// Whether the routing model reverses adverse conduits: DYNWAVE, as legacy does, and FV (see the
+/// reversal in resolve_cross_references).
+bool reverses_adverse_slopes(const SimulationContext& ctx) {
+    return ctx.options.routing_model == RoutingModel::DYNWAVE ||
+           ctx.options.routing_model == RoutingModel::FV;
+}
+
+/// Reverse conduit @p j (matching legacy conduit_reverse in link.c): swap its end nodes, offsets
+/// and inlet/outlet losses, negate its initial flow and slope, and flip its direction.
+void reverse_conduit(SimulationContext& ctx, int j) {
+    const auto uj = static_cast<std::size_t>(j);
+    std::swap(ctx.links.node1[uj], ctx.links.node2[uj]);
+    std::swap(ctx.links.offset1[uj], ctx.links.offset2[uj]);
+    ctx.links.direction[uj] *= -1;
+    ctx.links.q0[uj] = -ctx.links.q0[uj];
+    const int cr = ctx.link_subtypes.conduit_row(j);
+    if (cr >= 0) {
+        const auto ucr = static_cast<std::size_t>(cr);
+        std::swap(ctx.link_subtypes.conduits.loss_inlet[ucr],
+                  ctx.link_subtypes.conduits.loss_outlet[ucr]);
+        ctx.link_subtypes.conduits.slope[ucr] = -ctx.link_subtypes.conduits.slope[ucr];
+    }
+}
+
+} // namespace
 
 // Un-reverse adverse-slope conduits. Offsets/losses travel with their node, so
 // swapping both pairs keeps them aligned. Vertices were never touched by the
@@ -1924,6 +2124,23 @@ int restore_authored_orientation(SimulationContext& ctx) {
     return n;
 }
 
+int reverse_adverse_conduits(SimulationContext& ctx) {
+    if (!reverses_adverse_slopes(ctx))
+        return 0;
+    int n = 0;
+    for (int j = 0; j < ctx.n_links(); ++j) {
+        const auto uj = static_cast<std::size_t>(j);
+        const int cr = ctx.link_subtypes.conduit_row(j);
+        if (ctx.links.type[uj] != LinkType::CONDUIT || cr < 0 ||
+            ctx.links.xsect_shape[uj] == XsectShape::DUMMY ||
+            !(ctx.link_subtypes.conduits.slope[static_cast<std::size_t>(cr)] < 0.0))
+            continue;
+        reverse_conduit(ctx, j);
+        ++n;
+    }
+    return n;
+}
+
 /**
  * @brief Undo conduit orientation, sediment offsets and elevation-offset normalization.
  *
@@ -1943,6 +2160,15 @@ void convert_internal_to_authored(SimulationContext& ctx) {
 
     // (1) Orientation.
     restore_authored_orientation(ctx);
+
+    // (1a) Node full depth: the open raised it to a connected link's crown (legacy link_validate);
+    // the file keeps the depth the model states. Converted with full_depth when display units are.
+    for (int n = 0; n < n_nodes; ++n) {
+        const auto un = static_cast<std::size_t>(n);
+        if (un < ctx.nodes.full_depth_authored.size() &&
+            !std::isnan(ctx.nodes.full_depth_authored[un]))
+            ctx.nodes.full_depth[un] = ctx.nodes.full_depth_authored[un];
+    }
 
     // (1b) FILLED_CIRCULAR: resolve_cross_references raised both offsets by the
     // sediment depth yBot (legacy link.c:1072-1077) so the hydraulics see the
@@ -2170,7 +2396,8 @@ static void resolve_inlet_references(SimulationContext& ctx) {
             continue;
         const int c = ctx.find_curve(ctx.inlets.curve_id[ui]);
         if (c < 0) {
-            ctx.errors.push_back(format_error(ERR_NAME, ctx.inlets.curve_id[ui]));
+            ctx.push_row_error(format_error(ERR_NAME, ctx.inlets.curve_id[ui]), "INLETS",
+                               ctx.inlets.names[ui]);
             continue;
         }
         const TableType tt = ctx.tables[c].type;
@@ -2181,9 +2408,9 @@ static void resolve_inlet_references(SimulationContext& ctx) {
         else {
             // Legacy drops the usage (WARN12); the curve itself is the defect,
             // so report it against the only curve-specific parse code we have.
-            ctx.errors.push_back(
-                format_error(ERR_CURVE_SEQUENCE, ctx.inlets.curve_id[ui],
-                             "(a custom inlet needs a DIVERSION or RATING curve)"));
+            ctx.push_row_error(format_error(ERR_CURVE_SEQUENCE, ctx.inlets.curve_id[ui],
+                                            "(a custom inlet needs a DIVERSION or RATING curve)"),
+                               "INLETS", ctx.inlets.names[ui]);
             continue;
         }
         ctx.inlets.curve_index[ui] = c;
@@ -2207,9 +2434,11 @@ static void resolve_inlet_references(SimulationContext& ctx) {
                         di = i;
                         break;
                     }
+                // At the [INLET_JUNCTIONS] row when the open fails (benchmarks #10).
                 if (di < 0)
-                    ctx.errors.push_back(format_error(ERR_IJ_DESIGN, node_name,
-                                                      "('" + U.pending_design_name[ur] + "')"));
+                    ctx.push_row_error(format_error(ERR_IJ_DESIGN, node_name,
+                                                    "('" + U.pending_design_name[ur] + "')"),
+                                       "INLET_JUNCTIONS", node_name);
                 U.design_index[ur] = di;
                 U.pending_design_name[ur].clear();
             }
@@ -2220,8 +2449,9 @@ static void resolve_inlet_references(SimulationContext& ctx) {
                 const bool bad = (ci < 0) || (ci == host_node) ||
                                  ctx.nodes.is_virtual[static_cast<std::size_t>(ci)] != 0;
                 if (bad)
-                    ctx.errors.push_back(format_error(ERR_IJ_CAPTURE_NODE, node_name,
-                                                      "('" + U.pending_capture_name[ur] + "')"));
+                    ctx.push_row_error(format_error(ERR_IJ_CAPTURE_NODE, node_name,
+                                                    "('" + U.pending_capture_name[ur] + "')"),
+                                       "INLET_JUNCTIONS", node_name);
                 U.node_index[ur] = bad ? -1 : ci;
                 U.pending_capture_name[ur].clear();
             }
@@ -2231,7 +2461,8 @@ static void resolve_inlet_references(SimulationContext& ctx) {
             // inlet_readUsageParams parity) if the node never appeared.
             const int ci = ctx.node_names.find(U.pending_capture_name[ur]);
             if (ci < 0)
-                ctx.errors.push_back(format_error(ERR_NAME, U.pending_capture_name[ur]));
+                ctx.push_row_error(format_error(ERR_NAME, U.pending_capture_name[ur]),
+                                   "INLET_USAGE", ctx.link_names.name_of(U.link_index[ur]));
             U.node_index[ur] = ci;
             U.pending_capture_name[ur].clear();
         }
@@ -2539,6 +2770,10 @@ StandardSection resolve_standard_section(SimulationContext& ctx, int j, ExactCir
     XSectParams xs;
     double p[4] = {ctx.links.xsect_geom1[uj], ctx.links.xsect_geom2[uj], ctx.links.xsect_geom3[uj],
                    ctx.links.xsect_geom4[uj]};
+    // Legacy link_readXsectParams ignores Geom3 and Geom4 of an open rectangle that is
+    // not a conduit (link.c:255).
+    if (shape == XsectShape::RECT_OPEN && ctx.links.type[uj] != LinkType::CONDUIT)
+        p[2] = p[3] = 0.0;
     const int rc = xsect::setParams(xs, link::translateShape(shape), p, ucf_len);
     if (rc != 0)
         return StandardSection::REFUSED;
@@ -2665,6 +2900,26 @@ XSectParams custom_full_values(const SimulationContext& ctx, int ti, double y_fu
 
 } // namespace
 
+void build_street_table(const SimulationContext& ctx, int s, transect::TransectData& td) {
+    const auto su = static_cast<std::size_t>(s);
+    const int us = ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
+    // legacy street_readParams DIVIDES by UCF(LENGTH) (street.c:125-132);
+    // multiplying by the inverse differs by an ulp in SI
+    const double ucf_len = ucf::Ucf[ucf::LENGTH][static_cast<std::size_t>(us)];
+    street::StreetParams sp;
+    sp.width = ctx.streets.t_crown[su] / ucf_len;
+    sp.curb_height = ctx.streets.h_curb[su] / ucf_len;
+    sp.slope = ctx.streets.sx[su] / 100.0; // % → fraction
+    sp.roughness = ctx.streets.n_road[su];
+    sp.gutter_depression = ctx.streets.gutter_depres[su] / ucf_len;
+    sp.gutter_width = ctx.streets.gutter_width[su] / ucf_len;
+    sp.sides = ctx.streets.sides[su];
+    sp.back_width = ctx.streets.back_width[su] / ucf_len;
+    sp.back_slope = ctx.streets.back_slope[su] / 100.0; // % → fraction
+    sp.back_roughness = ctx.streets.back_n[su];
+    street::buildTransect(sp, td);
+}
+
 void resolve_cross_references(SimulationContext& ctx) {
     // -------------------------------------------------------------------------
     // Final counts → allocate SoA arrays to exact size
@@ -2759,13 +3014,17 @@ void resolve_cross_references(SimulationContext& ctx) {
     // -------------------------------------------------------------------------
     const std::string inp_dir = openswmm::io::parentDir(ctx.inp_file_path);
     resolve_external_file_slots(ctx, inp_dir);
-    const auto validate_snow_rows = [&](const auto& rows) {
+    // An undefined snowpack is ERROR 209 at its row, as legacy reports an undefined name
+    // (benchmarks #10 P9b c-names); a row from no .inp has no line.
+    const auto validate_snow_rows = [&](const auto& rows, const char* section) {
         for (const auto& [key, row] : rows)
             if (!ieq(row.pack, "NONE") && ctx.snowpack_names.find(row.pack) < 0)
-                ctx.errors.push_back("[2D_SNOW] Unknown snowpack: " + row.pack);
+                ctx.push_error_at(
+                    token_error(ERR_NAME, row.pack, "[" + std::string(section) + "] snowpack"),
+                    section, row.line);
     };
-    validate_snow_rows(ctx.snowpacks.mesh_config.defaults);
-    validate_snow_rows(ctx.snowpacks.mesh_config.cells);
+    validate_snow_rows(ctx.snowpacks.mesh_config.defaults, "2D_SNOW_DEFAULTS");
+    validate_snow_rows(ctx.snowpacks.mesh_config.cells, "2D_SNOW");
     if (const auto error = ctx.snowpacks.config.parameters.validate(); !error.empty())
         ctx.errors.push_back("[UEB_OPTIONS] " + error);
     if (!ctx.snowpacks.config.met_file.empty()) {
@@ -2845,6 +3104,12 @@ void resolve_cross_references(SimulationContext& ctx) {
         if (ctx.gages.ts_index[ug] < 0 && ctx.gages.source[ug] == RainSource::TIMESERIES &&
             !ctx.gages.ts_name[ug].empty()) {
             ctx.gages.ts_index[ug] = ctx.find_timeseries(ctx.gages.ts_name[ug]);
+            // Legacy readGageSeriesFormat refuses a series not in [TIMESERIES] with ERROR 209
+            // naming it, InpWriter's '*' for a gage with no series too; v6 ran the gage without
+            // rain, silently (benchmarks #10).
+            if (ctx.gages.ts_index[ug] < 0)
+                ctx.push_row_error(format_error(ERR_NAME, ctx.gages.ts_name[ug]), "RAINGAGES",
+                                   ctx.gage_names.name_of(g));
         }
 
         // SR-1a: late resolution for [SOFT_RAINGAGES] TIMESERIES spread names.
@@ -2901,7 +3166,8 @@ void resolve_cross_references(SimulationContext& ctx) {
                 // Outlet references neither a node nor a subcatchment — legacy
                 // raises a fatal ERR_NAME (209 undefined object). Surface it so
                 // the open fails instead of silently dropping the outlet.
-                ctx.errors.push_back(format_error(ERR_NAME, name));
+                ctx.push_row_error(format_error(ERR_NAME, name), "SUBCATCHMENTS",
+                                   ctx.subcatch_names.name_of(s));
             }
         }
     }
@@ -2925,7 +3191,8 @@ void resolve_cross_references(SimulationContext& ctx) {
             continue;
         ctx.subcatches.gw_aquifer[us] = ctx.aquifer_names.find(nm);
         if (ctx.subcatches.gw_aquifer[us] < 0)
-            ctx.errors.push_back(format_error(ERR_NAME, nm));
+            ctx.push_row_error(format_error(ERR_NAME, nm), "GROUNDWATER",
+                               ctx.subcatch_names.name_of(si));
     }
     ctx.pending_gw_aquifers.clear();
     for (const auto& [si, nm] : ctx.pending_gw_nodes) {
@@ -2936,7 +3203,8 @@ void resolve_cross_references(SimulationContext& ctx) {
             continue;
         ctx.subcatches.gw_node[us] = ctx.node_names.find(nm);
         if (ctx.subcatches.gw_node[us] < 0)
-            ctx.errors.push_back(format_error(ERR_NAME, nm));
+            ctx.push_row_error(format_error(ERR_NAME, nm), "GROUNDWATER",
+                               ctx.subcatch_names.name_of(si));
     }
     ctx.pending_gw_nodes.clear();
 
@@ -2965,7 +3233,8 @@ void resolve_cross_references(SimulationContext& ctx) {
             // with no pack and no diagnostic: it simply never accumulated
             // snow, and a deck legacy refuses ran to completion. Mirrors the
             // IRREGULAR transect and CUSTOM curve checks.
-            ctx.errors.push_back(format_error(ERR_NAME, name));
+            ctx.push_row_error(format_error(ERR_NAME, name), "SUBCATCHMENTS",
+                               ctx.subcatch_names.name_of(s));
     }
 
     // -------------------------------------------------------------------------
@@ -2992,7 +3261,8 @@ void resolve_cross_references(SimulationContext& ctx) {
             ctx.subcatches.gage[us] = idx;
         } else {
             ctx.subcatches.gage[us] = -1;
-            ctx.errors.push_back(format_error(ERR_NAME, name));
+            ctx.push_row_error(format_error(ERR_NAME, name), "SUBCATCHMENTS",
+                               ctx.subcatch_names.name_of(s));
         }
     }
 
@@ -3053,7 +3323,8 @@ void resolve_cross_references(SimulationContext& ctx) {
         if (S.curve[ur] < 0 && !S.curve_name[ur].empty()) {
             S.curve[ur] = ctx.find_curve(S.curve_name[ur]);
             if (S.curve[ur] < 0)
-                ctx.errors.push_back(format_error(ERR_NAME, S.curve_name[ur]));
+                ctx.push_row_error(format_error(ERR_NAME, S.curve_name[ur]), "STORAGE",
+                                   ctx.node_names.name_of(i));
         }
     }
 
@@ -3068,7 +3339,8 @@ void resolve_cross_references(SimulationContext& ctx) {
             continue;
         const int sc = ctx.subcatch_names.find(name);
         if (sc < 0)
-            ctx.errors.push_back(format_error(ERR_NAME, name));
+            ctx.push_row_error(format_error(ERR_NAME, name), "OUTFALLS",
+                               ctx.node_names.name_of(outfalls.node_idx[r]));
         else
             outfalls.route_to[r] = sc;
     }
@@ -3098,7 +3370,7 @@ void resolve_cross_references(SimulationContext& ctx) {
         const std::string& nm = O.param_name[ur];
         const int t = nm.empty() ? -1 : (is_tidal ? ctx.find_curve(nm) : ctx.find_timeseries(nm));
         if (t < 0) {
-            ctx.errors.push_back(format_error(ERR_NAME, nm));
+            ctx.push_row_error(format_error(ERR_NAME, nm), "OUTFALLS", ctx.node_names.name_of(i));
             continue;
         }
         // Enforce the referent kind legacy got for free from separate
@@ -3106,7 +3378,7 @@ void resolve_cross_references(SimulationContext& ctx) {
         const bool is_ts =
             (ctx.tables.tables[static_cast<std::size_t>(t)].type == TableType::TIMESERIES);
         if (is_tidal == is_ts) {
-            ctx.errors.push_back(format_error(ERR_NAME, nm));
+            ctx.push_row_error(format_error(ERR_NAME, nm), "OUTFALLS", ctx.node_names.name_of(i));
             continue;
         }
         O.param[ur] = static_cast<double>(t);
@@ -3132,7 +3404,8 @@ void resolve_cross_references(SimulationContext& ctx) {
             continue;
         ctx.link_subtypes.pumps.curve[upr] = ctx.find_curve(ctx.links.pump_curve_name[uj]);
         if (ctx.link_subtypes.pumps.curve[upr] < 0)
-            ctx.errors.push_back(format_error(ERR_NAME, ctx.links.pump_curve_name[uj]));
+            ctx.push_row_error(format_error(ERR_NAME, ctx.links.pump_curve_name[uj]), "PUMPS",
+                               ctx.link_names.name_of(j));
     }
 
     // Outlet (TABULAR) rating curve name resolution — curve name stored in
@@ -3154,7 +3427,8 @@ void resolve_cross_references(SimulationContext& ctx) {
             continue;
         ctx.link_subtypes.outlets.curve[uolr] = ctx.find_curve(ctx.links.pump_curve_name[uj]);
         if (ctx.link_subtypes.outlets.curve[uolr] < 0)
-            ctx.errors.push_back(format_error(ERR_NAME, ctx.links.pump_curve_name[uj]));
+            ctx.push_row_error(format_error(ERR_NAME, ctx.links.pump_curve_name[uj]), "OUTLETS",
+                               ctx.link_names.name_of(j));
     }
 
     // Weir discharge-coefficient curve (legacy Weir.cdCurve, the [WEIRS]
@@ -3173,7 +3447,8 @@ void resolve_cross_references(SimulationContext& ctx) {
             continue;
         ctx.link_subtypes.weirs.cd_curve[uwr] = ctx.find_curve(ctx.links.pump_curve_name[uj]);
         if (ctx.link_subtypes.weirs.cd_curve[uwr] < 0)
-            ctx.errors.push_back(format_error(ERR_NAME, ctx.links.pump_curve_name[uj]));
+            ctx.push_row_error(format_error(ERR_NAME, ctx.links.pump_curve_name[uj]), "WEIRS",
+                               ctx.link_names.name_of(j));
     }
 
     // Convert pump startup/shutoff depths from display units → internal (ft)
@@ -3222,15 +3497,17 @@ void resolve_cross_references(SimulationContext& ctx) {
     // -------------------------------------------------------------------------
     // [INFLOWS] / [DWF] / [RDII] node re-resolution
     // -------------------------------------------------------------------------
-    // These sections may precede the node sections in the .inp — handlers
-    // store the raw node name and defer resolution here (legacy two-pass
-    // parsing is order-independent). A name that still fails to resolve is
-    // a fatal input error, matching legacy error_setInpError(ERR_NAME, ...)
-    // in inflow_readExtInflow/inflow_readDwfInflow/rdii_readRdiiInflow.
+    // The .inp reader reads these sections after every other one and refuses
+    // a row whose node is undefined (InflowsHandler). A row from another
+    // source (a GeoPackage, the API) may still name a node not yet resolved:
+    // a name that still fails to resolve is a fatal input error, matching
+    // legacy error_setInpError(ERR_NAME, ...) in inflow_readExtInflow/
+    // inflow_readDwfInflow/rdii_readRdiiInflow.
     // Iterate backwards so erase() keeps remaining indices valid.
     {
         auto resolve_node_rows = [&ctx](auto& store, std::vector<int>& idx,
-                                        const std::vector<std::string>& names) {
+                                        const std::vector<std::string>& names,
+                                        const char* section) {
             for (int i = store.count() - 1; i >= 0; --i) {
                 auto ui = static_cast<std::size_t>(i);
                 if (idx[ui] >= 0)
@@ -3240,14 +3517,17 @@ void resolve_cross_references(SimulationContext& ctx) {
                     idx[ui] = ctx.node_names.find(name);
                     if (idx[ui] >= 0)
                         continue;
-                    ctx.errors.push_back(format_error(ERR_NAME, name));
+                    ctx.push_row_error(format_error(ERR_NAME, name), section, name);
                 }
                 store.erase(i); // never expose an unresolved row downstream
             }
         };
-        resolve_node_rows(ctx.ext_inflows, ctx.ext_inflows.node_idx, ctx.ext_inflows.node_name);
-        resolve_node_rows(ctx.dwf_inflows, ctx.dwf_inflows.node_idx, ctx.dwf_inflows.node_name);
-        resolve_node_rows(ctx.rdii_assigns, ctx.rdii_assigns.node_idx, ctx.rdii_assigns.node_name);
+        resolve_node_rows(ctx.ext_inflows, ctx.ext_inflows.node_idx, ctx.ext_inflows.node_name,
+                          "INFLOWS");
+        resolve_node_rows(ctx.dwf_inflows, ctx.dwf_inflows.node_idx, ctx.dwf_inflows.node_name,
+                          "DWF");
+        resolve_node_rows(ctx.rdii_assigns, ctx.rdii_assigns.node_idx, ctx.rdii_assigns.node_name,
+                          "RDII");
     }
 
     // -------------------------------------------------------------------------
@@ -3259,28 +3539,32 @@ void resolve_cross_references(SimulationContext& ctx) {
         std::unordered_map<std::string, int, CiHash, CiEqual> pattern_by_name;
         for (int k = 0; k < ctx.patterns.count(); ++k)
             pattern_by_name.emplace(ctx.patterns.names[static_cast<std::size_t>(k)], k);
-        auto check = [&](const std::string& name) {
-            if (!name.empty() && pattern_by_name.find(name) == pattern_by_name.end())
-                ctx.errors.push_back(format_error(ERR_NAME, name));
+        auto check = [&](const std::string& name, const char* section, const std::string& node) {
+            if (!name.empty() && pattern_by_name.find(name) == pattern_by_name.end() &&
+                ctx.declared_patterns.count(name) == 0)
+                ctx.push_row_error(format_error(ERR_NAME, name), section, node);
         };
-        for (const auto& name : ctx.ext_inflows.pattern_name)
-            check(name);
+        for (int i = 0; i < ctx.ext_inflows.count(); ++i)
+            check(ctx.ext_inflows.pattern_name[static_cast<std::size_t>(i)], "INFLOWS",
+                  ctx.ext_inflows.node_name[static_cast<std::size_t>(i)]);
         // A pollutant inflow's type is CONCEN or MASS (legacy inflow.c ERR_KEYWORD otherwise;
-        // InflowsHandler has already read the legacy prefix forms). FLOW is what this engine
-        // stores when a row gives no type.
+        // InflowsHandler has already checked .inp rows). FLOW is what swmm_ext_inflow_add stores
+        // when given no type: such a row runs as CONCEN and InpWriter writes it CONCEN.
         for (int i = 0; i < ctx.ext_inflows.count(); ++i) {
             const auto ui = static_cast<std::size_t>(i);
             const std::string& type = ctx.ext_inflows.inflow_type[ui];
             if (ctx.pollutant_names.find(ctx.ext_inflows.constituent[ui]) >= 0 &&
                 type != "CONCEN" && type != "MASS" && type != "FLOW")
-                ctx.errors.push_back(format_error(ERR_KEYWORD, type));
+                ctx.push_row_error(format_error(ERR_KEYWORD, type), "INFLOWS",
+                                   ctx.ext_inflows.node_name[ui]);
         }
         for (int i = 0; i < ctx.dwf_inflows.count(); ++i) {
             const auto ui = static_cast<std::size_t>(i);
-            check(ctx.dwf_inflows.pat1[ui]);
-            check(ctx.dwf_inflows.pat2[ui]);
-            check(ctx.dwf_inflows.pat3[ui]);
-            check(ctx.dwf_inflows.pat4[ui]);
+            const std::string& node = ctx.dwf_inflows.node_name[ui];
+            check(ctx.dwf_inflows.pat1[ui], "DWF", node);
+            check(ctx.dwf_inflows.pat2[ui], "DWF", node);
+            check(ctx.dwf_inflows.pat3[ui], "DWF", node);
+            check(ctx.dwf_inflows.pat4[ui], "DWF", node);
         }
     }
 
@@ -3358,12 +3642,21 @@ void resolve_cross_references(SimulationContext& ctx) {
             const bool link = iq.is_link[ui] != 0;
             const auto& en = iq.elem_name[ui];
             const auto& cons = iq.constituent[ui];
+            // An unknown name is placed at the first inline row that names it, when the open
+            // fails (benchmarks #10); a sidecar row has no line.
+            const auto push_name_error = [&](std::string msg, const std::string& name, int token) {
+                if (ui < iq.from_file.size() && iq.from_file[ui] != 0)
+                    ctx.errors.push_back(std::move(msg));
+                else
+                    ctx.push_row_error(std::move(msg), "INITIAL_QUALITY", name, token);
+            };
 
             // Element name → index.
             iq.elem_idx[ui] = link ? ctx.link_names.find(en) : ctx.node_names.find(en);
             if (iq.elem_idx[ui] < 0) {
-                ctx.errors.push_back(std::string("[INITIAL_QUALITY] unknown ") +
-                                     (link ? "link" : "node") + " '" + en + "'.");
+                push_name_error(std::string("[INITIAL_QUALITY] unknown ") +
+                                    (link ? "link" : "node") + " '" + en + "'.",
+                                en, 1);
                 iq.erase(i);
                 continue;
             }
@@ -3401,11 +3694,12 @@ void resolve_cross_references(SimulationContext& ctx) {
                     }
                 }
                 if (!resolved) {
-                    ctx.errors.push_back("[INITIAL_QUALITY] unknown constituent '" + cons +
-                                         "' at " + std::string(link ? "link" : "node") + " '" + en +
-                                         "' — [POLLUTANTS] names, reactions-component "
-                                         "species and __WATER_AGE__/__TEMPERATURE__ are "
-                                         "accepted here.");
+                    push_name_error("[INITIAL_QUALITY] unknown constituent '" + cons + "' at " +
+                                        std::string(link ? "link" : "node") + " '" + en +
+                                        "' — [POLLUTANTS] names, reactions-component "
+                                        "species and __WATER_AGE__/__TEMPERATURE__ are "
+                                        "accepted here.",
+                                    cons, 2);
                     iq.erase(i);
                     continue;
                 }
@@ -3461,19 +3755,21 @@ void resolve_cross_references(SimulationContext& ctx) {
     // loaded silently orphaned and then written back out with '*' end nodes.
     // Runs before any consumer of links.node1/node2 further down this function.
     {
-        auto resolve_end = [&ctx, n_nodes](int& idx, const std::string& name) {
+        auto resolve_end = [&ctx, n_nodes](int li, int& idx, const std::string& name) {
             if (idx >= 0 && idx < n_nodes)
                 return;
             idx = ctx.node_names.find(name);
             if (idx < 0)
-                ctx.errors.push_back(format_error(ERR_NAME, name));
+                ctx.push_row_error(format_error(ERR_NAME, name),
+                                   link_section(ctx.links.type[static_cast<std::size_t>(li)]),
+                                   ctx.link_names.name_of(li));
         };
         for (const auto& [li, names] : ctx.pending_link_nodes) {
             if (li < 0 || li >= ctx.links.count())
                 continue;
             auto ul = static_cast<std::size_t>(li);
-            resolve_end(ctx.links.node1[ul], names.first);
-            resolve_end(ctx.links.node2[ul], names.second);
+            resolve_end(li, ctx.links.node1[ul], names.first);
+            resolve_end(li, ctx.links.node2[ul], names.second);
         }
         ctx.pending_link_nodes.clear();
     }
@@ -3527,22 +3823,21 @@ void resolve_cross_references(SimulationContext& ctx) {
         if (D.link[ur] < 0 && !D.link_name[ur].empty() && D.link_name[ur] != "*") {
             D.link[ur] = ctx.link_names.find(D.link_name[ur]);
             if (D.link[ur] < 0) {
-                ctx.errors.push_back(format_error(ERR_NAME, D.link_name[ur]));
+                ctx.push_row_error(format_error(ERR_NAME, D.link_name[ur]), "DIVIDERS",
+                                   ctx.node_names.name_of(i));
                 bad_name = true;
             }
         }
-        // legacy divider_validate (node.c:1212-1217): the diversion link must
-        // exist and touch the divider, else ERROR 136. A divider without one
-        // used to run with an undefined split.
-        const int dl = D.link[ur];
-        if (!bad_name && (dl < 0 || dl >= n_links ||
-                          (ctx.links.node1[static_cast<std::size_t>(dl)] != i &&
-                           ctx.links.node2[static_cast<std::size_t>(dl)] != i)))
-            ctx.errors.push_back(format_error(ERR_DIVIDER_LINK, ctx.node_names.name_of(i)));
-
-        // Re-resolve diversion curve name → index (TABULAR dividers)
-        if (D.curve[ur] < 0 && !D.curve_name[ur].empty())
+        // Re-resolve diversion curve name → index (TABULAR dividers). Legacy
+        // divider_readParams: an unknown curve is ERROR 209, read after the
+        // diversion link; v6 left the curve unresolved without a word
+        // (benchmarks #10).
+        if (D.curve[ur] < 0 && !D.curve_name[ur].empty()) {
             D.curve[ur] = ctx.find_curve(D.curve_name[ur]);
+            if (D.curve[ur] < 0 && D.method[ur] == DividerType::TABULAR && !bad_name)
+                ctx.push_row_error(format_error(ERR_NAME, D.curve_name[ur]), "DIVIDERS",
+                                   ctx.node_names.name_of(i));
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -3721,7 +4016,9 @@ void resolve_cross_references(SimulationContext& ctx) {
             }
         }
         if (!valid || !(ctx.links.xsect_geom1[uj] > 0.0))
-            ctx.errors.push_back(format_error(ERR_REGULATOR_SHAPE, ctx.link_names.name_of(j)));
+            ctx.validation_errors.emplace_back(
+                SimulationContext::ValidationStage::LINKS,
+                format_error(ERR_REGULATOR_SHAPE, ctx.link_names.name_of(j)));
     }
 
     // -------------------------------------------------------------------------
@@ -3816,11 +4113,18 @@ void resolve_cross_references(SimulationContext& ctx) {
         // parity notes on the legacy transforms live with the helper.
         const int t_us = ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
         const double t_ucf = ucf::Ucf[ucf::LENGTH][static_cast<std::size_t>(t_us)];
+        // The .inp reader checks the transects it reads as legacy does (handle_transects); a
+        // transect from elsewhere without channel roughness is refused here.
+        const bool read_transects =
+            std::any_of(ctx.input_section_ranges.begin(), ctx.input_section_ranges.end(),
+                        [](const auto& r) { return r.section == "TRANSECTS"; });
         for (int t = 0; t < nt; ++t) {
             auto ut = static_cast<std::size_t>(t);
             auto& td = ctx.transect_tables[ut];
             if (!transect::buildFromStore(ctx.transects, t, t_ucf, td)) {
-                ctx.errors.push_back(format_error(ERR_TRANSECT_MANNING, td.name));
+                if (!read_transects)
+                    ctx.push_row_error(format_error(ERR_TRANSECT_MANNING, td.name), "TRANSECTS",
+                                       td.name, 1);
                 continue;
             }
         }
@@ -3849,11 +4153,13 @@ void resolve_cross_references(SimulationContext& ctx) {
                     // degenerate to zero area with no diagnostic — the state a
                     // corrupted save produced. Lenient opens still load for
                     // repair; strict opens must fail loudly.
-                    ctx.errors.push_back(format_error(ERR_NAME, tname));
+                    ctx.push_row_error(format_error(ERR_NAME, tname), "XSECTIONS",
+                                       ctx.link_names.name_of(j));
             } else if (ctx.links.xsect_curve[uj] < 0) {
                 // No name and no resolved index: an IRREGULAR link with no
                 // transect at all is as dead as a dangling one.
-                ctx.errors.push_back(format_error(ERR_NAME, ctx.link_names.name_of(j)));
+                ctx.push_row_error(format_error(ERR_NAME, ctx.link_names.name_of(j)), "XSECTIONS",
+                                   ctx.link_names.name_of(j));
             }
             int ci = ctx.links.xsect_curve[uj];
             if (ci >= 0 && ci < nt) {
@@ -3944,7 +4250,8 @@ void resolve_cross_references(SimulationContext& ctx) {
                 // falling through left the link with no shape table at all, so
                 // it ran at zero area with no diagnostic. Mirrors the IRREGULAR
                 // transect check above.
-                ctx.errors.push_back(format_error(ERR_NAME, cname));
+                ctx.push_row_error(format_error(ERR_NAME, cname), "XSECTIONS",
+                                   ctx.link_names.name_of(j));
             }
         }
     }
@@ -4049,12 +4356,8 @@ void resolve_cross_references(SimulationContext& ctx) {
     // IRREGULAR/CUSTOM table. Slopes are %→fraction and lengths display→ft,
     // matching legacy street_readParams.
     {
-        const int us = ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
-        // legacy street_readParams DIVIDES by UCF(LENGTH) (street.c:125-132);
-        // multiplying by the inverse differs by an ulp in SI
-        const double ucf_len = ucf::Ucf[ucf::LENGTH][static_cast<std::size_t>(us)];
-        // StreetParams derives entirely from the street index (ucf_len is
-        // constant across links), so every link on a street produces the same
+        // StreetParams derives entirely from the street index (build_street_table),
+        // so every link on a street produces the same
         // ~1.2 KB table. N links over S streets used to allocate and tabulate
         // N of them; now it is S. TransectData::name is write-only for these
         // entries — nothing reads it back — so sharing one is safe even when
@@ -4081,9 +4384,14 @@ void resolve_cross_references(SimulationContext& ctx) {
             int si = -1;
             if (const auto hit = street_by_name.find(sname); hit != street_by_name.end())
                 si = hit->second;
-            if (si < 0)
+            if (si < 0) {
+                // Legacy link_readXsectParams refuses a street that is not in [STREETS] with
+                // ERROR 209 naming it; v6 left the link without a cross-section, silently
+                // (benchmarks #10).
+                ctx.push_row_error(format_error(ERR_NAME, sname), "XSECTIONS",
+                                   ctx.link_names.name_of(j));
                 continue;
-            auto su = static_cast<std::size_t>(si);
+            }
 
             if (const auto memo = street_memo.find(si); memo != street_memo.end()) {
                 const auto& shared = ctx.transect_tables[static_cast<std::size_t>(memo->second)];
@@ -4095,21 +4403,9 @@ void resolve_cross_references(SimulationContext& ctx) {
                 continue;
             }
 
-            street::StreetParams sp;
-            sp.width = ctx.streets.t_crown[su] / ucf_len;
-            sp.curb_height = ctx.streets.h_curb[su] / ucf_len;
-            sp.slope = ctx.streets.sx[su] / 100.0; // % → fraction
-            sp.roughness = ctx.streets.n_road[su];
-            sp.gutter_depression = ctx.streets.gutter_depres[su] / ucf_len;
-            sp.gutter_width = ctx.streets.gutter_width[su] / ucf_len;
-            sp.sides = ctx.streets.sides[su];
-            sp.back_width = ctx.streets.back_width[su] / ucf_len;
-            sp.back_slope = ctx.streets.back_slope[su] / 100.0; // % → fraction
-            sp.back_roughness = ctx.streets.back_n[su];
-
             transect::TransectData td;
             td.name = sname;
-            street::buildTransect(sp, td);
+            build_street_table(ctx, si, td);
 
             int idx_tbl = static_cast<int>(ctx.transect_tables.size());
             ctx.transect_tables.push_back(std::move(td));
@@ -4127,7 +4423,6 @@ void resolve_cross_references(SimulationContext& ctx) {
     using constants::PI;
     using constants::GRAVITY;
     using constants::PHI;
-    using constants::MIN_DELTA_Z;
 
     // Compute full-flow properties from cross-section geometry
     // (matches legacy xsect_setParams in xsect.c)
@@ -4298,7 +4593,8 @@ void resolve_cross_references(SimulationContext& ctx) {
                     std::snprintf(geom, sizeof(geom), "(Geom1-4: %.10g %.10g %.10g %.10g)",
                                   ctx.links.xsect_geom1[uj], ctx.links.xsect_geom2[uj],
                                   ctx.links.xsect_geom3[uj], ctx.links.xsect_geom4[uj]);
-                    ctx.errors.push_back(format_error(ERR_XSECT, ctx.link_names.name_of(j), geom));
+                    ctx.push_row_error(format_error(ERR_XSECT, ctx.link_names.name_of(j), geom),
+                                       "XSECTIONS", ctx.link_names.name_of(j));
                 }
                 // Invalid geometry — preserve the previous generic fallback.
                 a_full = w_max * y_full;
@@ -4391,48 +4687,9 @@ void resolve_cross_references(SimulationContext& ctx) {
         // before the slope, as in legacy; see bump_filled above.
         bump_filled();
 
-        double elev1 = ctx.links.offset1[uj] + ctx.nodes.invert_elev[n1];
-        double elev2 = ctx.links.offset2[uj] + ctx.nodes.invert_elev[n2];
-        double delta = std::fabs(elev1 - elev2);
-
-        // Enforce minimum elevation change (matches legacy WARNING 04)
-        if (delta < MIN_DELTA_Z) {
-            delta = MIN_DELTA_Z;
-            ctx.warnings.push_back(format_warning(WARN_MIN_ELEV_DROP, ctx.link_names.name_of(j)));
-        }
-
-        double slope;
-        if (delta >= length) {
-            // Elevation drop meets or exceeds the conduit length (legacy WARNING 08)
-            slope = delta / length;
-            ctx.warnings.push_back(
-                format_warning(WARN_ELEV_DROP_EXCEEDS, ctx.link_names.name_of(j)));
-        } else {
-            // slope = elev drop / horizontal distance
-            slope = delta / std::sqrt(length * length - delta * delta);
-        }
-
-        // Apply minimum slope (legacy WARNING 05). Legacy conduit_getSlope
-        // (link.c:1291-1298) RETURNS the positive MinSlope for SF/KW routing
-        // before the adverse-sign flip — a sub-MinSlope adverse conduit is
-        // sanitized to a positive slope under those models.
-        // MIN_SLOPE is written in PERCENT (legacy project.c:737 `MinSlope
-        // /= 100.0` at read; the option keeps the percent here so the
-        // writers echo it): a deck's `MIN_SLOPE 0.1` is a slope of 0.001.
-        // Applied as 0.1 it clamped force-main-reynolds' 0.03 conduits to
-        // 0.1 and put the normal-flow limit (beta) 10x high.
-        const double min_slope = ctx.options.min_slope / 100.0;
-        bool min_slope_kw_sf = false;
-        if (min_slope > 0.0 && slope < min_slope) {
-            slope = min_slope;
-            ctx.warnings.push_back(format_warning(WARN_MIN_SLOPE, ctx.link_names.name_of(j)));
-            min_slope_kw_sf = (ctx.options.routing_model == RoutingModel::STEADY ||
-                               ctx.options.routing_model == RoutingModel::KINWAVE);
-        }
-
-        // Negative slope for adverse gradient
-        if (elev1 < elev2 && !min_slope_kw_sf)
-            slope = -slope;
+        // The drop over the routing length, with the open's warnings; an edit in
+        // an opened model gets the same slope through refresh_conduit_slope (#354).
+        const double slope = conduit_slope(ctx, j, length, true);
 
         if (cr >= 0)
             ctx.link_subtypes.conduits.slope[ucr] = slope;
@@ -4447,20 +4704,9 @@ void resolve_cross_references(SimulationContext& ctx) {
         // need this reversal — but it is kept so the same .inp preprocesses
         // identically under both models and the virtual-junction pair tables
         // stay orientation-consistent between them.
-        if ((ctx.options.routing_model == RoutingModel::DYNWAVE ||
-             ctx.options.routing_model == RoutingModel::FV) &&
-            slope < 0.0 && ctx.links.xsect_shape[uj] != XsectShape::DUMMY) {
-
-            std::swap(ctx.links.node1[uj], ctx.links.node2[uj]);
-            std::swap(ctx.links.offset1[uj], ctx.links.offset2[uj]);
-            ctx.links.direction[uj] *= -1;
-            ctx.links.q0[uj] = -ctx.links.q0[uj];
-            if (cr >= 0) {
-                std::swap(ctx.link_subtypes.conduits.loss_inlet[ucr],
-                          ctx.link_subtypes.conduits.loss_outlet[ucr]);
-                ctx.link_subtypes.conduits.slope[ucr] = -slope;
-            }
-        }
+        if (reverses_adverse_slopes(ctx) && slope < 0.0 &&
+            ctx.links.xsect_shape[uj] != XsectShape::DUMMY)
+            reverse_conduit(ctx, j);
     }
 
     // -------------------------------------------------------------------------
@@ -4507,7 +4753,8 @@ void resolve_cross_references(SimulationContext& ctx) {
         const bool is_ts = (tbl.type == TableType::TIMESERIES);
         for (std::size_t k = 1; k < tbl.x.size(); ++k) {
             if (tbl.x[k] - tbl.x[k - 1] <= 0.0) {
-                ctx.errors.push_back(
+                ctx.validation_errors.emplace_back(
+                    SimulationContext::ValidationStage::TABLES,
                     format_error(is_ts ? ERR_TIMESERIES_SEQUENCE : ERR_CURVE_SEQUENCE, tbl.id));
                 break;
             }
@@ -4532,7 +4779,7 @@ void resolve_cross_references(SimulationContext& ctx) {
                 continue;
             if (ieq(ctx.gages.station_id[ui], ctx.gages.station_id[uj]) &&
                 !ieq(ctx.gages.file_path[ui].original, ctx.gages.file_path[uj].original)) {
-                ctx.errors.push_back(
+                ctx.start_errors.push_back(
                     format_error(ERR_RAIN_FILE_CONFLICT, ctx.gage_names.name_of(i)));
                 break;
             }
@@ -4572,6 +4819,9 @@ void resolve_cross_references(SimulationContext& ctx) {
         }
         if (crown <= ctx.nodes.full_depth[un])
             return;
+        // The run uses the crown; a save writes the depth as stated.
+        if (un < ctx.nodes.full_depth_authored.size())
+            ctx.nodes.full_depth_authored[un] = authored_full_depth[un];
         ctx.nodes.full_depth[un] = crown;
     };
 
@@ -4622,6 +4872,13 @@ void resolve_cross_references(SimulationContext& ctx) {
             extend_to_crown(ctx.links.node2[uj], ctx.links.offset2[uj] + y_full);
     }
 
+    const double qcf = ucf::Qcf[static_cast<int>(ctx.options.flow_units)];
+    const int unit_sys = ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
+    bool has_2d_surface = false;
+#ifdef OPENSWMM_HAS_2D
+    has_2d_surface = ctx.twod_io.mesh != nullptr && ctx.twod_io.mesh->n_triangles() >= 1 &&
+                     ctx.twod_io.mesh->n_vertices() >= 3;
+#endif
     for (int n = 0; n < n_nodes; ++n) {
         auto un = static_cast<std::size_t>(n);
         if (ctx.nodes.full_depth[un] > authored_full_depth[un] && authored_full_depth[un] > 0.0) {
@@ -4630,6 +4887,49 @@ void resolve_cross_references(SimulationContext& ctx) {
         } else if (crown_above_storage[un]) {
             ctx.warnings.push_back(
                 format_warning(WARN_LINK_ABOVE_STORAGE, ctx.node_names.name_of(n)));
+        }
+        // Then legacy node_validate's errors (node.c:231-240), held for validate_project:
+        // ERROR 138 for an initial depth above the full and surcharge depths, 140 for a storage
+        // unit whose volume at full depth is negative, and for a divider ERROR 136 and 137. A
+        // virtual junction's initial depth is seeded from its pool, not authored, so it is not
+        // checked; nor is a storage unit's under ALLOW_PONDING in a deck with a 2D surface, which
+        // may start ponded above its rim (a 6.0 start legacy cannot read; SWMMEngine keeps that
+        // volume, CON-01).
+        const auto hold = [&](int code) {
+            ctx.validation_errors.emplace_back(SimulationContext::ValidationStage::NODES,
+                                               format_error(code, ctx.node_names.name_of(n)));
+        };
+        const bool ponded_2d_start =
+            has_2d_surface && ctx.options.allow_ponding && ctx.nodes.type[un] == NodeType::STORAGE;
+        if (ctx.nodes.is_virtual[un] == 0 && !ponded_2d_start &&
+            ctx.nodes.init_depth[un] > ctx.nodes.full_depth[un] + ctx.nodes.sur_depth[un])
+            hold(ERR_NODE_DEPTH);
+        if (ctx.nodes.type[un] == NodeType::STORAGE &&
+            node::getVolume(ctx.nodes, n, ctx.nodes.full_depth[un], &ctx.tables, unit_sys,
+                            &ctx.node_subtypes) < 0.0)
+            hold(ERR_STORAGE_VOLUME);
+        const int r =
+            ctx.nodes.type[un] == NodeType::DIVIDER ? ctx.node_subtypes.divider_row(n) : -1;
+        if (r < 0)
+            continue;
+        const auto& D = ctx.node_subtypes.dividers;
+        const auto ur = static_cast<std::size_t>(r);
+        // legacy divider_validate (node.c:1234-1252): the diversion link must exist and touch
+        // the divider, else ERROR 136 (a divider without one used to run with an undefined
+        // split), unless its name is undefined, which is ERROR 209 at its row. A weir divider
+        // whose height or coefficient is not positive, or whose minimum flow is above its full
+        // flow, is ERROR 137.
+        const int dl = D.link[ur];
+        const bool bad_name = dl < 0 && !D.link_name[ur].empty() && D.link_name[ur] != "*";
+        if (!bad_name && (dl < 0 || dl >= n_links ||
+                          (ctx.links.node1[static_cast<std::size_t>(dl)] != n &&
+                           ctx.links.node2[static_cast<std::size_t>(dl)] != n)))
+            hold(ERR_DIVIDER_LINK);
+        if (D.method[ur] == DividerType::WEIR) {
+            const double dh = D.max_depth[ur];
+            const double cw = D.cd[ur];
+            if (dh <= 0.0 || cw <= 0.0 || D.cutoff[ur] > cw * std::pow(dh, 1.5) / qcf)
+                hold(ERR_WEIR_DIVIDER);
         }
     }
 
@@ -4696,18 +4996,45 @@ void resolve_cross_references(SimulationContext& ctx) {
     // -------------------------------------------------------------------------
     if (ctx.aquifers.count() == 0)
         ctx.options.ignore_groundwater = true; // project.c:222
+    // A REMOVAL row's subcatchment never defined is ERROR 209. Its fractions are checked as
+    // legacy's snow_validateSnowmelt checks them (ERROR 182 above 1.01 in all,
+    // SWMMEngine::validate_project) and no further (owner 2026-12-08): a negative fraction or a
+    // transfer with no subcatchment named runs, the transfer moving no snow.
     for (int i = 0; i < ctx.snowpacks.count(); ++i) {
-        const auto& removal = ctx.snowpacks.removal[i];
-        if (!SnowpackStore::validRemoval(removal.data()))
-            ctx.errors.push_back(
-                "[SNOWPACKS] " + ctx.snowpacks.names[i] +
-                ": removal values must be nonnegative and fractions sum to at most one.");
-        if (removal[5] > 0 && ctx.subcatch_names.find(ctx.snowpacks.removal_subcatch[i]) < 0)
-            ctx.errors.push_back("[SNOWPACKS] " + ctx.snowpacks.names[i] +
-                                 ": removal destination was not found.");
+        const std::string& to = ctx.snowpacks.removal_subcatch[i];
+        if (!to.empty() && ctx.subcatch_names.find(to) < 0)
+            ctx.push_row_error(format_error(ERR_NAME, to), "SNOWPACKS", to, 8);
     }
     if (ctx.snowpacks.count() == 0)
         ctx.options.ignore_snow_melt = true; // project.c:221
+
+    // Hydrology names legacy finds while it reads the row (benchmarks #10): ERROR 209 at the
+    // row for an [EVAPORATION] or [TEMPERATURE] series or recovery pattern, an aquifer's
+    // evaporation pattern, or an LID drain's curve that is never defined.
+    {
+        const auto& o = ctx.options;
+        if (!o.evap_ts_name.empty() && ctx.find_timeseries(o.evap_ts_name) < 0)
+            ctx.push_row_error(format_error(ERR_NAME, o.evap_ts_name), "EVAPORATION",
+                               o.evap_ts_name, 1);
+        if (!o.evap_recovery_pat.empty() && !ctx.pattern_declared(o.evap_recovery_pat))
+            ctx.push_row_error(format_error(ERR_NAME, o.evap_recovery_pat), "EVAPORATION",
+                               o.evap_recovery_pat, 1);
+        if (!o.temp_ts_name.empty() && ctx.find_timeseries(o.temp_ts_name) < 0)
+            ctx.push_row_error(format_error(ERR_NAME, o.temp_ts_name), "TEMPERATURE",
+                               o.temp_ts_name, 1);
+        for (const auto& pat : ctx.aquifers.upper_evap_pat)
+            if (!pat.empty() && !ctx.pattern_declared(pat))
+                ctx.push_row_error(format_error(ERR_NAME, pat), "AQUIFERS", pat, 13);
+        for (const auto& curve : ctx.lid_controls.drain_curve)
+            if (!curve.empty() && ctx.find_curve(curve) < 0)
+                ctx.push_row_error(format_error(ERR_NAME, curve), "LID_CONTROLS", curve, 8);
+    }
+
+    // Every name is bound now: a row error held for a name defined further down is the row's
+    // error when the name is defined, else the 209 raised above for it is (benchmarks #10).
+    ctx.report_held_row_errors();
+    ctx.declared_patterns.clear();
+    ctx.declared_unit_hyds.clear();
 
     // -------------------------------------------------------------------------
     // Release excess vector capacity accumulated during parsing
@@ -4849,6 +5176,109 @@ int resolve_custom_link(SimulationContext& ctx, int j) {
     ctx.links.xsect_a_bot[uj] = xs.a_bot;
     recompute_conduit_flow_properties(ctx, j);
     return 0;
+}
+
+void refresh_tabulated_link(SimulationContext& ctx, int j) {
+    const auto uj = static_cast<std::size_t>(j);
+    const int ti = ctx.links.xsect_curve[uj];
+    if (ti < 0 || static_cast<std::size_t>(ti) >= ctx.transect_tables.size())
+        return;
+    // The deck open's shape pass: CUSTOM keeps its own full depth, IRREGULAR and
+    // STREET take theirs from the table, and a STREET link's a_bot is left alone.
+    const XsectShape shape = ctx.links.xsect_shape[uj];
+    XSectParams xs;
+    xs.type = link::translateShape(shape);
+    link::applyTabulatedXSectParams(xs, ctx.transect_tables[static_cast<std::size_t>(ti)],
+                                    ctx.links.xsect_y_full[uj], ti);
+    ctx.links.xsect_y_full[uj] = xs.y_full;
+    ctx.links.xsect_a_full[uj] = xs.a_full;
+    ctx.links.xsect_r_full[uj] = xs.r_full;
+    ctx.links.xsect_w_max[uj] = xs.w_max;
+    ctx.links.xsect_s_full[uj] = xs.s_full;
+    ctx.links.xsect_s_max[uj] = xs.s_max;
+    ctx.links.xsect_yw_max[uj] = xs.yw_max;
+    if (shape != XsectShape::STREET_XSECT)
+        ctx.links.xsect_a_bot[uj] = xs.a_bot;
+    recompute_conduit_flow_properties(ctx, j);
+}
+
+namespace {
+
+/// rebuild_*_sections for links of @p shape drawn from @p source with name @p name.
+int rebuild_sections_from(SimulationContext& ctx, XsectShape shape, int source,
+                          const std::string& name) {
+    if (ctx.state != EngineState::OPENED)
+        return 0;
+    const int t_us = ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
+    const double t_ucf = ucf::Ucf[ucf::LENGTH][static_cast<std::size_t>(t_us)];
+    std::vector<int> rebuilt, kept;
+    int n = 0;
+    for (int j = 0; j < ctx.n_links(); ++j) {
+        const auto uj = static_cast<std::size_t>(j);
+        if (ctx.links.xsect_shape[uj] != shape || !ieq(ctx.links.pump_curve_name[uj], name))
+            continue;
+        const int ti = ctx.links.xsect_curve[uj];
+        if (ti < 0 || static_cast<std::size_t>(ti) >= ctx.transect_tables.size())
+            continue;
+        auto& slot = ctx.transect_tables[static_cast<std::size_t>(ti)];
+        // A CUSTOM table is built at its link's full depth; a link whose section was
+        // never built still holds the curve's table index here, not a table.
+        if (shape == XsectShape::CUSTOM &&
+            (!(slot.y_full > 0.0) || slot.y_full != ctx.links.xsect_y_full[uj]))
+            continue;
+        if (std::find(kept.begin(), kept.end(), ti) != kept.end())
+            continue;
+        if (std::find(rebuilt.begin(), rebuilt.end(), ti) == rebuilt.end()) {
+            transect::TransectData td;
+            bool built = true;
+            if (shape == XsectShape::CUSTOM) {
+                const auto& tbl = ctx.tables.tables[static_cast<std::size_t>(source)];
+                built = tbl.type == TableType::CURVE_SHAPE && tbl.x.size() >= 2;
+                if (built)
+                    td = custom_section_table(slot.name, tbl, slot.y_full);
+            } else if (shape == XsectShape::STREET_XSECT) {
+                td.name = slot.name;
+                build_street_table(ctx, source, td);
+            } else {
+                built = transect::buildFromStore(ctx.transects, source, t_ucf, td);
+            }
+            if (!built || !(td.y_full > 0.0) || !(td.a_full > 0.0)) {
+                kept.push_back(ti);
+                continue;
+            }
+            slot = std::move(td);
+            rebuilt.push_back(ti);
+        }
+        refresh_tabulated_link(ctx, j);
+        ++n;
+    }
+    return n;
+}
+
+} // namespace
+
+int rebuild_shape_curve_sections(SimulationContext& ctx, int source) {
+    if (source < 0 || source >= ctx.n_tables())
+        return 0;
+    // Only the curve itself: a time series may have the same name.
+    const auto& name = ctx.tables.tables[static_cast<std::size_t>(source)].id;
+    if (ctx.find_curve(name) != source)
+        return 0;
+    return rebuild_sections_from(ctx, XsectShape::CUSTOM, source, name);
+}
+
+int rebuild_street_sections(SimulationContext& ctx, int source) {
+    if (source < 0 || source >= ctx.streets.count())
+        return 0;
+    return rebuild_sections_from(ctx, XsectShape::STREET_XSECT, source,
+                                 ctx.streets.names[static_cast<std::size_t>(source)]);
+}
+
+int rebuild_transect_sections(SimulationContext& ctx, int source) {
+    if (source < 0 || source >= ctx.transects.count())
+        return 0;
+    return rebuild_sections_from(ctx, XsectShape::IRREGULAR, source,
+                                 ctx.transects.names[static_cast<std::size_t>(source)]);
 }
 
 void apply_xsect_geometry(SimulationContext& ctx, XsectGeometryMode mode) {

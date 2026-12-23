@@ -104,14 +104,16 @@ elseif(OPENSWMM_GPU_BACKEND STREQUAL "cuda")
     # the probe reports an NVIDIA device. Requires a CUDA-enabled Kokkos
     # (Kokkos_ENABLE_CUDA=ON, built for the target Kokkos_ARCH_*) 
     #
-    # Compiler strategy by platform:
-    #   Linux/macOS — configure the plugin with Kokkos' nvcc_wrapper as
-    #                 CMAKE_CXX_COMPILER (or a CUDA-clang toolchain).
-    #   Windows     — nvcc_wrapper is a bash script and unavailable on Windows.
-    #                 Use CMake's native CUDA language instead: CMake invokes nvcc
-    #                 with cl.exe as the host compiler, then MSVC for the remaining
-    #                 C++ translation units. Source files containing Kokkos device
-    #                 lambdas are tagged LANGUAGE CUDA so nvcc compiles them.
+    # Compiler strategy, by how Kokkos was built:
+    #   CUDA as a CMake language (the overlay port, on Windows and Linux) —
+    #                 CMake invokes nvcc with the host compiler (cl.exe, g++) for
+    #                 the source files containing Kokkos device lambdas, which are
+    #                 tagged LANGUAGE CUDA, and the host compiler for the remaining
+    #                 C++ translation units. The engine keeps its own compiler, so
+    #                 this plugin can be added to an engine built for OpenMP.
+    #   otherwise   — configure the plugin with Kokkos' nvcc_wrapper as
+    #                 CMAKE_CXX_COMPILER (or a CUDA-clang toolchain). Not on
+    #                 Windows: nvcc_wrapper is a bash script.
     #
     # NOT buildable on macOS/Apple Silicon (no nvcc); built on a CUDA host/CI.
     find_package(Kokkos REQUIRED)
@@ -139,9 +141,13 @@ elseif(OPENSWMM_GPU_BACKEND STREQUAL "cuda")
 #define OPENSWMM_GPU_CUDA_ARCHITECTURE_TEXT \"@_openswmm_cuda_arch_csv@\"
 " @ONLY)
 
-    # On Windows, enable CMake's CUDA language so nvcc (with cl.exe as host) can
-    # compile device-lambda sources that nvcc_wrapper would handle on Linux.
-    if(WIN32)
+    # Enable CMake's CUDA language so nvcc (with the host compiler) can compile
+    # the device-lambda sources that nvcc_wrapper would otherwise handle.
+    set(_openswmm_cuda_language OFF)
+    if(WIN32 OR Kokkos_COMPILE_LANGUAGE STREQUAL "CUDA")
+        set(_openswmm_cuda_language ON)
+    endif()
+    if(_openswmm_cuda_language)
         # One device binary per listed architecture. Relocatable device code
         # keeps no portable form the driver could recompile for a newer GPU.
         if(OPENSWMM_GPU_CUDA_ARCHITECTURES)
@@ -153,8 +159,12 @@ elseif(OPENSWMM_GPU_BACKEND STREQUAL "cuda")
         # so a machine with several toolkits side by side picks the right one.
         string(REGEX MATCH "^[0-9]+\\.[0-9]+" _kokkos_cuda_release "${Kokkos_CXX_COMPILER_VERSION}")
         if(_kokkos_cuda_release AND NOT CMAKE_CUDA_COMPILER AND "$ENV{CUDACXX}" STREQUAL "")
-            set(_kokkos_nvcc
-                "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v${_kokkos_cuda_release}/bin/nvcc.exe")
+            if(WIN32)
+                set(_kokkos_nvcc
+                    "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v${_kokkos_cuda_release}/bin/nvcc.exe")
+            else()
+                set(_kokkos_nvcc "/usr/local/cuda-${_kokkos_cuda_release}/bin/nvcc")
+            endif()
             if(EXISTS "${_kokkos_nvcc}")
                 set(CMAKE_CUDA_COMPILER "${_kokkos_nvcc}")
             endif()
@@ -176,7 +186,9 @@ elseif(OPENSWMM_GPU_BACKEND STREQUAL "cuda")
         # (Kokkos parallel kernels across GpuPluginCuda + ExplicitKokkosSurfaceSolver).
         set(CMAKE_CUDA_SEPARABLE_COMPILATION ON)
         # CUDA 13.x CCCL headers require the MSVC standard-conforming preprocessor.
-        string(APPEND CMAKE_CUDA_FLAGS " -Xcompiler=/Zc:preprocessor")
+        if(MSVC)
+            string(APPEND CMAKE_CUDA_FLAGS " -Xcompiler=/Zc:preprocessor")
+        endif()
     endif()
 
     add_library(openswmm_gpu_cuda SHARED
@@ -185,9 +197,9 @@ elseif(OPENSWMM_GPU_BACKEND STREQUAL "cuda")
         ../../hydraulics/fv/gpu/KokkosNetworkMarcher.cpp
         ../solver/InertialEdges.cpp)
 
-    # On Windows, mark the device-lambda sources so CMake routes them through nvcc.
-    # On Linux, nvcc_wrapper as CMAKE_CXX_COMPILER handles all .cpp files uniformly.
-    if(WIN32)
+    # Mark the device-lambda sources so CMake routes them through nvcc. With
+    # nvcc_wrapper as CMAKE_CXX_COMPILER it handles all .cpp files uniformly.
+    if(_openswmm_cuda_language)
         set_source_files_properties(
             GpuPluginCuda.cpp
             ExplicitKokkosSurfaceSolver.cpp
@@ -299,6 +311,8 @@ openswmm_gpu_contract(${_OPENSWMM_GPU_TARGET})
 # co-locate beside, so the copy is simply skipped.
 if(TARGET openswmm_engine)
     add_custom_command(TARGET ${_OPENSWMM_GPU_TARGET} POST_BUILD
+        # Building this target alone leaves the engine's directory uncreated.
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:openswmm_engine>"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "$<TARGET_FILE:${_OPENSWMM_GPU_TARGET}>"
             "$<TARGET_FILE_DIR:openswmm_engine>/$<TARGET_FILE_NAME:${_OPENSWMM_GPU_TARGET}>"
@@ -340,6 +354,24 @@ if(OPENSWMM_INSTALL)
     install(TARGETS ${_OPENSWMM_GPU_TARGET}
         LIBRARY DESTINATION "${OPENSWMM_GPU_PLUGIN_INSTALL_DESTINATION}"
         RUNTIME DESTINATION "${OPENSWMM_GPU_PLUGIN_INSTALL_DESTINATION}")
+
+    # Plugins for other backends, with their runtime libraries, built from this
+    # source in another build tree with the same compiler and flags (the build
+    # contract in cmake/GpuContract.cmake). A build has one backend, so the
+    # release packages add the CUDA plugin to the OpenMP build this way.
+    # The files directly in the directory are installed, as it holds them when
+    # this configures; an import library in a subdirectory is left behind.
+    set(OPENSWMM_GPU_EXTRA_PLUGIN_DIR "" CACHE PATH
+        "Directory of prebuilt GPU plugins to install beside this build's plugin")
+    if(OPENSWMM_GPU_EXTRA_PLUGIN_DIR)
+        file(TO_CMAKE_PATH "${OPENSWMM_GPU_EXTRA_PLUGIN_DIR}" _openswmm_gpu_extra_dir)
+        file(GLOB _openswmm_gpu_extra_files LIST_DIRECTORIES false "${_openswmm_gpu_extra_dir}/*")
+        if(NOT _openswmm_gpu_extra_files)
+            message(FATAL_ERROR "OPENSWMM_GPU_EXTRA_PLUGIN_DIR holds no files: ${_openswmm_gpu_extra_dir}")
+        endif()
+        install(PROGRAMS ${_openswmm_gpu_extra_files}
+            DESTINATION "${OPENSWMM_GPU_PLUGIN_INSTALL_DESTINATION}")
+    endif()
 
     # CUDA runtime: the plugin is loaded at run time, so the dependency walk of
     # the executables never sees what it links. Where the plugin links the CUDA

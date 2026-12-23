@@ -1,0 +1,62 @@
+[TITLE]
+P9b slice d3 sweep deck (benchmarks #10): every heat section and row form, in six_heat.heat
+;; From the per-element heat tests: two tagged channel branches below one junction, a computed sky,
+;; a cloud series and a ground-temperature series.
+
+[OPTIONS]
+FLOW_UNITS           CFS
+FLOW_ROUTING         DYNWAVE
+HEAT_TRANSPORT       YES
+START_DATE           07/01/2026
+START_TIME           00:00:00
+END_DATE             07/01/2026
+END_TIME             04:00:00
+ROUTING_STEP         5
+REPORT_STEP          00:05:00
+
+[TEMPERATURE]
+TIMESERIES air_ts
+HUMIDITY 40
+WINDSPEED MONTHLY 15 15 15 15 15 15 15 15 15 15 15 15
+
+[TIMESERIES]
+air_ts 07/01/2026 00:00 95.0
+air_ts 07/02/2026 00:00 95.0
+cloud 07/01/2026 00:00 0.3
+cloud 07/02/2026 00:00 0.3
+gts 07/01/2026 00:00 9.0
+gts 07/02/2026 00:00 9.0
+
+[PROCESS_COMPONENTS]
+org.hydrocouple.openswmm.heat config="six_heat.heat"
+
+[JUNCTIONS]
+J0 12.0 10 0.5 0 0
+JA 9.0 10 0.5 0 0
+JB 9.0 10 0.5 0 0
+
+[OUTFALLS]
+OUTA 6.0 FREE NO
+OUTB 6.0 FREE NO
+
+[CONDUITS]
+CA J0 JA 500 0.013 0 0 0
+CB J0 JB 500 0.013 0 0 0
+CAO JA OUTA 50 0.013 0 0 0
+CBO JB OUTB 50 0.013 0 0 0
+
+[XSECTIONS]
+CA RECT_OPEN 3.0 4.0 0 0
+CB RECT_OPEN 3.0 4.0 0 0
+CAO RECT_OPEN 3.0 4.0 0 0
+CBO RECT_OPEN 3.0 4.0 0 0
+
+[INFLOWS]
+J0 FLOW "" FLOW 1.0 1.0 4.0
+
+[TAGS]
+Link CA RIPARIAN
+Link CB RIPARIAN
+
+[REPORT]
+INPUT NO

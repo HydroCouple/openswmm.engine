@@ -40,7 +40,9 @@
  *            and is deliberately NOT used for defect 5; `inlet_usage.inp` is.
  *          - Defect 9 needs a gage with neither a resolved series index nor a
  *            file path. Any fixture whose gages all resolve leaves the branch
- *            unexecuted. `gage_nosource.inp` names an undefined series.
+ *            unexecuted. `gage_nosource.inp` names an undefined series, which
+ *            a strict open refuses (ERROR 209, as legacy), so it too is opened
+ *            leniently.
  *          - Defects 6, 7 and 8 need the referenced gage / pump curve /
  *            snowpack to be MISSING. Against a model where they all resolve,
  *            the old index-only writer produced exactly the right names and
@@ -61,6 +63,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <sstream>
@@ -604,7 +607,7 @@ TEST(InpWriterRoundTrip, SubcatchmentKeepsItsSnowpack) {
 // ===========================================================================
 
 TEST(InpWriterRoundTrip, AGageWithNoResolvableSourceStillWritesItsRow) {
-    const auto g = gen1("gage_nosource.inp");
+    const auto g = writeOnceLenient("gage_nosource.inp", "_gage_nosource_rt1.inp");
     ASSERT_FALSE(g.text.empty());
 
     ASSERT_EQ(section(g.text, "RAINGAGES").size(), 2u)
@@ -618,10 +621,29 @@ TEST(InpWriterRoundTrip, AGageWithNoResolvableSourceStillWritesItsRow) {
     EXPECT_EQ(row(g.text, "SUBCATCHMENTS", "S2").at(1), "RG2");
 }
 
-TEST(InpWriterRoundTrip, AGageWithNoResolvableSourceStillReopens) {
-    gen1("gage_nosource.inp");
-    Reopened m("_gage_nosource_rt1.inp");
-    EXPECT_NE(m.e, nullptr);
+// The written row refuses as legacy refuses the authored one: readGageSeriesFormat gives
+// ERROR 209 for a series not in [TIMESERIES] (benchmarks #10). The editor's lenient open still
+// loads the gage with its series name, so the user can supply the series.
+TEST(InpWriterRoundTrip, AGageWithNoResolvableSourceReopensWithLegacysError) {
+    writeOnceLenient("gage_nosource.inp", "_gage_nosource_rt1.inp");
+    const std::string written = data("_gage_nosource_rt1.inp");
+
+    SWMMEngine strict;
+    EXPECT_NE(strict.open(written.c_str(), data("_gage_nosource_rt1_strict.rpt").c_str(), nullptr),
+              SWMM_OK);
+    const auto& errors = strict.context().errors;
+    EXPECT_TRUE(std::any_of(errors.begin(), errors.end(), [](const std::string& e) {
+        return e.find("ERROR 209") != std::string::npos && e.find("TSX") != std::string::npos;
+    })) << "no ERROR 209 naming TSX";
+
+    SWMMEngine lenient;
+    lenient.set_lenient_open(true);
+    ASSERT_EQ(
+        lenient.open(written.c_str(), data("_gage_nosource_rt1_lenient.rpt").c_str(), nullptr),
+        SWMM_OK);
+    const int rg2 = lenient.context().gage_names.find("RG2");
+    ASSERT_GE(rg2, 0);
+    EXPECT_EQ(lenient.context().gages.ts_name[static_cast<std::size_t>(rg2)], "TSX");
 }
 
 // ===========================================================================
@@ -761,39 +783,24 @@ TEST(InpWriterRoundTrip, StructureFlapGatesSurviveAReopen) {
     EXPECT_EQ(oflag, 1) << "[OUTFALLS] gate";
 }
 
-// Gated YES is not the only spelling a deck can carry: Tokenizer::parse_boolean
-// accepts YES/TRUE/1, and [LOSSES] and [OUTFALLS] have always used it. The
-// orifice, weir and outlet sections instead tested a bare
-// to_upper(tok) == "YES", so the same word meant different things depending on
-// which section it appeared in. Every gate in this fixture is spelled TRUE or 1.
-TEST(InpWriterRoundTrip, AlternateBooleanSpellingsAreAcceptedForEveryGate) {
-    const auto g = gen1("flap_gate_spellings.inp");
-    ASSERT_FALSE(g.text.empty());
-
-    // The writer normalises every accepted spelling to YES on the way out.
-    EXPECT_EQ(row(g.text, "ORIFICES", "OR1").at(6), "YES") << "[ORIFICES] TRUE";
-    EXPECT_EQ(row(g.text, "WEIRS", "W1").at(6), "YES") << "[WEIRS] 1";
-    EXPECT_EQ(row(g.text, "OUTLETS", "L1").at(7), "YES") << "[OUTLETS] TRUE";
-    EXPECT_EQ(row(g.text, "LOSSES", "C1").at(4), "YES") << "[LOSSES] TRUE";
-    // FREE outfalls carry no stage-data column, so Gated is the 4th token,
-    // not the 5th — the same left-shift the parser handles at NodesHandler.cpp.
-    EXPECT_EQ(row(g.text, "OUTFALLS", "O1").at(3), "YES") << "[OUTFALLS] 1";
-
-    // And the flags really are set, not merely echoed as text.
-    Reopened r("_flap_gate_spellings_rt1.inp");
-    ASSERT_NE(r.e, nullptr);
-    for (const char* name : {"C1", "OR1", "W1", "L1"}) {
-        const int j = swmm_link_index(r.e, name);
-        ASSERT_GE(j, 0) << name;
-        int flag = -1;
-        EXPECT_EQ(swmm_link_get_flap_gate(r.e, j, &flag), SWMM_OK) << name;
-        EXPECT_EQ(flag, 1) << name << ": alternate spelling did not set the gate";
-    }
-    const int o1 = swmm_node_index(r.e, "O1");
-    ASSERT_GE(o1, 0);
-    int oflag = -1;
-    EXPECT_EQ(swmm_node_get_outfall_flap_gate(r.e, o1, &oflag), SWMM_OK);
-    EXPECT_EQ(oflag, 1) << "[OUTFALLS] gate from the '1' spelling";
+// Legacy reads every flap gate with findmatch over {NO, YES}, so TRUE and 1, which this engine
+// took as YES until benchmarks #10, are ERROR 205 naming the word, row by row, as in legacy. Every
+// gate in this fixture is spelled TRUE or 1.
+TEST(InpWriterRoundTrip, AlternateBooleanSpellingsAreRefusedForEveryGate) {
+    SWMMEngine strict;
+    EXPECT_NE(strict.open(data("flap_gate_spellings.inp").c_str(),
+                          data("_flap_gate_spellings_strict.rpt").c_str(), nullptr),
+              SWMM_OK);
+    const auto& errors = strict.context().errors;
+    const auto count = [&](const std::string& text) {
+        return std::count_if(errors.begin(), errors.end(), [&](const std::string& e) {
+            return e.find(text) != std::string::npos;
+        });
+    };
+    // [ORIFICES], [OUTLETS] and [LOSSES] TRUE; [WEIRS] and [OUTFALLS] 1.
+    EXPECT_EQ(count("ERROR 205: invalid keyword TRUE"), 3);
+    EXPECT_EQ(count("ERROR 205: invalid keyword 1"), 2);
+    EXPECT_EQ(errors.size(), 5u);
 }
 
 // ===========================================================================
@@ -804,8 +811,8 @@ TEST(InpWriterRoundTrip, AlternateBooleanSpellingsAreAcceptedForEveryGate) {
 // ===========================================================================
 
 TEST(InpWriterRoundTrip, TheWriterConvergesAtTheSecondGeneration) {
-    for (const char* fixture : {"hydrology.inp", "section_order.inp", "inlet_usage.inp",
-                                "flap_gates.inp", "flap_gate_spellings.inp"}) {
+    for (const char* fixture :
+         {"hydrology.inp", "section_order.inp", "inlet_usage.inp", "flap_gates.inp"}) {
         const std::string stem(fixture, std::string(fixture).size() - 4);
         writeOnce(fixture, "_" + stem + "_rt1.inp");
         writeOnce("_" + stem + "_rt1.inp", "_" + stem + "_rt2.inp");
@@ -1180,6 +1187,43 @@ TEST(InpWriterRoundTrip, SweepDatesAndMapUnitsAreSaveIdempotent) {
                                    "idempotent over its own output";
 }
 
+// A trip through .inp gives the model back as it was (scenario provenance, phase 2 finding 4). The
+// writer added its own ";;Project Title/Notes" to [TITLE] and dropped any stored one, so a model
+// without it gained a title line; and it wrote "Units None" for a model with no [MAP] units, which
+// came back as NONE.
+TEST(InpWriterRoundTrip, TitleAndMapUnitsComeBackAsTheyWere) {
+    const std::string body = "[OPTIONS]\n"
+                             "FLOW_UNITS           CFS\nFLOW_ROUTING         KINWAVE\n"
+                             "START_DATE           01/01/2026\nSTART_TIME           00:00:00\n"
+                             "END_DATE             01/01/2026\nEND_TIME             01:00:00\n"
+                             "ROUTING_STEP         5\nREPORT_STEP          00:05:00\n\n"
+                             "[JUNCTIONS]\nJ0 10.0 10 0.5 0 0\n\n"
+                             "[OUTFALLS]\nOUT 7.0 FREE NO\n\n"
+                             "[CONDUITS]\nC1 J0 OUT 400 0.013 0 0 0\n\n"
+                             "[XSECTIONS]\nC1 CIRCULAR 1.5 0 0 0\n\n"
+                             "[COORDINATES]\nJ0 0 0\nOUT 100 0\n";
+    {
+        std::ofstream f(data("_title_plain.inp"));
+        f << "[TITLE]\nStorm study\n\n" << body;
+    }
+    {
+        std::ofstream f(data("_title_header.inp"));
+        f << "[TITLE]\n;;Project Title/Notes\nStorm study\n\n" << body;
+    }
+    for (const std::string stem : {"_title_plain", "_title_header"}) {
+        const std::string in = stem + ".inp";
+        const std::string out = stem + "_rt1.inp";
+        writeOnce(in, out);
+        SWMMEngine before;
+        SWMMEngine after;
+        ASSERT_EQ(before.open(data(in).c_str(), data("_" + in + ".rpt").c_str(), nullptr), SWMM_OK);
+        ASSERT_EQ(after.open(data(out).c_str(), data("_" + out + ".rpt").c_str(), nullptr),
+                  SWMM_OK);
+        EXPECT_EQ(after.context().title_notes, before.context().title_notes) << stem;
+        EXPECT_EQ(after.context().spatial.map_units, before.context().spatial.map_units) << stem;
+    }
+}
+
 // ===========================================================================
 // Defect 12 — authored form (offset convention + conduit orientation)
 //
@@ -1460,17 +1504,45 @@ TEST(InpWriterRoundTrip, SolverFacingValuesKeepFullPrecision) {
 }
 
 // F7. An outfall with a flap gate AND a Route To subcatchment is not
-// expressible in SWMM 5.x: legacy assigns the gate only when the row has
-// exactly `n` tokens and RouteTo only at `n+1`, so writing both makes a legacy
-// reader drop the gate. Our own reader takes both columns, so the file stays
-// faithful for v6 — the writer says so rather than losing it silently. This is
-// the same treatment swmm_model_write_compat gives a dropped 5.x feature.
+// expressible in an input file: legacy assigns the gate only when the row has
+// exactly `n` tokens and RouteTo only at `n+1`, so a row with both has no gate.
+// v6 reads the row the same way (owner 2026-12-06); it used to take both.
+TEST(InpWriterRoundTrip, OutfallGateBeforeRouteToIsNotRead) {
+    SWMMEngine eng;
+    eng.set_lenient_open(true);
+    ASSERT_EQ(eng.open(data("outfall_gate_and_route.inp").c_str(),
+                       data("_outfall_gate_and_route.inp.rpt").c_str(), nullptr),
+              SWMM_OK);
+    const auto& ctx = eng.context();
+    const auto& O = ctx.node_subtypes.outfalls;
+    const int both = ctx.node_subtypes.outfall_row(ctx.node_names.find("O_BOTH"));
+    const int gate = ctx.node_subtypes.outfall_row(ctx.node_names.find("O_GATE"));
+    ASSERT_GE(both, 0);
+    ASSERT_GE(gate, 0);
+    EXPECT_EQ(O.has_flap_gate[static_cast<std::size_t>(both)], 0) << "gate before a route-to read";
+    EXPECT_EQ(ctx.subcatch_names.name_of(O.route_to[static_cast<std::size_t>(both)]), "S_RECV");
+    EXPECT_EQ(O.has_flap_gate[static_cast<std::size_t>(gate)], 1) << "gate ending its row dropped";
+}
+
+// A model given both (an editor can set them) is still written with both columns, as authored,
+// and the writer says the gate is lost rather than losing it silently. This is the same
+// treatment swmm_model_write_compat gives a dropped 5.x feature.
 TEST(InpWriterRoundTrip, OutfallGatePlusRouteToIsReportedAsInexpressible) {
-    const auto g =
-        writeOnceLenient("outfall_gate_and_route.inp", "_outfall_gate_and_route_rt1.inp");
+    SWMMEngine eng;
+    eng.set_lenient_open(true);
+    ASSERT_EQ(eng.open(data("outfall_gate_and_route.inp").c_str(),
+                       data("_outfall_gate_and_route.inp.rpt").c_str(), nullptr),
+              SWMM_OK);
+    auto& ctx = eng.context();
+    const int r = ctx.node_subtypes.outfall_row(ctx.node_names.find("O_BOTH"));
+    ASSERT_GE(r, 0);
+    ctx.node_subtypes.outfalls.has_flap_gate[static_cast<std::size_t>(r)] = 1;
+    Generation g;
+    const std::string out = data("_outfall_gate_and_route_rt1.inp");
+    ASSERT_EQ(openswmm::inp_writer::writeInpFile(ctx, out, &g.warnings), 0);
+    g.text = slurp(out);
     ASSERT_FALSE(g.text.empty());
 
-    // Both columns are still written — v6 reads them correctly.
     const auto both = row(g.text, "OUTFALLS", "O_BOTH");
     ASSERT_GE(both.size(), 5u);
     EXPECT_EQ(both.at(3), "YES") << "flap gate dropped";
