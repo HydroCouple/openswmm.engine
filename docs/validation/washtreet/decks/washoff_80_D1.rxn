@@ -1,0 +1,88 @@
+; WASHTREET wash-off, sediment D1: three classes of equal mass. Metric, L/s.
+; BULK C_k suspended (mg/L); WALL BED_k deposited on street and pipes, TRAP_k in
+; the pots (mg/m2); WALL ON marks where the bed exchanges: 1 street, 2 pipe, 0 the
+; cells over a pot, which only pass water on.
+; rain   Kr   = A_RED * RAIN/3600 / MAX(BED_1+BED_2+BED_3, M_STAR)       [1/s]
+;               redetachment of a loose layer (Hairsine-Rose); 0 in the pipes
+; flow   Ke_k = rate * MAX((US/(F_CR*USC_k))^2 - 1, 0)                    [1/s]
+;               rate K_E on the street, K_EP in the pipes
+; settle Ks_k = WS_k / MAX(D, D_MIN)                                      [1/s]
+; pot    settle as above; release K_REL * MAX(Q/Q_C - 1, 0)
+[REACTION_OPTIONS]
+SOLVER RK5
+COUPLING FULL
+RATE_UNITS SEC
+WALL_GEOMETRY YES
+AREA_UNITS M2
+ATOL 1.0e-4
+RTOL 1.0e-4
+[REACTION_SPECIES]
+BULK C_1 MG
+BULK C_2 MG
+BULK C_3 MG
+WALL BED_1 MG
+WALL BED_2 MG
+WALL BED_3 MG
+WALL TRAP_1 MG
+WALL TRAP_2 MG
+WALL TRAP_3 MG
+WALL ON MG
+[REACTION_COEFFICIENTS]
+CONSTANT WS_1 1.1743e-04       ; m/s, class median 11.8 um
+CONSTANT USC_1 6.3319e-03      ; m/s, Shields
+CONSTANT WS_2 7.4774e-04       ; m/s, class median 30.1 um
+CONSTANT USC_2 8.5539e-03      ; m/s, Shields
+CONSTANT WS_3 2.2848e-03       ; m/s, class median 53.8 um
+CONSTANT USC_3 9.7942e-03      ; m/s, Shields
+CONSTANT D_MIN 1.0e-4
+CONSTANT A_RED 3.8698e+05      ; mg/L
+CONSTANT M_STAR 1.4557e+05     ; mg/m2
+CONSTANT K_E 0.001        ; 1/s
+CONSTANT K_EP 0.0018747       ; 1/s
+CONSTANT F_CR 1       ; -
+CONSTANT F_WS 1       ; settling multiplier, street and pipes
+CONSTANT F_WP 1.3473       ; settling multiplier, pots
+CONSTANT K_REL 0      ; 1/s
+CONSTANT Q_C 0.1           ; L/s
+[REACTION_TERMS]
+Kr A_RED * RAIN / 3600 / MAX(BED_1 + BED_2 + BED_3, M_STAR)
+KF K_E + (K_EP - K_E) * STEP(ON - 1.5)
+wet STEP(AV) * STEP(ON - 0.5)
+E_1 wet * (Kr + KF * MAX((US / (F_CR * USC_1))^2 - 1, 0)) * BED_1
+E_2 wet * (Kr + KF * MAX((US / (F_CR * USC_2))^2 - 1, 0)) * BED_2
+E_3 wet * (Kr + KF * MAX((US / (F_CR * USC_3))^2 - 1, 0)) * BED_3
+Ks_1 wet * F_WS * WS_1 / MAX(D, D_MIN)
+Ks_2 wet * F_WS * WS_2 / MAX(D, D_MIN)
+Ks_3 wet * F_WS * WS_3 / MAX(D, D_MIN)
+Kp_1 STEP(AV) * F_WP * WS_1 / MAX(D, 0.01)
+Kp_2 STEP(AV) * F_WP * WS_2 / MAX(D, 0.01)
+Kp_3 STEP(AV) * F_WP * WS_3 / MAX(D, 0.01)
+Kq K_REL * MAX(Q / Q_C - 1, 0)
+area 1 / MAX(AV, 1.0e-12)
+[REACTION_PIPES]
+RATE C_1 E_1 * AV - Ks_1 * C_1
+RATE C_2 E_2 * AV - Ks_2 * C_2
+RATE C_3 E_3 * AV - Ks_3 * C_3
+RATE BED_1 Ks_1 * C_1 * area - E_1
+RATE BED_2 Ks_2 * C_2 * area - E_2
+RATE BED_3 Ks_3 * C_3 * area - E_3
+[REACTION_TANKS]
+RATE C_1 Kq * TRAP_1 * AV - Kp_1 * C_1
+RATE C_2 Kq * TRAP_2 * AV - Kp_2 * C_2
+RATE C_3 Kq * TRAP_3 * AV - Kp_3 * C_3
+RATE TRAP_1 Kp_1 * C_1 * area - Kq * TRAP_1
+RATE TRAP_2 Kp_2 * C_2 * area - Kq * TRAP_2
+RATE TRAP_3 Kp_3 * C_3 * area - Kq * TRAP_3
+[REACTION_WALLS]
+NODE GP1 0.09
+NODE GP2 0.09
+[REACTION_QUALITY]
+LINK P0 ON 2
+LINK P1 ON 2
+LINK P2 ON 2
+LINK P3 ON 2
+LINK P45 ON 2
+[REACTION_PARTICLES]
+C_1 BED_1
+C_2 BED_2
+C_3 BED_3

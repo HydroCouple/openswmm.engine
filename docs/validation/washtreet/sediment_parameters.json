@@ -1,0 +1,32 @@
+{
+ "calibrated": [
+  "A_RED",
+  "M_STAR",
+  "K_EP",
+  "F_WP"
+ ],
+ "values": {
+  "A_RED": 386975.7281853968,
+  "M_STAR": 145572.0228130713,
+  "K_E": 0.001,
+  "F_CR": 1.0,
+  "K_EP": 0.0018747377384790024,
+  "K_REL": 0.0,
+  "F_WS": 1.0,
+  "F_WP": 1.3472591748249958
+ },
+ "ln_standard_error": {
+  "A_RED": 3.2049,
+  "M_STAR": 3.3248,
+  "K_EP": 0.6706,
+  "F_WP": 0.4298
+ },
+ "weighted_cost": 1245.730074241998,
+ "observations": 116,
+ "calibration_tests": [
+  "ST11_50_D1_GP",
+  "ST12_50_D1_O",
+  "ST19_50_D5_GP",
+  "ST20_50_D5_O"
+ ]
+}

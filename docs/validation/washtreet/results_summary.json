@@ -1,0 +1,179 @@
+{
+ "acceptance": {
+  "stated": "2026-12-23, before any comparison was scored. One uncalibrated 80 mm/h run (n = 0.012) had been printed beside the steady measured flows while the deck was being debugged; no sediment run existed.",
+  "hydraulics": {
+   "hydrograph_nse_min": 0.8,
+   "plateau_flow_error_max_pct": 10,
+   "volume_error_max_pct": 10,
+   "channel_plateau_error_max_lps": 0.02,
+   "surface_depth_plateau_error_max_mm": 2.0,
+   "pipe_depth_plateau_error_max_mm": 3.0,
+   "plateau_window_s": [
+    240,
+    300
+   ]
+  },
+  "sediment": {
+   "engine_species_closure_max_pct": 1.0,
+   "compartment_error_max_g": 10.0,
+   "pot_inflow_tss_nse_min": 0.5,
+   "pot_inflow_mean_tss_factor_max": 2.0,
+   "outlet_tss_nse_min": 0.5,
+   "outlet_peak_error_max_pct": 30,
+   "outlet_mass_error_max_pct": 30,
+   "size_shift": "outlet finer than pot inflow, and simulated outlet mean diameter within a factor 1.5 of measured"
+  }
+ },
+ "hydraulic_parameters": {
+  "n_street": 0.022,
+  "loss_depth": 0.5,
+  "loss_rate": 8.0
+ },
+ "hydraulics": {
+  "30_mm_h": {
+   "role": "validation",
+   "Q_GP1": {
+    "plateau_error_pct": -0.2,
+    "volume_error_pct": -15.0,
+    "nse": 0.909,
+    "meets_threshold": false
+   },
+   "Q_GP2": {
+    "plateau_error_pct": -18.0,
+    "volume_error_pct": -36.1,
+    "nse": 0.748,
+    "meets_threshold": false
+   },
+   "Q_channel": {
+    "plateau_error_pct": 421.5,
+    "volume_error_pct": 65.7,
+    "nse": -2.87,
+    "meets_threshold": true
+   },
+   "Q_outlet": {
+    "plateau_error_pct": -10.8,
+    "volume_error_pct": -23.8,
+    "nse": 0.874,
+    "meets_threshold": false
+   },
+   "surface_depths": "6 of 6",
+   "pipe_depths": "3 of 6"
+  },
+  "50_mm_h": {
+   "role": "validation",
+   "Q_GP1": {
+    "plateau_error_pct": 3.6,
+    "volume_error_pct": -3.5,
+    "nse": 0.976,
+    "meets_threshold": true
+   },
+   "Q_GP2": {
+    "plateau_error_pct": -9.3,
+    "volume_error_pct": -19.8,
+    "nse": 0.919,
+    "meets_threshold": false
+   },
+   "Q_channel": {
+    "plateau_error_pct": 52.5,
+    "volume_error_pct": 92.7,
+    "nse": -0.229,
+    "meets_threshold": true
+   },
+   "Q_outlet": {
+    "plateau_error_pct": -3.0,
+    "volume_error_pct": -8.2,
+    "nse": 0.957,
+    "meets_threshold": true
+   },
+   "surface_depths": "6 of 6",
+   "pipe_depths": "5 of 6"
+  },
+  "80_mm_h": {
+   "role": "calibration",
+   "Q_GP1": {
+    "plateau_error_pct": 6.8,
+    "volume_error_pct": 2.9,
+    "nse": 0.981,
+    "meets_threshold": true
+   },
+   "Q_GP2": {
+    "plateau_error_pct": -2.0,
+    "volume_error_pct": -9.6,
+    "nse": 0.973,
+    "meets_threshold": true
+   },
+   "Q_channel": {
+    "plateau_error_pct": 21.4,
+    "volume_error_pct": 34.0,
+    "nse": 0.203,
+    "meets_threshold": true
+   },
+   "Q_outlet": {
+    "plateau_error_pct": 3.0,
+    "volume_error_pct": -4.4,
+    "nse": 0.976,
+    "meets_threshold": true
+   },
+   "surface_depths": "6 of 6",
+   "pipe_depths": "5 of 6"
+  }
+ },
+ "sediment_parameters": {
+  "calibrated": [
+   "A_RED",
+   "M_STAR",
+   "K_EP",
+   "F_WP"
+  ],
+  "values": {
+   "A_RED": 386975.7281853968,
+   "M_STAR": 145572.0228130713,
+   "K_E": 0.001,
+   "F_CR": 1.0,
+   "K_EP": 0.0018747377384790024,
+   "K_REL": 0.0,
+   "F_WS": 1.0,
+   "F_WP": 1.3472591748249958
+  },
+  "ln_standard_error": {
+   "A_RED": 3.2049,
+   "M_STAR": 3.3248,
+   "K_EP": 0.6706,
+   "F_WP": 0.4298
+  },
+  "weighted_cost": 1245.730074241998,
+  "observations": 116,
+  "calibration_tests": [
+   "ST11_50_D1_GP",
+   "ST12_50_D1_O",
+   "ST19_50_D5_GP",
+   "ST20_50_D5_O"
+  ]
+ },
+ "washoff_thresholds_met": {
+  "calibration": {
+   "tests": 4,
+   "final_masses_within_10_g": "0 of 4",
+   "GP1_TSS": "1 of 2",
+   "GP2_TSS": "1 of 2",
+   "outlet_TSS": "0 of 4",
+   "size_shift": "0 of 2",
+   "final_masses_within_10_g_if_nothing_moved": "0 of 4"
+  },
+  "validation": {
+   "tests": 19,
+   "final_masses_within_10_g": "6 of 19",
+   "GP1_TSS": "1 of 13",
+   "GP2_TSS": "1 of 13",
+   "outlet_TSS": "0 of 19",
+   "size_shift": "0 of 12",
+   "final_masses_within_10_g_if_nothing_moved": "2 of 19"
+  }
+ },
+ "engine_closure_max_abs_pct": {
+  "flow_1d": 0.0,
+  "species_on_mesh": 0.0,
+  "attached_on_mesh": 0.0,
+  "species_in_network": 0.267
+ }
+}

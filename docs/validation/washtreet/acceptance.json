@@ -1,0 +1,22 @@
+{
+  "stated": "2026-12-23, before any comparison was scored. One uncalibrated 80 mm/h run (n = 0.012) had been printed beside the steady measured flows while the deck was being debugged; no sediment run existed.",
+  "hydraulics": {
+    "hydrograph_nse_min": 0.8,
+    "plateau_flow_error_max_pct": 10,
+    "volume_error_max_pct": 10,
+    "channel_plateau_error_max_lps": 0.02,
+    "surface_depth_plateau_error_max_mm": 2.0,
+    "pipe_depth_plateau_error_max_mm": 3.0,
+    "plateau_window_s": [240, 300]
+  },
+  "sediment": {
+    "engine_species_closure_max_pct": 1.0,
+    "compartment_error_max_g": 10.0,
+    "pot_inflow_tss_nse_min": 0.5,
+    "pot_inflow_mean_tss_factor_max": 2.0,
+    "outlet_tss_nse_min": 0.5,
+    "outlet_peak_error_max_pct": 30,
+    "outlet_mass_error_max_pct": 30,
+    "size_shift": "outlet finer than pot inflow, and simulated outlet mean diameter within a factor 1.5 of measured"
+  }
+}

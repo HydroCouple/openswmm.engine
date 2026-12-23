@@ -1,0 +1,77 @@
+benchmark: washtreet-street-washoff
+type: validation
+verification_class: laboratory
+description: >
+  Full-scale 36 m2 street section with a rainfall simulator, two gully pots and
+  a pipe system, clear-water and wash-off tests, compared with a coupled 2D-1D
+  OpenSWMM model that carries three sediment classes as a reaction system.
+
+swmm_target: >
+  2D surface flow and species transport, 2D-1D node coupling, FLOW_ROUTING FV,
+  QUALITY_SOLVER EULERIAN_ARD, the reactions component (WALL species,
+  hydraulic variables, REACTION_PARTICLES, storage-node reactions)
+
+source:
+  - author: "Naves, J.; Anta, J.; Suarez, J.; Puertas, J."
+    year: 2019
+    title: "WASHTREET - Hydraulic, wash-off and sediment transport experimental data obtained in an urban drainage physical model"
+    doi: 10.5281/zenodo.3935914
+    url: https://zenodo.org/records/3935914
+    licence: CC-BY-4.0
+    retrieved: 2026-12-23
+    changes_made: >
+      The series in data_derived/ and the measured columns of the comparison
+      tables were resampled to 5 s (median), selected, and the measured size
+      distributions binned into three classes. No value was corrected.
+    not_retrieved: "8_Multimedia.zip (about 1 GB of photographs and video; not used)"
+    files:
+      - name: Readme.pdf
+        bytes: 124146
+        sha256: b01e17ac8e8816315a64074a1dc23906b3678c68c3937361e10de1e1431c57ce
+        used_for: dataset overview
+      - name: 1_Physical_model_description.pdf
+        bytes: 818797
+        sha256: 3ddeec0fc6175f066058a49264eca6dea018f6406c58c8c5f21a544a387322c9
+        used_for: rig geometry, pipe table
+      - name: 2_Rain_intensity_maps.zip
+        bytes: 141443
+        sha256: e612abe7128039d379fd8c46aa0f4e8452752a84a23c72ca0aec897ee5ad2dc6
+        used_for: 144-vessel intensity maps at 30, 50, 80 mm/h
+      - name: 3_Elevation_data.zip
+        bytes: 7985401
+        sha256: 1ffd270e50d6c68fc73c072fdc32335dcc8b1e5d266f3a9c52a14ae663dda91f
+        used_for: levelled points and SfM point cloud
+      - name: 4_Hydraulic_tests_description.pdf
+        bytes: 953797
+        sha256: c852a847447556a4053de69d3b256d483e1a86ce825932f1ece941ec570e69a5
+        used_for: hydraulic test protocol
+      - name: 5_Hydraulic_tests.rar
+        bytes: 928743
+        sha256: 3136120595517b9ee6a9c4816e60c839e15c45caddffc0c7837c5c9c73ede19b
+        used_for: flow and depth series, tests HY01-HY06
+      - name: 6_Washoff_tests_description.pdf
+        bytes: 1361819
+        sha256: 816c59a3321be643a681ac106695b37f08c3d0df4ae85796f136a3a74dc79497
+        used_for: wash-off protocol, load zones, density
+      - name: 7_Wash-off_tests.zip
+        bytes: 2289908
+        sha256: b9141b29a7a4e4aba770734b5eb17c0793a30f1af00663441348453fd35c87fe
+        used_for: TSS, turbidity, flow, particle sizes, mass balances, tests ST01-ST30
+  - author: "Naves, J.; Anta, J.; Suarez, J.; Puertas, J."
+    year: 2020
+    title: "Hydraulic, wash-off and sediment transport experiments in a full-scale urban drainage physical model"
+    journal: Scientific Data
+    doi: 10.1038/s41597-020-0384-z
+    notes: Data paper; total load 99.44 g, sampling methods.
+
+closure_sources:
+  settling_velocity: "Ferguson and Church (2004), J. Sediment. Res. 74(6), 933-937; C1 = 18, C2 = 1.0"
+  critical_shear: "Soulsby (1997), Dynamics of Marine Sands, Shields curve fit"
+  rain_detachment: "after Hairsine and Rose (1991), Soil Sci. Soc. Am. J. 55(2), 320-324, deposited-layer redetachment"
+
+acceptance: acceptance.json
+reference_generator:
+  type: laboratory_measurement
+  script: docs/validation/washtreet/scripts/extract_observations.py
+  language: python3
+  dependencies: [numpy, pandas, scipy, h5py, matplotlib]

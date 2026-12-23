@@ -1,0 +1,15 @@
+condition,role,pot_obs_um,outlet_obs_um,pot_sim_um,outlet_sim_um,measured_finer_at_outlet,simulated_finer_at_outlet,meets_threshold
+30 mm/h D1,validation,28.7,23.6,19.0,12.5,True,True,False
+30 mm/h D2,validation,81.8,80.4,89.8,,True,no outlet load,False
+30 mm/h D3,validation,134.1,109.6,134.1,,True,no outlet load,False
+30 mm/h D4,validation,275.1,210.4,260.3,,True,no outlet load,False
+30 mm/h D5,validation,108.0,86.5,72.9,,True,no outlet load,False
+50 mm/h D1,calibration,34.8,30.6,27.1,13.3,True,True,False
+50 mm/h D2,validation,80.8,81.7,90.6,,False,no outlet load,False
+50 mm/h D3,validation,148.5,119.5,134.4,,True,no outlet load,False
+50 mm/h D4,validation,277.6,208.0,260.6,,True,no outlet load,False
+50 mm/h D5,calibration,126.1,65.2,75.2,,True,no outlet load,False
+80 mm/h D1,validation,38.1,30.4,34.6,15.3,True,True,False
+80 mm/h D3,validation,155.8,145.2,135.4,,True,no outlet load,False
+80 mm/h D4,validation,276.3,245.4,261.8,,True,no outlet load,False
+80 mm/h D5,validation,131.7,78.1,82.1,50.1,True,True,False
