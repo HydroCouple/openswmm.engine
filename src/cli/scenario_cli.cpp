@@ -71,11 +71,16 @@ void print_scenario_usage() {
     std::printf("  openswmm patch create    <project.gpkg> -o FILE [--from REF] [--to REF]\n");
     std::printf("                           [--kinds KIND,...] [--ids ID,...] [--title TEXT]\n");
     std::printf("                           [--author NAME]\n");
+    std::printf("  openswmm patch create    <project.gpkg> --series -o FOLDER --from REF\n");
+    std::printf("                           [--to REF] [--kinds KIND,...] [--ids ID,...]\n");
     std::printf("  openswmm patch show      FILE\n");
     std::printf("  openswmm patch apply     [--check] [--force | --three-way] [--reverse]\n");
     std::printf("                           [--map IDS.csv] [--no-commit] [-m MESSAGE]\n");
     std::printf("                           [--author NAME]\n");
     std::printf("                           [-o OUT.inp] <project.gpkg | model.inp> FILE\n");
+    std::printf("  openswmm patch apply     [--check] [--force | --three-way] [--reverse]\n");
+    std::printf("                           [--map IDS.csv] [--author NAME]\n");
+    std::printf("                           <project.gpkg> (FOLDER | FILE FILE...)\n");
     std::printf("\n  REF is a scenario, a milestone, a revision ID or its first 4+ characters,\n");
     std::printf("  or a run ID. A commit's author, and the author a GeoPackage results file\n");
     std::printf("  records for a run, default to $OPENSWMM_AUTHOR, then $USER; a patch's to the\n");
@@ -88,6 +93,13 @@ void print_scenario_usage() {
     std::printf("  answer; --force takes the patch's value for every conflict. --three-way\n");
     std::printf("  merges against the patch's from revision, which the project's history must\n");
     std::printf("  hold. --check writes nothing and exits 1 when the patch has conflicts.\n");
+    std::printf("  `patch create --series` writes one patch per revision after --from up to\n");
+    std::printf("  --to (default: the working copy's base), following first parents, into\n");
+    std::printf("  FOLDER as NNNN-<title>.swmmpatch; each keeps its revision's message and\n");
+    std::printf("  author. A revision with no change is skipped and listed. `patch apply` with\n");
+    std::printf("  a folder or several files applies them as a series: in chain order, one\n");
+    std::printf("  revision per patch, all or nothing. An .inp takes a series' files one at\n");
+    std::printf("  a time.\n");
     std::printf("  `scenario update` carries REF's revisions into every scenario built on it\n");
     std::printf("  (--all) or the ones named, as one batch: a rebase (the default) re-applies\n");
     std::printf("  each scenario's own changes on top of REF, a merge combines REF's changes\n");
@@ -357,6 +369,8 @@ int printLog(SWMM_Gpkg g, const Args& a) {
         if (r.app)
             std::printf(" with %s", r.app);
         std::printf("\ndate: %s\nkind: %s\n", r.created_at, r.kind);
+        if (const char* by = swmm_scn_log_patch_author(log, i))
+            std::printf("patch by: %s\n", by);
         for (int k = 0; k < r.run_count; ++k)
             std::printf("run: %s\n", swmm_scn_log_run(log, i, k));
         std::printf("\n    %s\n\n", r.message ? r.message : "(no message)");
@@ -440,6 +454,37 @@ int createPatch(SWMM_Gpkg g, const Args& a) {
                                         static_cast<int>(id_ptrs.size()),
                                         title ? title->c_str() : nullptr, author ? &who : nullptr};
     const std::string& path = *a.get("-o");
+    if (a.get("--series")) {
+        if (title || author || !from) {
+            std::fprintf(stderr, "Error: patch create --series: give --from; each patch keeps "
+                                 "its revision's title and author (no --title or --author)\n");
+            return 2;
+        }
+        SWMM_ScnSeriesReport r = nullptr;
+        if (swmm_scn_patch_create_series(g, from->c_str(), to ? to->c_str() : nullptr, &filter,
+                                         path.c_str(), &r) != SWMM_SCN_OK)
+            return fail(g, "patch create");
+        for (int i = 0; i < swmm_scn_series_count(r); ++i) {
+            SWMM_ScnSeriesPatch p;
+            if (swmm_scn_series_get(r, i, &p) != SWMM_SCN_OK)
+                continue;
+            if (p.path)
+                std::printf("%s: %s (revision %s)\n",
+                            std::filesystem::path(p.path).filename().string().c_str(), p.title,
+                            shortId(p.revision_id).c_str());
+            else
+                std::printf("skipped revision %s: %s (%s)\n", shortId(p.revision_id).c_str(),
+                            p.title, p.reason ? p.reason : "");
+        }
+        SWMM_ScnSeriesSummary s;
+        swmm_scn_series_summary(r, &s);
+        std::printf("Wrote %d patch%s to %s", s.written, s.written == 1 ? "" : "es", path.c_str());
+        if (s.skipped > 0)
+            std::printf("; skipped %d revision%s", s.skipped, s.skipped == 1 ? "" : "s");
+        std::printf(".\n");
+        swmm_scn_series_free(r);
+        return 0;
+    }
     if (swmm_scn_patch_create(g, from ? from->c_str() : nullptr, to ? to->c_str() : nullptr,
                               &filter, path.c_str()) != SWMM_SCN_OK)
         return fail(g, "patch create");
@@ -452,8 +497,9 @@ int createPatch(SWMM_Gpkg g, const Args& a) {
     return 0;
 }
 
-/// Print a check's or an apply's report: one change a line, then the counts.
-void printReport(SWMM_ScnApplyReport report) {
+/// Print a check's or an apply's report: one change a line, numbered from @p first, then the
+/// counts.
+void printReport(SWMM_ScnApplyReport report, int first = 0) {
     SWMM_ScnApplySummary s;
     if (swmm_scn_apply_summary(report, &s) != SWMM_SCN_OK)
         return;
@@ -470,7 +516,7 @@ void printReport(SWMM_ScnApplyReport report) {
                     "." + c.column_name;
         else if (c.column_name)
             where = c.column_name;
-        std::printf("%d %s %s %s %s", i, c.status, c.object_kind, c.object_id, c.change);
+        std::printf("%d %s %s %s %s", first + i, c.status, c.object_kind, c.object_id, c.change);
         if (!where.empty())
             std::printf(" %s", where.c_str());
         if (c.expected || c.patch)
@@ -812,16 +858,105 @@ int merge(SWMM_Gpkg g, const Args& a) {
     return 0;
 }
 
+/// Print a series' patches, each with its report when it was checked, then the counts.
+void printSeries(SWMM_ScnSeriesReport r) {
+    int first = 0;
+    for (int i = 0; i < swmm_scn_series_count(r); ++i) {
+        SWMM_ScnSeriesPatch p;
+        if (swmm_scn_series_get(r, i, &p) != SWMM_SCN_OK)
+            continue;
+        std::printf("patch %d %s: %s (%s)", p.index, p.status, p.title ? p.title : "",
+                    std::filesystem::path(p.path ? p.path : "").filename().string().c_str());
+        if (p.revision_id)
+            std::printf(" -> revision %s", shortId(p.revision_id).c_str());
+        if (p.reason)
+            std::printf(" [%s]", p.reason);
+        std::printf("\n");
+        const bool checked =
+            std::strcmp(p.status, "not checked") != 0 && std::strcmp(p.status, "not applied") != 0;
+        SWMM_ScnApplyReport report = swmm_scn_series_report(r, i);
+        if (report && checked && swmm_scn_apply_count(report) > 0)
+            printReport(report, first);
+        if (report)
+            first += swmm_scn_apply_count(report);
+    }
+}
+
+/// `openswmm patch apply` with a folder or several files: check or apply them as a series.
+int applySeries(const Args& a, SWMM_ScnApplyOptions options, bool inp, const std::string& author) {
+    const bool check = a.get("--check") != nullptr;
+    if (inp) {
+        std::fprintf(stderr, "Error: patch apply: a series is applied to a project .gpkg; apply "
+                             "its files to an .inp one at a time\n");
+        return 2;
+    }
+    if (a.get("--no-commit") || a.get("-m") || a.get("-o")) {
+        std::fprintf(stderr, "Error: patch apply: a series is one revision per patch, each with "
+                             "its patch's title (no --no-commit, -m or -o)\n");
+        return 2;
+    }
+    options.commit = check ? 0 : 1;
+    options.message = nullptr;
+    if (!check && author.empty()) {
+        std::fprintf(stderr, "Error: patch apply: a revision needs an author (--author NAME)\n");
+        return 1;
+    }
+    std::vector<const char*> paths;
+    for (std::size_t i = 1; i < a.positional.size(); ++i)
+        paths.push_back(a.positional[i].c_str());
+    const std::string& target = a.positional[0];
+    SWMM_Gpkg g = swmm_gpkg_open(target.c_str());
+    if (!g) {
+        std::fprintf(stderr, "Error: cannot open %s\n", target.c_str());
+        return 1;
+    }
+    SWMM_ScnSeriesReport r = nullptr;
+    const int n = static_cast<int>(paths.size());
+    const int rc = check ? swmm_scn_patch_check_series(g, paths.data(), n, &options, &r)
+                         : swmm_scn_patch_apply_series(g, paths.data(), n, &options, &r);
+    const std::string error =
+        rc != SWMM_SCN_OK && swmm_gpkg_last_error(g) ? swmm_gpkg_last_error(g) : std::string();
+    swmm_gpkg_close(g);
+    if (r)
+        printSeries(r);
+    SWMM_ScnSeriesSummary s = {};
+    if (r)
+        swmm_scn_series_summary(r, &s);
+    const std::string refused = s.refused ? s.refused : "";
+    swmm_scn_series_free(r);
+    if (rc != SWMM_SCN_OK && rc != SWMM_SCN_ERR_CONFLICT && rc != SWMM_SCN_ERR_MODEL) {
+        std::fprintf(stderr, "Error: patch apply: %s\n", error.c_str());
+        return 1;
+    }
+    if (!refused.empty()) {
+        std::printf("Nothing was written: patch %d stops the series (%s).\n", s.stopped_at,
+                    refused.c_str());
+        return 1;
+    }
+    if (check)
+        std::printf("Checked only: %d patch%s apply; nothing was written.\n", s.patches,
+                    s.patches == 1 ? "" : "es");
+    else
+        std::printf("Applied: %d revision%s written for %d patch%s.\n", s.written,
+                    s.written == 1 ? "" : "s", s.patches, s.patches == 1 ? "" : "es");
+    return 0;
+}
+
 /// `openswmm patch apply`: check or apply a patch to a project or an .inp file.
 int applyPatch(const Args& a) {
     const std::string& target = a.positional[0];
     const std::string& patch = a.positional[1];
     std::error_code ec;
-    for (const auto& file : {target, patch})
-        if (!std::filesystem::is_regular_file(file, ec)) {
+    // A folder, or more than one file, is a series.
+    const bool series = a.positional.size() > 2 || std::filesystem::is_directory(patch, ec);
+    for (std::size_t i = 0; i < a.positional.size(); ++i) {
+        const std::string& file = a.positional[i];
+        if (!std::filesystem::is_regular_file(file, ec) &&
+            !(series && i > 0 && std::filesystem::is_directory(file, ec))) {
             std::fprintf(stderr, "Error: no file %s\n", file.c_str());
             return 1;
         }
+    }
     const auto* map = a.get("--map");
     const auto* message = a.get("-m");
     const std::string author = a.get("--author") ? *a.get("--author") : default_author();
@@ -849,6 +984,9 @@ int applyPatch(const Args& a) {
                              "--no-commit)\n");
         return 1;
     }
+
+    if (series)
+        return applySeries(a, options, inp, author);
 
     SWMM_ScnApplyReport report = nullptr;
     int rc = SWMM_SCN_OK;
@@ -944,7 +1082,7 @@ int run_scenario_cli(int argc, char* argv[]) {
     if (word == "patch" && verb == "apply") {
         const Args a = parse(argc - 2, argv + 2, {"--map", "-m", "--author", "-o"},
                              {"--check", "--force", "--three-way", "--reverse", "--no-commit"});
-        if (!a.bad.empty() || a.positional.size() != 2) {
+        if (!a.bad.empty() || a.positional.size() < 2) {
             std::fprintf(stderr, "Error: bad arguments for 'patch apply'. Usage:\n");
             print_scenario_usage();
             return 2;
@@ -987,7 +1125,7 @@ int run_scenario_cli(int argc, char* argv[]) {
          0,
          0,
          {"-o", "--from", "--to", "--kinds", "--ids", "--title", "--author"},
-         {}},
+         {"--series"}},
         {"patch", "show", 0, 0, {}, {}},
     };
     const Verb* v = nullptr;

@@ -295,8 +295,8 @@ try:
     from ._geopackage import (
         GeoPackage, History, HistoryError, apply_patch_to_inp, inspect_patch,
         HistoryStatus, HistoryRef, HistoryChange, Revision, JournalEntry, PatchInfo, PatchChange,
-        PatchReport, MergeConflict, MergeResult, UpdateChange, UpdateScenario, UpdateResult,
-        ControlAction, RunEvent, Attachment,
+        PatchReport, SeriesPatch, SeriesReport, MergeConflict, MergeResult, UpdateChange,
+        UpdateScenario, UpdateResult, ControlAction, RunEvent, Attachment,
     )
     HAS_GEOPACKAGE = True
 except ModuleNotFoundError as error:
@@ -457,7 +457,8 @@ if not HAS_2D:
 if HAS_GEOPACKAGE:
     __all__ += ["GeoPackage", "History", "HistoryError", "apply_patch_to_inp", "inspect_patch",
                 "HistoryStatus", "HistoryRef", "HistoryChange", "Revision", "JournalEntry",
-                "PatchInfo", "PatchChange", "PatchReport", "MergeConflict", "MergeResult",
+                "PatchInfo", "PatchChange", "PatchReport", "SeriesPatch", "SeriesReport",
+                "MergeConflict", "MergeResult",
                 "UpdateChange", "UpdateScenario", "UpdateResult", "ControlAction", "RunEvent",
                 "Attachment"]
 

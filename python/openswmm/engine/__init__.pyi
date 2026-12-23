@@ -167,6 +167,8 @@ from ._geopackage import Revision as Revision
 from ._geopackage import PatchInfo as PatchInfo
 from ._geopackage import PatchChange as PatchChange
 from ._geopackage import PatchReport as PatchReport
+from ._geopackage import SeriesPatch as SeriesPatch
+from ._geopackage import SeriesReport as SeriesReport
 
 # =============================================================================
 # DateTime conversion (SWMM DateTime double <-> Python datetime / calendar parts)

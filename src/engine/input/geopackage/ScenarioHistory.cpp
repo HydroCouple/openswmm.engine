@@ -463,6 +463,17 @@ RevisionInfo readRevision(sqlite3* db, const std::string& id) {
     list("SELECT simulation_id FROM simulations WHERE revision_id = ?1 AND status IS NOT "
          "'snapshot' ORDER BY created_at, simulation_id",
          info.runs);
+    // A file whose schema could not be brought up to date (opened read-only) has no column.
+    sqlite3_stmt* patch = nullptr;
+    if (sqlite3_prepare_v2(db,
+                           "SELECT patch_author FROM prov_applied_patches WHERE revision_id = ?1 "
+                           "AND patch_author IS NOT NULL ORDER BY applied_at LIMIT 1",
+                           -1, &patch, nullptr) == SQLITE_OK) {
+        bind_text(patch, 1, id);
+        if (sqlite3_step(patch) == SQLITE_ROW)
+            info.patch_author = textOf(patch, 0);
+    }
+    sqlite3_finalize(patch);
     return info;
 }
 

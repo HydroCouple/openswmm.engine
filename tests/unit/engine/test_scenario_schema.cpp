@@ -177,7 +177,9 @@ TEST(ScenarioSchema, TablesMatchThePlan) {
         {"prov_applied_patches",
          {"patch_id:TEXT:1:1", "revision_id:TEXT:1:2", "source_project:TEXT:0:0",
           "source_revision:TEXT:0:0", "title:TEXT:0:0", "applied_at:TEXT:1:0",
-          "applied:INTEGER:1:0", "skipped:INTEGER:1:0", "resolved:INTEGER:1:0"}},
+          "applied:INTEGER:1:0", "skipped:INTEGER:1:0", "resolved:INTEGER:1:0",
+          // Phase 4 (P4-3): the patch's own author; NULL for a patch applied before it.
+          "patch_author:TEXT:0:0"}},
         {"prov_ref_moves",
          {"batch_id:TEXT:1:1", "name:TEXT:1:2", "from_revision:TEXT:0:0", "to_revision:TEXT:1:0",
           "at:TEXT:1:0", "actor:TEXT:1:0"}},

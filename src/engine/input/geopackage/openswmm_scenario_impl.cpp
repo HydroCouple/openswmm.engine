@@ -33,6 +33,7 @@
 #include "ScenarioMerge.hpp"
 #include "ScenarioPatch.hpp"
 #include "ScenarioProv.hpp"
+#include "ScenarioSeries.hpp"
 #include "ScenarioUpdate.hpp"
 #include "core/FileIO.hpp"
 
@@ -75,6 +76,10 @@ struct MergeList {
 /// An update's report.
 struct UpdateList {
     scn::UpdateReport report;
+};
+struct SeriesList {
+    scn::SeriesReport report;
+    std::vector<ApplyList> applies; ///< One per patch of a check or an apply; empty for create.
 };
 struct AttachmentList {
     std::vector<scn::Attachment> rows;
@@ -322,6 +327,42 @@ const char* itemOf(const std::vector<std::string>* list, int k) {
                                                                         : nullptr;
 }
 
+std::vector<std::string> pathsOf(const char* const* paths, int n) {
+    std::vector<std::string> out;
+    for (int i = 0; i < n; ++i)
+        if (paths[i] && *paths[i])
+            out.emplace_back(paths[i]);
+    return out;
+}
+
+/// Check or apply a series; the per-patch reports move to the list's applies.
+int seriesCall(SWMM_Gpkg g, const char* const* paths, int n, const SWMM_ScnApplyOptions* options,
+               SWMM_ScnSeriesReport* out, bool apply) {
+    if (out)
+        *out = nullptr;
+    if (!paths || n <= 0 || (!apply && !out))
+        return SWMM_SCN_ERR_INVALID;
+    return guarded(g, [&](sqlite3* db) {
+        auto list = std::make_unique<SeriesList>();
+        const std::vector<std::string> files = pathsOf(paths, n);
+        const scn::ApplyOptions o = applyOptionsOf(options);
+        list->report = apply ? scn::applySeries(db, files, o) : scn::checkSeries(db, files, o);
+        for (auto& p : list->report.patches)
+            list->applies.push_back({std::move(p.report), {}});
+        const scn::SeriesReport& r = list->report;
+        int code = SWMM_SCN_OK;
+        if (apply && !r.refused.empty()) {
+            code = r.refused == "conflict" ? SWMM_SCN_ERR_CONFLICT : SWMM_SCN_ERR_MODEL;
+            const scn::SeriesPatch& p = r.patches[static_cast<std::size_t>(r.stopped_at) - 1];
+            as_handle(g)->error_msg = "patch " + std::to_string(p.index) + " (" + p.title +
+                                      "): " + p.reason + "; nothing was written";
+        }
+        if (out)
+            *out = list.release();
+        return code;
+    });
+}
+
 } // namespace
 
 extern "C" {
@@ -559,6 +600,14 @@ SWMM_ENGINE_API const char* swmm_scn_log_run(SWMM_ScnLog log, int index, int k) 
     return itemOf(listOf(log, index, &scn::RevisionInfo::runs), k);
 }
 
+SWMM_ENGINE_API const char* swmm_scn_log_patch_author(SWMM_ScnLog log, int index) {
+    if (!log || index < 0 || index >= swmm_scn_log_count(log))
+        return nullptr;
+    const std::string& author =
+        static_cast<RevisionList*>(log)->rows[static_cast<std::size_t>(index)].patch_author;
+    return author.empty() ? nullptr : author.c_str();
+}
+
 SWMM_ENGINE_API void swmm_scn_log_free(SWMM_ScnLog log) {
     delete static_cast<RevisionList*>(log);
 }
@@ -738,6 +787,87 @@ SWMM_ENGINE_API int swmm_scn_patch_apply(SWMM_Gpkg g, const char* path,
             *out = list.release();
         return code;
     });
+}
+
+SWMM_ENGINE_API int swmm_scn_patch_create_series(SWMM_Gpkg g, const char* from_ref,
+                                                 const char* to_ref,
+                                                 const SWMM_ScnPatchFilter* filter,
+                                                 const char* folder, SWMM_ScnSeriesReport* out) {
+    if (out)
+        *out = nullptr;
+    if (!folder || !*folder)
+        return SWMM_SCN_ERR_INVALID;
+    return guarded(g, [&](sqlite3* db) {
+        auto list = std::make_unique<SeriesList>();
+        list->report =
+            scn::createSeries(db, text(from_ref), text(to_ref), filterOf(filter), folder);
+        if (out)
+            *out = list.release();
+        return SWMM_SCN_OK;
+    });
+}
+
+SWMM_ENGINE_API int swmm_scn_patch_check_series(SWMM_Gpkg g, const char* const* paths, int n,
+                                                const SWMM_ScnApplyOptions* options,
+                                                SWMM_ScnSeriesReport* out) {
+    return seriesCall(g, paths, n, options, out, false);
+}
+
+SWMM_ENGINE_API int swmm_scn_patch_apply_series(SWMM_Gpkg g, const char* const* paths, int n,
+                                                const SWMM_ScnApplyOptions* options,
+                                                SWMM_ScnSeriesReport* out) {
+    return seriesCall(g, paths, n, options, out, true);
+}
+
+SWMM_ENGINE_API int swmm_scn_series_summary(SWMM_ScnSeriesReport report,
+                                            SWMM_ScnSeriesSummary* out) {
+    if (!report || !out)
+        return SWMM_SCN_ERR_INVALID;
+    const scn::SeriesReport& r = static_cast<const SeriesList*>(report)->report;
+    std::memset(out, 0, sizeof(*out));
+    out->patches = static_cast<int>(r.patches.size());
+    for (const auto& p : r.patches) {
+        out->written += p.status == "written" || p.status == "applied" ? 1 : 0;
+        out->skipped += p.status == "skipped" ? 1 : 0;
+    }
+    out->stopped_at = r.stopped_at;
+    out->refused = optional(r.refused);
+    return SWMM_SCN_OK;
+}
+
+SWMM_ENGINE_API int swmm_scn_series_count(SWMM_ScnSeriesReport report) {
+    return report ? static_cast<int>(static_cast<const SeriesList*>(report)->report.patches.size())
+                  : -1;
+}
+
+SWMM_ENGINE_API int swmm_scn_series_get(SWMM_ScnSeriesReport report, int index,
+                                        SWMM_ScnSeriesPatch* out) {
+    if (!report || !out || index < 0)
+        return SWMM_SCN_ERR_INVALID;
+    const auto& rows = static_cast<const SeriesList*>(report)->report.patches;
+    if (static_cast<std::size_t>(index) >= rows.size())
+        return SWMM_SCN_ERR_INVALID;
+    const scn::SeriesPatch& p = rows[static_cast<std::size_t>(index)];
+    out->index = p.index;
+    out->path = optional(p.path);
+    out->revision_id = optional(p.revision_id);
+    out->patch_id = optional(p.patch_id);
+    out->title = optional(p.title);
+    out->author = optional(p.author);
+    out->status = p.status.c_str();
+    out->reason = optional(p.reason);
+    return SWMM_SCN_OK;
+}
+
+SWMM_ENGINE_API SWMM_ScnApplyReport swmm_scn_series_report(SWMM_ScnSeriesReport report, int index) {
+    if (!report || index < 0)
+        return nullptr;
+    auto& applies = static_cast<SeriesList*>(report)->applies;
+    return static_cast<std::size_t>(index) < applies.size() ? &applies[index] : nullptr;
+}
+
+SWMM_ENGINE_API void swmm_scn_series_free(SWMM_ScnSeriesReport report) {
+    delete static_cast<SeriesList*>(report);
 }
 
 SWMM_ENGINE_API int swmm_scn_patch_apply_inp(const char* inp_in, const char* path,

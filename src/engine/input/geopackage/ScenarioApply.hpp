@@ -291,6 +291,36 @@ ApplyReport applyPatchToInp(const std::string& inp_in, std::string_view text,
  */
 void exportInp(sqlite3* db, const std::string& ref, const std::string& inp_path);
 
+/**
+ * @brief Record that a patch was applied in a revision, inside the caller's transaction.
+ * @details A record of the patch in that revision already is kept: a series applied again from
+ *          the same revision may write a revision that exists, which keeps its record.
+ * @param[in,out] db Open writable database with the provenance tables.
+ * @param[in] h The patch's header as applied; its author is kept as patch_author.
+ * @param[in] revision_id The revision that applied it.
+ * @param[in] r The apply's report, for its counts.
+ */
+void recordAppliedPatch(sqlite3* db, const PatchHeader& h, const std::string& revision_id,
+                        const ApplyReport& r);
+
+/**
+ * @brief Fill the partition a three-way apply of a patch takes theirs from, inside the caller's
+ *        transaction: the patch's from revision with the patch applied strictly.
+ * @param[in,out] db Open writable database, in a transaction with deferred foreign keys.
+ * @param[in] text The patch file's text.
+ * @param[in] options Its reverse flag says which end the patch starts from.
+ * @return The partition, for ApplyOptions::theirs_partition.
+ * @throws HistoryError Invalid when the project lacks the patch's from revision, or the patch
+ *     does not apply to it.
+ */
+std::string fillTheirsPartition(sqlite3* db, std::string_view text, const ApplyOptions& options);
+
+/**
+ * @brief Empty the partition fillTheirsPartition() fills, inside the caller's transaction.
+ * @param[in,out] db Open writable database, in a transaction with deferred foreign keys.
+ */
+void clearTheirsPartition(sqlite3* db);
+
 } // namespace openswmm::scn
 
 #endif // OPENSWMM_GEOPACKAGE_SCENARIO_APPLY_HPP

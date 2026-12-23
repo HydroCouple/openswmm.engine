@@ -260,6 +260,18 @@ void create_provenance_schema(sqlite3* db) {
         if (!has)
             exec(db, std::string("ALTER TABLE simulations ADD COLUMN ") + column + " TEXT");
     }
+    // Applied patches: the author the patch names, which is not the person who applied it
+    // (phase 4, P4-3); NULL for a patch applied by an older engine. The schema version stays
+    // 1.3.0: patches carry it, and an older engine refuses a newer one (owner, 2026-12-23).
+    {
+        bool has = false;
+        auto columns = prepare(db, "PRAGMA table_info(prov_applied_patches)");
+        while (sqlite3_step(columns.get()) == SQLITE_ROW)
+            has |= column_text(columns.get(), 1) == "patch_author";
+        columns.reset();
+        if (!has)
+            exec(db, "ALTER TABLE prov_applied_patches ADD COLUMN patch_author TEXT");
+    }
 
     register_extensions(db);
     // A file an earlier version registered moves up to this one; an equal value is left alone

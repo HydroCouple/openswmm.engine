@@ -452,6 +452,101 @@ class TestPatches(HistoryCase):
         self.assertEqual(caught.exception.reason, "invalid")
 
 
+class TestPatchSeries(HistoryCase):
+
+    PARTIAL_PONDING = ("UPDATE options SET value = 'PARTIAL' "
+                       "WHERE simulation_id = 'default' AND key = 'ALLOW_PONDING'")
+
+    def series(self):
+        """Two revisions after the first, both of ALLOW_PONDING, written as a series."""
+        path = self.project("source.gpkg")
+        gpkg, history = self.open(path)
+        first = history.commit("Imported", author="Ada Modeler")
+        self.edit(gpkg, path, self.ALLOW_PONDING)
+        gpkg, history = self.open(path)
+        history.commit("Allowed ponding", author="Ada Modeler")
+        self.edit(gpkg, path, self.PARTIAL_PONDING)
+        gpkg, history = self.open(path)
+        history.commit("Partial ponding", author="Grace Hydro")
+        folder = os.path.join(artifact_dir(self), "series")
+        shutil.rmtree(folder, ignore_errors=True)
+        made = history.patch_create_series(folder, first)
+        with self.assertRaises(HistoryError) as caught:
+            history.patch_create_series(folder, first)
+        self.assertEqual(caught.exception.reason, "invalid")
+        self.assertIn("holds patches already", str(caught.exception))
+        gpkg.close()
+        return folder, made
+
+    def test_create_check_and_apply(self):
+        folder, made = self.series()
+        self.assertEqual((made.written, made.skipped, made.stopped_at, made.refused),
+                         (2, 0, 0, None))
+        self.assertEqual([(p.number, p.status, p.title, p.author, os.path.basename(p.path))
+                          for p in made.patches],
+                         [(1, "written", "Allowed ponding", "Ada Modeler",
+                           "0001-allowed-ponding.swmmpatch"),
+                          (2, "written", "Partial ponding", "Grace Hydro",
+                           "0002-partial-ponding.swmmpatch")])
+        self.assertIsNone(made.patches[0].report, "a created series checked nothing")
+
+        gpkg, history = self.open(self.project())
+        checked = history.check_patch_series(folder)
+        self.assertEqual([p.status for p in checked.patches], ["clean", "clean"])
+        change = checked.patches[1].report.changes[0]
+        self.assertEqual((change.expected, change.patch), ("YES", "PARTIAL"),
+                         "the second patch is checked against the first one's result")
+
+        # Files in any order: the chain orders them.
+        files = [p.path for p in made.patches][::-1]
+        applied = history.apply_patch_series(files, author="Ben Reviewer", app="test")
+        self.assertEqual((applied.written, applied.refused), (2, None))
+        self.assertEqual([p.status for p in applied.patches], ["applied", "applied"])
+        log = history.log()
+        self.assertEqual([(r.kind, r.message, r.author) for r in log[:3]],
+                         [("patch", "Partial ponding", "Ben Reviewer"),
+                          ("patch", "Allowed ponding", "Ben Reviewer"),
+                          ("import", log[2].message, "Ben Reviewer")])
+        self.assertEqual(log[0].revision_id, applied.patches[1].revision_id)
+        self.assertEqual([r.patch_author for r in log[:3]], ["Grace Hydro", "Ada Modeler", None])
+        self.assertFalse(history.status().dirty)
+
+        again = history.apply_patch_series(folder, author="Ben Reviewer")
+        self.assertEqual(again.written, 0)
+        self.assertEqual([p.status for p in again.patches], ["already", "already"])
+        self.assertEqual(again.patches[0].report.applied_in, applied.patches[0].revision_id)
+
+        back = history.apply_patch_series(folder, reverse=True, author="Ben Reviewer")
+        self.assertEqual([p.title for p in back.patches], ["Partial ponding", "Allowed ponding"])
+        self.assertEqual(history.log()[0].message, "Reverse patch: Allowed ponding")
+
+    def test_a_refused_series_writes_nothing(self):
+        folder, made = self.series()
+        path = self.project()
+        gpkg, history = self.open(path)
+        self.edit(gpkg, path, self.PARTIAL_PONDING)
+        gpkg, history = self.open(path)
+        report = history.apply_patch_series(folder, author="Ben Reviewer")
+        self.assertEqual((report.refused, report.stopped_at, report.written), ("conflict", 1, 0))
+        self.assertEqual([p.status for p in report.patches], ["conflict", "not applied"])
+        self.assertEqual(history.log(), [], "no revision was written")
+
+        report = history.apply_patch_series(folder, mode="interactive", resolutions={0: "take"},
+                                            author="Ben Reviewer")
+        self.assertEqual((report.refused, report.written), (None, 2))
+
+        first = made.patches[0].path
+        with self.assertRaises(HistoryError) as caught:
+            history.check_patch_series([first, first])
+        self.assertEqual(caught.exception.reason, "invalid")
+        self.assertIn("is the same patch as", str(caught.exception))
+        with self.assertRaises(HistoryError) as caught:
+            history.apply_patch_series(folder)
+        self.assertEqual(caught.exception.reason, "invalid")
+        with self.assertRaises(ValueError):
+            history.check_patch_series(folder, mode="sideways")
+
+
 class TestMerge(HistoryCase):
 
     STEP = ("UPDATE options SET value = '{}' "
@@ -496,8 +591,15 @@ class TestMerge(HistoryCase):
     def test_a_conflict_waits_for_its_answer(self):
         history, first, ours, alt = self.branches(self.STEP.format("0.6"),
                                                   self.STEP.format("0.5"))
+        check = history.merge_check("Alt")
+        self.assertEqual((check.open, check.written, check.refused), (1, False, "conflict"))
+        with self.assertRaises(HistoryError) as caught:
+            history.merge()
+        self.assertEqual(caught.exception.reason, "not_found", "a check starts no merge")
         merge = history.merge("Alt")
         self.assertEqual((merge.open, merge.written, merge.refused), (1, False, "conflict"))
+        self.assertEqual([c.seq for c in check.conflicts], [c.seq for c in merge.conflicts],
+                         "a check numbers its conflicts as the merge does")
         conflict = merge.conflicts[0]
         self.assertEqual((conflict.object_kind, conflict.object_id, conflict.table_name,
                           conflict.column_name, conflict.ancestor, conflict.ours,

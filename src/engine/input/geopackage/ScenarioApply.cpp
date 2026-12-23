@@ -1808,19 +1808,7 @@ ApplyReport applyCore(sqlite3* db, std::string_view text, const ApplyOptions& o,
             r.revision_id = c.revision_id;
         if (c.created && !revert) {
             const PatchHeader& h = p.patch.header;
-            auto s = prepare(db, "INSERT INTO prov_applied_patches (patch_id, revision_id, "
-                                 "source_project, source_revision, title, applied_at, applied, "
-                                 "skipped, resolved) VALUES (?1, ?2, NULLIF(?3, ''), NULLIF(?4, "
-                                 "''), ?5, strftime('%Y-%m-%dT%H:%M:%SZ','now'), ?6, ?7, ?8)");
-            bind_text(s.get(), 1, h.patch_id);
-            bind_text(s.get(), 2, c.revision_id);
-            bind_text(s.get(), 3, h.source);
-            bind_text(s.get(), 4, h.to_revision);
-            bind_text(s.get(), 5, h.title);
-            sqlite3_bind_int(s.get(), 6, r.written);
-            sqlite3_bind_int(s.get(), 7, r.already + r.skipped);
-            sqlite3_bind_int(s.get(), 8, r.resolved);
-            checked_model_step(db, s.get());
+            recordAppliedPatch(db, h, c.revision_id, r);
         }
     }
     return std::move(r);
@@ -2224,6 +2212,36 @@ void exportInp(sqlite3* db, const std::string& ref, const std::string& inp_path)
     rc = swmm_model_write(h.e, inp_path.c_str());
     if (rc != SWMM_OK)
         throw HistoryError(Error::Invalid, "the model cannot be written: " + h.why(rc));
+}
+
+void recordAppliedPatch(sqlite3* db, const PatchHeader& h, const std::string& revision_id,
+                        const ApplyReport& r) {
+    auto s = prepare(db, "INSERT OR IGNORE INTO prov_applied_patches (patch_id, revision_id, "
+                         "source_project, source_revision, title, applied_at, applied, skipped, "
+                         "resolved, patch_author) VALUES (?1, ?2, NULLIF(?3, ''), NULLIF(?4, ''), "
+                         "?5, strftime('%Y-%m-%dT%H:%M:%SZ','now'), ?6, ?7, ?8, NULLIF(?9, ''))");
+    bind_text(s.get(), 1, h.patch_id);
+    bind_text(s.get(), 2, revision_id);
+    bind_text(s.get(), 3, h.source);
+    bind_text(s.get(), 4, h.to_revision);
+    bind_text(s.get(), 5, h.title);
+    sqlite3_bind_int(s.get(), 6, r.written);
+    sqlite3_bind_int(s.get(), 7, r.already + r.skipped);
+    sqlite3_bind_int(s.get(), 8, r.resolved);
+    bind_text(s.get(), 9, h.author);
+    checked_model_step(db, s.get());
+}
+
+std::string fillTheirsPartition(sqlite3* db, std::string_view text, const ApplyOptions& options) {
+    fillTheirs(db, text, options);
+    return kTheirs;
+}
+
+void clearTheirsPartition(sqlite3* db) {
+    clearPartition(db, kTheirs);
+    auto s = prepare(db, "DELETE FROM simulations WHERE simulation_id = ?1");
+    bind_text(s.get(), 1, kTheirs);
+    checked_model_step(db, s.get());
 }
 
 } // namespace openswmm::scn

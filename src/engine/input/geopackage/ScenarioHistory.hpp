@@ -113,6 +113,9 @@ struct RevisionInfo {
     std::vector<std::string> scenarios;  ///< Scenarios whose head this is.
     std::vector<std::string> milestones; ///< Milestones on this revision.
     std::vector<std::string> runs;       ///< Runs that used this revision.
+    /// The author of the patch the revision applied, as the patch names them; empty when it
+    /// applied none, or before the column was kept (phase 4, P4-3).
+    std::string patch_author;
 };
 
 /// A scenario or milestone.

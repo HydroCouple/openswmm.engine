@@ -560,6 +560,7 @@ class Revision(NamedTuple):
     scenarios: List[str]
     milestones: List[str]
     runs: List[str]
+    patch_author: Optional[str] = None
 
 
 class JournalEntry(NamedTuple):
@@ -652,6 +653,31 @@ class PatchReport(NamedTuple):
     model_errors: List[str]
     model_warnings: List[str]
     changes: List[PatchChange]
+
+
+class SeriesPatch(NamedTuple):
+    """One patch of a series; in ``SeriesReport.patches``. ``number`` is its place in the
+    series, from 1, and 0 for a revision a create skipped."""
+    number: int
+    path: Optional[str]
+    revision_id: Optional[str]
+    patch_id: Optional[str]
+    title: str
+    author: str
+    status: str
+    reason: Optional[str]
+    report: Optional[PatchReport]
+
+
+class SeriesReport(NamedTuple):
+    """What creating, checking or applying a patch series did; from
+    ``History.patch_create_series()``, ``History.check_patch_series()`` and
+    ``History.apply_patch_series()``."""
+    written: int
+    skipped: int
+    stopped_at: int
+    refused: Optional[str]
+    patches: List[SeriesPatch]
 
 
 class MergeConflict(NamedTuple):
@@ -848,9 +874,34 @@ class History:
         """Apply a patch to the working copy; a refused apply returns its report."""
         ...
 
+    def patch_create_series(self, folder: str, from_ref: str, to_ref: Optional[str] = None,
+                            kinds: Optional[Sequence[str]] = None,
+                            ids: Optional[Sequence[str]] = None) -> SeriesReport:
+        """Write one patch per revision of a first-parent line into a folder."""
+        ...
+
+    def check_patch_series(self, paths: Union[str, Sequence[str]], mode: str = "strict",
+                           reverse: bool = False, id_map: Optional[str] = None,
+                           resolutions: Optional[Dict[int, Any]] = None) -> SeriesReport:
+        """Check a patch series against the working copy; write nothing."""
+        ...
+
+    def apply_patch_series(self, paths: Union[str, Sequence[str]], mode: str = "strict",
+                           reverse: bool = False, id_map: Optional[str] = None,
+                           author: Optional[str] = None, agent_session: Optional[str] = None,
+                           app: Optional[str] = None,
+                           resolutions: Optional[Dict[int, Any]] = None) -> SeriesReport:
+        """Apply a patch series as one revision per patch, all or nothing; a refused series
+        returns its report."""
+        ...
+
     def merge(self, theirs: Optional[str] = None) -> Optional[MergeResult]:
         """Combine another revision into the working copy (a three-way merge), or report
         the merge in progress; ``None`` when there is nothing to combine."""
+        ...
+
+    def merge_check(self, theirs: Optional[str] = None) -> Optional[MergeResult]:
+        """Report what ``merge()`` would do now, writing nothing."""
         ...
 
     def resolve(self, conflict: int, choice: Any) -> MergeResult:

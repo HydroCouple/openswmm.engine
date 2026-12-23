@@ -113,7 +113,9 @@ TEST(ScenarioCli, HelpListsTheVerbs) {
                              "adopt", "export", "update", "merge"})
         EXPECT_NE(r.output.find(std::string("openswmm scenario ") + verb), std::string::npos)
             << verb;
-    for (const char* line : {"openswmm diff ", "openswmm patch create ", "openswmm patch show "})
+    for (const char* line :
+         {"openswmm diff ", "openswmm patch create ", "openswmm patch show ",
+          "<project.gpkg> --series -o FOLDER --from REF", "<project.gpkg> (FOLDER | FILE FILE...)"})
         EXPECT_NE(r.output.find(line), std::string::npos) << line;
 }
 
@@ -337,6 +339,110 @@ TEST(ScenarioCli, PatchApply) {
     EXPECT_TRUE(fs::exists(dir / "base.inp.orig"));
     EXPECT_NE(readFile(inp).find("YES"), std::string::npos);
     EXPECT_EQ(cli("patch apply --check " + q(inp) + " " + q(patch)).code, 2);
+}
+
+// A series: one patch per revision into a folder, then checked and applied in chain order,
+// one revision per patch, all or nothing.
+TEST(ScenarioCli, PatchSeries) {
+    const fs::path dir = freshDir("patch_series");
+    const fs::path source = dir / "source.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(fs::path("provenance") / "base.inp", source, false), "");
+    ASSERT_EQ(cli("scenario commit " + q(source) + " -m Base").code, 0);
+    setPonding(source, "YES");
+    ASSERT_EQ(cli("scenario commit " + q(source) + " -m Ponding").code, 0);
+    setPonding(source, "PARTIAL");
+    ASSERT_EQ(cli("scenario commit " + q(source) + " -m 'Partial ponding'").code, 0);
+    const std::string log = cli("scenario log " + q(source)).output;
+    const std::string first = log.substr(log.rfind("revision ") + 9, 12);
+
+    const fs::path folder = dir / "series";
+    Result r = cli("patch create " + q(source) + " --series -o " + q(folder) + " --from " + first);
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("0001-ponding.swmmpatch: Ponding (revision "), std::string::npos)
+        << r.output;
+    EXPECT_NE(r.output.find("0002-partial-ponding.swmmpatch: Partial ponding (revision "),
+              std::string::npos)
+        << r.output;
+    EXPECT_NE(r.output.find("Wrote 2 patches to "), std::string::npos) << r.output;
+    r = cli("patch create " + q(source) + " --series -o " + q(folder) + " --from " + first);
+    EXPECT_EQ(r.code, 1) << r.output;
+    EXPECT_NE(r.output.find("the folder holds patches already"), std::string::npos) << r.output;
+    EXPECT_EQ(cli("patch create " + q(source) + " --series -o " + q(dir / "x")).code, 2)
+        << "--from is required";
+    EXPECT_EQ(cli("patch create " + q(source) + " --series -o " + q(dir / "x") + " --from " +
+                  first + " --title T")
+                  .code,
+              2);
+
+    const fs::path target = dir / "target.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(fs::path("provenance") / "base.inp", target, false), "");
+    r = cli("patch apply --check " + q(target) + " " + q(folder));
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("patch 1 clean: Ponding (0001-ponding.swmmpatch)\n0 clean option "
+                            "ALLOW_PONDING modify options.value: NO -> YES\n"),
+              std::string::npos)
+        << r.output;
+    EXPECT_NE(r.output.find("1 clean option ALLOW_PONDING modify options.value: YES -> PARTIAL"),
+              std::string::npos)
+        << "the second patch is checked against the first one's result, numbered after it\n"
+        << r.output;
+    EXPECT_NE(r.output.find("Checked only: 2 patches apply; nothing was written.\n"),
+              std::string::npos)
+        << r.output;
+
+    // Files named in any order are applied in chain order.
+    r = cli("patch apply " + q(target) + " " + q(folder / "0002-partial-ponding.swmmpatch") + " " +
+            q(folder / "0001-ponding.swmmpatch") + " --author 'Ben Reviewer'");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("patch 1 applied: Ponding (0001-ponding.swmmpatch) -> revision "),
+              std::string::npos)
+        << r.output;
+    EXPECT_NE(r.output.find("Applied: 2 revisions written for 2 patches.\n"), std::string::npos)
+        << r.output;
+    const std::string target_log = cli("scenario log " + q(target)).output;
+    EXPECT_NE(target_log.find("Partial ponding"), std::string::npos) << target_log;
+    EXPECT_LT(target_log.find("Partial ponding"), target_log.find("    Ponding"))
+        << "the newest revision is listed first\n"
+        << target_log;
+    EXPECT_NE(target_log.find("author: Ben Reviewer"), std::string::npos) << target_log;
+    EXPECT_NE(target_log.find("kind: patch\npatch by: Ada Modeler\n"), std::string::npos)
+        << "the log names the patch's own author\n"
+        << target_log;
+    r = cli("patch apply " + q(target) + " " + q(folder));
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("patch 2 already: Partial ponding"), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find("Applied: 0 revisions written for 2 patches.\n"), std::string::npos)
+        << r.output;
+
+    // A conflict stops the series: nothing is written, and the exit code is 1.
+    const fs::path other = dir / "other.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(fs::path("provenance") / "base.inp", other, false), "");
+    setPonding(other, "PARTIAL");
+    r = cli("patch apply --check " + q(other) + " " + q(folder));
+    EXPECT_EQ(r.code, 1) << r.output;
+    EXPECT_NE(r.output.find("patch 1 conflict: Ponding (0001-ponding.swmmpatch) [1 conflicts "
+                            "have no answer]"),
+              std::string::npos)
+        << r.output;
+    EXPECT_NE(r.output.find("patch 2 not checked: Partial ponding"), std::string::npos) << r.output;
+    const std::string before = contentOf(other);
+    r = cli("patch apply " + q(other) + " " + q(folder));
+    EXPECT_EQ(r.code, 1) << r.output;
+    EXPECT_NE(r.output.find("Nothing was written: patch 1 stops the series (conflict).\n"),
+              std::string::npos)
+        << r.output;
+    EXPECT_TRUE(contentOf(other) == before);
+
+    // A series goes to a project, as revisions with their patches' titles.
+    const fs::path inp = dir / "base.inp";
+    fs::copy_file(fs::path("provenance") / "base.inp", inp);
+    EXPECT_EQ(cli("patch apply " + q(inp) + " " + q(folder)).code, 2);
+    EXPECT_EQ(cli("patch apply --no-commit " + q(target) + " " + q(folder)).code, 2);
+    EXPECT_EQ(cli("patch apply -m Message " + q(target) + " " + q(folder)).code, 2);
+    r = cli("patch apply " + q(target) + " " + q(folder / "0002-partial-ponding.swmmpatch") + " " +
+            q(folder / "missing.swmmpatch"));
+    EXPECT_EQ(r.code, 1) << r.output;
+    EXPECT_NE(r.output.find("Error: no file "), std::string::npos) << r.output;
 }
 
 TEST(ScenarioCli, Update) {

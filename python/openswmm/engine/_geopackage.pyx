@@ -984,6 +984,22 @@ cdef extern from "openswmm_scenario.h":
         double min_y
         double max_x
         double max_y
+    ctypedef void* SWMM_ScnSeriesReport
+    ctypedef struct SWMM_ScnSeriesPatch:
+        int index
+        const char* path
+        const char* revision_id
+        const char* patch_id
+        const char* title
+        const char* author
+        const char* status
+        const char* reason
+    ctypedef struct SWMM_ScnSeriesSummary:
+        int patches
+        int written
+        int skipped
+        int stopped_at
+        const char* refused
     ctypedef void* SWMM_ScnMerge
     ctypedef struct SWMM_ScnMergeSummary:
         const char* ours
@@ -1077,6 +1093,7 @@ cdef extern from "openswmm_scenario.h":
     const char* swmm_scn_log_scenario(SWMM_ScnLog log, int index, int k)
     const char* swmm_scn_log_milestone(SWMM_ScnLog log, int index, int k)
     const char* swmm_scn_log_run(SWMM_ScnLog log, int index, int k)
+    const char* swmm_scn_log_patch_author(SWMM_ScnLog log, int index)
     void swmm_scn_log_free(SWMM_ScnLog log)
     int swmm_scn_run_revision(SWMM_Gpkg g, const char* simulation_id,
                               char* revision_id, int bufsz) nogil
@@ -1106,7 +1123,22 @@ cdef extern from "openswmm_scenario.h":
     int swmm_scn_apply_get(SWMM_ScnApplyReport report, int index, SWMM_ScnApplyChange* out)
     const char* swmm_scn_apply_message(SWMM_ScnApplyReport report, int which, int index)
     void swmm_scn_apply_free(SWMM_ScnApplyReport report)
+    int swmm_scn_patch_create_series(SWMM_Gpkg g, const char* from_ref, const char* to_ref,
+                                     const SWMM_ScnPatchFilter* filter, const char* folder,
+                                     SWMM_ScnSeriesReport* out) nogil
+    int swmm_scn_patch_check_series(SWMM_Gpkg g, const char* const* paths, int n,
+                                    const SWMM_ScnApplyOptions* options,
+                                    SWMM_ScnSeriesReport* out) nogil
+    int swmm_scn_patch_apply_series(SWMM_Gpkg g, const char* const* paths, int n,
+                                    const SWMM_ScnApplyOptions* options,
+                                    SWMM_ScnSeriesReport* out) nogil
+    int swmm_scn_series_summary(SWMM_ScnSeriesReport report, SWMM_ScnSeriesSummary* out)
+    int swmm_scn_series_count(SWMM_ScnSeriesReport report)
+    int swmm_scn_series_get(SWMM_ScnSeriesReport report, int index, SWMM_ScnSeriesPatch* out)
+    SWMM_ScnApplyReport swmm_scn_series_report(SWMM_ScnSeriesReport report, int index)
+    void swmm_scn_series_free(SWMM_ScnSeriesReport report)
     int swmm_scn_merge(SWMM_Gpkg g, const char* theirs_ref, SWMM_ScnMerge* out) nogil
+    int swmm_scn_merge_check(SWMM_Gpkg g, const char* theirs_ref, SWMM_ScnMerge* out) nogil
     int swmm_scn_resolve(SWMM_Gpkg g, int conflict, int choice, const char* value) nogil
     int swmm_scn_merge_summary(SWMM_ScnMerge merge, SWMM_ScnMergeSummary* out)
     SWMM_ScnApplyReport swmm_scn_merge_report(SWMM_ScnMerge merge)
@@ -1246,6 +1278,7 @@ class Revision(NamedTuple):
     scenarios: list
     milestones: list
     runs: list
+    patch_author: Optional[str] = None  # who wrote the patch it applied; None when none
 
 
 class JournalEntry(NamedTuple):
@@ -1338,6 +1371,31 @@ class PatchReport(NamedTuple):
     model_errors: list
     model_warnings: list
     changes: list
+
+
+class SeriesPatch(NamedTuple):
+    """One patch of a series; in :attr:`SeriesReport.patches`. C{number} is its place in the
+    series, from 1, and 0 for a revision a create skipped."""
+    number: int
+    path: Optional[str]
+    revision_id: Optional[str]
+    patch_id: Optional[str]
+    title: str
+    author: str
+    status: str
+    reason: Optional[str]
+    report: Optional[PatchReport]
+
+
+class SeriesReport(NamedTuple):
+    """What creating, checking or applying a patch series did; from
+    :meth:`History.patch_create_series`, :meth:`History.check_patch_series` and
+    :meth:`History.apply_patch_series`."""
+    written: int
+    skipped: int
+    stopped_at: int
+    refused: Optional[str]
+    patches: list
 
 
 class MergeConflict(NamedTuple):
@@ -1694,6 +1752,7 @@ cdef class History:
                     milestones=[_dec(swmm_scn_log_milestone(log, i, k))
                                 for k in range(r.milestone_count)],
                     runs=[_dec(swmm_scn_log_run(log, i, k)) for k in range(r.run_count)],
+                    patch_author=_dec(swmm_scn_log_patch_author(log, i)),
                 ))
         finally:
             swmm_scn_log_free(log)
@@ -1988,6 +2047,117 @@ cdef class History:
         return _apply_call(self, None, path, None, mode, reverse, id_map, commit, message,
                            author, agent_session, app, resolutions, False)
 
+    def patch_create_series(self, str folder, str from_ref, to_ref=None, kinds=None,
+                            ids=None) -> object:
+        """Write one patch per revision of a first-parent line into a folder.
+
+        The revisions after C{from_ref} up to C{to_ref}, following first
+        parents, are each compared with the one before them (a merge revision
+        with its first parent). Each file is an ordinary patch named
+        C{NNNN-<slug>.swmmpatch} from 0001, with its revision's message as its
+        title and its author, so an older engine applies the files one at a
+        time. A revision with no change once the filter is applied is skipped
+        and listed; the next patch starts from the last one written.
+
+        @param folder: Created when missing; it must hold no .swmmpatch file.
+        @param from_ref: The revision the series starts after.
+        @param to_ref: The last revision; C{None} for the working copy's base.
+        @param kinds: Object kinds to keep; C{None} for all.
+        @param ids: Object IDs to keep; C{None} for all.
+        @return: One entry per revision, C{"written"} or C{"skipped"}.
+        @rtype: SeriesReport
+        @raise HistoryError: Reason C{not_found} or C{ambiguous} for a
+            reference; C{invalid} for a C{from_ref} not on C{to_ref}'s
+            first-parent line, an empty range or a folder that holds patches.
+        """
+        cdef bytes b_folder = _enc(folder), b_from = _enc(from_ref), b_to = _enc(to_ref)
+        cdef bytes b_kinds = _enc(",".join(kinds) if kinds else None)
+        cdef list b_ids = [_enc(i) for i in ids] if ids else []
+        cdef SWMM_ScnPatchFilter f
+        f.kinds = _ptr(b_kinds)
+        f.id_count = len(b_ids)
+        f.title = NULL
+        f.who = NULL
+        cdef const char** id_ptrs = <const char**>malloc(max(1, len(b_ids)) * sizeof(char*))
+        if id_ptrs == NULL:
+            raise MemoryError()
+        cdef SWMM_Gpkg g = self._gpkg._h()
+        cdef const char* c_from = _ptr(b_from)
+        cdef const char* c_to = _ptr(b_to)
+        cdef const char* c_folder = _ptr(b_folder)
+        cdef SWMM_ScnSeriesReport report = NULL
+        cdef int rc
+        try:
+            for k in range(len(b_ids)):
+                id_ptrs[k] = _ptr(b_ids[k])
+            f.ids = id_ptrs if b_ids else NULL
+            with nogil:
+                rc = swmm_scn_patch_create_series(g, c_from, c_to, &f, c_folder, &report)
+            self._check(rc, f"Writing a patch series to {folder} failed")
+            return _series_report(report)
+        finally:
+            free(id_ptrs)
+            swmm_scn_series_free(report)
+
+    def check_patch_series(self, paths, mode="strict", reverse=False, id_map=None,
+                           resolutions=None) -> object:
+        """Check a patch series against the working copy; write nothing.
+
+        The series is put in order by its chain (patch k starts where patch
+        k-1 ends), whatever the file names say; a gap, a fork or the same
+        patch twice is refused. Each patch is checked against the result of
+        the ones before it. The check stops at the first patch with a
+        conflict left without an answer; the patches after it are
+        C{"not checked"}. A patch the history records as applied on the
+        working copy's line is C{"already"} and not checked again.
+
+        @param paths: A folder of .swmmpatch files, one file, or a list of
+            them.
+        @param mode: As L{apply_patch}.
+        @param reverse: Check the series last to first, each patch reversed.
+        @param id_map: CSV file of source ID and target ID, or C{None}.
+        @param resolutions: A dict from change index to an answer, as
+            L{apply_patch}; the series' changes are numbered as one list, in
+            the order the patches apply.
+        @return: Each patch's status and report; C{refused} and
+            C{stopped_at} name the patch that stops the series.
+        @rtype: SeriesReport
+        @raise HistoryError: Reason C{invalid} for a series that does not
+            chain or a file that is not a patch.
+        """
+        return _series_call(self, paths, mode, reverse, id_map, None, None, None, resolutions,
+                            True)
+
+    def apply_patch_series(self, paths, mode="strict", reverse=False, id_map=None, author=None,
+                           agent_session=None, app=None, resolutions=None) -> object:
+        """Apply a patch series as one revision of kind C{patch} per patch, all or nothing.
+
+        Every patch is checked as L{check_patch_series} checks it, and its
+        result loaded through the engine, before anything is written. Then
+        each patch that changes the model becomes a revision whose message is
+        the patch's title and whose author is C{author}; the patch's own
+        author is kept with it. The current scenario moves to the last
+        revision. A patch already in the model, or applied before on this
+        line, writes no revision, so a series applied twice writes nothing
+        the second time.
+
+        @param paths: As L{check_patch_series}.
+        @param mode: As L{apply_patch}.
+        @param reverse: Take the series back out, last patch first.
+        @param id_map: CSV file of source ID and target ID, or C{None}.
+        @param author: Who applies it; required.
+        @param agent_session: Script or AI agent acting for the author.
+        @param app: Application, such as "my-tool 1.0".
+        @param resolutions: As L{check_patch_series}.
+        @return: Each patch's status, report and revision. A refused series
+            is not raised: nothing is written and C{refused} is set.
+        @rtype: SeriesReport
+        @raise HistoryError: As L{check_patch_series}; reason C{invalid}
+            without an author, C{dirty} for uncommitted changes.
+        """
+        return _series_call(self, paths, mode, reverse, id_map, author, agent_session, app,
+                            resolutions, False)
+
     def merge(self, theirs=None) -> object:
         """Combine another revision into the working copy (a three-way merge), or report
         the merge in progress.
@@ -2025,13 +2195,39 @@ cdef class History:
             with it or changes the 2D mesh, or another merge is in progress;
             C{not_found} with no C{theirs} and no merge in progress.
         """
+        return self._merge(theirs, False)
+
+    def merge_check(self, theirs=None) -> object:
+        """Report what L{merge} would do now, writing nothing.
+
+        With no merge in progress, a merge of C{theirs} is checked as
+        L{merge} would start it, with the same refusals; its conflicts are
+        all open and carry the C{seq} a merge started now would give them,
+        so answers can be prepared first. With a merge in progress, it is
+        checked again with its answers. A combined model that does not load
+        is found only by L{merge}.
+
+        @param theirs: As L{merge}.
+        @return: As L{merge}, nothing stored; C{refused} is C{"conflict"}
+            while a conflict has no answer.
+        @rtype: MergeResult
+        @raise HistoryError: As L{merge}; reason C{not_found} also for a file
+            without the history tables, which a check does not create.
+        """
+        return self._merge(theirs, True)
+
+    def _merge(self, theirs, bint check):
         cdef bytes b_ref = _enc(theirs)
         cdef SWMM_Gpkg g = self._gpkg._h()
         cdef const char* c_ref = _ptr(b_ref)
         cdef SWMM_ScnMerge m = NULL
         cdef int rc
-        with nogil:
-            rc = swmm_scn_merge(g, c_ref, &m)
+        if check:
+            with nogil:
+                rc = swmm_scn_merge_check(g, c_ref, &m)
+        else:
+            with nogil:
+                rc = swmm_scn_merge(g, c_ref, &m)
         try:
             if rc < 0 and rc not in (-9, -10):
                 self._check(rc, f"Combining {theirs} failed" if theirs is not None
@@ -2362,6 +2558,24 @@ cdef object _apply_report(SWMM_ScnApplyReport report):
     return PatchReport(**out)
 
 
+cdef object _series_report(SWMM_ScnSeriesReport report):
+    cdef SWMM_ScnSeriesSummary s
+    cdef SWMM_ScnSeriesPatch p
+    cdef SWMM_ScnApplyReport r
+    swmm_scn_series_summary(report, &s)
+    patches = []
+    for i in range(swmm_scn_series_count(report)):
+        swmm_scn_series_get(report, i, &p)
+        r = swmm_scn_series_report(report, i)
+        patches.append(SeriesPatch(
+            number=p.index, path=_dec(p.path), revision_id=_dec(p.revision_id),
+            patch_id=_dec(p.patch_id), title=_dec(p.title) or "", author=_dec(p.author) or "",
+            status=_dec(p.status), reason=_dec(p.reason),
+            report=_apply_report(r) if r != NULL else None))
+    return SeriesReport(written=s.written, skipped=s.skipped, stopped_at=s.stopped_at,
+                        refused=_dec(s.refused), patches=patches)
+
+
 cdef object _merge_result(SWMM_ScnMerge merge, int rc):
     cdef SWMM_ScnMergeSummary s
     cdef SWMM_ScnMergeConflict c
@@ -2405,6 +2619,78 @@ cdef object _update_result(SWMM_ScnUpdateReport report):
     return UpdateResult(batch=_dec(swmm_scn_update_batch(report)), scenarios=scenarios)
 
 
+cdef int _fill_answers(SWMM_ScnResolution* answers, list items, list b_values) except -1:
+    """Write interactive answers (change index, choice) into @p answers; values stay alive
+    in @p b_values."""
+    for k, (index, choice) in enumerate(items):
+        answers[k].change = int(index)
+        answers[k].value = NULL
+        if isinstance(choice, tuple) and len(choice) == 2 and choice[0] == "value":
+            b_values.append(_enc(str(choice[1])))
+            answers[k].choice = 2
+            answers[k].value = _ptr(b_values[-1])
+        elif choice in _CHOICES:
+            answers[k].choice = _CHOICES[choice]
+        else:
+            raise ValueError(f"resolution for change {index} must be 'keep', 'take' or "
+                             f"('value', text), not {choice!r}")
+    return 0
+
+
+def _series_call(History history, paths, mode, reverse, id_map, author, agent_session, app,
+                 resolutions, check):
+    if mode not in _APPLY_MODES:
+        raise ValueError(f"mode must be one of {sorted(_APPLY_MODES)}, not {mode!r}")
+    single = isinstance(paths, str) or hasattr(paths, "__fspath__")
+    cdef list b_paths = [_enc(str(p)) for p in ([paths] if single else paths)]
+    cdef bytes b_map = _enc(id_map), b_author = _enc(author)
+    cdef bytes b_session = _enc(agent_session), b_app = _enc(app)
+    items = list((resolutions or {}).items())
+    cdef list b_values = []
+    cdef SWMM_ScnActor who
+    who.author = _ptr(b_author)
+    who.agent_session = _ptr(b_session)
+    who.app = _ptr(b_app)
+    cdef SWMM_ScnApplyOptions o
+    o.mode = _APPLY_MODES[mode]
+    o.reverse = 1 if reverse else 0
+    o.id_map_path = _ptr(b_map)
+    o.commit = 0 if check else 1
+    o.message = NULL
+    o.who = &who if author is not None else NULL
+    o.resolution_count = len(items)
+    cdef SWMM_ScnResolution* answers = <SWMM_ScnResolution*>malloc(
+        max(1, len(items)) * sizeof(SWMM_ScnResolution))
+    cdef const char** c_paths = <const char**>malloc(max(1, len(b_paths)) * sizeof(char*))
+    if answers == NULL or c_paths == NULL:
+        free(answers)
+        free(c_paths)
+        raise MemoryError()
+    cdef SWMM_ScnSeriesReport report = NULL
+    cdef SWMM_Gpkg g = history._gpkg._h()
+    cdef int n = len(b_paths)
+    cdef int rc
+    try:
+        _fill_answers(answers, items, b_values)
+        o.resolutions = answers if items else NULL
+        for k in range(n):
+            c_paths[k] = _ptr(b_paths[k])
+        if check:
+            with nogil:
+                rc = swmm_scn_patch_check_series(g, c_paths, n, &o, &report)
+        else:
+            with nogil:
+                rc = swmm_scn_patch_apply_series(g, c_paths, n, &o, &report)
+        if rc < 0 and rc not in (-9, -10):
+            history._check(rc, "Applying a patch series failed" if not check
+                           else "Checking a patch series failed")
+        return _series_report(report)
+    finally:
+        free(answers)
+        free(c_paths)
+        swmm_scn_series_free(report)
+
+
 def _apply_call(History history, inp_in, str path, inp_out, mode, reverse, id_map, commit,
                 message, author, agent_session, app, resolutions, check):
     if mode not in _APPLY_MODES:
@@ -2437,18 +2723,7 @@ def _apply_call(History history, inp_in, str path, inp_out, mode, reverse, id_ma
     cdef const char* c_out = _ptr(b_out)
     cdef int rc
     try:
-        for k, (index, choice) in enumerate(items):
-            answers[k].change = int(index)
-            answers[k].value = NULL
-            if isinstance(choice, tuple) and len(choice) == 2 and choice[0] == "value":
-                b_values.append(_enc(str(choice[1])))
-                answers[k].choice = 2
-                answers[k].value = _ptr(b_values[-1])
-            elif choice in _CHOICES:
-                answers[k].choice = _CHOICES[choice]
-            else:
-                raise ValueError(f"resolution for change {index} must be 'keep', 'take' or "
-                                 f"('value', text), not {choice!r}")
+        _fill_answers(answers, items, b_values)
         o.resolutions = answers if items else NULL
         if history is None:
             with nogil:

@@ -483,6 +483,13 @@ SWMM_ENGINE_API const char* swmm_scn_log_milestone(SWMM_ScnLog log, int index, i
 /** @brief Run @p k that used revision @p index; NULL when out of range. */
 SWMM_ENGINE_API const char* swmm_scn_log_run(SWMM_ScnLog log, int index, int k);
 
+/**
+ * @brief The author of the patch revision @p index applied, as the patch names them.
+ * @return The author; NULL when the revision applied no patch, the patch named no author, the
+ *     file is from before patch authors were kept, or @p index is out of range.
+ */
+SWMM_ENGINE_API const char* swmm_scn_log_patch_author(SWMM_ScnLog log, int index);
+
 /** @brief Free a log from swmm_scn_log(); NULL is ignored. */
 SWMM_ENGINE_API void swmm_scn_log_free(SWMM_ScnLog log);
 
@@ -827,6 +834,145 @@ SWMM_ENGINE_API const char* swmm_scn_apply_message(SWMM_ScnApplyReport report, i
 
 /** @brief Free a report; NULL is ignored. */
 SWMM_ENGINE_API void swmm_scn_apply_free(SWMM_ScnApplyReport report);
+
+/* =========================================================================
+ * Patch series
+ * ========================================================================= */
+
+/** @brief Opaque report of a patch series; free with swmm_scn_series_free(). */
+typedef void* SWMM_ScnSeriesReport;
+
+/**
+ * @brief One patch of a series. Strings are owned by the report; a member that does not apply
+ *        is NULL.
+ */
+typedef struct SWMM_ScnSeriesPatch {
+    int index;               /**< Its place in the series, from 1; 0 for a revision skipped. */
+    const char* path;        /**< Its file; NULL for a revision skipped. */
+    const char* revision_id; /**< Create: the revision it was made from. Apply: the revision it
+                                  wrote; NULL when it wrote none. */
+    const char* patch_id;    /**< Its patch-id. */
+    const char* title;       /**< Its title: the revision's message. */
+    const char* author;      /**< The patch's author. */
+    const char* status;      /**< Create: written or skipped. Check: clean, already, conflict,
+                                  model or not checked. Apply: applied, already, conflict, model
+                                  or not applied. */
+    const char* reason;      /**< Why it was skipped, or why it stopped the series. */
+} SWMM_ScnSeriesPatch;
+
+/** @brief A series' counts. Strings are owned by the report. */
+typedef struct SWMM_ScnSeriesSummary {
+    int patches;         /**< Entries, revisions skipped by create included. */
+    int written;         /**< Create: files written. Apply: revisions written. */
+    int skipped;         /**< Create: revisions skipped. */
+    int stopped_at;      /**< The patch that stopped the series, from 1; 0 when none did. */
+    const char* refused; /**< "conflict" or "model" when nothing was written; else NULL. */
+} SWMM_ScnSeriesSummary;
+
+/**
+ * @brief Write one patch per revision of a first-parent line into a folder.
+ *
+ * @details The revisions after @p from_ref up to @p to_ref, following first parents, each
+ *          compared with the one before it (a merge revision with its first parent). Each file
+ *          is an ordinary SWMMPATCH file named `NNNN-<slug>.swmmpatch` from 0001, with its
+ *          revision's message as its title and its author. A revision with no change once the
+ *          filter is applied is skipped and listed; the next patch starts from the last one
+ *          written. Patch k starts where patch k-1 ends, which is how a series is ordered.
+ *
+ * @param[in] g Open GeoPackage.
+ * @param[in] from_ref The revision the series starts after; required.
+ * @param[in] to_ref The last revision; NULL or "" for the working copy's base.
+ * @param[in] filter Kinds and IDs; may be NULL. Its title and who must be NULL.
+ * @param[in] folder Created when missing; it must hold no .swmmpatch file.
+ * @param[out] out The report; may be NULL. Free with swmm_scn_series_free().
+ * @return SWMM_SCN_OK; SWMM_SCN_ERR_NOT_FOUND or SWMM_SCN_ERR_AMBIGUOUS for a ref;
+ *     SWMM_SCN_ERR_INVALID for a title or who in the filter, a from_ref not on the line, an
+ *     empty range or a folder that holds patches; or another negative error code.
+ */
+SWMM_ENGINE_API int swmm_scn_patch_create_series(SWMM_Gpkg g, const char* from_ref,
+                                                 const char* to_ref,
+                                                 const SWMM_ScnPatchFilter* filter,
+                                                 const char* folder, SWMM_ScnSeriesReport* out);
+
+/**
+ * @brief Check a patch series against the working copy, writing nothing.
+ *
+ * @details The series is put in order by its chain, whatever the file names; a gap, a fork or
+ *          the same patch twice is refused. Each patch is checked against the result of the
+ *          ones before it. The check stops at the first patch with a conflict left without an
+ *          answer, or whose write leaves a reference dangling; the patches after it are
+ *          "not checked". A patch the history records as applied on the working copy's line
+ *          (its base revision or an ancestor) is "already" and not checked again. Answers
+ *          (options->resolutions) number the series' changes as one list in the order the
+ *          patches apply. With options->reverse the series runs last to first, each patch
+ *          reversed.
+ *
+ * @param[in] g Open GeoPackage of a file on disk.
+ * @param[in] paths Patch files, or a folder whose .swmmpatch files are read.
+ * @param[in] n Entries in @p paths.
+ * @param[in] options Mode, reverse, ID map and answers; may be NULL for strict.
+ * @param[out] out The report; required. Free with swmm_scn_series_free().
+ * @return SWMM_SCN_OK, also when a patch stops the check (see swmm_scn_series_summary());
+ *     SWMM_SCN_ERR_INVALID for a series that does not chain or a file that is not a patch;
+ *     SWMM_SCN_ERR_NO_WORKING_COPY; or another negative error code.
+ */
+SWMM_ENGINE_API int swmm_scn_patch_check_series(SWMM_Gpkg g, const char* const* paths, int n,
+                                                const SWMM_ScnApplyOptions* options,
+                                                SWMM_ScnSeriesReport* out);
+
+/**
+ * @brief Apply a patch series as one revision of kind `patch` per patch, all or nothing.
+ *
+ * @details Every patch is checked as swmm_scn_patch_check_series() checks it, and its result
+ *          loaded through the engine, before anything is written. Then, in one transaction,
+ *          each patch that changes the model becomes a revision whose message is the patch's
+ *          title and whose author is options->who; the patch's own author is kept with it. The
+ *          current scenario moves to the last revision and the working copy takes its model.
+ *          A patch whose changes are all in the model already, or that was applied before on
+ *          this line, writes no revision, so a series applied twice writes nothing the second
+ *          time.
+ *
+ * @param[in] g Open GeoPackage of a file on disk.
+ * @param[in] paths As for swmm_scn_patch_check_series().
+ * @param[in] n Entries in @p paths.
+ * @param[in] options As for swmm_scn_patch_check_series(); commit must be 1, message NULL and
+ *     who set.
+ * @param[out] out The report; may be NULL. Free with swmm_scn_series_free().
+ * @return SWMM_SCN_OK; SWMM_SCN_ERR_CONFLICT when a conflict has no answer or
+ *     SWMM_SCN_ERR_MODEL when a model does not load (nothing is written either way);
+ *     SWMM_SCN_ERR_DIRTY for uncommitted changes; SWMM_SCN_ERR_INVALID as for the check, or
+ *     without commit or who, or with a message; or another negative error code.
+ */
+SWMM_ENGINE_API int swmm_scn_patch_apply_series(SWMM_Gpkg g, const char* const* paths, int n,
+                                                const SWMM_ScnApplyOptions* options,
+                                                SWMM_ScnSeriesReport* out);
+
+/**
+ * @brief Read a series' counts.
+ * @return SWMM_SCN_OK, or SWMM_SCN_ERR_INVALID for a NULL report or output.
+ */
+SWMM_ENGINE_API int swmm_scn_series_summary(SWMM_ScnSeriesReport report,
+                                            SWMM_ScnSeriesSummary* out);
+
+/** @brief Number of entries in a series report; -1 for NULL. */
+SWMM_ENGINE_API int swmm_scn_series_count(SWMM_ScnSeriesReport report);
+
+/**
+ * @brief Read one entry of a series report, in series order.
+ * @return SWMM_SCN_OK, or SWMM_SCN_ERR_INVALID for a bad report, index or output.
+ */
+SWMM_ENGINE_API int swmm_scn_series_get(SWMM_ScnSeriesReport report, int index,
+                                        SWMM_ScnSeriesPatch* out);
+
+/**
+ * @brief One patch's check or apply report.
+ * @return The report, owned by the series: do not pass it to swmm_scn_apply_free(). NULL for a
+ *     bad index, or for a series that was created rather than checked or applied.
+ */
+SWMM_ENGINE_API SWMM_ScnApplyReport swmm_scn_series_report(SWMM_ScnSeriesReport report, int index);
+
+/** @brief Free a series report; NULL is ignored. */
+SWMM_ENGINE_API void swmm_scn_series_free(SWMM_ScnSeriesReport report);
 
 /* =========================================================================
  * Merge
