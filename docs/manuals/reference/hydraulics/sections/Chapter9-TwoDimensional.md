@@ -2166,10 +2166,38 @@ For non-storage coupled junctions, `COUPLING_POND_MODE FOOTPRINT`, `CHAMBER`
 and `TRACKING` select the effective above-rim storage. The smoothed area
 transition lies above the rim. Storage nodes retain their storage curves.
 `COUPLING_EQUALIZE` bounds the 1D-side exchange over the interval for which
-its head is held, \f$|Q| \le |\Delta h| A_1/T\f$ with \f$A_1\f$ the node's
-pond area and \f$T\f$ the coupling window; the surface state evolves within
-that interval. It is not a proof that a frozen two-reservoir equilibrium is
-never crossed. Availability budgets still prevent spending donor water twice.
+its head is held, \f$|Q| \le |\Delta h| A_1/T\f$ with \f$T\f$ the coupling
+window; the surface state evolves within that interval. \f$A_1\f$ is the
+area over which the node's head answers an inflow held for the window, the
+largest of three:
+
+\f[
+A_1 = \max\left(A_{min},\; A_{pond},\; A_n + \theta\,T\,K\right),
+\qquad K = \max\Bigl(0,\; \sum_{links}\frac{\partial Q}{\partial h} -
+\frac{\partial Q_c}{\partial h}\Bigr)
+\f]
+
+\f$A_{min}\f$ is `MIN_SURFAREA`, \f$A_{pond}\f$ the node's pond area above
+its rim, and the third term the junction's own response as the dynamic wave
+solver last computed it: \f$A_n\f$ the surface area it gives the node,
+\f$K\f$ the flow its links carry away per unit of head (the exchange's own
+sensitivity \f$\partial Q_c/\partial h\f$ taken out), and \f$\theta\f$
+the solver's time weighting, 1/2 with a free surface and rising to 1 as the
+junction surcharges. The third term is zero on a storage node, under a routing
+method other than dynamic wave, and before the first routing step.
+
+Without the third term a manhole below its rim is sized as a closed tank of
+area \f$A_{min}\f$, although water entering it leaves through its pipes. The
+cap then admits a fraction of what the pipes carry, and stops binding once the
+manhole reaches its rim and \f$A_{pond}\f$ takes over, so a manhole under
+standing water had two stable conditions and a small disturbance chose
+between them. Engines before December 2026 behave that way: on a 7.5-hour
+Bellinge interval eight runs that differed only in report step and groundwater
+clock ended in three pipe states, up to 0.38 m apart in run-average depth at
+43 nodes; with the third term they agree within 0.05 m at every node.
+
+The cap is not a proof that a frozen two-reservoir equilibrium is never
+crossed. Availability budgets still prevent spending donor water twice.
 It is on by default for every junction coupling (before 2026-11-21 only for
 `WEIR_ORIFICE`). Without it a junction sitting at its rim under the orifice law
 drains and spills back in turn: on the Bellinge groundwater-quality storm
@@ -2178,7 +2206,10 @@ in 108 of 246 coupling windows, and the network exchanged 72 ML drained and
 246 ML spilled for a net of 174 ML spilled. With the cap it reverses in 7, the
 gross exchange falls to 55 and 233 ML, the net is 178 ML, and the surface
 depths differ by a relative L2 of 0.016 (two cells' maximum depth by more than
-5 cm).
+5 cm). Those figures predate the response term. With it the cap passes more:
+on the 7.5-hour interval the network exchanges 84 ML drained and 153 ML
+spilled, against 67 to 74 and 137 to 144 ML before and 118 to 121 and 185 to
+188 ML with the cap off.
 
 #### Node configuration, defaults and mesh registration {#hydraulics_node_coupling_configuration}
 

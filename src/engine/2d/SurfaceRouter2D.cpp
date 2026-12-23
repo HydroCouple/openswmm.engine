@@ -2408,8 +2408,9 @@ bool SurfaceRouter2D::applyLidReleases(SimulationContext& ctx) {
  * @param[in] ctx Prepared native node depth/pond/storage configuration and display-unit system.
  * @param[in] window Positive held exchange window s supplied by owning routing advance.
  * @note Clears borrowed state area pointer first. With equalizing points, rebuilds per-node m2
- * areas from current ft2 pond areas floored at native minimum surface area, then borrows that
- * member vector on surface state. No water/clock advance. Allocation may throw after pointer
+ * areas as the largest of the native minimum surface area, the current pond area and the
+ * junction's response to a held inflow (NodeData::equalize_area + window * equalize_rate), then
+ * borrows that member vector on surface state. Every backend caps with this one vector. No water/clock advance. Allocation may throw after pointer
  * clear; prepared point indices/layouts and exclusive state required. Later vector rebuild/move
  * invalidates views.
  */

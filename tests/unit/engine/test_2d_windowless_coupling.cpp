@@ -54,6 +54,7 @@
 #include "2d/data/SurfaceStateData.hpp"
 #include "2d/mesh/MeshBuilder.hpp"
 #include "data/NodeData.hpp"
+#include "platform_test_support.hpp"
 
 namespace fs = std::filesystem;
 using namespace openswmm::twoD;
@@ -284,10 +285,11 @@ RunResult run(const fs::path& dir, const std::string& tag, double area_token, bo
  * @param[in] continuity Raw NODE_CONTINUITY token.
  * @param[in] aquifer True puts a slow mesh aquifer under the pan, which a managed checkpoint
  *     session requires of a deck with a mesh; it takes 0.2 mm from the pond in the half hour.
+ * @param[in] options_2d Raw extra [2D_OPTIONS] rows, each ending in a newline; null adds none.
  * @return Owned thirty-minute CMS deck.
  */
 std::string build_held_pond_model(const char* equalize, bool pulse, const char* continuity,
-                                  bool aquifer = false) {
+                                  bool aquifer = false, const char* options_2d = nullptr) {
     std::ostringstream m;
     m << "[OPTIONS]\n"
          "FLOW_UNITS           CMS\n"
@@ -338,6 +340,8 @@ std::string build_held_pond_model(const char* equalize, bool pulse, const char* 
         m << "COUPLING_EQUALIZE " << equalize << "\n";
     if (aquifer)
         m << "GROUNDWATER      YES\n";
+    if (options_2d)
+        m << options_2d;
     m << "\n"
          "[2D_VERTICES]\n"
          "  0.0     0.0   2.0\n"
@@ -368,6 +372,7 @@ struct HeldPondResult {
     double depth = 0.0;  ///< J1 depth (m), time average over the last five minutes
     double inflow = 0.0; ///< J1 lateral inflow (m3/s), same average
     double pond = 0.0;   ///< pan depth (m) at the end
+    std::string backend; ///< 2D backend the run used
 };
 
 /**
@@ -380,17 +385,18 @@ struct HeldPondResult {
  * @param[in] equalize Raw COUPLING_EQUALIZE token, or null for DEFAULT.
  * @param[in] pulse True adds build_held_pond_model's inflow pulse at J1.
  * @param[in] continuity Raw NODE_CONTINUITY token.
- * @return Owned averages; ok=false on setup/inactive/node/start refusal.
+ * @param[in] options_2d Raw extra [2D_OPTIONS] rows passed to build_held_pond_model, or null.
+ * @return Owned averages and backend name; ok=false on setup/inactive/node/start refusal.
  */
 HeldPondResult run_held_pond(const fs::path& dir, const std::string& tag, const char* equalize,
-                             bool pulse, const char* continuity) {
+                             bool pulse, const char* continuity, const char* options_2d = nullptr) {
     HeldPondResult r;
     const fs::path inp = dir / (tag + ".inp");
     const fs::path rpt = dir / (tag + ".rpt");
     const fs::path out = dir / (tag + ".out");
     {
         std::ofstream f(inp);
-        f << build_held_pond_model(equalize, pulse, continuity);
+        f << build_held_pond_model(equalize, pulse, continuity, false, options_2d);
     }
 
     SWMM_Engine eng = swmm_engine_create();
@@ -404,6 +410,9 @@ HeldPondResult run_held_pond(const fs::path& dir, const std::string& tag, const 
         return r;
     }
     const int j1 = swmm_node_index(eng, "J1");
+    SWMM_2DRunStats stats{};
+    if (swmm_2d_get_run_stats(eng, &stats) == SWMM_OK)
+        r.backend = stats.backend;
 
     constexpr double AVERAGE_FROM_S = 1500.0;
     double elapsed = 0.0, prev = 0.0, averaged_s = 0.0;
@@ -580,6 +589,36 @@ TEST_F(WindowlessCoupling2DTest, EqualizeGivesOneStateBelowRim) {
             << " m3/s when started empty, and at " << dflt_pulse.depth << " m taking "
             << dflt_pulse.inflow << " m3/s after the pulse (cap off: " << off.depth << " m, "
             << off.inflow << " m3/s)";
+    }
+}
+
+// Every backend caps with the one area the router publishes, so the Kokkos marcher must take a
+// manhole below its rim to the state the CPU marcher takes it to. Skipped where the OpenMP plugin
+// is not built or not found (set OPENSWMM_GPU_PLUGIN_PATH to the plugin directory).
+TEST_F(WindowlessCoupling2DTest, KokkosResponseCapMatchesCpu) {
+    constexpr double RIM_M = 2.0;
+    // The plugin serves only local inertial, no longer the default.
+    const char* const options = "MOMENTUM_EQUATION LOCAL_INERTIAL\n";
+    for (const char* continuity : {"EXPLICIT", "SEMI_IMPLICIT"}) {
+        SCOPED_TRACE(continuity);
+        const std::string tag = std::string("held_pond_backend_") + continuity;
+        plattest::setEnvVar("OPENSWMM_2D_BACKEND", "cpu");
+        const HeldPondResult cpu =
+            run_held_pond(dir_, tag + "_cpu", nullptr, false, continuity, options);
+        const HeldPondResult off =
+            run_held_pond(dir_, tag + "_cpu_off", "NO", false, continuity, options);
+        plattest::setEnvVar("OPENSWMM_2D_BACKEND", "omp");
+        const HeldPondResult omp =
+            run_held_pond(dir_, tag + "_omp", nullptr, false, continuity, options);
+        plattest::setEnvVar("OPENSWMM_2D_BACKEND", "cpu");
+        ASSERT_TRUE(cpu.ok && off.ok && omp.ok);
+        if (omp.backend.rfind("omp", 0) != 0)
+            GTEST_SKIP() << "omp plugin not loaded (backend: " << omp.backend << ")";
+        ASSERT_NEAR(cpu.depth, off.depth, 0.10) << "fixture: the cap starves J1 on the CPU";
+        ASSERT_GT(cpu.depth, 0.75 * RIM_M) << "fixture: J1 no longer fills from the held pond";
+        EXPECT_NEAR(omp.depth, cpu.depth, 1e-9);
+        EXPECT_NEAR(omp.inflow, cpu.inflow, 1e-9 * std::fabs(cpu.inflow));
+        EXPECT_NEAR(omp.pond, cpu.pond, 1e-9);
     }
 }
 
