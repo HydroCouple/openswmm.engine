@@ -345,6 +345,12 @@ void lidState(Archive& a, LidNodeState& s, bool mesh, bool thermal, bool thermal
 /// Version 9: per-node pressure-step critical count (NodeData::stat_time_pressure_critical),
 /// archived after HELD_STATE so earlier versions keep their layout.
 #define PRESSURE_CRIT_STATE(X) X(stat_time_pressure_critical)
+/// Version 10: each 2D-coupled junction's head response for COUPLING_EQUALIZE
+/// (NodeData::equalize_area and equalize_rate), archived after PRESSURE_CRIT_STATE so earlier
+/// versions keep their layout.
+#define EQUALIZE_STATE(X)                                                                          \
+    X(equalize_area)                                                                               \
+    X(equalize_rate)
 #define LINK_STATE(X)                                                                              \
     X(setting)                                                                                     \
     X(target_setting)                                                                              \
@@ -533,10 +539,14 @@ struct Router::RestartState {
      *     single-cell port rule.
      * @param[in] pressure_crit Producer-compatible flag selecting the per-node pressure-step
      *     critical count column (version 9); false zeroes it on read.
+     * @param[in] equalize Producer-compatible flag selecting the coupled junctions' head
+     *     response (version 10); false zeroes it on read, so a surface batch that was pending at
+     *     the checkpoint and fires before the next routing step sizes its COUPLING_EQUALIZE cap
+     *     by the pond-area floor.
      */
     void archive(Archive& a, bool thermal_lid_state, bool thermal_lid_contact_receipts,
                  bool gross_coupling = true, bool held = true, bool lid_ports = true,
-                 bool pressure_crit = true) {
+                 bool pressure_crit = true, bool equalize = true) {
         a.fixed(exports.water_m3, exports.reverse_m3, exports.heat_j, exports.pollutant_amounts);
         a(time, date, elapsed, old_elapsed, next_report, evap, infil_factor, recovery_factor,
           link_steps, link_step_span);
@@ -547,6 +557,14 @@ struct Router::RestartState {
 #undef FIELD
         } else if (a.reading()) {
             nodes.stat_time_pressure_critical.assign(nodes.volume.size(), 0.0);
+        }
+        if (equalize) {
+#define FIELD(v) a.fixed(nodes.v);
+            EQUALIZE_STATE(FIELD)
+#undef FIELD
+        } else if (a.reading()) {
+            nodes.equalize_area.assign(nodes.volume.size(), 0.0);
+            nodes.equalize_rate.assign(nodes.volume.size(), 0.0);
         }
 #define FIELD(v) a.fixed(links.v);
         LINK_STATE(FIELD)
@@ -652,6 +670,7 @@ struct Router::RestartState {
         GROSS_COUPLING_STATE(FINITE)
         HELD_STATE(FINITE)
         PRESSURE_CRIT_STATE(FINITE)
+        EQUALIZE_STATE(FINITE)
 #undef FINITE
 #define FINITE(v) finite(links.v);
         LINK_STATE(FINITE)
@@ -943,6 +962,7 @@ struct Router::RestartState {
         GROSS_COUPLING_STATE(MOVE)
         HELD_STATE(MOVE)
         PRESSURE_CRIT_STATE(MOVE)
+        EQUALIZE_STATE(MOVE)
 #undef MOVE
 #define MOVE(v)                                                                                    \
     static_assert(std::is_nothrow_move_assignable_v<decltype(links.v)>);                           \
@@ -1304,7 +1324,7 @@ std::string Router::checkpointBytes(const SimulationContext& c, std::string& res
         auto bytes = payload.bytes(), model = checkpoint_model_;
         auto crc = checksum(bytes);
         std::string magic = magicName;
-        uint32_t version = 9;
+        uint32_t version = 10;
         Archive out;
         out(magic, version, model, crc, bytes);
         require(out.bytes().size() <= maxBytes, "Hydraulic checkpoint exceeds its size limit.");
@@ -1341,11 +1361,11 @@ Router::prepareCheckpointBytes(const SimulationContext& c, std::string bytes,
     uint32_t version = 0, crc = 0;
     in(magic, version, model, crc, payload);
     in.finish();
-    require(magic == magicName && version >= 3 && version <= 9 &&
+    require(magic == magicName && version >= 3 && version <= 10 &&
                 (model == checkpoint_model_ || accept_continuation_model_) &&
                 crc == checksum(payload),
             "Hydraulic checkpoint format/model/checksum differs.");
-    require(version >= 3 && version <= 9, "Hydraulic checkpoint version is unsupported.");
+    require(version >= 3 && version <= 10, "Hydraulic checkpoint version is unsupported.");
     if (version == 3)
         for (const auto& lid : c.node_subtypes.storages.lid_state)
             require(lid.thermal_energy.empty(),
@@ -1357,7 +1377,7 @@ Router::prepareCheckpointBytes(const SimulationContext& c, std::string bytes,
     auto s = std::make_shared<RestartState>(*this, c);
     Archive state(std::move(payload));
     s->archive(state, version >= 4, version >= 5, version >= 6, version >= 7, version >= 8,
-               version >= 9);
+               version >= 9, version >= 10);
     state.finish();
     s->validate(*this, c);
     if (boundary)

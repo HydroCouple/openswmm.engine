@@ -5326,6 +5326,27 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
     // damp it.
     const bool slot_sealed = slotSealed(ctx, ui);
 
+    // COUPLING_EQUALIZE sizes its cap with a coupled junction's head response to a held inflow
+    // (NodeData::equalize_area): the area and the Σdq/dh weight the update below divides by, with
+    // the sealed-junction fade of its SEMI_IMPLICIT branch, which the EXPLICIT surcharge branch
+    // reaches by its own blend. Only the links count, as in the stiff-node step of the EXPLICIT
+    // branch: the exchange is the inflow being sized. Below its rim such a junction is the
+    // links' ends and MIN_SURFAREA, and the links carry away most of what it receives.
+    if (!is_storage && ui < ctx.coupled_node.size() && ctx.coupled_node[ui]) {
+        const double k_links = std::max(0.0, xnode_.sumdqdh[ui] - xnode_.coupling_dqdh[ui]);
+        double area = surf_area;
+        double theta = 0.5;
+        if (slot_sealed && xnode_.new_surf_area[ui] > 0.0) {
+            area = xnode_.new_surf_area[ui];
+        } else if (use_surcharge_dqdh && yCrown > 0.0 && k_links > 0.0) {
+            const double phi = std::min(1.0, std::exp(-15.0 * (y_last - yCrown) / yCrown));
+            area = surf_area * phi;
+            theta = 0.5 * phi + (1.0 - phi);
+        }
+        nodes.equalize_area[ui] = area;
+        nodes.equalize_rate[ui] = theta * k_links;
+    }
+
     double y_new;
 
     if (node_continuity == NodeContinuity::SEMI_IMPLICIT) {

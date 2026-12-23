@@ -359,6 +359,21 @@ struct NodeData {
     std::vector<double> coupling_queue;
 
     /**
+     * @brief Head response of a 2D-coupled junction to a held inflow, for COUPLING_EQUALIZE.
+     *
+     * @details The dynamic wave node update moves a junction's head by Q·T / (A + θ·T·K) for an
+     *          inflow Q held over T: A is the surface area the update divides by, K the
+     *          connected links' Σdq/dh (without the 2D exchange's own sensitivity) and θ runs
+     *          from ½ at a free surface to 1 at a sealed, surcharged junction. equalize_area
+     *          (ft²) is A and equalize_rate (ft²/s) is θ·K, as of the last iteration of the last
+     *          routing step. SurfaceRouter2D::publishEqualizeAreas sizes the cap with them.
+     *          Zero on every other node and until the first dynamic wave step, where the cap
+     *          keeps its pond-area floor.
+     */
+    std::vector<double> equalize_area;
+    std::vector<double> equalize_rate;
+
+    /**
      * @brief S3 — species MASS queue for the 2D→1D junction drain, per
      *        (node, pollutant), 1D mass units (conc × ft³).
      * @details Filled by SurfaceRouter2D from the marcher's per-point
@@ -847,6 +862,8 @@ struct NodeData {
         coupling_inflow.assign(un, 0.0);
         coupling_volume.assign(un, 0.0);
         coupling_queue.assign(un, 0.0);
+        equalize_area.assign(un, 0.0);
+        equalize_rate.assign(un, 0.0);
         coupling_age_vol_queue.assign(un, 0.0);
         coupling_temp_vol_queue.assign(un, 0.0);
         coupling_age_vol_inflow.assign(un, 0.0);
@@ -956,6 +973,8 @@ struct NodeData {
         g(coupling_inflow, 0.0);
         g(coupling_volume, 0.0);
         g(coupling_queue, 0.0);
+        g(equalize_area, 0.0);
+        g(equalize_rate, 0.0);
         g(coupling_age_vol_queue, 0.0);
         g(coupling_temp_vol_queue, 0.0);
         g(coupling_age_vol_inflow, 0.0);
@@ -1069,6 +1088,8 @@ struct NodeData {
         r(coupling_inflow);
         r(coupling_volume);
         r(coupling_queue);
+        r(equalize_area);
+        r(equalize_rate);
         r(inflow);
         r(outflow);
         r(overflow);
@@ -1161,6 +1182,8 @@ struct NodeData {
         f(&NodeData::coupling_volume);
         f(&NodeData::aquifer2d_bed);
         f(&NodeData::coupling_queue);
+        f(&NodeData::equalize_area);
+        f(&NodeData::equalize_rate);
         f(&NodeData::coupling_age_vol_queue);
         f(&NodeData::coupling_temp_vol_queue);
         f(&NodeData::coupling_age_vol_inflow);
@@ -1358,6 +1381,8 @@ struct NodeData {
         coupling_inflow.shrink_to_fit();
         coupling_volume.shrink_to_fit();
         coupling_queue.shrink_to_fit();
+        equalize_area.shrink_to_fit();
+        equalize_rate.shrink_to_fit();
         coupling_age_vol_queue.shrink_to_fit();
         coupling_temp_vol_queue.shrink_to_fit();
         coupling_age_vol_inflow.shrink_to_fit();

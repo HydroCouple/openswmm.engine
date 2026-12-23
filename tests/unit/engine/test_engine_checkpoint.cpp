@@ -13611,12 +13611,13 @@ TEST(EngineCheckpoint, NetworkPollutantsFirstOrderSharedMeshOwnsPhysicalQueuesAn
 // Routing checkpoints before version 6 carry no gross 1D<->2D exchange water
 // (NodeData::coupling_drain_queue and siblings), before version 7 no SEMI_IMPLICIT held
 // surcharge water (NodeData::held_volume), before version 8 no LID free-port response (at the end
-// of the archive), and before version 9 no per-node pressure-step critical counts
-// (NodeData::stat_time_pressure_critical). The gross queues restore from the net queue (the mass
-// queue was paired against the net water: drained water is its positive part, spilled water its
-// negative part), and the held water and pressure-critical counts as zero. The older files are a
-// version 9 checkpoint with those blocks cut out, re-framed through the surface and engine records
-// around it.
+// of the archive), before version 9 no per-node pressure-step critical counts
+// (NodeData::stat_time_pressure_critical), and before version 10 no coupled-junction head response
+// for COUPLING_EQUALIZE (NodeData::equalize_area and equalize_rate). The gross queues restore from
+// the net queue (the mass queue was paired against the net water: drained water is its positive
+// part, spilled water its negative part), and the held water, the pressure-critical counts and the
+// head response as zero. The older files are a version 10 checkpoint with those blocks cut out,
+// re-framed through the surface and engine records around it.
 TEST(EngineCheckpoint, RoutingVersions5And6RestoreTheColumnsTheyLack) {
     SWMMEngine a;
     ASSERT_NO_THROW(startNetworkPollutants(a, "routing-v5-a", 0, true, true, 0));
@@ -13674,21 +13675,24 @@ TEST(EngineCheckpoint, RoutingVersions5And6RestoreTheColumnsTheyLack) {
     Archive hydraulic(spayload.substr(h_at + 8, h_size));
     hydraulic(hmagic, hversion, hmodel, hsum, body);
     hydraulic.finish();
-    ASSERT_EQ(hversion, 9u);
+    ASSERT_EQ(hversion, 10u);
 
     // Version 6 archives the four gross columns right after the node columns, version 7 the held
     // surcharge column after them, version 8 each storage's LID port response at the end, and
-    // version 9 the pressure-step critical column after the held column.
+    // version 9 the pressure-step critical column after the held column, and version 10 the two
+    // head-response columns after that.
     const auto& live = a.context().nodes;
     auto drain = live.coupling_drain_queue, spill = live.coupling_spill_queue,
          drain_in = live.coupling_drain_inflow, spill_out = live.coupling_spill_outflow;
     auto held = live.held_volume;
     auto pressure_crit = live.stat_time_pressure_critical;
+    auto equalize_area = live.equalize_area, equalize_rate = live.equalize_rate;
     ASSERT_TRUE(drain[us] != 0 || spill[us] != 0);
-    Archive gross_block, held_block, pressure_block;
+    Archive gross_block, held_block, pressure_block, equalize_block;
     gross_block.fixed(drain, spill, drain_in, spill_out);
     held_block.fixed(held);
     pressure_block.fixed(pressure_crit);
+    equalize_block.fixed(equalize_area, equalize_rate);
     const auto cut = body.find(gross_block.bytes());
     ASSERT_NE(cut, std::string::npos) << "the gross block is not where version 6 puts it";
     ASSERT_EQ(body.find(gross_block.bytes(), cut + 1), std::string::npos);
@@ -13698,6 +13702,9 @@ TEST(EngineCheckpoint, RoutingVersions5And6RestoreTheColumnsTheyLack) {
     const auto pressure_at = held_at + held_block.bytes().size();
     ASSERT_EQ(body.compare(pressure_at, pressure_block.bytes().size(), pressure_block.bytes()), 0)
         << "the pressure-critical column is not where version 9 puts it";
+    const auto equalize_at = pressure_at + pressure_block.bytes().size();
+    ASSERT_EQ(body.compare(equalize_at, equalize_block.bytes().size(), equalize_block.bytes()), 0)
+        << "the head-response columns are not where version 10 puts them";
     auto lids = a.context().node_subtypes.storages.lid_state;
     ASSERT_FALSE(lids.empty());
     Archive port_block;
@@ -13709,12 +13716,15 @@ TEST(EngineCheckpoint, RoutingVersions5And6RestoreTheColumnsTheyLack) {
     ASSERT_EQ(body.compare(ports_at, std::string::npos, port_block.bytes()), 0)
         << "the LID port block is not where version 8 puts it";
 
-    for (const uint32_t target : {8u, 7u, 6u, 5u}) {
+    for (const uint32_t target : {9u, 8u, 7u, 6u, 5u}) {
         SCOPED_TRACE(target);
-        // Version 8 keeps the LID port block at the end; every older version lacks it. None of
-        // them carries the version 9 pressure column, which sits right after the held column.
-        auto older = target == 8 ? body : body.substr(0, ports_at);
-        older.erase(pressure_at, pressure_block.bytes().size());
+        // Versions 8 and 9 keep the LID port block at the end; every older version lacks it.
+        // None of them carries the version 10 head response, and only version 9 the pressure
+        // column, which sits right after the held column.
+        auto older = target >= 8 ? body : body.substr(0, ports_at);
+        older.erase(equalize_at, equalize_block.bytes().size());
+        if (target <= 8)
+            older.erase(pressure_at, pressure_block.bytes().size());
         if (target == 6)
             older.erase(held_at, held_block.bytes().size());
         else if (target == 5)
@@ -13747,7 +13757,9 @@ TEST(EngineCheckpoint, RoutingVersions5And6RestoreTheColumnsTheyLack) {
         EXPECT_EQ(restored.held_volume,
                   target >= 7 ? held : std::vector<double>(live.volume.size(), 0.0));
         EXPECT_EQ(restored.stat_time_pressure_critical,
-                  std::vector<double>(live.volume.size(), 0.0));
+                  target >= 9 ? pressure_crit : std::vector<double>(live.volume.size(), 0.0));
+        EXPECT_EQ(restored.equalize_area, std::vector<double>(live.volume.size(), 0.0));
+        EXPECT_EQ(restored.equalize_rate, std::vector<double>(live.volume.size(), 0.0));
         ASSERT_EQ(restored.coupling_drain_queue.size(), live.coupling_queue.size());
         for (std::size_t i = 0; i < live.coupling_queue.size(); ++i) {
             const double q = live.coupling_queue[i];

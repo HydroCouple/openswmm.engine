@@ -194,6 +194,8 @@ Json encode(const Frame& f, const openswmm::SimulationContext& ctx) {
             j["depth_ft"] = f.nodes.depth;
             j["volume_ft3"] = f.nodes.volume;
             j["rim_volume_ft3"] = f.nodes.rpt_full_volume;
+            j["equalize_area_ft2"] = f.nodes.equalize_area;
+            j["equalize_rate_ft2_per_s"] = f.nodes.equalize_rate;
             j["flush_on_report"] = f.report_flush;
             if (!ctx.coupled_lid_nodes.empty()) {
                 j["lid_state"] = f.lid_state;
@@ -634,6 +636,16 @@ std::unique_ptr<Frame> decode(const Json& j, const openswmm::SimulationContext& 
             f->nodes.depth = column(j, "depth_ft", count);
             f->nodes.volume = column(j, "volume_ft3", count);
             f->nodes.rpt_full_volume = column(j, "rim_volume_ft3", count);
+            // COUPLING_EQUALIZE: the junctions' head response. A request without the pair sizes
+            // the cap by its pond-area floor.
+            for (auto [name, values] :
+                 {std::pair{"equalize_area_ft2", &f->nodes.equalize_area},
+                  std::pair{"equalize_rate_ft2_per_s", &f->nodes.equalize_rate}}) {
+                *values = j.contains(name) ? column(j, name, count) : std::vector<double>(count);
+                require(
+                    std::all_of(values->begin(), values->end(), [](double v) { return v >= 0; }),
+                    "Invalid equalize response");
+            }
             f->report_flush = j.at("flush_on_report").get<bool>();
             if (j.contains("lid_state")) {
                 f->lid_state = flags(j.at("lid_state"), count);

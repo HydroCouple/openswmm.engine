@@ -1148,6 +1148,8 @@ int SWMMEngine::evaluateSplit(int phase, SWMM_SplitFrame input, SWMM_SplitFrame*
             ctx_.nodes.depth = request.nodes.depth;
             ctx_.nodes.volume = request.nodes.volume;
             ctx_.nodes.rpt_full_volume = request.nodes.rpt_full_volume;
+            ctx_.nodes.equalize_area = request.nodes.equalize_area;
+            ctx_.nodes.equalize_rate = request.nodes.equalize_rate;
             ctx_.nodes.coupling_queue = request.nodes.coupling_queue;
             ctx_.nodes.coupling_volume = request.nodes.coupling_volume;
             ctx_.coupling_delivery_remaining = request.remaining;

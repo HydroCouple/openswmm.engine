@@ -2397,10 +2397,12 @@ bool SurfaceRouter2D::applyLidReleases(SimulationContext& ctx) {
     return changed;
 }
 
-// COUPLING_EQUALIZE: each coupled node's 1D surface area for the advance about
-// to run (the pond area at its current depth, floored at MIN_SURFAREA; the
-// conduit ends DW adds on top only make the true area larger, so the cap
-// errs tight), and the window over which the 1D heads are held.
+// COUPLING_EQUALIZE: each coupled node's 1D area for the advance about to run, and the window
+// over which the 1D heads are held. The area is the largest of MIN_SURFAREA, the pond area at
+// the node's current depth and, for a junction under dynamic wave, the area that gives its
+// head response to an inflow held over the window: its surface area plus what its links carry
+// away per unit of head (NodeData::equalize_area). Without the links a junction below its rim
+// was a closed MIN_SURFAREA tank, and the cap admitted a fraction of what its pipes carry.
 /**
  * @brief Publish per-node pond surface area and held coupling window for equalization caps.
  * @param[in] ctx Prepared native node depth/pond/storage configuration and display-unit system.
@@ -2431,7 +2433,11 @@ void SurfaceRouter2D::publishEqualizeAreas(const SimulationContext& ctx, double 
             (i < ctx.coupled_pond_area.size())
                 ? pond::area(x, ctx.coupled_pond_area[i], ctx.coupled_pond_band[i])
                 : (x > 0.0 ? ctx.nodes.ponded_area[i] : 0.0);
-        node_pond_area_m2_[i] = std::max(min_sa, pond_ft2) * ft2_to_m2;
+        // The junction's own response to a held inflow (NodeData::equalize_area): zero on a
+        // storage node and before the first dynamic wave step, which keep the floor above.
+        const double response_ft2 =
+            ctx.nodes.equalize_area[i] + window * ctx.nodes.equalize_rate[i];
+        node_pond_area_m2_[i] = std::max({min_sa, pond_ft2, response_ft2}) * ft2_to_m2;
     }
     state_.node_pond_area_m2 = &node_pond_area_m2_;
 }
