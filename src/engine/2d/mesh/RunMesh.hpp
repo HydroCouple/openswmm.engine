@@ -105,6 +105,23 @@ struct RunMeshDelta {
 RunMeshDelta runMeshDelta(const RefinementForest& forest, const RunMesh& prev);
 
 /**
+ * @brief The run mesh of the forest's current leaves from the previous run mesh and the delta
+ * (plan step I2): what buildRunMesh(forest, authored, pinned_authored, false) returns, built
+ * by copying the unchanged cells' rows through the delta's maps and computing the added cells'
+ * as the full build does (the same functions), with the neighbors across the changed edges
+ * paired by vertex pair and the stencils of the touched vertices alone recomputed.
+ * @param[in] prev The run mesh the delta was taken against.
+ * @param[in] forest Attached to `authored`, as for buildRunMesh().
+ * @param[in] authored The authored mesh with topology built.
+ * @param[in] pinned_authored One flag per authored cell.
+ * @param[in] delta runMeshDelta(forest, prev).
+ * @throws std::invalid_argument if the delta is not against `prev`, or as buildRunMesh() for a
+ * family that must not have been coarsened; the mesh is not validated.
+ */
+RunMesh updateRunMesh(const RunMesh& prev, const RefinementForest& forest, const MeshData& authored,
+                      std::span<const std::uint8_t> pinned_authored, RunMeshDelta delta);
+
+/**
  * @brief The mesh-side part of plan §4.1 rule 1: may this family be joined?
  * @details True when `parent` is a split node whose four children are leaves at or above
  * `min_level` + 1, none of the children's run cells is pinned, no same-level neighbor across a

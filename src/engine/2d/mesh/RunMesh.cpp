@@ -88,6 +88,135 @@ std::vector<std::uint8_t> pinnedAuthoredCells(const MeshData& a, const BoundaryD
 
 namespace {
 
+/// The columns of run cell c of m from the authored cells it covers (plan §4.1 rule 1): copied
+/// as they are where one authored cell is the run cell, else Manning n and tag must agree and
+/// the initial depth, HGL and velocity are area-weighted. Returns the pinned flag: the run cell
+/// covers a pinned authored cell.
+std::uint8_t cellColumns(MeshData& m, int c, const MeshData& a, const CellOverlaps& ov,
+                         std::span<const std::uint8_t> pinned_a) {
+    const auto ci = static_cast<std::size_t>(c);
+    std::uint8_t pinned = 0;
+    const int e0 = ov.offset[ci], e1 = ov.offset[ci + 1];
+    for (int e = e0; e < e1; ++e)
+        if (pinned_a[static_cast<std::size_t>(ov.authored[static_cast<std::size_t>(e)])])
+            pinned = 1;
+
+    if (e1 - e0 == 1 && ov.fraction[static_cast<std::size_t>(e0)] == 1.0) {
+        // One authored cell is this run cell: every column copied as it is.
+        const auto ai = static_cast<std::size_t>(ov.authored[static_cast<std::size_t>(e0)]);
+        m.mannings_n[ci] = a.mannings_n[ai];
+        m.tri_init_depth[ci] = a.tri_init_depth[ai];
+        if (std::isfinite(a.tri_init_hgl[ai]))
+            m.tri_init_hgl.set(ci, a.tri_init_hgl[ai]);
+        m.tri_init_u.set(ci, a.tri_init_u[ai]);
+        m.tri_init_v.set(ci, a.tri_init_v[ai]);
+        m.tri_tag.set(ci, a.tri_tag[ai]);
+        m.tri_coupled_node[ci] = a.tri_coupled_node[ai];
+        m.tri_coupled_node_name.set(ci, a.tri_coupled_node_name[ai]);
+        m.tri_coupling_cd[ci] = a.tri_coupling_cd[ai];
+        m.tri_coupling_area[ci] = a.tri_coupling_area[ai];
+        for (int k = 0; k < kMaxCellVerts; ++k)
+            m.edge_conveyance[ci * kMaxCellVerts + static_cast<std::size_t>(k)] =
+                a.edge_conveyance[ai * kMaxCellVerts + static_cast<std::size_t>(k)];
+        return pinned;
+    }
+    // A coarse cell: its authored cells must agree where the value is not additive.
+    const auto a0 = static_cast<std::size_t>(ov.authored[static_cast<std::size_t>(e0)]);
+    double area = 0.0, depth = 0.0, u = 0.0, v = 0.0, hgl = 0.0, hgl_area = 0.0;
+    for (int e = e0; e < e1; ++e) {
+        const auto ai = static_cast<std::size_t>(ov.authored[static_cast<std::size_t>(e)]);
+        const double w = ov.fraction[static_cast<std::size_t>(e)] * a.tri_area[ai];
+        if (a.mannings_n[ai] != a.mannings_n[a0])
+            throw std::invalid_argument(cellName(c) + " covers authored cells " +
+                                        std::to_string(a0) + " and " + std::to_string(ai) +
+                                        " with different Manning n");
+        if (a.tri_tag[ai] != a.tri_tag[a0])
+            throw std::invalid_argument(cellName(c) + " covers authored cells " +
+                                        std::to_string(a0) + " and " + std::to_string(ai) +
+                                        " with different tags");
+        if (a.tri_coupled_node[ai] >= 0 || !a.tri_coupled_node_name[ai].empty())
+            throw std::invalid_argument(cellName(c) + " covers coupled authored cell " +
+                                        std::to_string(ai));
+        for (int k = 0; k < 3; ++k)
+            if (a.edge_conveyance[ai * kMaxCellVerts + static_cast<std::size_t>(k)] != 1.0)
+                throw std::invalid_argument(cellName(c) + " covers authored cell " +
+                                            std::to_string(ai) +
+                                            ", which has an edge conveyance factor");
+        area += w;
+        depth += w * a.tri_init_depth[ai];
+        u += w * a.tri_init_u[ai];
+        v += w * a.tri_init_v[ai];
+        if (std::isfinite(a.tri_init_hgl[ai])) {
+            hgl += w * a.tri_init_hgl[ai];
+            hgl_area += w;
+        }
+    }
+    m.mannings_n[ci] = a.mannings_n[a0];
+    m.tri_tag.set(ci, a.tri_tag[a0]);
+    m.tri_init_depth[ci] = area > 0.0 ? depth / area : 0.0;
+    m.tri_init_u.set(ci, area > 0.0 ? u / area : 0.0);
+    m.tri_init_v.set(ci, area > 0.0 ? v / area : 0.0);
+    if (hgl_area > 0.0)
+        m.tri_init_hgl.set(ci, hgl / hgl_area);
+    return pinned;
+}
+
+/// Run cell c claims the authored cells it covers whose centroid it holds (a cut cell lies in
+/// two halves by area: the point test picks the one, `best` the higher score so far).
+void scoreRunCell(RunMesh& r, const MeshData& a, int c, std::vector<double>& best) {
+    const MeshData& m = r.mesh;
+    const CellOverlaps& ov = r.overlaps;
+    const auto ci = static_cast<std::size_t>(c);
+    const int v0 = m.cell_vertex(c, 0), v1 = m.cell_vertex(c, 1), v2 = m.cell_vertex(c, 2);
+    for (int e = ov.offset[ci]; e < ov.offset[ci + 1]; ++e) {
+        const int ac = ov.authored[static_cast<std::size_t>(e)];
+        const auto ai = static_cast<std::size_t>(ac);
+        const double fr = ov.fraction[static_cast<std::size_t>(e)];
+        const bool inside =
+            insideTriangle(a.tri_cx[ai], a.tri_cy[ai], m.vx[static_cast<std::size_t>(v0)],
+                           m.vy[static_cast<std::size_t>(v0)], m.vx[static_cast<std::size_t>(v1)],
+                           m.vy[static_cast<std::size_t>(v1)], m.vx[static_cast<std::size_t>(v2)],
+                           m.vy[static_cast<std::size_t>(v2)]);
+        const double score = inside ? 2.0 + fr : fr;
+        if (score > best[ai]) {
+            best[ai] = score;
+            r.run_of_authored[ai] = c;
+        }
+    }
+}
+
+/// The authored mesh's vertices into m, every one at its id (the run mesh never renumbers).
+void copyVertices(MeshData& m, const MeshData& a) {
+    m.resize_vertices(a.n_vertices());
+    m.vx = a.vx;
+    m.vy = a.vy;
+    m.vz = a.vz;
+    m.vtag = a.vtag;
+    m.vert_coupled_node = a.vert_coupled_node;
+    m.vert_coupled_node_name = a.vert_coupled_node_name;
+    m.vert_coupling_cd = a.vert_coupling_cd;
+    m.vert_coupling_cd_set = a.vert_coupling_cd_set;
+    m.vert_coupling_area = a.vert_coupling_area;
+    m.vert_coupling_area_set = a.vert_coupling_area_set;
+}
+
+/// The rows keyed by an authored cell, remapped through the covering run cell (they sit on
+/// pinned cells), and the refinement rows as authored.
+void copyCellRows(RunMesh& r, const MeshData& a) {
+    const int na = a.n_cells();
+    MeshData& m = r.mesh;
+    m.tri_couplings = a.tri_couplings;
+    for (auto& row : m.tri_couplings)
+        if (row.tri >= 0 && row.tri < na)
+            row.tri = r.run_of_authored[static_cast<std::size_t>(row.tri)];
+    m.subcatch_cells = a.subcatch_cells;
+    for (auto& row : m.subcatch_cells)
+        if (row.cell >= 0 && row.cell < na)
+            row.cell = r.run_of_authored[static_cast<std::size_t>(row.cell)];
+    m.refine_base = a.refine_base;
+    m.refine_split = a.refine_split;
+}
+
 /// The lowest authored cell under run cell c of `ov`; INT_MAX when it covers none.
 int firstAuthored(const CellOverlaps& ov, int c) {
     int key = std::numeric_limits<int>::max();
@@ -203,18 +332,7 @@ RunMesh buildRunMesh(const RefinementForest& f, const MeshData& a,
     }
 
     MeshData& m = r.mesh;
-    // Vertices: every authored vertex, at its id.
-    m.resize_vertices(a.n_vertices());
-    m.vx = a.vx;
-    m.vy = a.vy;
-    m.vz = a.vz;
-    m.vtag = a.vtag;
-    m.vert_coupled_node = a.vert_coupled_node;
-    m.vert_coupled_node_name = a.vert_coupled_node_name;
-    m.vert_coupling_cd = a.vert_coupling_cd;
-    m.vert_coupling_cd_set = a.vert_coupling_cd_set;
-    m.vert_coupling_area = a.vert_coupling_area;
-    m.vert_coupling_area_set = a.vert_coupling_area_set;
+    copyVertices(m, a);
 
     // Cells: the leaves and green halves, in the order of their first authored cell.
     m.resize_triangles(nc);
@@ -234,69 +352,7 @@ RunMesh buildRunMesh(const RefinementForest& f, const MeshData& a,
         if (identity &&
             (a.cell_vertex(c, 0) != v0 || a.cell_vertex(c, 1) != v1 || a.cell_vertex(c, 2) != v2))
             identity = false;
-
-        const int e0 = ov.offset[ci], e1 = ov.offset[ci + 1];
-        for (int e = e0; e < e1; ++e)
-            if (pinned_a[static_cast<std::size_t>(ov.authored[static_cast<std::size_t>(e)])])
-                r.pinned[ci] = 1;
-
-        if (e1 - e0 == 1 && ov.fraction[static_cast<std::size_t>(e0)] == 1.0) {
-            // One authored cell is this run cell: every column copied as it is.
-            const auto ai = static_cast<std::size_t>(ov.authored[static_cast<std::size_t>(e0)]);
-            m.mannings_n[ci] = a.mannings_n[ai];
-            m.tri_init_depth[ci] = a.tri_init_depth[ai];
-            if (std::isfinite(a.tri_init_hgl[ai]))
-                m.tri_init_hgl.set(ci, a.tri_init_hgl[ai]);
-            m.tri_init_u.set(ci, a.tri_init_u[ai]);
-            m.tri_init_v.set(ci, a.tri_init_v[ai]);
-            m.tri_tag.set(ci, a.tri_tag[ai]);
-            m.tri_coupled_node[ci] = a.tri_coupled_node[ai];
-            m.tri_coupled_node_name.set(ci, a.tri_coupled_node_name[ai]);
-            m.tri_coupling_cd[ci] = a.tri_coupling_cd[ai];
-            m.tri_coupling_area[ci] = a.tri_coupling_area[ai];
-            for (int k = 0; k < kMaxCellVerts; ++k)
-                m.edge_conveyance[ci * kMaxCellVerts + static_cast<std::size_t>(k)] =
-                    a.edge_conveyance[ai * kMaxCellVerts + static_cast<std::size_t>(k)];
-            continue;
-        }
-        // A coarse cell: its authored cells must agree where the value is not additive.
-        const auto a0 = static_cast<std::size_t>(ov.authored[static_cast<std::size_t>(e0)]);
-        double area = 0.0, depth = 0.0, u = 0.0, v = 0.0, hgl = 0.0, hgl_area = 0.0;
-        for (int e = e0; e < e1; ++e) {
-            const auto ai = static_cast<std::size_t>(ov.authored[static_cast<std::size_t>(e)]);
-            const double w = ov.fraction[static_cast<std::size_t>(e)] * a.tri_area[ai];
-            if (a.mannings_n[ai] != a.mannings_n[a0])
-                throw std::invalid_argument(cellName(c) + " covers authored cells " +
-                                            std::to_string(a0) + " and " + std::to_string(ai) +
-                                            " with different Manning n");
-            if (a.tri_tag[ai] != a.tri_tag[a0])
-                throw std::invalid_argument(cellName(c) + " covers authored cells " +
-                                            std::to_string(a0) + " and " + std::to_string(ai) +
-                                            " with different tags");
-            if (a.tri_coupled_node[ai] >= 0 || !a.tri_coupled_node_name[ai].empty())
-                throw std::invalid_argument(cellName(c) + " covers coupled authored cell " +
-                                            std::to_string(ai));
-            for (int k = 0; k < 3; ++k)
-                if (a.edge_conveyance[ai * kMaxCellVerts + static_cast<std::size_t>(k)] != 1.0)
-                    throw std::invalid_argument(cellName(c) + " covers authored cell " +
-                                                std::to_string(ai) +
-                                                ", which has an edge conveyance factor");
-            area += w;
-            depth += w * a.tri_init_depth[ai];
-            u += w * a.tri_init_u[ai];
-            v += w * a.tri_init_v[ai];
-            if (std::isfinite(a.tri_init_hgl[ai])) {
-                hgl += w * a.tri_init_hgl[ai];
-                hgl_area += w;
-            }
-        }
-        m.mannings_n[ci] = a.mannings_n[a0];
-        m.tri_tag.set(ci, a.tri_tag[a0]);
-        m.tri_init_depth[ci] = area > 0.0 ? depth / area : 0.0;
-        m.tri_init_u.set(ci, area > 0.0 ? u / area : 0.0);
-        m.tri_init_v.set(ci, area > 0.0 ? v / area : 0.0);
-        if (hgl_area > 0.0)
-            m.tri_init_hgl.set(ci, hgl / hgl_area);
+        r.pinned[ci] = cellColumns(m, c, a, ov, pinned_a);
     }
     r.identity = identity;
 
@@ -304,41 +360,13 @@ RunMesh buildRunMesh(const RefinementForest& f, const MeshData& a,
     // touch it, the point test picks the one (a cut cell lies in two halves by area).
     r.run_of_authored.assign(static_cast<std::size_t>(na), -1);
     std::vector<double> best(static_cast<std::size_t>(na), -1.0);
-    for (int c = 0; c < nc; ++c) {
-        const auto ci = static_cast<std::size_t>(c);
-        const int v0 = m.cell_vertex(c, 0), v1 = m.cell_vertex(c, 1), v2 = m.cell_vertex(c, 2);
-        for (int e = ov.offset[ci]; e < ov.offset[ci + 1]; ++e) {
-            const int ac = ov.authored[static_cast<std::size_t>(e)];
-            const auto ai = static_cast<std::size_t>(ac);
-            const double fr = ov.fraction[static_cast<std::size_t>(e)];
-            const bool inside = insideTriangle(
-                a.tri_cx[ai], a.tri_cy[ai], m.vx[static_cast<std::size_t>(v0)],
-                m.vy[static_cast<std::size_t>(v0)], m.vx[static_cast<std::size_t>(v1)],
-                m.vy[static_cast<std::size_t>(v1)], m.vx[static_cast<std::size_t>(v2)],
-                m.vy[static_cast<std::size_t>(v2)]);
-            const double score = inside ? 2.0 + fr : fr;
-            if (score > best[ai]) {
-                best[ai] = score;
-                r.run_of_authored[ai] = c;
-            }
-        }
-    }
+    for (int c = 0; c < nc; ++c)
+        scoreRunCell(r, a, c, best);
     for (int ac = 0; ac < na; ++ac)
         if (r.run_of_authored[static_cast<std::size_t>(ac)] < 0)
             throw std::logic_error("RunMesh: authored cell " + std::to_string(ac) +
                                    " is under no run cell");
-
-    // Rows keyed by cell: remapped through the covering run cell (they sit on pinned cells).
-    m.tri_couplings = a.tri_couplings;
-    for (auto& row : m.tri_couplings)
-        if (row.tri >= 0 && row.tri < na)
-            row.tri = r.run_of_authored[static_cast<std::size_t>(row.tri)];
-    m.subcatch_cells = a.subcatch_cells;
-    for (auto& row : m.subcatch_cells)
-        if (row.cell >= 0 && row.cell < na)
-            row.cell = r.run_of_authored[static_cast<std::size_t>(row.cell)];
-    m.refine_base = a.refine_base;
-    m.refine_split = a.refine_split;
+    copyCellRows(r, a);
 
     buildMeshTopology(m);
     if (validate)
@@ -448,6 +476,205 @@ RunMeshDelta runMeshDelta(const RefinementForest& f, const RunMesh& prev) {
         if (p < 0)
             ++d.n_removed;
     return d;
+}
+
+RunMesh updateRunMesh(const RunMesh& prev, const RefinementForest& f, const MeshData& a,
+                      std::span<const std::uint8_t> pinned_a, RunMeshDelta d) {
+    const int na = a.n_cells();
+    const int nc = static_cast<int>(d.leaf.tri.size() / 3);
+    const int no = prev.mesh.n_cells();
+    if (d.old_of_new.size() != static_cast<std::size_t>(nc) ||
+        d.new_of_old.size() != static_cast<std::size_t>(no) ||
+        d.overlaps.offset.size() != static_cast<std::size_t>(nc) + 1)
+        throw std::invalid_argument("updateRunMesh: the delta is not against this run mesh");
+    if (pinned_a.size() != static_cast<std::size_t>(na))
+        throw std::invalid_argument("updateRunMesh: one pinned flag per authored cell is required");
+    const MeshData& pm = prev.mesh;
+    const std::vector<int>& n2o = d.old_of_new;
+    const std::vector<int>& o2n = d.new_of_old;
+
+    RunMesh r;
+    r.leaf = std::move(d.leaf);
+    r.overlaps = std::move(d.overlaps);
+    const LeafMesh& lm = r.leaf;
+    const CellOverlaps& ov = r.overlaps;
+    MeshData& m = r.mesh;
+    copyVertices(m, a);
+
+    // Cells: an unchanged cell's rows copied from the previous cell (its neighbors remapped;
+    // -1 where the neighbor was removed, paired below), an added cell's computed as the full
+    // build computes them.
+    m.resize_triangles(nc);
+    m.size_neighbours();
+    m.size_geometry();
+    r.level.resize(static_cast<std::size_t>(nc));
+    r.pinned.assign(static_cast<std::size_t>(nc), 0);
+    r.cells_of_node.assign(static_cast<std::size_t>(f.nodeCount()), {-1, -1});
+    bool identity = nc == na;
+    for (int p = 0; p < nc; ++p) {
+        const auto up = static_cast<std::size_t>(p);
+        const int v0 = lm.tri[up * 3], v1 = lm.tri[up * 3 + 1], v2 = lm.tri[up * 3 + 2];
+        m.set_triangle(p, v0, v1, v2);
+        r.level[up] = lm.green[up] ? static_cast<std::int8_t>(-(lm.level[up] + 1)) : lm.level[up];
+        auto& cells = r.cells_of_node[static_cast<std::size_t>(lm.node[up])];
+        (cells[0] < 0 ? cells[0] : cells[1]) = p;
+        if (identity &&
+            (a.cell_vertex(p, 0) != v0 || a.cell_vertex(p, 1) != v1 || a.cell_vertex(p, 2) != v2))
+            identity = false;
+        const int c = n2o[up];
+        if (c < 0) {
+            r.pinned[up] = cellColumns(m, p, a, ov, pinned_a);
+            computeCellGeometry(m, p);
+            computeEdgeGeometry(m, p);
+            continue;
+        }
+        const auto uc = static_cast<std::size_t>(c);
+        r.pinned[up] = prev.pinned[uc];
+        m.mannings_n[up] = pm.mannings_n[uc];
+        m.tri_init_depth[up] = pm.tri_init_depth[uc];
+        if (std::isfinite(pm.tri_init_hgl[uc]))
+            m.tri_init_hgl.set(up, pm.tri_init_hgl[uc]);
+        m.tri_init_u.set(up, pm.tri_init_u[uc]);
+        m.tri_init_v.set(up, pm.tri_init_v[uc]);
+        m.tri_tag.set(up, pm.tri_tag[uc]);
+        m.tri_coupled_node[up] = pm.tri_coupled_node[uc];
+        m.tri_coupled_node_name.set(up, pm.tri_coupled_node_name[uc]);
+        m.tri_coupling_cd[up] = pm.tri_coupling_cd[uc];
+        m.tri_coupling_area[up] = pm.tri_coupling_area[uc];
+        m.tri_area[up] = pm.tri_area[uc];
+        m.tri_cx[up] = pm.tri_cx[uc];
+        m.tri_cy[up] = pm.tri_cy[uc];
+        m.tri_cz[up] = pm.tri_cz[uc];
+        for (int k = 0; k < kMaxCellVerts; ++k) {
+            const auto sp = static_cast<std::size_t>(MeshData::slot(p, k));
+            const auto sc = static_cast<std::size_t>(MeshData::slot(c, k));
+            m.edge_conveyance[sp] = pm.edge_conveyance[sc];
+            m.edge_length[sp] = pm.edge_length[sc];
+            m.edge_nx[sp] = pm.edge_nx[sc];
+            m.edge_ny[sp] = pm.edge_ny[sc];
+        }
+        for (int k = 0; k < 3; ++k) {
+            const int nb = pm.cell_neighbour(c, k);
+            m.cell_nbr[static_cast<std::size_t>(MeshData::slot(p, k))] =
+                nb >= 0 ? o2n[static_cast<std::size_t>(nb)] : -1;
+        }
+    }
+    r.identity = identity;
+
+    // Neighbors across the changed edges: every edge of an added cell and each edge of an
+    // unchanged cell whose previous neighbor was removed, paired by vertex pair. A conforming
+    // mesh shares each interior edge between two cells, so this is the relation
+    // fillCellNeighbours computes and the table is the full build's.
+    struct Rec {
+        int lo, hi, cell, k;
+    };
+    std::vector<Rec> recs;
+    for (int p = 0; p < nc; ++p) {
+        const int c = n2o[static_cast<std::size_t>(p)];
+        for (int k = 0; k < 3; ++k) {
+            if (c >= 0 && (pm.cell_neighbour(c, k) < 0 ||
+                           m.cell_nbr[static_cast<std::size_t>(MeshData::slot(p, k))] >= 0))
+                continue;
+            int va, vb;
+            m.cell_edge_vertices(p, k, va, vb);
+            recs.push_back({std::min(va, vb), std::max(va, vb), p, k});
+        }
+    }
+    std::sort(recs.begin(), recs.end(), [](const Rec& x, const Rec& y) {
+        return x.lo != y.lo ? x.lo < y.lo : x.hi != y.hi ? x.hi < y.hi : x.cell < y.cell;
+    });
+    for (std::size_t i = 0; i + 1 < recs.size(); ++i) {
+        const Rec& x = recs[i];
+        const Rec& y = recs[i + 1];
+        if (x.lo != y.lo || x.hi != y.hi)
+            continue;
+        m.cell_nbr[static_cast<std::size_t>(MeshData::slot(x.cell, x.k))] = y.cell;
+        m.cell_nbr[static_cast<std::size_t>(MeshData::slot(y.cell, y.k))] = x.cell;
+        ++i;
+    }
+
+    // Authored cell -> run cell: kept through the map where the run cell is unchanged, decided
+    // among the added cells (the competition for an authored cell is among the cells of one
+    // leaf, all unchanged or all added) as the full build decides it.
+    r.run_of_authored.assign(static_cast<std::size_t>(na), -1);
+    for (int ac = 0; ac < na; ++ac) {
+        const int co = prev.run_of_authored[static_cast<std::size_t>(ac)];
+        if (co >= 0)
+            r.run_of_authored[static_cast<std::size_t>(ac)] = o2n[static_cast<std::size_t>(co)];
+    }
+    std::vector<double> best(static_cast<std::size_t>(na), -1.0);
+    for (int p = 0; p < nc; ++p)
+        if (n2o[static_cast<std::size_t>(p)] < 0)
+            scoreRunCell(r, a, p, best);
+    for (int ac = 0; ac < na; ++ac)
+        if (r.run_of_authored[static_cast<std::size_t>(ac)] < 0)
+            throw std::logic_error("RunMesh: authored cell " + std::to_string(ac) +
+                                   " is under no run cell");
+    copyCellRows(r, a);
+
+    // Vertex stencils: a vertex is touched when a cell of its previous or new triangle list
+    // changed; the untouched copy their rows (indices remapped, weights unchanged), the touched
+    // are recomputed from the new triangle list in increasing cell order, as the full build.
+    const int nv = m.n_vertices();
+    std::vector<std::uint8_t> touched(static_cast<std::size_t>(nv), 0);
+    for (int c = 0; c < no; ++c)
+        if (o2n[static_cast<std::size_t>(c)] < 0)
+            for (int k = 0; k < 3; ++k)
+                touched[static_cast<std::size_t>(pm.cell_vertex(c, k))] = 1;
+    for (int p = 0; p < nc; ++p)
+        if (n2o[static_cast<std::size_t>(p)] < 0)
+            for (int k = 0; k < 3; ++k)
+                touched[static_cast<std::size_t>(m.cell_vertex(p, k))] = 1;
+    std::vector<int> vt_ptr(static_cast<std::size_t>(nv) + 1, 0);
+    for (int p = 0; p < nc; ++p)
+        for (int k = 0; k < 3; ++k) {
+            const auto v = static_cast<std::size_t>(m.cell_vertex(p, k));
+            if (touched[v])
+                ++vt_ptr[v + 1];
+        }
+    for (int b = 0; b < nv; ++b)
+        vt_ptr[static_cast<std::size_t>(b) + 1] += vt_ptr[static_cast<std::size_t>(b)];
+    std::vector<int> vt_idx(static_cast<std::size_t>(vt_ptr[static_cast<std::size_t>(nv)]));
+    std::vector<int> cursor(vt_ptr.begin(), vt_ptr.end() - 1);
+    for (int p = 0; p < nc; ++p)
+        for (int k = 0; k < 3; ++k) {
+            const auto v = static_cast<std::size_t>(m.cell_vertex(p, k));
+            if (touched[v])
+                vt_idx[static_cast<std::size_t>(cursor[v]++)] = p;
+        }
+    m.vert_stencil_ptr.resize(static_cast<std::size_t>(nv) + 1);
+    m.vert_stencil_idx.clear();
+    m.vert_stencil_wt.clear();
+    m.vert_stencil_idx.reserve(static_cast<std::size_t>(nc) * 3);
+    m.vert_stencil_wt.reserve(static_cast<std::size_t>(nc) * 3);
+    std::vector<double> weights;
+    for (int b = 0; b < nv; ++b) {
+        const auto ub = static_cast<std::size_t>(b);
+        m.vert_stencil_ptr[ub] = static_cast<int>(m.vert_stencil_idx.size());
+        if (!touched[ub]) {
+            for (int e = pm.vert_stencil_ptr[ub]; e < pm.vert_stencil_ptr[ub + 1]; ++e) {
+                const int t =
+                    o2n[static_cast<std::size_t>(pm.vert_stencil_idx[static_cast<std::size_t>(e)])];
+                if (t < 0)
+                    throw std::logic_error("RunMesh: an untouched vertex lost a cell");
+                m.vert_stencil_idx.push_back(t);
+                m.vert_stencil_wt.push_back(pm.vert_stencil_wt[static_cast<std::size_t>(e)]);
+            }
+            continue;
+        }
+        const int M = vt_ptr[ub + 1] - vt_ptr[ub];
+        if (M == 0)
+            continue;
+        const int* tris = vt_idx.data() + vt_ptr[ub];
+        vertexStencilWeights(m, b, std::span<const int>(tris, static_cast<std::size_t>(M)),
+                             weights);
+        for (int i = 0; i < M; ++i) {
+            m.vert_stencil_idx.push_back(tris[i]);
+            m.vert_stencil_wt.push_back(weights[static_cast<std::size_t>(i)]);
+        }
+    }
+    m.vert_stencil_ptr[static_cast<std::size_t>(nv)] = static_cast<int>(m.vert_stencil_idx.size());
+    return r;
 }
 
 bool familyMayCoarsen(const RefinementForest& f, const RunMesh& run, const MeshData& a, int parent,

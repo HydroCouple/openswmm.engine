@@ -487,6 +487,83 @@ TEST(AmrRunMesh, HaloByDistanceTakesEachFrontCellsOwnReach) {
                 hi, in_ring, in_halo, in_both, nc);
 }
 
+namespace {
+
+/// Every array of two run meshes equal (bitwise for the doubles; NaN equals NaN).
+void expectSameRunMesh(const RunMesh& x, const RunMesh& y) {
+    const MeshData& m = x.mesh;
+    const MeshData& n = y.mesh;
+    ASSERT_EQ(m.n_cells(), n.n_cells());
+    ASSERT_EQ(m.n_vertices(), n.n_vertices());
+    EXPECT_EQ(m.vx, n.vx);
+    EXPECT_EQ(m.vy, n.vy);
+    EXPECT_EQ(m.vz, n.vz);
+    EXPECT_EQ(m.vtag.dense(), n.vtag.dense());
+    EXPECT_EQ(m.vert_coupled_node, n.vert_coupled_node);
+    EXPECT_EQ(m.vert_coupled_node_name.dense(), n.vert_coupled_node_name.dense());
+    EXPECT_EQ(m.vert_coupling_cd, n.vert_coupling_cd);
+    EXPECT_EQ(m.vert_coupling_cd_set, n.vert_coupling_cd_set);
+    EXPECT_EQ(m.vert_coupling_area, n.vert_coupling_area);
+    EXPECT_EQ(m.vert_coupling_area_set, n.vert_coupling_area_set);
+    EXPECT_EQ(m.cell_nv, n.cell_nv);
+    EXPECT_EQ(m.cell_v, n.cell_v);
+    EXPECT_EQ(m.cell_nbr, n.cell_nbr);
+    EXPECT_EQ(m.tri_area, n.tri_area);
+    EXPECT_EQ(m.tri_cx, n.tri_cx);
+    EXPECT_EQ(m.tri_cy, n.tri_cy);
+    EXPECT_EQ(m.tri_cz, n.tri_cz);
+    EXPECT_EQ(m.edge_length, n.edge_length);
+    EXPECT_EQ(m.edge_nx, n.edge_nx);
+    EXPECT_EQ(m.edge_ny, n.edge_ny);
+    EXPECT_EQ(m.quad_vfr_z, n.quad_vfr_z);
+    EXPECT_EQ(m.quad_vfr_a, n.quad_vfr_a);
+    EXPECT_EQ(m.edge_conveyance, n.edge_conveyance);
+    EXPECT_EQ(m.mannings_n, n.mannings_n);
+    EXPECT_EQ(m.tri_init_depth, n.tri_init_depth);
+    EXPECT_EQ(m.tri_init_u.dense(), n.tri_init_u.dense());
+    EXPECT_EQ(m.tri_init_v.dense(), n.tri_init_v.dense());
+    EXPECT_EQ(m.tri_tag.dense(), n.tri_tag.dense());
+    EXPECT_EQ(m.tri_coupled_node, n.tri_coupled_node);
+    EXPECT_EQ(m.tri_coupled_node_name.dense(), n.tri_coupled_node_name.dense());
+    EXPECT_EQ(m.tri_coupling_cd, n.tri_coupling_cd);
+    EXPECT_EQ(m.tri_coupling_area, n.tri_coupling_area);
+    for (int c = 0; c < m.n_cells(); ++c) {
+        const auto ci = static_cast<std::size_t>(c);
+        const double hx = m.tri_init_hgl[ci], hy = n.tri_init_hgl[ci];
+        EXPECT_TRUE((std::isnan(hx) && std::isnan(hy)) || hx == hy) << "hgl of cell " << c;
+    }
+    ASSERT_EQ(m.tri_couplings.size(), n.tri_couplings.size());
+    for (std::size_t i = 0; i < m.tri_couplings.size(); ++i) {
+        EXPECT_EQ(m.tri_couplings[i].tri, n.tri_couplings[i].tri) << i;
+        EXPECT_EQ(m.tri_couplings[i].node, n.tri_couplings[i].node) << i;
+    }
+    ASSERT_EQ(m.subcatch_cells.size(), n.subcatch_cells.size());
+    for (std::size_t i = 0; i < m.subcatch_cells.size(); ++i)
+        EXPECT_EQ(m.subcatch_cells[i].cell, n.subcatch_cells[i].cell) << i;
+    EXPECT_EQ(m.refine_base, n.refine_base);
+    EXPECT_EQ(m.refine_split, n.refine_split);
+    EXPECT_EQ(m.vert_stencil_ptr, n.vert_stencil_ptr);
+    EXPECT_EQ(m.vert_stencil_idx, n.vert_stencil_idx);
+    EXPECT_EQ(m.vert_stencil_wt, n.vert_stencil_wt);
+    EXPECT_EQ(x.leaf.tri, y.leaf.tri);
+    EXPECT_EQ(x.leaf.node, y.leaf.node);
+    EXPECT_EQ(x.leaf.level, y.leaf.level);
+    EXPECT_EQ(x.leaf.green, y.leaf.green);
+    EXPECT_EQ(x.leaf.base_cell, y.leaf.base_cell);
+    EXPECT_EQ(x.leaf.leaf_vertex, y.leaf.leaf_vertex);
+    EXPECT_EQ(x.leaf.vx, y.leaf.vx);
+    EXPECT_EQ(x.run_of_authored, y.run_of_authored);
+    EXPECT_EQ(x.level, y.level);
+    EXPECT_EQ(x.pinned, y.pinned);
+    EXPECT_EQ(x.cells_of_node, y.cells_of_node);
+    EXPECT_EQ(x.identity, y.identity);
+    EXPECT_EQ(x.overlaps.offset, y.overlaps.offset);
+    EXPECT_EQ(x.overlaps.authored, y.overlaps.authored);
+    EXPECT_EQ(x.overlaps.fraction, y.overlaps.fraction);
+}
+
+} // namespace
+
 // Plan 2D_AMR_INCREMENTAL_RUN_MESH_PLAN_2026-12-22, I1: over random joins and splits the delta
 // against the previous run mesh gives the full build's leaves and overlaps in the full build's
 // order, its maps pair exactly the cells with the same vertices, and it names every change.
@@ -523,6 +600,13 @@ TEST(AmrRunMesh, DeltaAgainstThePreviousRunMeshIsTheFullBuild) {
         const RunMeshDelta d = runMeshDelta(f, run);
         const RunMesh full = buildRunMesh(f, a, pinned);
         const int nc = full.mesh.n_cells();
+
+        // I2: the run mesh built from the delta is the full build, array for array.
+        {
+            SCOPED_TRACE("incremental build");
+            const RunMesh inc = updateRunMesh(run, f, a, pinned, runMeshDelta(f, run));
+            expectSameRunMesh(inc, full);
+        }
 
         // The full build's leaves and overlaps, in its order.
         EXPECT_EQ(d.leaf.tri, full.leaf.tri);
@@ -586,7 +670,11 @@ TEST(AmrRunMesh, DeltaAgainstThePreviousRunMeshIsTheFullBuild) {
     EXPECT_GT(added_total, 0);
     EXPECT_GT(removed_total, 0);
 
-    // With the forest unchanged the delta is the identity.
+    // With the forest unchanged the delta is the identity, and the incremental build the mesh.
+    {
+        SCOPED_TRACE("unchanged forest");
+        expectSameRunMesh(updateRunMesh(run, f, a, pinned, runMeshDelta(f, run)), run);
+    }
     const RunMeshDelta same = runMeshDelta(f, run);
     EXPECT_EQ(same.n_added, 0);
     EXPECT_EQ(same.n_removed, 0);

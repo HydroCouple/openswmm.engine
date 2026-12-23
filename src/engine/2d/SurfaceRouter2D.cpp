@@ -6513,7 +6513,8 @@ void SurfaceRouter2D::amrApply(SimulationContext& ctx, const std::vector<int>& t
     for (const int p : to_join)
         amr_streak_[static_cast<std::size_t>(p)] = 0;
 
-    RunMesh next = buildRunMesh(*forest_, authored_mesh_, pinned_authored_, /*validate=*/false);
+    RunMesh next = updateRunMesh(run_, *forest_, authored_mesh_, pinned_authored_,
+                                 runMeshDelta(*forest_, run_));
     t_forest.stop();
     perf::ProcessTimer t_transfer(perf::ProcessPhase::surface_amr_transfer);
     auto* marcher = dynamic_cast<ExplicitInertialSolver*>(solver_.get());

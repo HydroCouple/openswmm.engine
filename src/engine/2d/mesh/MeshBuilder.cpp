@@ -130,6 +130,103 @@ template <class Report> bool fillCellNeighbours(MeshData& mesh, const Report& re
 
 } // anonymous namespace
 
+void computeCellGeometry(MeshData& mesh, int t) {
+    const int nv = mesh.cell_vertex_count(t);
+    if (nv == 3) {
+        // Triangle: identical expressions to the triangle-only builder.
+        int v0 = mesh.cell_vertex(t, 0);
+        int v1 = mesh.cell_vertex(t, 1);
+        int v2 = mesh.cell_vertex(t, 2);
+
+        double x0 = mesh.vx[v0], y0 = mesh.vy[v0], z0 = mesh.vz[v0];
+        double x1 = mesh.vx[v1], y1 = mesh.vy[v1], z1 = mesh.vz[v1];
+        double x2 = mesh.vx[v2], y2 = mesh.vy[v2], z2 = mesh.vz[v2];
+
+        // Centroid
+        mesh.cell_centroid_xy(t, mesh.tri_cx[t], mesh.tri_cy[t]);
+        mesh.tri_cz[t] = (z0 + z1 + z2) / 3.0;
+
+        // Area via cross product: 0.5 * ||(v1-v0) × (v2-v0)||
+        double dx1 = x1 - x0, dy1 = y1 - y0;
+        double dx2 = x2 - x0, dy2 = y2 - y0;
+        mesh.tri_area[t] = 0.5 * std::abs(dx1 * dy2 - dx2 * dy1);
+    } else {
+        // Quadrilateral (v0 v1 v2 v3): shoelace area; centroid as the
+        // area-weighted centroid of the two sub-triangles (v0,v1,v2) and
+        // (v0,v2,v3) — a property of the polygon, independent of which
+        // diagonal is used. Mean bed elevation over the four vertices.
+        double x[4], y[4], z[4];
+        for (int k = 0; k < 4; ++k) {
+            const int v = mesh.cell_vertex(t, k);
+            x[k] = mesh.vx[v];
+            y[k] = mesh.vy[v];
+            z[k] = mesh.vz[v];
+        }
+        const double a1s = 0.5 * ((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]));
+        const double a2s = 0.5 * ((x[2] - x[0]) * (y[3] - y[0]) - (x[3] - x[0]) * (y[2] - y[0]));
+        const double a1 = std::abs(a1s), a2 = std::abs(a2s);
+        const double area = a1 + a2;
+        mesh.cell_centroid_xy(t, mesh.tri_cx[t], mesh.tri_cy[t]);
+        mesh.tri_cz[t] = 0.25 * (z[0] + z[1] + z[2] + z[3]);
+        mesh.tri_area[t] = area;
+    }
+}
+
+void computeEdgeGeometry(MeshData& mesh, int t) {
+    double cx = mesh.tri_cx[t];
+    double cy = mesh.tri_cy[t];
+    const int nv = mesh.cell_vertex_count(t);
+
+    for (int e = 0; e < kMaxCellVerts; ++e) {
+        int idx = MeshData::slot(t, e);
+        if (e >= nv) {
+            // Padding slot: zero geometry, so a stray read is inert.
+            mesh.edge_length[idx] = 0.0;
+            mesh.edge_nx[idx] = mesh.edge_ny[idx] = 0.0;
+            continue;
+        }
+        int va, vb;
+        mesh.cell_edge_vertices(t, e, va, vb);
+
+        double ax = mesh.vx[va], ay = mesh.vy[va];
+        double bx = mesh.vx[vb], by = mesh.vy[vb];
+
+        // Edge midpoint (MeshData::edge_mx / edge_my give the same values on demand)
+        const double mid_x = 0.5 * (ax + bx);
+        const double mid_y = 0.5 * (ay + by);
+
+        // Edge length (planimetric)
+        double dx = bx - ax;
+        double dy = by - ay;
+        mesh.edge_length[idx] = std::sqrt(dx * dx + dy * dy);
+
+        // Outward unit normal: perpendicular to edge, pointing away from centroid
+        // Edge direction: (dx, dy). Normal candidates: (dy, -dx) or (-dy, dx)
+        double nx = dy;
+        double ny = -dx;
+
+        // Ensure outward: dot product with (midpoint - centroid) should be positive
+        double to_mid_x = mid_x - cx;
+        double to_mid_y = mid_y - cy;
+        if (nx * to_mid_x + ny * to_mid_y < 0.0) {
+            nx = -nx;
+            ny = -ny;
+        }
+
+        // Normalize
+        double len = std::sqrt(nx * nx + ny * ny);
+        if (len > 1.0e-15) {
+            mesh.edge_nx[idx] = nx / len;
+            mesh.edge_ny[idx] = ny / len;
+        } else {
+            mesh.edge_nx[idx] = 0.0;
+            mesh.edge_ny[idx] = 0.0;
+        }
+        // The centroid → edge normal distance (the ghost-cell arm) is
+        // MeshData::edge_dist_c(): to_mid · n over these same values.
+    }
+}
+
 void buildCellNeighbours(MeshData& mesh) {
     mesh.size_neighbours();
     (void)fillCellNeighbours(mesh, [](int, int, int, int) { return false; });
@@ -166,47 +263,7 @@ bool buildMeshTopologyCancellable(MeshData& mesh, const std::function<bool(int)>
     // --- 2. Compute cell geometry ---
 
     for (int t = 0; t < nt; ++t) {
-        const int nv = mesh.cell_vertex_count(t);
-        if (nv == 3) {
-            // Triangle: identical expressions to the triangle-only builder.
-            int v0 = mesh.cell_vertex(t, 0);
-            int v1 = mesh.cell_vertex(t, 1);
-            int v2 = mesh.cell_vertex(t, 2);
-
-            double x0 = mesh.vx[v0], y0 = mesh.vy[v0], z0 = mesh.vz[v0];
-            double x1 = mesh.vx[v1], y1 = mesh.vy[v1], z1 = mesh.vz[v1];
-            double x2 = mesh.vx[v2], y2 = mesh.vy[v2], z2 = mesh.vz[v2];
-
-            // Centroid
-            mesh.cell_centroid_xy(t, mesh.tri_cx[t], mesh.tri_cy[t]);
-            mesh.tri_cz[t] = (z0 + z1 + z2) / 3.0;
-
-            // Area via cross product: 0.5 * ||(v1-v0) × (v2-v0)||
-            double dx1 = x1 - x0, dy1 = y1 - y0;
-            double dx2 = x2 - x0, dy2 = y2 - y0;
-            mesh.tri_area[t] = 0.5 * std::abs(dx1 * dy2 - dx2 * dy1);
-        } else {
-            // Quadrilateral (v0 v1 v2 v3): shoelace area; centroid as the
-            // area-weighted centroid of the two sub-triangles (v0,v1,v2) and
-            // (v0,v2,v3) — a property of the polygon, independent of which
-            // diagonal is used. Mean bed elevation over the four vertices.
-            double x[4], y[4], z[4];
-            for (int k = 0; k < 4; ++k) {
-                const int v = mesh.cell_vertex(t, k);
-                x[k] = mesh.vx[v];
-                y[k] = mesh.vy[v];
-                z[k] = mesh.vz[v];
-            }
-            const double a1s =
-                0.5 * ((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]));
-            const double a2s =
-                0.5 * ((x[2] - x[0]) * (y[3] - y[0]) - (x[3] - x[0]) * (y[2] - y[0]));
-            const double a1 = std::abs(a1s), a2 = std::abs(a2s);
-            const double area = a1 + a2;
-            mesh.cell_centroid_xy(t, mesh.tri_cx[t], mesh.tri_cy[t]);
-            mesh.tri_cz[t] = 0.25 * (z[0] + z[1] + z[2] + z[3]);
-            mesh.tri_area[t] = area;
-        }
+        computeCellGeometry(mesh, t);
         if (report(35, 25, t, nt))
             return false;
     }
@@ -222,58 +279,7 @@ bool buildMeshTopologyCancellable(MeshData& mesh, const std::function<bool(int)>
     // --- 3. Compute edge geometry ---
 
     for (int t = 0; t < nt; ++t) {
-        double cx = mesh.tri_cx[t];
-        double cy = mesh.tri_cy[t];
-        const int nv = mesh.cell_vertex_count(t);
-
-        for (int e = 0; e < kMaxCellVerts; ++e) {
-            int idx = MeshData::slot(t, e);
-            if (e >= nv) {
-                // Padding slot: zero geometry, so a stray read is inert.
-                mesh.edge_length[idx] = 0.0;
-                mesh.edge_nx[idx] = mesh.edge_ny[idx] = 0.0;
-                continue;
-            }
-            int va, vb;
-            mesh.cell_edge_vertices(t, e, va, vb);
-
-            double ax = mesh.vx[va], ay = mesh.vy[va];
-            double bx = mesh.vx[vb], by = mesh.vy[vb];
-
-            // Edge midpoint (MeshData::edge_mx / edge_my give the same values on demand)
-            const double mid_x = 0.5 * (ax + bx);
-            const double mid_y = 0.5 * (ay + by);
-
-            // Edge length (planimetric)
-            double dx = bx - ax;
-            double dy = by - ay;
-            mesh.edge_length[idx] = std::sqrt(dx * dx + dy * dy);
-
-            // Outward unit normal: perpendicular to edge, pointing away from centroid
-            // Edge direction: (dx, dy). Normal candidates: (dy, -dx) or (-dy, dx)
-            double nx = dy;
-            double ny = -dx;
-
-            // Ensure outward: dot product with (midpoint - centroid) should be positive
-            double to_mid_x = mid_x - cx;
-            double to_mid_y = mid_y - cy;
-            if (nx * to_mid_x + ny * to_mid_y < 0.0) {
-                nx = -nx;
-                ny = -ny;
-            }
-
-            // Normalize
-            double len = std::sqrt(nx * nx + ny * ny);
-            if (len > 1.0e-15) {
-                mesh.edge_nx[idx] = nx / len;
-                mesh.edge_ny[idx] = ny / len;
-            } else {
-                mesh.edge_nx[idx] = 0.0;
-                mesh.edge_ny[idx] = 0.0;
-            }
-            // The centroid → edge normal distance (the ghost-cell arm) is
-            // MeshData::edge_dist_c(): to_mid · n over these same values.
-        }
+        computeEdgeGeometry(mesh, t);
         if (report(65, 35, t, nt))
             return false;
     }
