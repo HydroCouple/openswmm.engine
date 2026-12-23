@@ -450,10 +450,12 @@ struct DrownRun {
     double ep_d = -1.0;         ///< last forward line weight of a free structure
     double up_dev = 0.0;        ///< max |rain deviation| at the node upstream of the structure
     bool reverse_term = false;  ///< the rain list's reverse (dn -> up) term was non-negative on every step
+    double dn_dev = 0.0;        ///< max |rain deviation| at the node downstream of the structure
+    std::vector<double> head, flow;  ///< every node head and link flow after every step
 };
 
 // J0 -C0-> J1 =structure=> J2 -C1-> J3 -C2-> O1; the stage at O1 decides whether the structure is drowned.
-DrownRun runDrown(const fs::path& dir, const std::string& tag, const std::string& structure_kind, bool drowned) {
+DrownRun runDrown(const fs::path& dir, const std::string& tag, const std::string& structure_kind, bool drowned, bool rom = true) {
     DrownRun r;
     const fs::path inp = dir / (tag + ".inp"), rpt = dir / (tag + ".rpt"), out = dir / (tag + ".out");
     {
@@ -471,8 +473,8 @@ DrownRun runDrown(const fs::path& dir, const std::string& tag, const std::string
         f << "[XSECTIONS]\nC0 CIRCULAR 0.5 0 0 0 1\nC1 CIRCULAR 0.5 0 0 0 1\nC2 CIRCULAR 0.5 0 0 0 1\n";
         if (structure_kind == "WEIR") f << "S1 RECT_OPEN 1.0 2.0 0 0\n";
         f << "\n[INFLOWS]\nJ0 FLOW TS_IN FLOW 1.0 1.0\nJ2 FLOW TS_IN FLOW 1.0 1.0\n\n"
-             "[TIMESERIES]\nTS_IN 0:00 0.06\nTS_IN 2:00 0.06\n\n"
-             "[UNCERTAINTY]\n1D MANNINGS_N 0.20\n1D INFLOW 0.30 LOGNORMAL FORCING_VECTOR\n";
+             "[TIMESERIES]\nTS_IN 0:00 0.06\nTS_IN 2:00 0.06\n\n";
+        if (rom) f << "[UNCERTAINTY]\n1D MANNINGS_N 0.20\n1D INFLOW 0.30 LOGNORMAL FORCING_VECTOR\n";
     }
     SWMM_Engine eng = swmm_engine_create();
     if (swmm_engine_open(eng, inp.string().c_str(), rpt.string().c_str(), out.string().c_str(), nullptr) != SWMM_OK ||
@@ -487,6 +489,9 @@ DrownRun runDrown(const fs::path& dir, const std::string& tag, const std::string
     double el = 0.0;
     r.reverse_term = true;
     while (swmm_engine_step(eng, &el) == SWMM_OK && el > 0.0) {
+        const auto& cx = impl->context();
+        r.head.insert(r.head.end(), cx.nodes.head.begin(), cx.nodes.head.end());
+        r.flow.insert(r.flow.end(), cx.links.flow.begin(), cx.links.flow.end());
         const auto& pos = impl->rom1dAdditiveEdges();
         const std::size_t na = impl->rom1dAdditiveState().size() / std::max(impl->rom1dAdditivePlanes(), 1);
         for (const auto& e : pos) {
@@ -503,6 +508,9 @@ DrownRun runDrown(const fs::path& dir, const std::string& tag, const std::string
             if (na > 0 && e.up >= 0 && static_cast<std::size_t>(e.up) < na)
                 for (int p = 0; p < impl->rom1dAdditivePlanes(); ++p)
                     r.up_dev = std::max(r.up_dev, std::fabs(impl->rom1dAdditiveState()[static_cast<std::size_t>(p) * na + static_cast<std::size_t>(e.up)]));
+            if (na > 0 && e.dn >= 0 && static_cast<std::size_t>(e.dn) < na)
+                for (int p = 0; p < impl->rom1dAdditivePlanes(); ++p)
+                    r.dn_dev = std::max(r.dn_dev, std::fabs(impl->rom1dAdditiveState()[static_cast<std::size_t>(p) * na + static_cast<std::size_t>(e.dn)]));
         }
     }
     swmm_engine_end(eng);
@@ -514,6 +522,9 @@ DrownRun runDrown(const fs::path& dir, const std::string& tag, const std::string
 }
 
 }  // namespace
+
+// Measured up_dev / dn_dev = 1.002 on this chain (max over steps and planes); half of it as the bound.
+constexpr double RATIO_BOUND = 0.5;
 
 // (a) A weir drowned in the main run: two-way line, a > 0, b < 0, and for a head-difference rating a ~ -b.
 TEST(RomL9Engine, DrownedWeirGetsATwoWayRainLine) {
@@ -530,6 +541,27 @@ TEST(RomL9Engine, DrownedWeirGetsATwoWayRainLine) {
     EXPECT_LT(r.ratio_dev, 0.5) << "a and b are not (nearly) opposite";
     // (d) the rain deviation reaches the node upstream of the drowned weir.
     EXPECT_GT(r.up_dev, 0.0);
+    ASSERT_GT(r.dn_dev, 0.0);
+    std::cout << "[measured] up_dev/dn_dev = " << r.up_dev / r.dn_dev << " (up " << r.up_dev
+              << ", dn " << r.dn_dev << ")\n";
+    EXPECT_GT(r.up_dev, RATIO_BOUND * r.dn_dev) << "upstream deviation too small next to downstream";
+}
+
+// The sidecar never touches the main run: with the drowned-weir block active (it perturbs and
+// restores the node depth), every node head and link flow equals the run without the sidecar.
+TEST(RomL9Engine, DrownedWeirLeavesTheDeterministicRunBitIdentical) {
+    const fs::path dir = fs::current_path() / "rom_l9_out";
+    fs::create_directories(dir);
+    const DrownRun on = runDrown(dir, "pd1_weir_drowned_bit_on", "WEIR", true, true);
+    const DrownRun off = runDrown(dir, "pd1_weir_drowned_bit_off", "WEIR", true, false);
+    ASSERT_TRUE(on.ok);
+    ASSERT_TRUE(off.ok);
+    ASSERT_TRUE(on.two_way) << "the drowned block never ran: the comparison would be vacuous";
+    ASSERT_FALSE(off.head.empty());
+    ASSERT_EQ(on.head.size(), off.head.size());
+    ASSERT_EQ(on.flow.size(), off.flow.size());
+    for (std::size_t i = 0; i < off.head.size(); ++i) ASSERT_EQ(on.head[i], off.head[i]) << "head sample " << i;
+    for (std::size_t i = 0; i < off.flow.size(); ++i) ASSERT_EQ(on.flow[i], off.flow[i]) << "flow sample " << i;
 }
 
 // (b) A free weir keeps the shipped one-sided line exactly: no downstream term.
