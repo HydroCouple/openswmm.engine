@@ -677,8 +677,8 @@ TEST_F(ReactionLegacyBindingTest, TankFillAndDrainConservesReactingSpecies) {
         // First order in the routing step (the outlet carries the tank's
         // previous-step concentration): 0.13% at 10 s, 0.01% at 1 s.
         EXPECT_NEAR(out + led.reacted[0] + stored, inflow, 0.0025 * inflow)
-            << "k = " << k << "/h: outflow " << out << " reacted " << led.reacted[0]
-            << " stored " << stored;
+            << "k = " << k << "/h: outflow " << out << " reacted " << led.reacted[0] << " stored "
+            << stored;
         if (k == 0)
             EXPECT_EQ(led.reacted[0], 0.0);
         else
@@ -712,8 +712,7 @@ TEST_F(ReactionLegacyBindingTest, TankBelowMinSurfAreaHoldsMoreWaterThanItsCurve
     EXPECT_NEAR(ratio, floor_m2 / 0.4, 0.02 * floor_m2 / 0.4);
 
     const auto& led = ctx.reactions.msx_ledger;
-    const double stored =
-        led.final_dry[0] + ctx.reactions.msx_node_conc[0] * ctx.nodes.volume[0];
+    const double stored = led.final_dry[0] + ctx.reactions.msx_node_conc[0] * ctx.nodes.volume[0];
     const double residual = 1.0 - (led.outflow[0] + led.reacted[0] + stored) / led.inflow[0];
     EXPECT_GT(residual, 0.10) << "the species ledger closed below MIN_SURFAREA: "
                                  "update §8.5.1 and the closure gate above";
