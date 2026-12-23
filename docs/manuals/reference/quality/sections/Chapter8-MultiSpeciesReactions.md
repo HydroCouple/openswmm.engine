@@ -305,6 +305,46 @@ an MSX expression is read-only there: its decay is owned by the decay stage,
 and the integrator handles only the species' own kinetics, so no pathway
 applies a rate twice.
 
+### 8.5.1 Limitation: storage units smaller than `MIN_SURFAREA` under `DYNWAVE`
+
+Under `FLOW_ROUTING DYNWAVE` the depth of every node, storage units
+included, is updated with a surface area no smaller than `MIN_SURFAREA`
+(default 12.566 ft², 1.167 m²). The volume a storage unit reports, and the
+volume the `LEGACY` quality step mixes and reacts on, is read from its
+storage curve at that depth. A storage unit whose curve area is below the
+floor therefore holds more water than its curve reports, by the ratio
+`MIN_SURFAREA` / curve area while it fills, and any mass that is weighted by
+the reported volume does not balance against the water that entered and
+left.
+
+For a conservative species this is invisible once the tank drains, because
+the stored concentration equals the inflow concentration. With a tank-scope
+reaction it is not: a 0.4 m² tank filled from empty at 0.0927 L/s for 2.5 h
+and drained through a `FUNCTIONAL/DEPTH` outlet reports a "Reaction Species
+Routing" continuity error of 0.2 % at k = 0, 14.6 % at k = 2 /h, 8.0 % at
+20 /h and 2.1 % at 200 /h for `RATE TSS -k*TSS`, independent of the routing
+step and of the integrator. The reaction ledger itself is consistent (mass
+reacted equals the concentration change times the reported volume); the
+missing mass is in the unreported water. The same tank with its outlet
+closed reports a 65.7 % *flow* routing continuity error, which is
+1 − 0.4 / 1.167: the final stored volume is taken from the curve.
+
+This is inherited from the legacy engine and is not specific to the reaction
+module: EPA SWMM 5 reports the same 14.655 % quality routing error for a
+`[POLLUTANTS]` row with the equivalent `Kdecay` in this tank. It is kept
+because the dynamic wave solution is held bit-identical to legacy.
+
+To model a reacting storage unit smaller than the floor, set
+`MIN_SURFAREA` in `[OPTIONS]` to no more than the unit's smallest surface
+area (project area units). The example above then closes to 0.13 % at a 10 s
+routing step and 0.01 % at 1 s for all four rates; the remainder is first
+order in the routing step, because the outlet carries the tank's
+concentration from the previous step. `MIN_SURFAREA` applies to every node,
+so lowering it can make junctions with little connected conduit area less
+stable.
+
+<!-- source: src/engine/hydraulics/DynamicWave.cpp:710-724; src/engine/transport/components/ReactionModule/MsxLegacyTransport.cpp; tests/unit/engine/test_reaction_legacy_binding.cpp (TankFillAndDrainConservesReactingSpecies, TankBelowMinSurfAreaHoldsMoreWaterThanItsCurve) -->
+
 ## 8.6 Implementation
 
 The reaction module is in
