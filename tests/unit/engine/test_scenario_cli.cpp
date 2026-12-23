@@ -115,7 +115,8 @@ TEST(ScenarioCli, HelpListsTheVerbs) {
             << verb;
     for (const char* line :
          {"openswmm diff ", "openswmm patch create ", "openswmm patch show ",
-          "<project.gpkg> --series -o FOLDER --from REF", "<project.gpkg> (FOLDER | FILE FILE...)"})
+          "<project.gpkg> --series -o FOLDER --from REF", "<project.gpkg> (FOLDER | FILE FILE...)",
+          "[--match-within DISTANCE]", "[--write-map IDS.csv]"})
         EXPECT_NE(r.output.find(line), std::string::npos) << line;
 }
 
@@ -339,6 +340,57 @@ TEST(ScenarioCli, PatchApply) {
     EXPECT_TRUE(fs::exists(dir / "base.inp.orig"));
     EXPECT_NE(readFile(inp).find("YES"), std::string::npos);
     EXPECT_EQ(cli("patch apply --check " + q(inp) + " " + q(patch)).code, 2);
+}
+
+// --match-within finds a node the project names otherwise by its location; --write-map keeps
+// the match as an ID map that --map takes.
+TEST(ScenarioCli, PatchApplyMatchesByLocation) {
+    const fs::path dir = freshDir("patch_match");
+    const fs::path base = fs::path("provenance") / "base.inp";
+    const fs::path source = dir / "source.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(base, source, false), "");
+    ASSERT_EQ(cli("scenario commit " + q(source) + " -m Base").code, 0);
+    {
+        Db db(source);
+        exec(db.get(), "UPDATE nodes SET invert_elev = 9.5 WHERE simulation_id = 'default' AND "
+                       "node_id = 'J1'");
+    }
+    ASSERT_EQ(cli("scenario commit " + q(source) + " -m Lower").code, 0);
+    const fs::path patch = dir / "lower.swmmpatch";
+    const std::string log = cli("scenario log " + q(source)).output;
+    const std::string first = log.substr(log.rfind("revision ") + 9, 12);
+    ASSERT_EQ(cli("patch create " + q(source) + " --from " + first + " -o " + q(patch)).code, 0);
+
+    // The target names J1 MH1.
+    const fs::path inp = dir / "target.inp";
+    std::ofstream(inp, std::ios::binary) << editedModel(base, {{R"(\bJ1\b)", "MH1"}});
+    const fs::path target = dir / "target.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(inp, target, false), "");
+    Result r = cli("patch apply --check " + q(target) + " " + q(patch));
+    EXPECT_EQ(r.code, 1) << r.output;
+    const fs::path ids = dir / "ids.csv";
+    r = cli("patch apply --check --match-within 2 --write-map " + q(ids) + " " + q(target) + " " +
+            q(patch));
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("0 clean node J1 modify nodes.invert_elev: 10.0 -> 9.5 (as MH1, by "
+                            "location 0)\n"),
+              std::string::npos)
+        << r.output;
+    EXPECT_NE(readFile(ids).find("\nnode,J1,MH1\n"), std::string::npos) << readFile(ids);
+    r = cli("patch apply --no-commit --map " + q(ids) + " " + q(target) + " " + q(patch));
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("(as MH1, by the map)"), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find("Applied: 1 change written"), std::string::npos) << r.output;
+
+    // A distance below 0 or not a number, and an .inp target, are usage errors.
+    for (const char* bad : {"-1", "two", "nan", ""})
+        EXPECT_EQ(cli("patch apply --check --match-within '" + std::string(bad) + "' " + q(target) +
+                      " " + q(patch))
+                      .code,
+                  2)
+            << bad;
+    EXPECT_EQ(cli("patch apply --match-within 2 " + q(inp) + " " + q(patch)).code, 2);
+    EXPECT_EQ(cli("patch apply --write-map " + q(ids) + " " + q(inp) + " " + q(patch)).code, 2);
 }
 
 // A series: one patch per revision into a folder, then checked and applied in chain order,

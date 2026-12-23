@@ -630,6 +630,8 @@ class PatchChange(NamedTuple):
     action: Optional[str]
     written: Optional[str]
     extent: Optional[Tuple[float, float, float, float]]
+    matched_by: Optional[str]
+    match_distance: Optional[float]
 
 
 class PatchReport(NamedTuple):
@@ -862,7 +864,9 @@ class History:
 
     def check_patch(self, path: str, mode: str = "strict", reverse: bool = False,
                     id_map: Optional[str] = None,
-                    resolutions: Optional[Dict[int, Any]] = None) -> PatchReport:
+                    resolutions: Optional[Dict[int, Any]] = None,
+                    match_tolerance: float = 0.0,
+                    write_map: Optional[str] = None) -> PatchReport:
         """Classify every change of a patch against the working copy; write nothing."""
         ...
 
@@ -870,7 +874,9 @@ class History:
                     id_map: Optional[str] = None, commit: bool = False,
                     message: Optional[str] = None, author: Optional[str] = None,
                     agent_session: Optional[str] = None, app: Optional[str] = None,
-                    resolutions: Optional[Dict[int, Any]] = None) -> PatchReport:
+                    resolutions: Optional[Dict[int, Any]] = None,
+                    match_tolerance: float = 0.0,
+                    write_map: Optional[str] = None) -> PatchReport:
         """Apply a patch to the working copy; a refused apply returns its report."""
         ...
 
@@ -882,7 +888,8 @@ class History:
 
     def check_patch_series(self, paths: Union[str, Sequence[str]], mode: str = "strict",
                            reverse: bool = False, id_map: Optional[str] = None,
-                           resolutions: Optional[Dict[int, Any]] = None) -> SeriesReport:
+                           resolutions: Optional[Dict[int, Any]] = None,
+                           match_tolerance: float = 0.0) -> SeriesReport:
         """Check a patch series against the working copy; write nothing."""
         ...
 
@@ -890,7 +897,8 @@ class History:
                            reverse: bool = False, id_map: Optional[str] = None,
                            author: Optional[str] = None, agent_session: Optional[str] = None,
                            app: Optional[str] = None,
-                           resolutions: Optional[Dict[int, Any]] = None) -> SeriesReport:
+                           resolutions: Optional[Dict[int, Any]] = None,
+                           match_tolerance: float = 0.0) -> SeriesReport:
         """Apply a patch series as one revision per patch, all or nothing; a refused series
         returns its report."""
         ...

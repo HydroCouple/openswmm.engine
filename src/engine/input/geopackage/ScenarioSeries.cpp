@@ -172,6 +172,9 @@ bool stops(SeriesReport& out, std::size_t k, const ApplyReport& r) {
 
 /// The series in the order an apply takes it.
 std::vector<SeriesFile> ordered(const std::vector<std::string>& paths, const ApplyOptions& o) {
+    if (!o.write_map_path.empty())
+        throw HistoryError(Error::Invalid, "a series writes no ID map; check its patches one at a "
+                                           "time to write the map of each");
     std::vector<SeriesFile> files = readSeries(paths);
     if (o.reverse)
         std::reverse(files.begin(), files.end());

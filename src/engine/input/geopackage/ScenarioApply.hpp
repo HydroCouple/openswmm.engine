@@ -38,6 +38,17 @@
  *          patch's geometry is skipped; when the unit system differs cross-section sizes are
  *          converted (the other tables keep internal units). Each difference is a warning.
  *
+ *          With a match tolerance, a node or link the ID and the map do not find is matched by
+ *          location: a node to the one target node within the tolerance that nothing else
+ *          matches, and that no other patch node is within the tolerance of; a link to the one
+ *          target link that joins its end nodes, which are found by ID, the map, or the link's
+ *          first and last vertices. Two or more candidates, for a node, a link or a link's end
+ *          vertex, are a conflict that lists them; the apply never picks one. A node the patch
+ *          adds within the tolerance of a target node is a conflict, and an ID or map match
+ *          farther from the patch's location than the tolerance is a warning. The location is
+ *          the block's geometry (an add's or a remove's row, a move's old value), else its
+ *          `# at` comment.
+ *
  * @note    An apply loads the result through the engine's C API. A program that links this
  *          library statically carries a second SQLite; it should apply through
  *          swmm_scn_patch_apply() so that one SQLite opens the file.
@@ -97,6 +108,11 @@ struct ApplyOptions {
     /// model removed is taken whole. A merge names it; for a patch it is left empty and built
     /// from the patch's from revision.
     std::string theirs_partition;
+    /// Match nodes and links the ID and the map do not find by location, within this distance
+    /// in the model's CRS units; 0 does not. Refused when the patch's CRS is not the model's.
+    double match_tolerance = 0;
+    /// Write the ID map, with every match made by location, to this CSV file; empty for none.
+    std::string write_map_path;
 };
 
 /// One change of the patch against the target.
@@ -119,9 +135,13 @@ struct ApplyItem {
     std::string written;     ///< A resolution's value, when it is not the patch's.
     bool has_extent = false; ///< True when the object has map geometry in the patch or the target.
     double min_x = 0, min_y = 0, max_x = 0, max_y = 0;
-    bool can_take = false;  ///< A conflict can take the patch's value.
-    bool can_value = false; ///< A conflict can take a value the caller gives (a new ID for an
-                            ///< object a three-way apply adds under an ID in use).
+    bool can_take = false;      ///< A conflict can take the patch's value.
+    bool can_value = false;     ///< A conflict can take a value the caller gives (a new ID for an
+                                ///< object a three-way apply adds under an ID in use).
+    std::string matched_by;     ///< How the target's object was found: id, map or location; empty
+                                ///< when the target has no such object.
+    double match_distance = -1; ///< From the patch's location to the target object's, when
+                                ///< matching by location measured it; else -1.
 };
 
 /// What a check or an apply found and did.
@@ -145,12 +165,16 @@ struct ApplyReport {
 /// The patch that takes another one's changes back out: adds become removes, values swap.
 Patch reversePatch(const Patch& patch);
 
+/// An ID map: (object kind, source ID) to target ID; an empty kind is any kind.
+using IdMap = std::map<std::pair<std::string, std::string>, std::string>;
+
 /**
- * @brief Read an ID map: one "source,target" pair per line; a first line "source,target" and
- *        lines starting with "#" are ignored.
- * @throws HistoryError Invalid, when the file cannot be read or a line has no comma.
+ * @brief Read an ID map: one "source,target" pair per line, for any kind; or, after a first
+ *        line "kind,source,target", one "kind,source,target" triple per line, an empty kind
+ *        for any kind. A first line "source,target" and lines starting with "#" are ignored.
+ * @throws HistoryError Invalid, when the file cannot be read or a line has too few commas.
  */
-std::map<std::string, std::string> readIdMap(const std::string& path);
+IdMap readIdMap(const std::string& path);
 
 /**
  * @brief Classify every change of a patch against the working copy, and write nothing.
@@ -160,11 +184,14 @@ std::map<std::string, std::string> readIdMap(const std::string& path);
  *
  * @param[in] db Open database.
  * @param[in] text The patch file's text.
- * @param[in] options Mode, direction and ID map; resolutions are checked against the report.
+ * @param[in] options Mode, direction, ID map and match tolerance; resolutions are checked
+ *     against the report. A map to write is written by a check too.
  * @return The report.
  * @throws HistoryError Invalid for a text that is not a patch, a patch-id that does not match
- *     its body, or a schema or hash version this engine does not know, and in three-way mode
- *     for a patch whose from revision the file's history does not hold; NoWorkingCopy.
+ *     its body, or a schema or hash version this engine does not know; in three-way mode for a
+ *     patch whose from revision the file's history does not hold; for a match tolerance that is
+ *     negative or not a number, or given when the patch's CRS is not the model's; and when the
+ *     map cannot be written. NoWorkingCopy.
  */
 ApplyReport checkPatch(sqlite3* db, std::string_view text, const ApplyOptions& options);
 

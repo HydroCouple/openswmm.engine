@@ -125,10 +125,11 @@ std::vector<SeriesFile> readSeries(const std::vector<std::string>& paths);
  *
  * @param[in,out] db Open database of a file on disk.
  * @param[in] paths As for readSeries().
- * @param[in] options Mode, reverse, ID map and answers; commit and message are not used.
+ * @param[in] options Mode, reverse, ID map, match tolerance and answers; commit and message
+ *     are not used.
  * @return Each patch's report and status.
  * @throws HistoryError as readSeries() and checkPatch(); NoWorkingCopy; Invalid while a merge
- *     is in progress.
+ *     is in progress, or with a map to write (options.write_map_path).
  */
 SeriesReport checkSeries(sqlite3* db, const std::vector<std::string>& paths,
                          const ApplyOptions& options);

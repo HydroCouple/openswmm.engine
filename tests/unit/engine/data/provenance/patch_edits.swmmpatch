@@ -1,5 +1,5 @@
 SWMMPATCH 1
-patch-id:  143ea2d831963b2c1dff4f5e711bbba8f1f26eb7cf6021baf2671d8ce22ab94c
+patch-id:  9c1a6f05b670a51588ec2771c0f493d647e44540834fd6d580935f161b51cbdd
 title:     Second phase layout
 author:    Ada Modeler
 created:   2026-12-18T00:00:00Z
@@ -21,6 +21,7 @@ changes:   12
 
 @ link C2 modify
   links.xsect_geom1    1.5 -> 2.0
+# at LINESTRING (500 0, 1000 0)
 # Upsized C2 to 2 ft
 
 @ link C3 add

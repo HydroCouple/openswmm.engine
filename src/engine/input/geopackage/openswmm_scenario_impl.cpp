@@ -199,6 +199,8 @@ scn::ApplyOptions applyOptionsOf(const SWMM_ScnApplyOptions* options) {
     }
     out.reverse = options->reverse != 0;
     out.id_map_path = text(options->id_map_path);
+    out.match_tolerance = options->match_tolerance;
+    out.write_map_path = text(options->write_map_path);
     out.commit = options->commit != 0;
     out.message = text(options->message);
     out.who = actorOf(options->who);
@@ -956,6 +958,21 @@ SWMM_ENGINE_API int swmm_scn_apply_get(SWMM_ScnApplyReport report, int index,
     out->min_y = it.min_y;
     out->max_x = it.max_x;
     out->max_y = it.max_y;
+    return SWMM_SCN_OK;
+}
+
+SWMM_ENGINE_API int swmm_scn_apply_match(SWMM_ScnApplyReport report, int index,
+                                         const char** matched_by, double* distance) {
+    if (!report || index < 0)
+        return SWMM_SCN_ERR_INVALID;
+    const auto& items = static_cast<const ApplyList*>(report)->report.items;
+    if (static_cast<std::size_t>(index) >= items.size())
+        return SWMM_SCN_ERR_INVALID;
+    const scn::ApplyItem& it = items[static_cast<std::size_t>(index)];
+    if (matched_by)
+        *matched_by = optional(it.matched_by);
+    if (distance)
+        *distance = it.match_distance;
     return SWMM_SCN_OK;
 }
 

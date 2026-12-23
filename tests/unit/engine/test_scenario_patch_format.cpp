@@ -396,8 +396,9 @@ TEST(ScenarioPatchFormat, EditsWriteReadAndWriteIdentically) {
     EXPECT_EQ(countOf(forward, "remove"), 1u) << "S3";
     const scn::PatchBlock* c2 = blockOf(forward, "link", "C2");
     ASSERT_NE(c2, nullptr);
-    ASSERT_EQ(c2->comments.size(), 1u);
-    EXPECT_EQ(c2->comments[0], "Upsized C2 to 2 ft");
+    ASSERT_EQ(c2->comments.size(), 2u) << "its location, then its journal entry";
+    EXPECT_EQ(c2->comments[0].rfind("at LINESTRING (", 0), 0u) << c2->comments[0];
+    EXPECT_EQ(c2->comments[1], "Upsized C2 to 2 ft");
     const scn::PatchBlock* pc1 = blockOf(forward, "curve", "PC1");
     ASSERT_NE(pc1, nullptr);
     EXPECT_EQ(pc1->change, "replace");

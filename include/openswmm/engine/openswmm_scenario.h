@@ -686,6 +686,12 @@ typedef struct SWMM_ScnApplyOptions {
     const SWMM_ScnActor* who; /**< Author; also names the journal entry of the apply. */
     const SWMM_ScnResolution* resolutions; /**< Interactive and three-way answers; may be NULL. */
     int resolution_count;                  /**< Entries in @p resolutions. */
+    /** Match nodes and links the ID and the map do not find by location, within this distance
+     *  in the model's CRS units; 0 does not. Refused when the patch's CRS is not the model's. */
+    double match_tolerance;
+    /** Write the ID map, with every match made by location, to this CSV file ("kind,source,
+     *  target" lines), by a check too; NULL for none. A series writes none. */
+    const char* write_map_path;
 } SWMM_ScnApplyOptions;
 
 /** @brief Opaque report of a check or an apply; free with swmm_scn_apply_free(). */
@@ -744,19 +750,26 @@ typedef struct SWMM_ScnApplyChange {
  *
  * @details Checks the header (a schema or hash version this engine does not know is refused;
  *          a CRS or unit system that differs is a warning), matches objects by ID or through
- *          the ID map, and gives each change a status. Interactive answers are checked against
- *          the report. In three-way mode the patch's from revision, which the file's history
- *          must hold, is the common ancestor: rules and text sections merge line by line, and an
- *          object the model removed and the patch changes is one conflict, whose take writes the
- *          patch's whole object.
+ *          the ID map, and gives each change a status. With a match tolerance, a node or link
+ *          neither finds is matched by location: a node to the one free model node within the
+ *          tolerance, a link to the one model link joining its end nodes (found by ID, the map,
+ *          or the link's end vertices). Several candidates, or a node added within the
+ *          tolerance of a model node, are a conflict; an ID or map match farther than the
+ *          tolerance from the patch's location is a warning (swmm_scn_apply_match()).
+ *          Interactive answers are checked against the report. In three-way mode the patch's
+ *          from revision, which the file's history must hold, is the common ancestor: rules and
+ *          text sections merge line by line, and an object the model removed and the patch
+ *          changes is one conflict, whose take writes the patch's whole object.
  *
  * @param[in] g Open GeoPackage.
  * @param[in] path The patch file.
  * @param[in] options Mode, direction and ID map; NULL for a strict forward check.
  * @param[out] out The report; free with swmm_scn_apply_free().
  * @return SWMM_SCN_OK; SWMM_SCN_ERR_INVALID for a file that is not a patch, a patch-id that does
- *     not match its body, or an unknown schema, and in three-way mode for a patch whose from
- *     revision the file's history does not hold; or another negative error code.
+ *     not match its body, or an unknown schema; in three-way mode for a patch whose from
+ *     revision the file's history does not hold; for a match tolerance below 0 or one given
+ *     when the patch's CRS is not the model's; or when the map cannot be written. Or another
+ *     negative error code.
  */
 SWMM_ENGINE_API int swmm_scn_patch_check(SWMM_Gpkg g, const char* path,
                                          const SWMM_ScnApplyOptions* options,
@@ -821,6 +834,20 @@ SWMM_ENGINE_API int swmm_scn_apply_count(SWMM_ScnApplyReport report);
  */
 SWMM_ENGINE_API int swmm_scn_apply_get(SWMM_ScnApplyReport report, int index,
                                        SWMM_ScnApplyChange* out);
+
+/**
+ * @brief How a change's object was found in the model, and how far it lies from the patch's
+ *        location.
+ * @param[in] report Report from a check or an apply.
+ * @param[in] index 0 to count - 1.
+ * @param[out] matched_by "id", "map" or "location", owned by the report; NULL when the model has
+ *     no such object (an object the patch adds, or one missing). May be NULL.
+ * @param[out] distance From the patch's location to the model object's, in the model's CRS
+ *     units, when matching by location measured it; else -1. May be NULL.
+ * @return SWMM_SCN_OK, or SWMM_SCN_ERR_INVALID.
+ */
+SWMM_ENGINE_API int swmm_scn_apply_match(SWMM_ScnApplyReport report, int index,
+                                         const char** matched_by, double* distance);
 
 /**
  * @brief One message of a report.

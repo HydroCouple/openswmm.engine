@@ -382,6 +382,7 @@ class TestPatches(HistoryCase):
                           change.status, change.action),
                          ("option", "ALLOW_PONDING", "options", "value", "NO", "YES", "clean",
                           "write"))
+        self.assertEqual((change.matched_by, change.match_distance), ("id", None))
 
         report = history.apply_patch(patch, commit=True, author="Ben Reviewer", app="test")
         self.assertTrue(report.applied)
@@ -437,6 +438,49 @@ class TestPatches(HistoryCase):
         self.assertEqual((report.resolved, report.overwritten), (1, 1))
         self.assertEqual(report.changes[0].written, "YES")
         self.assertEqual(history.check_patch(patch).already, 1)
+
+    def test_match_by_location(self):
+        # The target names the source's first node MH-1, at the same place.
+        solver = self.opened_solver()
+        node = solver.nodes.get_id(0)
+        solver.nodes.rename(node, "MH-1")
+        target = os.path.join(artifact_dir(self), "target.gpkg")
+        for stale in (target, target + "-wal", target + "-shm"):
+            if os.path.exists(stale):
+                os.remove(stale)
+        solver.write_geopackage(target)
+
+        path = self.project("source.gpkg")
+        gpkg, history = self.open(path)
+        first = history.commit("Imported", author="Ada Modeler")
+        self.edit(gpkg, path, "UPDATE nodes SET invert_elev = invert_elev - 0.5 WHERE "
+                              f"simulation_id = 'default' AND node_id = '{node}'")
+        gpkg, history = self.open(path)
+        history.commit("Lowered", author="Ada Modeler")
+        patch = os.path.join(artifact_dir(self), "lowered.swmmpatch")
+        history.patch_create(patch, first, "Baseline")
+        gpkg.close()
+
+        gpkg, history = self.open(target)
+        self.assertEqual(history.check_patch(patch).changes[0].matched_by, None)
+        ids = os.path.join(artifact_dir(self), "ids.csv")
+        report = history.check_patch(patch, match_tolerance=1.0, write_map=ids)
+        change = report.changes[0]
+        self.assertEqual((change.status, change.target_id, change.matched_by,
+                          change.match_distance), ("clean", "MH-1", "location", 0.0))
+        with open(ids, encoding="utf-8") as f:
+            self.assertIn(f"\nnode,{node},MH-1\n", f.read())
+        series = history.check_patch_series(patch, match_tolerance=1.0)
+        self.assertEqual(series.patches[0].report.changes[0].matched_by, "location")
+
+        report = history.apply_patch(patch, id_map=ids)
+        self.assertTrue(report.applied)
+        self.assertEqual((report.changes[0].matched_by, report.changes[0].match_distance),
+                         ("map", None))
+        with self.assertRaises(HistoryError) as caught:
+            history.check_patch(patch, match_tolerance=-1.0)
+        self.assertEqual(caught.exception.reason, "invalid")
+        self.assertIn("match tolerance", str(caught.exception))
 
     def test_apply_to_inp(self):
         patch = self.ponding_patch()

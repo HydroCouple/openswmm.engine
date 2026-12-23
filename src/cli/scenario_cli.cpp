@@ -16,6 +16,7 @@
 #include "scenario_cli.hpp"
 
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -76,10 +77,12 @@ void print_scenario_usage() {
     std::printf("  openswmm patch show      FILE\n");
     std::printf("  openswmm patch apply     [--check] [--force | --three-way] [--reverse]\n");
     std::printf("                           [--map IDS.csv] [--no-commit] [-m MESSAGE]\n");
-    std::printf("                           [--author NAME]\n");
+    std::printf("                           [--author NAME] [--match-within DISTANCE]\n");
+    std::printf("                           [--write-map IDS.csv]\n");
     std::printf("                           [-o OUT.inp] <project.gpkg | model.inp> FILE\n");
     std::printf("  openswmm patch apply     [--check] [--force | --three-way] [--reverse]\n");
     std::printf("                           [--map IDS.csv] [--author NAME]\n");
+    std::printf("                           [--match-within DISTANCE]\n");
     std::printf("                           <project.gpkg> (FOLDER | FILE FILE...)\n");
     std::printf("\n  REF is a scenario, a milestone, a revision ID or its first 4+ characters,\n");
     std::printf("  or a run ID. A commit's author, and the author a GeoPackage results file\n");
@@ -99,7 +102,12 @@ void print_scenario_usage() {
     std::printf("  author. A revision with no change is skipped and listed. `patch apply` with\n");
     std::printf("  a folder or several files applies them as a series: in chain order, one\n");
     std::printf("  revision per patch, all or nothing. An .inp takes a series' files one at\n");
-    std::printf("  a time.\n");
+    std::printf("  a time. --match-within finds the nodes and links that neither their ID nor\n");
+    std::printf("  --map finds by location, within DISTANCE in the project's CRS units: a node\n");
+    std::printf("  by the one free node that near, a link by the one link joining its end\n");
+    std::printf("  nodes. Two candidates are a conflict, never a guess. --write-map writes\n");
+    std::printf("  every match as an ID map to review and pass to --map (one patch only). Both\n");
+    std::printf("  need a project .gpkg.\n");
     std::printf("  `scenario update` carries REF's revisions into every scenario built on it\n");
     std::printf("  (--all) or the ones named, as one batch: a rebase (the default) re-applies\n");
     std::printf("  each scenario's own changes on top of REF, a merge combines REF's changes\n");
@@ -529,6 +537,13 @@ void printReport(SWMM_ScnApplyReport report, int first = 0) {
         if (std::strcmp(c.action, "keep") == 0 || std::strcmp(c.action, "take") == 0 ||
             std::strcmp(c.action, "value") == 0)
             std::printf(" {%s%s%s}", c.action, c.written ? " " : "", c.written ? c.written : "");
+        const char* by = nullptr;
+        double distance = -1;
+        swmm_scn_apply_match(report, i, &by, &distance);
+        if (by && std::strcmp(by, "location") == 0)
+            std::printf(" (as %s, by location %.3g)", c.target_id, distance);
+        else if (by && std::strcmp(by, "map") == 0)
+            std::printf(" (as %s, by the map)", c.target_id);
         std::printf("\n");
     }
     for (int i = 0; i < s.model_error_count; ++i)
@@ -958,6 +973,8 @@ int applyPatch(const Args& a) {
         }
     }
     const auto* map = a.get("--map");
+    const auto* within = a.get("--match-within");
+    const auto* write_map = a.get("--write-map");
     const auto* message = a.get("-m");
     const std::string author = a.get("--author") ? *a.get("--author") : default_author();
     const std::string app = std::string("openswmm ") + OPENSWMM_VERSION_FULL;
@@ -970,12 +987,29 @@ int applyPatch(const Args& a) {
         std::fprintf(stderr, "Error: patch apply: --force and --three-way do not go together\n");
         return 2;
     }
+    double tolerance = 0;
+    if (within) {
+        char* end = nullptr;
+        tolerance = std::strtod(within->c_str(), &end);
+        if (within->empty() || *end || !std::isfinite(tolerance) || tolerance < 0) {
+            std::fprintf(stderr, "Error: patch apply: --match-within needs a distance of 0 or "
+                                 "more\n");
+            return 2;
+        }
+    }
+    if (inp && (within || write_map)) {
+        std::fprintf(stderr, "Error: patch apply: --match-within and --write-map need a project "
+                             ".gpkg\n");
+        return 2;
+    }
     SWMM_ScnApplyOptions options = {};
     options.mode = a.get("--force")       ? SWMM_SCN_APPLY_FORCE
                    : a.get("--three-way") ? SWMM_SCN_APPLY_THREE_WAY
                                           : SWMM_SCN_APPLY_STRICT;
     options.reverse = a.get("--reverse") ? 1 : 0;
     options.id_map_path = map ? map->c_str() : nullptr;
+    options.match_tolerance = tolerance;
+    options.write_map_path = write_map ? write_map->c_str() : nullptr;
     options.commit = !inp && !a.get("--no-commit") && !a.get("--check") ? 1 : 0;
     options.message = message ? message->c_str() : nullptr;
     options.who = author.empty() ? nullptr : &who;
@@ -1080,7 +1114,8 @@ int run_scenario_cli(int argc, char* argv[]) {
     const std::string verb = at == 1 ? std::string() : std::string(argv[1]);
     // `patch apply` takes its options before or after the target and the patch.
     if (word == "patch" && verb == "apply") {
-        const Args a = parse(argc - 2, argv + 2, {"--map", "-m", "--author", "-o"},
+        const Args a = parse(argc - 2, argv + 2,
+                             {"--map", "-m", "--author", "-o", "--match-within", "--write-map"},
                              {"--check", "--force", "--three-way", "--reverse", "--no-commit"});
         if (!a.bad.empty() || a.positional.size() < 2) {
             std::fprintf(stderr, "Error: bad arguments for 'patch apply'. Usage:\n");

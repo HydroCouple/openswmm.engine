@@ -944,6 +944,8 @@ cdef extern from "openswmm_scenario.h":
         const SWMM_ScnActor* who
         const SWMM_ScnResolution* resolutions
         int resolution_count
+        double match_tolerance
+        const char* write_map_path
     ctypedef void* SWMM_ScnApplyReport
     ctypedef struct SWMM_ScnApplySummary:
         const char* patch_id
@@ -1121,6 +1123,8 @@ cdef extern from "openswmm_scenario.h":
     int swmm_scn_apply_summary(SWMM_ScnApplyReport report, SWMM_ScnApplySummary* out)
     int swmm_scn_apply_count(SWMM_ScnApplyReport report)
     int swmm_scn_apply_get(SWMM_ScnApplyReport report, int index, SWMM_ScnApplyChange* out)
+    int swmm_scn_apply_match(SWMM_ScnApplyReport report, int index, const char** matched_by,
+                             double* distance)
     const char* swmm_scn_apply_message(SWMM_ScnApplyReport report, int which, int index)
     void swmm_scn_apply_free(SWMM_ScnApplyReport report)
     int swmm_scn_patch_create_series(SWMM_Gpkg g, const char* from_ref, const char* to_ref,
@@ -1348,6 +1352,8 @@ class PatchChange(NamedTuple):
     action: Optional[str]
     written: Optional[str]
     extent: Optional[tuple]
+    matched_by: Optional[str]
+    match_distance: Optional[float]
 
 
 class PatchReport(NamedTuple):
@@ -1984,7 +1990,7 @@ cdef class History:
         self._check(rc, f"Writing provenance {path} failed")
 
     def check_patch(self, str path, mode="strict", reverse=False, id_map=None,
-                    resolutions=None) -> object:
+                    resolutions=None, match_tolerance=0.0, write_map=None) -> object:
         """Classify every change of a patch against the working copy; write nothing.
 
         @param path: The patch file.
@@ -1994,19 +2000,23 @@ cdef class History:
         @param resolutions: Interactive answers, checked against the report:
             a dict from change index to C{"keep"}, C{"take"} or
             C{("value", text)}.
+        @param match_tolerance: As L{apply_patch}.
+        @param write_map: As L{apply_patch}.
         @return: The report; see L{apply_patch}.
         @rtype: dict
         @raise HistoryError: Reason C{invalid} for a file that is not a patch,
-            a patch-id that does not match its body or an unknown schema, and
-            in C{"three_way"} mode for a patch whose from revision the
-            project's history does not hold.
+            a patch-id that does not match its body or an unknown schema, in
+            C{"three_way"} mode for a patch whose from revision the project's
+            history does not hold, for a C{match_tolerance} below 0 or not a
+            number, for matching when the patch's CRS is not the project's,
+            and for a C{write_map} file that cannot be written.
         """
         return _apply_call(self, None, path, None, mode, reverse, id_map, False, None, None,
-                           None, None, resolutions, True)
+                           None, None, resolutions, True, match_tolerance, write_map)
 
     def apply_patch(self, str path, mode="strict", reverse=False, id_map=None, commit=False,
                     message=None, author=None, agent_session=None, app=None,
-                    resolutions=None) -> object:
+                    resolutions=None, match_tolerance=0.0, write_map=None) -> object:
         """Apply a patch to the working copy.
 
         Writes the changes in one transaction, loads the result through the
@@ -2030,6 +2040,15 @@ cdef class History:
         @param app: Application, such as "my-tool 1.0".
         @param resolutions: A dict from change index (from L{check_patch}) to
             C{"keep"}, C{"take"} or C{("value", text)}.
+        @param match_tolerance: Find the nodes and links that neither their ID
+            nor C{id_map} finds by location, within this distance in the
+            project's CRS units: a node by the one free node that near, a link
+            by the one link joining its end nodes. Two candidates, or a node
+            added that near a node, are a conflict; an ID match farther than
+            this from the patch's location is a warning. 0 does not match.
+        @param write_map: Write the ID map, with every match made by
+            location, to this CSV file (C{kind,source,target} lines), to
+            review and pass as C{id_map}; C{None} for none.
         @return: C{patch_id}, C{title}, the counts C{clean}, C{already},
             C{conflicts}, C{skipped}, C{resolved}, C{overwritten} and
             C{written}; C{applied}; C{refused} (C{"conflict"}, C{"model"} or
@@ -2038,14 +2057,18 @@ cdef class History:
             C{changes}, one dict per change (C{block}, C{object_kind},
             C{object_id}, C{target_id}, C{change}, C{table_name},
             C{column_name}, C{key}, C{expected}, C{target}, C{patch},
-            C{status}, C{reason}, C{action}, C{written}, C{extent}).
+            C{status}, C{reason}, C{action}, C{written}, C{extent},
+            C{matched_by} (C{"id"}, C{"map"}, C{"location"}, or C{None} for an
+            object the project lacks) and C{match_distance} (from the patch's
+            location, when matching measured it; else C{None})).
         @rtype: dict
         @raise HistoryError: As L{check_patch}; reason C{dirty} when asked to
             commit a working copy with uncommitted changes. A refused apply
             is not raised: it returns the report with C{refused} set.
         """
         return _apply_call(self, None, path, None, mode, reverse, id_map, commit, message,
-                           author, agent_session, app, resolutions, False)
+                           author, agent_session, app, resolutions, False, match_tolerance,
+                           write_map)
 
     def patch_create_series(self, str folder, str from_ref, to_ref=None, kinds=None,
                             ids=None) -> object:
@@ -2100,7 +2123,7 @@ cdef class History:
             swmm_scn_series_free(report)
 
     def check_patch_series(self, paths, mode="strict", reverse=False, id_map=None,
-                           resolutions=None) -> object:
+                           resolutions=None, match_tolerance=0.0) -> object:
         """Check a patch series against the working copy; write nothing.
 
         The series is put in order by its chain (patch k starts where patch
@@ -2119,6 +2142,7 @@ cdef class History:
         @param resolutions: A dict from change index to an answer, as
             L{apply_patch}; the series' changes are numbered as one list, in
             the order the patches apply.
+        @param match_tolerance: As L{apply_patch}; a series writes no ID map.
         @return: Each patch's status and report; C{refused} and
             C{stopped_at} name the patch that stops the series.
         @rtype: SeriesReport
@@ -2126,10 +2150,11 @@ cdef class History:
             chain or a file that is not a patch.
         """
         return _series_call(self, paths, mode, reverse, id_map, None, None, None, resolutions,
-                            True)
+                            True, match_tolerance)
 
     def apply_patch_series(self, paths, mode="strict", reverse=False, id_map=None, author=None,
-                           agent_session=None, app=None, resolutions=None) -> object:
+                           agent_session=None, app=None, resolutions=None,
+                           match_tolerance=0.0) -> object:
         """Apply a patch series as one revision of kind C{patch} per patch, all or nothing.
 
         Every patch is checked as L{check_patch_series} checks it, and its
@@ -2149,6 +2174,7 @@ cdef class History:
         @param agent_session: Script or AI agent acting for the author.
         @param app: Application, such as "my-tool 1.0".
         @param resolutions: As L{check_patch_series}.
+        @param match_tolerance: As L{apply_patch}.
         @return: Each patch's status, report and revision. A refused series
             is not raised: nothing is written and C{refused} is set.
         @rtype: SeriesReport
@@ -2156,7 +2182,7 @@ cdef class History:
             without an author, C{dirty} for uncommitted changes.
         """
         return _series_call(self, paths, mode, reverse, id_map, author, agent_session, app,
-                            resolutions, False)
+                            resolutions, False, match_tolerance)
 
     def merge(self, theirs=None) -> object:
         """Combine another revision into the working copy (a three-way merge), or report
@@ -2527,12 +2553,15 @@ def apply_patch_to_inp(str inp_in, str path, inp_out=None, mode="strict", revers
         be read.
     """
     return _apply_call(None, inp_in, path, inp_out if inp_out is not None else inp_in, mode,
-                       reverse, id_map, False, None, None, None, None, resolutions, False)
+                       reverse, id_map, False, None, None, None, None, resolutions, False, 0.0,
+                       None)
 
 
 cdef object _apply_report(SWMM_ScnApplyReport report):
     cdef SWMM_ScnApplySummary s
     cdef SWMM_ScnApplyChange c
+    cdef const char* by
+    cdef double distance
     swmm_scn_apply_summary(report, &s)
     out = {"patch_id": _dec(s.patch_id), "title": _dec(s.title), "clean": s.clean,
            "already": s.already, "conflicts": s.conflicts, "skipped": s.skipped,
@@ -2546,6 +2575,9 @@ cdef object _apply_report(SWMM_ScnApplyReport report):
     changes = []
     for i in range(swmm_scn_apply_count(report)):
         swmm_scn_apply_get(report, i, &c)
+        by = NULL
+        distance = -1
+        swmm_scn_apply_match(report, i, &by, &distance)
         changes.append({
             "block": c.block, "object_kind": _dec(c.object_kind), "object_id": _dec(c.object_id),
             "target_id": _dec(c.target_id), "change": _dec(c.change),
@@ -2553,7 +2585,8 @@ cdef object _apply_report(SWMM_ScnApplyReport report):
             "key": _dec(c.key), "expected": _dec(c.expected), "target": _dec(c.target),
             "patch": _dec(c.patch), "status": _dec(c.status), "reason": _dec(c.reason),
             "action": _dec(c.action), "written": _dec(c.written),
-            "extent": (c.min_x, c.min_y, c.max_x, c.max_y) if c.has_extent else None})
+            "extent": (c.min_x, c.min_y, c.max_x, c.max_y) if c.has_extent else None,
+            "matched_by": _dec(by), "match_distance": distance if distance >= 0 else None})
     out["changes"] = [PatchChange(**change) for change in changes]
     return PatchReport(**out)
 
@@ -2638,7 +2671,7 @@ cdef int _fill_answers(SWMM_ScnResolution* answers, list items, list b_values) e
 
 
 def _series_call(History history, paths, mode, reverse, id_map, author, agent_session, app,
-                 resolutions, check):
+                 resolutions, check, match_tolerance):
     if mode not in _APPLY_MODES:
         raise ValueError(f"mode must be one of {sorted(_APPLY_MODES)}, not {mode!r}")
     single = isinstance(paths, str) or hasattr(paths, "__fspath__")
@@ -2655,6 +2688,8 @@ def _series_call(History history, paths, mode, reverse, id_map, author, agent_se
     o.mode = _APPLY_MODES[mode]
     o.reverse = 1 if reverse else 0
     o.id_map_path = _ptr(b_map)
+    o.match_tolerance = match_tolerance
+    o.write_map_path = NULL
     o.commit = 0 if check else 1
     o.message = NULL
     o.who = &who if author is not None else NULL
@@ -2692,12 +2727,14 @@ def _series_call(History history, paths, mode, reverse, id_map, author, agent_se
 
 
 def _apply_call(History history, inp_in, str path, inp_out, mode, reverse, id_map, commit,
-                message, author, agent_session, app, resolutions, check):
+                message, author, agent_session, app, resolutions, check, match_tolerance,
+                write_map):
     if mode not in _APPLY_MODES:
         raise ValueError(f"mode must be one of {sorted(_APPLY_MODES)}, not {mode!r}")
     cdef bytes b_path = _enc(path), b_in = _enc(inp_in), b_out = _enc(inp_out)
     cdef bytes b_map = _enc(id_map), b_message = _enc(message), b_author = _enc(author)
     cdef bytes b_session = _enc(agent_session), b_app = _enc(app)
+    cdef bytes b_write_map = _enc(None if write_map is None else str(write_map))
     items = list((resolutions or {}).items())
     cdef list b_values = []
     cdef SWMM_ScnActor who
@@ -2708,6 +2745,8 @@ def _apply_call(History history, inp_in, str path, inp_out, mode, reverse, id_ma
     o.mode = _APPLY_MODES[mode]
     o.reverse = 1 if reverse else 0
     o.id_map_path = _ptr(b_map)
+    o.match_tolerance = match_tolerance
+    o.write_map_path = _ptr(b_write_map)
     o.commit = 1 if commit else 0
     o.message = _ptr(b_message)
     o.who = &who if author is not None else NULL

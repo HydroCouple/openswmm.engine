@@ -180,11 +180,20 @@ std::string joined(const std::vector<std::string>& parts) {
     return out;
 }
 
-/// Grow an item's extent by every coordinate of a WKT text.
-void growExtent(ApplyItem& item, const std::string& wkt) {
+/// One coordinate of a geometry, without Z or M.
+struct Point {
+    double x = 0, y = 0;
+};
+
+double distance(const Point& a, const Point& b) {
+    return std::hypot(a.x - b.x, a.y - b.y);
+}
+
+/// Every coordinate of a WKT text, in order.
+std::vector<Point> coordinates(const std::string& wkt) {
     const auto open = wkt.find('(');
     if (open == std::string::npos)
-        return;
+        return {};
     const std::string head = wkt.substr(0, open);
     const std::size_t stride =
         head.find("ZM") != std::string::npos                                             ? 4
@@ -201,8 +210,45 @@ void growExtent(ApplyItem& item, const std::string& wkt) {
             ++p;
         }
     }
-    for (std::size_t i = 0; i + 1 < numbers.size(); i += stride) {
-        const double x = numbers[i], y = numbers[i + 1];
+    std::vector<Point> out;
+    for (std::size_t i = 0; i + 1 < numbers.size(); i += stride)
+        out.push_back({numbers[i], numbers[i + 1]});
+    return out;
+}
+
+/// The vertices of a WKT point or line string; empty for another geometry or text that is not
+/// WKT.
+std::vector<Point> vertices(const std::string& wkt) {
+    const bool point = wkt.rfind("POINT", 0) == 0, line = wkt.rfind("LINESTRING", 0) == 0;
+    if ((!point && !line) || !codec::wktToGpkg(wkt, 0))
+        return {};
+    return coordinates(wkt);
+}
+
+/// True when two geometries have as many vertices, each within @p tolerance of its pair.
+bool nearGeometry(const PatchValue& a, const PatchValue& b, double tolerance) {
+    if (a.type != PatchValue::Type::Geometry || b.type != PatchValue::Type::Geometry)
+        return sameValue(a, b);
+    const std::vector<Point> p = coordinates(a.text), q = coordinates(b.text);
+    if (p.empty() || p.size() != q.size())
+        return sameValue(a, b);
+    for (std::size_t i = 0; i < p.size(); ++i)
+        if (distance(p[i], q[i]) > tolerance)
+            return false;
+    return true;
+}
+
+/// A distance as a message shows it.
+std::string approx(double v) {
+    char text[32];
+    std::snprintf(text, sizeof text, v >= 1000 ? "%.0f" : "%.3g", v);
+    return text;
+}
+
+/// Grow an item's extent by every coordinate of a WKT text.
+void growExtent(ApplyItem& item, const std::string& wkt) {
+    for (const Point& c : coordinates(wkt)) {
+        const double x = c.x, y = c.y;
         if (!item.has_extent) {
             item.min_x = item.max_x = x;
             item.min_y = item.max_y = y;
@@ -263,16 +309,52 @@ struct Target {
     std::set<std::string> tables;
     std::map<std::string, std::set<std::string>> columns; ///< Physical columns per table.
     std::map<std::string, std::int32_t> srs;              ///< srs_id per feature table.
-    std::map<std::string, std::string> id_map;
-    std::set<std::string> reference_columns; ///< "table.column" of every reference.
-    bool skip_geometry = false;              ///< The CRS differs.
-    bool convert_units = false;              ///< The unit system differs.
+    IdMap id_map;                                         ///< The caller's.
+    IdMap located; ///< (kind, patch ID) to target ID, matched by location.
+    std::map<std::string, std::set<std::string>> reference_kinds; ///< "table.column" of every
+                                                                  ///< reference: kinds it names.
+    double tolerance = 0;       ///< Match by location within it; 0 does not.
+    bool skip_geometry = false; ///< The CRS differs.
+    bool convert_units = false; ///< The unit system differs.
     double length_ratio = 1.0, depth_ratio = 1.0;
     bool darcy_weisbach = false;
 
-    std::string mapped(const std::string& id) const {
-        const auto found = id_map.find(id);
+    /// The ID an object of this kind has in the target: matched by location, else through the
+    /// ID map, else its own.
+    std::string mapped(const std::string& kind, const std::string& id) const {
+        for (const auto* m : {&located, &id_map})
+            if (const auto found = m->find({kind, id}); found != m->end())
+                return found->second;
+        const auto found = id_map.find({std::string(), id});
         return found == id_map.end() ? id : found->second;
+    }
+
+    /// How mapped() finds an object: "location", "map" or "id".
+    std::string how(const std::string& kind, const std::string& id) const {
+        if (located.count({kind, id}))
+            return "location";
+        return id_map.count({kind, id}) || id_map.count({std::string(), id}) ? "map" : "id";
+    }
+
+    bool isReference(const std::string& table, const std::string& column) const {
+        return reference_kinds.count(table + "." + column) > 0;
+    }
+
+    /// A referenced ID as the target names it, for a reference to any of the column's kinds.
+    std::string mappedReference(const std::string& table, const std::string& column,
+                                const std::string& id) const {
+        const auto kinds = reference_kinds.find(table + "." + column);
+        if (kinds == reference_kinds.end())
+            return id;
+        for (const auto& kind : kinds->second)
+            if (const std::string to = mapped(kind, id); to != id)
+                return to;
+        return id;
+    }
+
+    /// True when two geometries are the same: within the tolerance when matching by location.
+    bool sameGeometry(const PatchValue& a, const PatchValue& b) const {
+        return tolerance > 0 ? nearGeometry(a, b, tolerance) : sameValue(a, b);
     }
 
     bool hasColumn(const std::string& table, const std::string& column) const {
@@ -280,12 +362,12 @@ struct Target {
         return found != columns.end() && found->second.count(column);
     }
 
-    /// A patch value as the target stores it: a referenced ID through the ID map, a cross-section
-    /// size in the target's units.
+    /// A patch value as the target stores it: a referenced ID through the matches and the ID
+    /// map, a cross-section size in the target's units.
     PatchValue local(const std::string& table, const std::string& column, PatchValue v,
                      const std::string& shape) const {
-        if (v.type == PatchValue::Type::Text && reference_columns.count(table + "." + column))
-            v.text = mapped(v.text);
+        if (v.type == PatchValue::Type::Text && isReference(table, column))
+            v.text = mappedReference(table, column, v.text);
         if (convert_units && isNumber(v) && table == "links" &&
             column.rfind("xsect_geom", 0) == 0 && column.size() == 11) {
             const int k = column[10] - '0';
@@ -484,7 +566,7 @@ bool sameRow(const Target& t, const TableReader& r, const Rows& rows, std::size_
         if (std::find(r.columns.begin(), r.columns.end(), name) != r.columns.end() &&
             !sameValue(cell(r, rows, i, name), value, nullDefault(r, name), t.convert_units))
             return false;
-    return t.skip_geometry || r.geom < 0 || sameValue(cell(r, rows, i, "geom"), geom);
+    return t.skip_geometry || r.geom < 0 || t.sameGeometry(cell(r, rows, i, "geom"), geom);
 }
 
 /// True when the target's object is the patch's: the same rows in every table of its kind.
@@ -850,14 +932,21 @@ struct Writer {
     PatchValue like;        ///< The value a given one replaces, for its type.
 };
 
+/// What matching by location found for one block.
+struct BlockMatch {
+    double distance = -1; ///< From the patch's location to the target object's; -1 unmeasured.
+    std::string conflict; ///< Why the block is one conflict: candidates to choose from.
+};
+
 /// A patch checked against the working copy.
 struct Plan {
     std::unique_ptr<Target> target;
     Patch patch;
     ApplyReport report;
-    std::vector<Writer> writers; ///< One per report item.
-    bool three_way = false;      ///< The patch's from state is the common ancestor.
-    std::string theirs;          ///< Three-way: the partition of the patch's to state, or empty.
+    std::vector<Writer> writers;     ///< One per report item.
+    std::vector<BlockMatch> matches; ///< One per block.
+    bool three_way = false;          ///< The patch's from state is the common ancestor.
+    std::string theirs; ///< Three-way: the partition of the patch's to state, or empty.
 };
 
 /// Write order of the kinds: what other objects refer to comes first.
@@ -917,13 +1006,12 @@ std::string rowsText(std::size_t n) {
     return std::to_string(n) + (n == 1 ? " row" : " rows");
 }
 
-/// A row key as the target stores it: a referenced ID through the ID map.
+/// A row key as the target stores it: a referenced ID through the matches and the ID map.
 std::vector<std::string> localKey(const Target& t, const TableReader& r,
                                   const std::vector<std::string>& key) {
     std::vector<std::string> out = key;
     for (std::size_t k = 0; k < out.size() && k < r.key.size(); ++k)
-        if (t.reference_columns.count(std::string(r.spec->table) + "." + r.key[k]))
-            out[k] = t.mapped(out[k]);
+        out[k] = t.mappedReference(r.spec->table, r.key[k], out[k]);
     return out;
 }
 
@@ -950,8 +1038,10 @@ void classifyObject(Plan& p, int bi) {
     Target* tp = &t;
     const PatchBlock& b = p.patch.blocks[bi];
     const std::string kind = b.kind;
-    const std::string id = t.mapped(b.id);
+    const std::string id = t.mapped(kind, b.id);
     const std::size_t first = p.report.items.size();
+    // The ID the target's object was found by; empty when the target has no such object.
+    std::string found_by;
     ApplyItem extent;
     for (const auto& line : b.lines) {
         if (line.kind == PatchLine::Kind::Geometry)
@@ -984,8 +1074,30 @@ void classifyObject(Plan& p, int bi) {
             it.has_extent = extent.has_extent;
             it.min_x = extent.min_x, it.min_y = extent.min_y;
             it.max_x = extent.max_x, it.max_y = extent.max_y;
+            it.matched_by = found_by.empty() ? std::string() : t.how(kind, found_by);
+            it.match_distance = p.matches[bi].distance;
         }
     };
+
+    // Matching by location found several candidates, or a node to add near one: one conflict.
+    // Take adds the node all the same; nothing picks a candidate.
+    if (!p.matches[bi].conflict.empty()) {
+        ApplyItem it = start({}, {}, id);
+        if (b.change == "add" || b.change == "remove")
+            it.patch = b.change;
+        Writer w;
+        if (b.change == "add") {
+            auto object =
+                std::make_shared<const std::map<std::string, PatchRows>>(patchObject(t, b, false));
+            w.can_take = true;
+            w.write = [tp, kind, id, object](const PatchValue*) {
+                insertObject(*tp, kind, id, *object);
+            };
+        }
+        push(std::move(it), "conflict", p.matches[bi].conflict, std::move(w));
+        finish();
+        return;
+    }
 
     // An added or removed object is one change.
     if (b.change == "add" || b.change == "remove") {
@@ -993,6 +1105,8 @@ void classifyObject(Plan& p, int bi) {
         auto object =
             std::make_shared<const std::map<std::string, PatchRows>>(patchObject(t, b, !adding));
         const ObjectRows have = readObject(t, kind, id);
+        if (!have.empty())
+            found_by = b.id;
         growByRows(extent, have);
         const bool same = !have.empty() && sameObject(t, kind, have, *object);
         ApplyItem it = start({}, {}, id);
@@ -1039,7 +1153,7 @@ void classifyObject(Plan& p, int bi) {
     // it removed; take writes the patch's to state of the whole object.
     if (p.three_way) {
         const std::string theirs_id = b.change == "rename" ? b.new_id : b.id;
-        const std::string to = t.mapped(theirs_id);
+        const std::string to = t.mapped(kind, theirs_id);
         if (readObject(t, kind, id).empty() && readObject(t, kind, to).empty()) {
             ApplyItem it = start({}, {}, id);
             it.patch = b.change;
@@ -1065,7 +1179,7 @@ void classifyObject(Plan& p, int bi) {
     auto live = std::make_shared<std::string>(id);
     std::string at = id;
     if (b.change == "rename") {
-        const std::string to = t.mapped(b.new_id);
+        const std::string to = t.mapped(kind, b.new_id);
         const ObjectRows old_rows = readObject(t, kind, id), new_rows = readObject(t, kind, to);
         growByRows(extent, old_rows);
         growByRows(extent, new_rows);
@@ -1096,6 +1210,8 @@ void classifyObject(Plan& p, int bi) {
     }
 
     const ObjectRows have = readObject(t, kind, at);
+    if (!have.empty())
+        found_by = at == id ? b.id : b.new_id;
     growByRows(extent, have);
     // The cross-section shape the patch's sizes are measured for, before and after.
     std::string shape_old, shape_new;
@@ -1161,9 +1277,12 @@ void classifyObject(Plan& p, int bi) {
                               older.type == PatchValue::Type::Text &&
                               newer.type == PatchValue::Type::Text;
             std::optional<std::string> merged;
-            if (sameValue(current, older, null_default, t.convert_units)) {
+            auto same = [&](const PatchValue& a, const PatchValue& c) {
+                return geom ? t.sameGeometry(a, c) : sameValue(a, c, null_default, t.convert_units);
+            };
+            if (same(current, older)) {
                 push(std::move(it), "clean", {}, std::move(w));
-            } else if (sameValue(current, newer, null_default, t.convert_units)) {
+            } else if (same(current, newer)) {
                 push(std::move(it), "already", {}, std::move(w));
             } else if (text && (merged = mergeLines(older.text, current.text, newer.text))) {
                 const PatchValue combined{PatchValue::Type::Text, *merged};
@@ -1305,9 +1424,11 @@ void classifySection(Plan& p, int bi) {
         it.table = line.table;
         it.column = "sections";
         Writer w;
+        bool found_any = false;
         auto push = [&](const char* status, const std::string& reason) {
             it.status = status;
             it.reason = reason;
+            it.matched_by = found_any ? "id" : "";
             p.report.items.push_back(std::move(it));
             p.writers.push_back(std::move(w));
         };
@@ -1322,6 +1443,7 @@ void classifySection(Plan& p, int bi) {
         const auto have = readTextTable(t.db, line.table, t.partition);
         const auto found = have.find(name);
         const bool present = found != have.end();
+        found_any = present;
         const std::string current = present ? found->second : std::string();
         const std::string table = line.table;
         it.target = present ? brief(current) : "";
@@ -1400,6 +1522,275 @@ void tally(ApplyReport& r) {
     }
 }
 
+// ---- Matching by location -------------------------------------------------------------------
+
+/// Every node of the target, with its point when it has one.
+std::map<std::string, std::optional<Point>> targetNodes(Target& t) {
+    std::map<std::string, std::optional<Point>> out;
+    if (!t.tables.count("nodes"))
+        return out;
+    auto s = prepare(t.db, "SELECT node_id, geom FROM nodes WHERE simulation_id = ?1");
+    bind_text(s.get(), 1, heldBy(t.db, t.partition, "nodes"));
+    while (sqlite3_step(s.get()) == SQLITE_ROW) {
+        std::optional<Point> at;
+        if (const void* blob = sqlite3_column_blob(s.get(), 1)) {
+            const auto wkt = codec::gpkgToWkt(
+                std::string_view(static_cast<const char*>(blob),
+                                 static_cast<std::size_t>(sqlite3_column_bytes(s.get(), 1))));
+            const std::vector<Point> points = wkt ? coordinates(*wkt) : std::vector<Point>{};
+            if (!points.empty())
+                at = points.front();
+        }
+        out.emplace(textOf(s.get(), 0), at);
+    }
+    return out;
+}
+
+/// Every link of the target, with its end nodes.
+std::map<std::string, std::pair<std::string, std::string>> targetLinks(Target& t) {
+    std::map<std::string, std::pair<std::string, std::string>> out;
+    if (!t.tables.count("links"))
+        return out;
+    auto s =
+        prepare(t.db, "SELECT link_id, from_node, to_node FROM links WHERE simulation_id = ?1");
+    bind_text(s.get(), 1, heldBy(t.db, t.partition, "links"));
+    while (sqlite3_step(s.get()) == SQLITE_ROW)
+        out.emplace(textOf(s.get(), 0), std::make_pair(textOf(s.get(), 1), textOf(s.get(), 2)));
+    return out;
+}
+
+/// A value of a block: the field of its row in @p table, else the old value of its change to
+/// @p column; empty when the block has neither.
+std::string blockField(const PatchBlock& b, const std::string& table, const std::string& column) {
+    for (const auto& line : b.lines) {
+        if (line.kind == PatchLine::Kind::Row && line.table == table)
+            return fieldText(line.fields, column);
+        if (line.kind == PatchLine::Kind::Value && line.table == table && line.column == column)
+            return line.old_value.text;
+    }
+    return {};
+}
+
+/// A node's or link's location in a block: the geometry the block carries (an add's or a
+/// remove's row, a move's old value), else its `# at` comment; empty when it has none. A `# at`
+/// comment that is not a point or a line string is a warning, and stays a comment.
+std::vector<Point> blockLocation(const PatchBlock& b, std::vector<std::string>& warnings) {
+    const std::string table = b.kind == "node" ? "nodes" : "links";
+    for (std::size_t i = 0; i < b.lines.size(); ++i) {
+        const PatchLine& line = b.lines[i];
+        if (line.kind == PatchLine::Kind::Value && line.table == table && line.column == "geom")
+            return vertices(line.old_value.text);
+        if (line.kind == PatchLine::Kind::Row && line.table == table && i + 1 < b.lines.size() &&
+            b.lines[i + 1].kind == PatchLine::Kind::Geometry)
+            return vertices(b.lines[i + 1].new_value.text);
+    }
+    for (const auto& comment : b.comments) {
+        if (comment.rfind(kAtComment, 0) != 0)
+            continue;
+        std::vector<Point> at = vertices(comment.substr(kAtComment.size()));
+        if (!at.empty())
+            return at;
+        warnings.push_back(b.kind + " " + b.id + ": the comment \"# " + comment +
+                           "\" is not a location; it is kept as a comment.");
+    }
+    return {};
+}
+
+/// Candidates within the tolerance: distance and target ID, nearest first.
+using Candidates = std::vector<std::pair<double, std::string>>;
+
+std::string listed(const Candidates& c) {
+    std::string out;
+    for (const auto& [d, id] : c)
+        out += (out.empty() ? "" : ", ") + id + " (" + approx(d) + " away)";
+    return out;
+}
+
+/// Match by location the nodes and links the ID and the map do not find (see the file comment
+/// of ScenarioApply.hpp). Each match goes in the target's located map; a block whose candidates
+/// cannot be told apart, or a node added near a target node, gets a conflict.
+void matchByLocation(Plan& p) {
+    Target& t = *p.target;
+    const double tol = t.tolerance;
+    const auto& blocks = p.patch.blocks;
+    const auto nodes = targetNodes(t);
+    const auto links = targetLinks(t);
+    std::vector<std::vector<Point>> where(blocks.size());
+    std::set<std::string> node_blocks, added_nodes;
+    for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
+        const PatchBlock& b = blocks[bi];
+        if (b.kind != "node" && b.kind != "link")
+            continue;
+        where[bi] = blockLocation(b, p.report.warnings);
+        if (b.kind == "node") {
+            node_blocks.insert(b.id);
+            if (b.change == "add")
+                added_nodes.insert(b.id);
+        }
+    }
+    auto nearNodes = [&](const Point& at, const std::set<std::string>& skip) {
+        Candidates out;
+        for (const auto& [id, point] : nodes)
+            if (point && !skip.count(id))
+                if (const double d = distance(at, *point); d <= tol)
+                    out.emplace_back(d, id);
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    // An ID or map match farther from the patch's location than the tolerance is a warning.
+    auto measured = [&](std::size_t bi, const std::string& to, double d) {
+        const PatchBlock& b = blocks[bi];
+        p.matches[bi].distance = d;
+        if (d > tol)
+            p.report.warnings.push_back(
+                b.kind + " " + b.id +
+                (t.how(b.kind, b.id) == "map" ? " is matched through the ID map to " + to
+                                              : " is matched by its ID") +
+                ", which lies " + approx(d) + " from the patch's location (tolerance " +
+                approx(tol) + ").");
+    };
+    // A match is a block's one candidate that no other block lists; else the block conflicts.
+    auto choose = [&](const std::string& kind, const std::map<std::size_t, Candidates>& wanted) {
+        std::map<std::string, std::vector<std::size_t>> claims;
+        for (const auto& [bi, c] : wanted)
+            for (const auto& candidate : c)
+                claims[candidate.second].push_back(bi);
+        for (const auto& [bi, c] : wanted) {
+            if (c.empty())
+                continue; // Missing, as without matching.
+            const PatchBlock& b = blocks[bi];
+            if (c.size() == 1 && claims[c.front().second].size() == 1) {
+                t.located[{kind, b.id}] = c.front().second;
+                p.matches[bi].distance = c.front().first;
+                continue;
+            }
+            std::string rivals;
+            for (const auto& candidate : c)
+                for (const std::size_t other : claims[candidate.second])
+                    if (other != bi && rivals.find(blocks[other].id) == std::string::npos)
+                        rivals += (rivals.empty() ? "" : ", ") + blocks[other].id;
+            p.matches[bi].conflict =
+                "ambiguous match by location: " + listed(c) +
+                (rivals.empty() ? std::string()
+                                : "; the patch's " + kind + " " + rivals + " is as near");
+        }
+    };
+
+    // Nodes: the ID and the map first, then the free target nodes within the tolerance.
+    std::set<std::string> taken;
+    std::vector<std::size_t> unfound;
+    for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
+        const PatchBlock& b = blocks[bi];
+        if (b.kind != "node")
+            continue;
+        const std::string id = t.mapped("node", b.id);
+        if (const auto have = nodes.find(id); have != nodes.end()) {
+            taken.insert(id);
+            if (!where[bi].empty() && have->second)
+                measured(bi, id, distance(where[bi].front(), *have->second));
+            continue;
+        }
+        if (where[bi].empty() || (b.change == "rename" && nodes.count(t.mapped("node", b.new_id))))
+            continue;
+        if (b.change == "add") {
+            const Candidates near = nearNodes(where[bi].front(), {});
+            if (!near.empty())
+                p.matches[bi].conflict = "the node may already exist as " + listed(near);
+            continue;
+        }
+        unfound.push_back(bi);
+    }
+    std::map<std::size_t, Candidates> wanted;
+    for (const std::size_t bi : unfound)
+        wanted[bi] = nearNodes(where[bi].front(), taken);
+    choose("node", wanted);
+
+    // A link's end node: by ID or the map (or a node block's match), else the one target node
+    // within the tolerance of the link's vertex; several there are listed in @p unsure. A patch
+    // node no block names, found by a vertex, is matched too, so that references to it follow.
+    auto endNode = [&](const std::string& patch_node, const std::vector<Point>& line, bool first,
+                       std::string& unsure) -> std::string {
+        if (!patch_node.empty())
+            if (const std::string id = t.mapped("node", patch_node); nodes.count(id))
+                return id;
+        if (line.empty() || added_nodes.count(patch_node))
+            return {};
+        const Candidates near = nearNodes(first ? line.front() : line.back(), {});
+        if (near.size() > 1 && unsure.empty())
+            unsure = std::string("the link's ") + (first ? "first" : "last") +
+                     " vertex lies near " + listed(near);
+        if (near.size() != 1)
+            return {};
+        if (!patch_node.empty() && !node_blocks.count(patch_node))
+            t.located.emplace(std::make_pair(std::string("node"), patch_node), near.front().second);
+        return near.front().second;
+    };
+    auto endsDistance = [&](const std::vector<Point>& line, const std::string& from,
+                            const std::string& to) {
+        const auto a = nodes.find(from), z = nodes.find(to);
+        if (line.empty() || a == nodes.end() || z == nodes.end() || !a->second || !z->second)
+            return -1.0;
+        return std::max(distance(line.front(), *a->second), distance(line.back(), *z->second));
+    };
+
+    // Links: the ID and the map first, then the free target link that joins the end nodes.
+    std::set<std::string> taken_links;
+    std::map<std::size_t, std::pair<std::string, std::string>> ends;
+    for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
+        const PatchBlock& b = blocks[bi];
+        if (b.kind != "link")
+            continue;
+        std::string unsure;
+        const std::string from =
+            endNode(blockField(b, "links", "from_node"), where[bi], true, unsure);
+        const std::string to = endNode(blockField(b, "links", "to_node"), where[bi], false, unsure);
+        const std::string id = t.mapped("link", b.id);
+        if (const auto have = links.find(id); have != links.end()) {
+            taken_links.insert(id);
+            if (const double d = endsDistance(where[bi], have->second.first, have->second.second);
+                d >= 0)
+                measured(bi, id, d);
+            continue;
+        }
+        if (b.change == "rename" && links.count(t.mapped("link", b.new_id)))
+            continue;
+        // An end the location cannot decide is a conflict; an added link's too, as its
+        // reference to that node could not follow.
+        if (!unsure.empty())
+            p.matches[bi].conflict = "ambiguous match by location: " + unsure;
+        else if (b.change != "add" && !from.empty() && !to.empty())
+            ends[bi] = {from, to};
+    }
+    std::map<std::size_t, Candidates> wanted_links;
+    for (const auto& [bi, end] : ends) {
+        Candidates& c = wanted_links[bi];
+        for (const auto& [id, link] : links)
+            if (!taken_links.count(id) && link == end)
+                c.emplace_back(std::max(0.0, endsDistance(where[bi], end.first, end.second)), id);
+    }
+    choose("link", wanted_links);
+    for (const auto& [bi, end] : ends)
+        if (t.located.count({"link", blocks[bi].id}))
+            p.matches[bi].distance = endsDistance(where[bi], end.first, end.second);
+}
+
+/// Write an ID map that reproduces the matches: the caller's map, then every match made by
+/// location, one "kind,source,target" line each.
+void writeIdMap(const std::string& path, const Target& t) {
+    std::ofstream out(io::utf8_path(path), std::ios::binary | std::ios::trunc);
+    if (!out)
+        throw HistoryError(Error::Invalid, "cannot write the ID map " + path);
+    out << "kind,source,target\n";
+    for (const auto& [key, to] : t.id_map)
+        out << key.first << ',' << key.second << ',' << to << '\n';
+    if (!t.located.empty())
+        out << "# matched by location within " << approx(t.tolerance) << '\n';
+    for (const auto& [key, to] : t.located)
+        out << key.first << ',' << key.second << ',' << to << '\n';
+    if (!out)
+        throw HistoryError(Error::Invalid, "cannot write the ID map " + path);
+}
+
 /// Read a patch and classify each of its changes against the working copy.
 Plan makePlan(sqlite3* db, std::string_view text, const ApplyOptions& o,
               const std::string& partition = kWorkingCopy) {
@@ -1447,18 +1838,24 @@ Plan makePlan(sqlite3* db, std::string_view text, const ApplyOptions& o,
             t->srs[textOf(s.get(), 0)] = sqlite3_column_int(s.get(), 1);
     }
     for (const auto& ref : references())
-        t->reference_columns.insert(std::string(ref.table) + "." + ref.column);
+        t->reference_kinds[std::string(ref.table) + "." + ref.column].insert(ref.kind);
     if (!o.id_map_path.empty())
         t->id_map = readIdMap(o.id_map_path);
+    if (!std::isfinite(o.match_tolerance) || o.match_tolerance < 0)
+        throw HistoryError(Error::Invalid, "the match tolerance must be a distance of 0 or more");
 
     ApplyReport& r = p.report;
     r.header = p.patch.header;
     const std::string crs = crsOf(db);
     if (!h.crs.empty() && !crs.empty() && h.crs != crs) {
+        if (o.match_tolerance > 0)
+            throw HistoryError(Error::Invalid, "matching by location needs the patch's CRS, " +
+                                                   h.crs + ", to be the model's, " + crs);
         t->skip_geometry = true;
         r.warnings.push_back("The patch's CRS is " + h.crs + " and the model's is " + crs +
                              ": the patch's geometry is not applied.");
     }
+    t->tolerance = o.match_tolerance;
     const std::string units = unitsOf(db, partition);
     if (!h.units.empty() && h.units != units) {
         t->convert_units = true;
@@ -1486,6 +1883,11 @@ Plan makePlan(sqlite3* db, std::string_view text, const ApplyOptions& o,
     p.target = std::move(t);
     p.three_way = o.mode == ApplyMode::ThreeWay;
     p.theirs = o.theirs_partition;
+    p.matches.assign(p.patch.blocks.size(), {});
+    if (p.target->tolerance > 0)
+        matchByLocation(p);
+    if (!o.write_map_path.empty())
+        writeIdMap(o.write_map_path, *p.target);
     for (int i = 0; i < static_cast<int>(p.patch.blocks.size()); ++i) {
         if (p.patch.blocks[i].kind == "section")
             classifySection(p, i);
@@ -1953,7 +2355,7 @@ Patch reversePatch(const Patch& patch) {
     return out;
 }
 
-std::map<std::string, std::string> readIdMap(const std::string& path) {
+IdMap readIdMap(const std::string& path) {
     std::ifstream in(io::utf8_path(path), std::ios::binary);
     if (!in)
         throw HistoryError(Error::Invalid, "cannot read the ID map " + path);
@@ -1962,10 +2364,10 @@ std::map<std::string, std::string> readIdMap(const std::string& path) {
         s.erase(s.find_last_not_of(" \t\r") + 1);
         return s;
     };
-    std::map<std::string, std::string> out;
+    IdMap out;
     std::string line;
     int number = 0;
-    bool first = true;
+    bool first = true, kinds = false;
     while (std::getline(in, line)) {
         ++number;
         line = trim(line);
@@ -1975,16 +2377,33 @@ std::map<std::string, std::string> readIdMap(const std::string& path) {
         if (comma == std::string::npos)
             throw HistoryError(Error::Invalid,
                                "line " + std::to_string(number) + " of the ID map has no comma");
-        const std::string from = trim(line.substr(0, comma)), to = trim(line.substr(comma + 1));
+        std::string kind, from = trim(line.substr(0, comma)), to = trim(line.substr(comma + 1));
         const bool header = first && (from == "source" || from == "source_id") &&
                             (to == "target" || to == "target_id");
+        if (first && from == "kind" && to.find(',') != std::string::npos &&
+            trim(to.substr(0, to.find(','))) == "source" &&
+            trim(to.substr(to.find(',') + 1)) == "target") {
+            first = false;
+            kinds = true;
+            continue;
+        }
         first = false;
         if (header)
             continue;
+        if (kinds) {
+            const auto second = to.find(',');
+            if (second == std::string::npos)
+                throw HistoryError(Error::Invalid, "line " + std::to_string(number) +
+                                                       " of the ID map has no target: it needs "
+                                                       "kind,source,target");
+            kind = from;
+            from = trim(to.substr(0, second));
+            to = trim(to.substr(second + 1));
+        }
         if (from.empty() || to.empty())
             throw HistoryError(Error::Invalid,
                                "line " + std::to_string(number) + " of the ID map names no ID");
-        out[from] = to;
+        out[{kind, from}] = to;
     }
     return out;
 }
