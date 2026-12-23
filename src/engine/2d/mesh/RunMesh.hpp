@@ -67,12 +67,14 @@ struct RunMesh {
  * @param[in] forest Attached to `authored` (every authored vertex is a forest vertex).
  * @param[in] authored The authored mesh with topology built.
  * @param[in] pinned_authored One flag per authored cell (pinnedAuthoredCells()).
+ * @param[in] validate Run validateMesh on the result (the initial build). An adapt's build
+ * skips it: the forest's closure built the mesh, and the validation was most of a small adapt.
  * @throws std::invalid_argument if the forest is not attached to this mesh, if a coarse run
  * cell's authored cells disagree in Manning n or tag or one of them carries coupling or
  * conveyance (a family that must not have been coarsened), or if the run mesh fails validation.
  */
 RunMesh buildRunMesh(const RefinementForest& forest, const MeshData& authored,
-                     std::span<const std::uint8_t> pinned_authored);
+                     std::span<const std::uint8_t> pinned_authored, bool validate = true);
 
 /**
  * @brief The mesh-side part of plan §4.1 rule 1: may this family be joined?

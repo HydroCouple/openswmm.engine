@@ -6358,8 +6358,10 @@ void SurfaceRouter2D::amrMark(double dt_interval, std::vector<int>& to_join,
     // crosses in one interval, each cell counting for its own size, plus the front's first
     // ring, so a sliver somewhere in the mesh does not set the reach everywhere).
     const double dry = options_.dry_depth;
-    std::vector<std::uint8_t> wet(static_cast<std::size_t>(nc), 0),
-        front(static_cast<std::size_t>(nc), 0);
+    auto& wet = amr_wet_;
+    auto& front = amr_front_;
+    wet.assign(static_cast<std::size_t>(nc), 0);
+    front.assign(static_cast<std::size_t>(nc), 0);
     for (int c = 0; c < nc; ++c)
         if (state_.depth[static_cast<std::size_t>(c)] > dry)
             wet[static_cast<std::size_t>(c)] = 1;
@@ -6374,7 +6376,8 @@ void SurfaceRouter2D::amrMark(double dt_interval, std::vector<int>& to_join,
     // Each front cell's reach is its own wave's: the fastest the water within two rings of it
     // can arrive, |u| + 2√(gh) (the dam-break front over a dry bed), over one interval. The
     // jet at an inlet or a spill no longer sets the reach at a calm pool's shore.
-    std::vector<double> reach(static_cast<std::size_t>(nc), 0.0);
+    auto& reach = amr_reach_;
+    reach.assign(static_cast<std::size_t>(nc), 0.0);
     if (dt_interval > 0.0) {
         const auto celerity = [&](int c) {
             const auto uc = static_cast<std::size_t>(c);
@@ -6510,7 +6513,7 @@ void SurfaceRouter2D::amrApply(SimulationContext& ctx, const std::vector<int>& t
     for (const int p : to_join)
         amr_streak_[static_cast<std::size_t>(p)] = 0;
 
-    RunMesh next = buildRunMesh(*forest_, authored_mesh_, pinned_authored_);
+    RunMesh next = buildRunMesh(*forest_, authored_mesh_, pinned_authored_, /*validate=*/false);
     t_forest.stop();
     perf::ProcessTimer t_transfer(perf::ProcessPhase::surface_amr_transfer);
     auto* marcher = dynamic_cast<ExplicitInertialSolver*>(solver_.get());
@@ -6521,7 +6524,15 @@ void SurfaceRouter2D::amrApply(SimulationContext& ctx, const std::vector<int>& t
     from.q_out = marcher->faceDischargeBySlot();
     from.qcx = marcher->cellDischargeX();
     from.qcy = marcher->cellDischargeY();
-    SurfaceStateData transferred = state_; // the scalars, pointers and sub-objects carry over
+    // The scalars, pointers and sub-objects carry over; the per-cell arrays are resized by the
+    // transfer, so they stay out of the copy.
+    SurfaceStateData transferred;
+    {
+        SurfaceStateData cells;
+        cells.swapCellArrays(state_);
+        transferred = state_;
+        cells.swapCellArrays(state_);
+    }
     const TransferReport rep =
         transferRunState(*forest_, run_, state_, from, next, transferred, to, options_);
     t_transfer.stop();

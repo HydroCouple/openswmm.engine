@@ -587,21 +587,20 @@ double RefinementForest::terrainError(int n) const {
         const double l2 = (ux * (y - y0) - (x - x0) * uy) / det;
         return z0 + l1 * uz + l2 * wz;
     };
+    // The tree below n is a few levels deep: walked by recursion, no stack to allocate per call.
     double worst = 0.0;
-    std::vector<int> stack{n};
-    while (!stack.empty()) {
-        const int k = stack.back();
-        stack.pop_back();
+    const auto visit = [&](auto&& self, int k) -> void {
         const int first = child_[static_cast<std::size_t>(k)];
         if (first < 0)
-            continue;
+            return;
         for (const int v : nodeVertices(first + 3)) {
             const auto vi = static_cast<std::size_t>(v);
             worst = std::max(worst, std::abs(vz_[vi] - plane(vx_[vi], vy_[vi])));
         }
         for (int c = 0; c < 4; ++c)
-            stack.push_back(first + c);
-    }
+            self(self, first + c);
+    };
+    visit(visit, n);
     return worst;
 }
 

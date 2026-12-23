@@ -110,6 +110,11 @@ public:
             it = it->second.empty() ? names_.erase(it) : std::next(it);
         }
     }
+    /// Visit every stored (slot, name) pair, in no particular order.
+    template <class F> void forEach(F&& f) const {
+        for (const auto& [slot, name] : names_)
+            f(slot, name);
+    }
     /// The names as a dense array of size() entries: an archive's fixed-extent encoding.
     std::vector<std::string> dense() const {
         std::vector<std::string> v(n_);
@@ -468,9 +473,11 @@ struct BoundaryData {
         values(edge_bc_flow_tseries, out.edge_bc_flow_tseries);
         values(edge_bc_rating_curve, out.edge_bc_rating_curve);
         const auto names = [&](const SlotNames& from, SlotNames& to) {
-            for (std::size_t s = 0; s < from.size() && s < n_old; ++s)
-                if (const int t = target(s); t >= 0 && !from[s].empty())
-                    to.set(static_cast<std::size_t>(t), from[s]);
+            // The stored names only: a lookup per slot of the whole mesh cost more than the rest.
+            from.forEach([&](std::size_t s, const std::string& name) {
+                if (const int t = target(s); t >= 0)
+                    to.set(static_cast<std::size_t>(t), name);
+            });
         };
         names(edge_bc_tseries_name, out.edge_bc_tseries_name);
         names(edge_bc_flow_tseries_name, out.edge_bc_flow_tseries_name);

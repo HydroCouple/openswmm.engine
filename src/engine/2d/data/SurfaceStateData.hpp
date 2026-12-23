@@ -424,6 +424,60 @@ struct SurfaceStateData {
     }
 
     /**
+     * @brief Swap with another state the per-cell and per-vertex arrays that resize() and
+     *   reset_run_statistics() reassign, leaving every other field where it is.
+     * @details An AMR adapt copies the state for its scalars, pointers and sub-objects and then
+     *   resizes the copy to the new mesh; swapping these arrays out of the source before the copy
+     *   keeps the copy free of the cell-sized vectors the resize would discard.
+     * @param[in,out] o The other state; it takes this state's arrays and gives its own.
+     */
+    void swapCellArrays(SurfaceStateData& o) noexcept {
+        using std::swap;
+        for (auto m : {&SurfaceStateData::depth,
+                       &SurfaceStateData::head,
+                       &SurfaceStateData::volume,
+                       &SurfaceStateData::grad_hx,
+                       &SurfaceStateData::grad_hy,
+                       &SurfaceStateData::grad_hx_lim,
+                       &SurfaceStateData::grad_hy_lim,
+                       &SurfaceStateData::vert_head,
+                       &SurfaceStateData::vert_depth_signed,
+                       &SurfaceStateData::face_vx,
+                       &SurfaceStateData::face_vy,
+                       &SurfaceStateData::cell_continuity_err,
+                       &SurfaceStateData::edge_flux,
+                       &SurfaceStateData::rainfall,
+                       &SurfaceStateData::evap_rate,
+                       &SurfaceStateData::infil_rate,
+                       &SurfaceStateData::infil_applied,
+                       &SurfaceStateData::coupling_applied,
+                       &SurfaceStateData::coupling_flux,
+                       &SurfaceStateData::net_source,
+                       &SurfaceStateData::old_depth,
+                       &SurfaceStateData::old_volume,
+                       &SurfaceStateData::stat_max_depth,
+                       &SurfaceStateData::stat_max_velocity,
+                       &SurfaceStateData::stat_max_cont_err,
+                       &SurfaceStateData::stat_cum_volume,
+                       &SurfaceStateData::stat_max_head,
+                       &SurfaceStateData::stat_min_head,
+                       &SurfaceStateData::stat_depth_time,
+                       &SurfaceStateData::stat_vx_time,
+                       &SurfaceStateData::stat_vy_time,
+                       &SurfaceStateData::stat_time_max_depth,
+                       &SurfaceStateData::stat_time_max_velocity,
+                       &SurfaceStateData::stat_peak_vx,
+                       &SurfaceStateData::stat_peak_vy})
+            swap(this->*m, o.*m);
+        for (auto m : {&SurfaceStateData::rainfall_forced, &SurfaceStateData::rainfall_persist,
+                       &SurfaceStateData::evap_forced, &SurfaceStateData::evap_persist,
+                       &SurfaceStateData::coupling_forced, &SurfaceStateData::coupling_persist})
+            swap(this->*m, o.*m);
+        for (auto m : {&SurfaceStateData::rainfall_force_val, &SurfaceStateData::evap_force_val,
+                       &SurfaceStateData::coupling_force_val})
+            swap(this->*m, o.*m);
+    }
+    /**
      * @brief Clear the whole-run statistics added beside the maxima (max/min head, time
      *   integrals, times of maximum, peak velocity) to their no-sample state.
      * @post Sizes follow depth.size(); NaN where no sample exists yet, zero integrals and clock.

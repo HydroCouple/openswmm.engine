@@ -154,7 +154,7 @@ void orderByFirstAuthored(LeafMesh& lm, CellOverlaps& ov) {
 } // namespace
 
 RunMesh buildRunMesh(const RefinementForest& f, const MeshData& a,
-                     std::span<const std::uint8_t> pinned_a) {
+                     std::span<const std::uint8_t> pinned_a, bool validate) {
     const int na = a.n_cells();
     if (!f.attached())
         throw std::invalid_argument("RunMesh: the forest is not attached to an authored mesh");
@@ -329,8 +329,9 @@ RunMesh buildRunMesh(const RefinementForest& f, const MeshData& a,
     m.refine_split = a.refine_split;
 
     buildMeshTopology(m);
-    if (const std::string why = validateMesh(m); !why.empty())
-        throw std::invalid_argument("RunMesh: " + why);
+    if (validate)
+        if (const std::string why = validateMesh(m); !why.empty())
+            throw std::invalid_argument("RunMesh: " + why);
     buildVertexStencils(m);
     return r;
 }

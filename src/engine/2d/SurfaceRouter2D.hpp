@@ -1913,6 +1913,8 @@ private:
     bool amr_alternate_next_coarsen_ = true;
     long amr_batches_ = 0;
     std::vector<std::int8_t> amr_streak_; ///< per forest node: consecutive eligible checks
+    std::vector<std::uint8_t> amr_wet_, amr_front_; ///< amrMark's scratch, kept between checks
+    std::vector<double> amr_reach_;
     double amr_gage_to_si_ = 1.0;         ///< the gage-coordinate factor interp_ was built with
     /// A5' D4: the held infiltration rate per authored cell (the run cells hold its area-weighted
     /// sum), and per run cell the applied depth of the routing step being booked.
