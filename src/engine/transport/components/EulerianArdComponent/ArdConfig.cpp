@@ -478,7 +478,7 @@ bool ardBoundariesNeedExternalVolumes(const SimulationContext& ctx) {
  * errors in file order, at each row's .ard file and line when it has one; preserves prior
  * entries.
  * @note Unconfigured/no rows marks resolved and returns. Pollutant target refused; native
- * species lookup does not itself reject WALL profile. Sources require conduits; constant source
+ * WALL species refused under EULERIAN_ARD. Sources require conduits; constant source
  * mass/s divided by kLitersPerFt3 into native concentration*ft3/s, signed extraction warns.
  * Original raw row units retained for serialization. No mesh build/runtime state
  * seeding/water/clock change; allocation can leave partial arrays and unresolved flag. Exclusive
@@ -515,6 +515,14 @@ void resolveArdTransportRows(SimulationContext& ctx, std::vector<std::string>& e
     // here would create a silent double-count question E5a refuses to have.
     const auto resolve_species = [&](const ArdTransportRow& row, const char* sec) -> int {
         const int s = ctx.reactions.find_species(row.species);
+        if (s >= 0 && ctx.options.quality_solver == QualitySolverKind::EULERIAN_ARD &&
+            ctx.reactions.species_is_wall[static_cast<std::size_t>(s)]) {
+            fail(row, sec, 0, {},
+                 "'" + row.element + "': '" + row.species +
+                     "' is a WALL species. It is attached, not carried by water, so transport "
+                     "boundaries/sources apply to BULK species only.");
+            return -1;
+        }
         if (s >= 0)
             return s;
         if (ctx.species_registry.find(row.species) >= 0) {

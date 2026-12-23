@@ -1,0 +1,54 @@
+benchmark: reaction-rain-detachment-shield
+type: manufactured
+description: >
+  Validates the single-class Hairsine-Rose rain detachment, redetachment and
+  deposition closure, and the RAIN reaction variable of a 2D mesh cell, against
+  the closed form for well-mixed water of constant depth.
+swmm_target: src/engine/2d/SurfaceRouter2D.cpp (fillReactionHydraulics)
+
+problem:
+  name: rain-detachment-shield
+  equation: "L*dC/dt = A_DET*p*(1-H) + A_RED*p*H - 1000*WS*C - p*C; dDEP/dt = 1000*WS*C - A_RED*p*H; H = min(DEP/M_STAR, 1)"
+  parameters:
+    rain_mm_per_hr: 360
+    depth_m: 0.02
+    WS_m_per_s: 5.0e-4
+    A_DET_mgl: 2.0e4
+    A_RED_mgl: 2.0e5
+    M_STAR_mgm2: 2.0e5
+    t_end_s: 1200
+
+exact_solution:
+  formula: "x_eq + exp(A*t)*(x0 - x_eq); H_eq = 1/(1 + p*A_RED/(1000*WS*A_DET))"
+  derivation: >
+    Linear 2x2 system with constant coefficients while DEP < M_STAR, solved by
+    its two real eigenvalues. Uniform-in-space reduction of the Hairsine-Rose
+    (1991) equations; not the downslope solution of Barry et al. (2010).
+
+dataset:
+  file: reference.csv
+  columns:
+    t_s: time in seconds, 0 to 1200 every 60
+    C_mgl: suspended concentration
+    DEP_mgm2: deposited layer
+  n_points: 21
+  sampling: uniform
+
+tolerances:
+  EUL_max_relative_error: 5.0e-3
+  adaptive_max_relative_error: 1.0e-6
+  mesh_relative_error_1s: 4.14843e-3
+  mesh_relative_error_0_5s: 2.07598e-3
+  basis: >
+    Relative to the equilibrium values. The mesh error is the first-order
+    splitting of transport and kinetics, predicted by the generator to 1e-7. See definition.md.
+
+provenance:
+  generated_by: scripts/generate_reference.py — closed form evaluated in double precision
+  tool: python3 scripts/generate_reference.py
+  date: "2026-12-23"
+  author: openswmm.engine development team
+  reproducible: true
+  notes: >
+    The generator checks the closed form against its own Runge-Kutta
+    integration of the nonlinear system before writing.

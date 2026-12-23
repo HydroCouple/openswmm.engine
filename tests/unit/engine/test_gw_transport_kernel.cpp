@@ -2104,6 +2104,10 @@ TEST(GwTransportKernel, CoupledGroundwaterRk2NamesTheReactionInputItLacks) {
          "[REACTION_SPECIES]\nBULK A MG\n[REACTION_TERMS]\ntau US*US\n"
          "[REACTION_PIPES]\nRATE A -0.1*A*tau\n\n",
          "expression of 'A' reads hydraulic variable 'US'"},
+        {"rain_term",
+         "[REACTION_SPECIES]\nBULK A MG\n[REACTION_TERMS]\nwet RAIN*2\n"
+         "[REACTION_PIPES]\nRATE A -0.1*A*wet\n\n",
+         "expression of 'A' reads hydraulic variable 'RAIN'"},
         {"wall", "[REACTION_SPECIES]\nBULK A MG\nWALL W MG\n[REACTION_PIPES]\nRATE A -0.1*A\n\n",
          "attached (WALL) species 'W'"},
         {"accepted", "[REACTION_SPECIES]\nBULK A MG\n[REACTION_PIPES]\nRATE A -0.1*A*DT\n\n", ""}};

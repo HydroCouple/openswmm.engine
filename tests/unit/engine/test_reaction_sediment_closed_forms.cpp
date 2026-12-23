@@ -37,6 +37,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <openswmm/engine/openswmm_engine.h>
@@ -116,9 +117,11 @@ std::vector<std::vector<double>> load_reference(const std::string& name) {
 // Integrate from y0 through the reference times and return one state per row.
 // EUL takes exactly one explicit step per call, so it is called with steps of
 // eul_dt. RK5/ROS2/BDF2 substep adaptively and get the whole row interval.
-std::vector<std::vector<double>> integrate_rows(const std::string& solver, const std::string& body,
-                                                const std::vector<std::vector<double>>& ref,
-                                                std::vector<double> y, double eul_dt) {
+// Given hydraulic variables, `body` is integrated in pipe scope, else as a tank.
+std::vector<std::vector<double>>
+integrate_rows(const std::string& solver, const std::string& body,
+               const std::vector<std::vector<double>>& ref, std::vector<double> y, double eul_dt,
+               const std::vector<std::pair<RxHydVar, double>>& hydvars = {}) {
     std::vector<std::vector<double>> out;
     SWMM_Engine e = open_with_rxn("[REACTION_OPTIONS]\nSOLVER " + solver +
                                   "\nRATE_UNITS SEC\nATOL 1e-10\nRTOL 1e-8\n" + body);
@@ -128,13 +131,15 @@ std::vector<std::vector<double>> integrate_rows(const std::string& solver, const
         RxWorkspace ws;
         ws.init(rx);
         double hv[static_cast<int>(RxHydVar::COUNT_)] = {};
+        for (const auto& [var, value] : hydvars)
+            hv[static_cast<int>(var)] = value;
         out.push_back(y);
         for (std::size_t i = 1; i < ref.size(); ++i) {
             const double interval = ref[i][0] - ref[i - 1][0];
             const int n = solver == "EUL" ? static_cast<int>(std::lround(interval / eul_dt)) : 1;
             for (int k = 0; k < n; ++k) {
-                const auto rep =
-                    ReactionIntegrator::step(rx, /*tank=*/true, interval / n, y.data(), hv, ws);
+                const auto rep = ReactionIntegrator::step(rx, /*tank=*/hydvars.empty(),
+                                                          interval / n, y.data(), hv, ws);
                 if (!rep.ok) {
                     ADD_FAILURE() << solver << " at t=" << ref[i][0] << ": " << rep.error;
                     swmm_engine_destroy(e);
@@ -268,7 +273,42 @@ TEST(RxSedimentClosedForms, LogisticBiofilmDetachment) {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Fast settling in ONE reaction step: ws*dt/h = 3.
+// 5. Rain detachment with a deposited-layer shield. The withdrawal that keeps
+//    the depth constant is written as a reaction here; the mesh test in
+//    test_2d_transport_attached.cpp runs it as infiltration.
+// ---------------------------------------------------------------------------
+TEST(RxSedimentClosedForms, RainDetachmentWithShield) {
+    const char* bench = "reaction-rain-detachment-shield";
+    const auto ref = load_reference(bench);
+    if (ref.empty())
+        GTEST_SKIP() << "Benchmark data not found: " << bench;
+    const std::string body =
+        "COUPLING FULL\nWALL_GEOMETRY YES\nAREA_UNITS M2\n"
+        "[REACTION_SPECIES]\nBULK C MG\nWALL DEP MG\n"
+        "[REACTION_COEFFICIENTS]\nCONSTANT A_DET 2e4\nCONSTANT A_RED 2e5\n"
+        "CONSTANT M_STAR 2e5\nCONSTANT WS 5e-4\n"
+        "[REACTION_TERMS]\nP RAIN / 3600\nH MIN(DEP / M_STAR, 1)\n"
+        "[REACTION_PIPES]\n"
+        "RATE C (A_DET * P * (1 - H) + A_RED * P * H - P * C) * AV - WS / D * C\n"
+        "RATE DEP WS / D * C / AV - A_RED * P * H\n";
+    const double c_eq = 4.0e4 / 3.0, dep_eq = 2.0e5 / 3.0;
+    for (const std::string solver : kSolvers) {
+        const auto y = integrate_rows(
+            solver, body, ref, {0.0, 0.0}, 0.5,
+            {{RxHydVar::RAIN, 360.0}, {RxHydVar::D, 0.02}, {RxHydVar::AV, 1.0 / 20.0}});
+        ASSERT_EQ(y.size(), ref.size()) << solver;
+        double err = 0.0;
+        for (std::size_t i = 0; i < ref.size(); ++i)
+            err = std::max({err, std::fabs(y[i][0] - ref[i][1]) / c_eq,
+                            std::fabs(y[i][1] - ref[i][2]) / dep_eq});
+        std::printf("[ rung2    ] %-45s %-5s max_err=%.3e of the equilibrium\n", bench,
+                    solver.c_str(), err);
+        EXPECT_LT(err, solver == "EUL" ? 5e-3 : 1e-6) << solver;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Fast settling in ONE reaction step: ws*dt/h = 3.
 //
 // EUL takes a single explicit step over dt: C = C0*(1 - 3) = -2*C0. It
 // conserves C + receiver but is NOT positive, and reports ok. RK5, ROS2 and
@@ -316,7 +356,7 @@ TEST(RxSedimentClosedForms, FastSettlingSingleStep) {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Heteroaggregation rate written with a NUMBER concentration of hosts.
+// 7. Heteroaggregation rate written with a NUMBER concentration of hosts.
 //
 //   C_bg    mg/L = g/m3                     background (host) mass conc.
 //   RHO_BG  g/m3                            host particle density

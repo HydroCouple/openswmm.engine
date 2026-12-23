@@ -1,0 +1,103 @@
+;; UNITS: SI (m)
+[TITLE]
+Sediment closure on a 2D mesh: rain detachment with a deposited-layer shield
+A 12 m by 4 m bare plot at 3 percent. A storm of 30, 60 and 20 mm/hr falls on
+it, 10 mm/hr infiltrates, the runoff leaves over the east edge, and the plot
+dries after the rain. The one-pipe network only satisfies the engine and is
+not coupled to the plot.
+[OPTIONS]
+FLOW_UNITS CMS
+INFILTRATION HORTON
+FLOW_ROUTING DYNWAVE
+START_DATE 01/01/2026
+START_TIME 00:00:00
+END_DATE 01/01/2026
+END_TIME 01:00:00
+WET_STEP 00:01:00
+DRY_STEP 00:01:00
+ROUTING_STEP 1
+VARIABLE_STEP 0
+REPORT_STEP 00:01:00
+[RAINGAGES]
+RG1 INTENSITY 0:05 1.0 TIMESERIES Storm
+[TIMESERIES]
+Storm 0:00 30
+Storm 0:05 60
+Storm 0:10 60
+Storm 0:15 60
+Storm 0:20 20
+Storm 0:25 20
+Storm 0:30 0
+[JUNCTIONS]
+J1 -10 5 0 0 0
+[OUTFALLS]
+O1 -10.5 FREE NO
+[CONDUITS]
+C1 J1 O1 100 0.013 0 0 0
+[XSECTIONS]
+C1 CIRCULAR 0.5 0 0 0
+[PROCESS_COMPONENTS]
+org.hydrocouple.openswmm.reactions config="sediment_rain_detachment.rxn"
+[2D_OPTIONS]
+INTEGRATOR EXPLICIT
+RAINFALL_MODE SYSTEM
+DRY_DEPTH 0.0001
+[2D_VERTICES]
+0 0 0.36
+2 0 0.3
+4 0 0.24
+6 0 0.18
+8 0 0.12
+10 0 0.06
+12 0 0
+0 2 0.36
+2 2 0.3
+4 2 0.24
+6 2 0.18
+8 2 0.12
+10 2 0.06
+12 2 0
+0 4 0.36
+2 4 0.3
+4 4 0.24
+6 4 0.18
+8 4 0.12
+10 4 0.06
+12 4 0
+[2D_TRIANGLES]
+;; vertices, Manning n, initial depth
+0 1 8 0.03 0
+0 8 7 0.03 0
+1 2 9 0.03 0
+1 9 8 0.03 0
+2 3 10 0.03 0
+2 10 9 0.03 0
+3 4 11 0.03 0
+3 11 10 0.03 0
+4 5 12 0.03 0
+4 12 11 0.03 0
+5 6 13 0.03 0
+5 13 12 0.03 0
+7 8 15 0.03 0
+7 15 14 0.03 0
+8 9 16 0.03 0
+8 16 15 0.03 0
+9 10 17 0.03 0
+9 17 16 0.03 0
+10 11 18 0.03 0
+10 18 17 0.03 0
+11 12 19 0.03 0
+11 19 18 0.03 0
+12 13 20 0.03 0
+12 20 19 0.03 0
+[2D_BOUNDARY_CONDITIONS]
+;; edge 0, opposite the first vertex, of the two east-edge cells
+10 0 NORMAL_FLOW 0.03
+22 0 NORMAL_FLOW 0.03
+[2D_INFILTRATION_DEFAULTS]
+* CONSTANT 10 - - - -
+[2D_INITIAL_QUALITY]
+;; 10 kg/m2 of soil open to detachment
+* SOIL 1.0e7
+[REPORT]
+INPUT NO

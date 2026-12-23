@@ -324,7 +324,9 @@ Chapter 5. Two caveats apply to the newer engines:
   mass-balance rows; the continuity table is indexed by pollutant. Mass
   delivered by `[TRANSPORT_SOURCES]`, which addresses reaction species,
   therefore appears in the continuity *error* rather than as a labelled inflow
-  term.
+  term. The exception is a reaction system with an attached (WALL) species:
+  `EULERIAN_ARD` reports its BULK species in the Reaction Species Routing
+  Continuity table that LEGACY uses (§8.2.1.1).
 All three engines now apply treatment expressions, the multi-species reaction
 system, and the bed zone of §9.3.11; there are no remaining silent bypasses,
 and any configuration an engine cannot honour is refused or warned by name at

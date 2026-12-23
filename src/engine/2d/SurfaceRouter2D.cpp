@@ -4716,6 +4716,7 @@ void SurfaceRouter2D::fillReactionHydraulics(const SimulationOptions& project) {
     ledgersChangedOnHost(ISurfaceSolver::kHostVelocity);
     const std::size_t nt = state_.volume.size();
     react_hyd_.assign(nt * transport::kReactionHydraulicVars, 0.0);
+    const double rain_units = ucf::UCF(ucf::RAINFALL, project) / ucf::FT_TO_M; // from m/s
     for (std::size_t c = 0; c < nt; ++c) {
         if (!(state_.volume[c] > options_.dry_depth * mesh_.tri_area[c]))
             continue;
@@ -4728,6 +4729,11 @@ void SurfaceRouter2D::fillReactionHydraulics(const SimulationOptions& project) {
         transport::reactionFrictionVars(std::isfinite(speed) ? speed : 0.0, depth,
                                         mesh_.mannings_n[c], hydvar);
         transport::reactionHydraulicsToProjectUnits(project, hydvar);
+        const int cell = static_cast<int>(c);
+        const double rain = state_.snow.owns(cell)
+                                ? state_.snow.outputs()[c].throughfall_m / state_.snow.lastSeconds()
+                                : state_.runtime_forcings.rate(1, cell, state_.rainfall[c]);
+        hydvar[transport::kReactionHydraulicVars - 1] = std::max(0.0, rain) * rain_units;
     }
 }
 

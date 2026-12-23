@@ -602,12 +602,14 @@ TEST_F(ReactionsConfigTest, NodeLinkQualityWorksEmbedded) {
 // Physics review A1 (2026-10-15): an expression that reads a hydraulic
 // variable nothing supplies would read 0 and the kinetics would silently do
 // nothing, so it is refused, naming the variable and the expression. Pipes
-// supply D, Q, U, RE, US and FF; tanks supply D only; AV needs WALL_GEOMETRY.
+// supply D, Q, U, RE, US and FF, and RAIN (0 in a conduit); tanks supply D only; AV needs
+// WALL_GEOMETRY.
 // Files are kept in the test's working directory for review.
 // ---------------------------------------------------------------------------
 TEST_F(ReactionsConfigTest, UnpopulatedHydraulicVariablesAreRefused) {
     const char* kUnpopulated[][2] = {{"Q", "TANKS"},  {"U", "TANKS"},  {"RE", "TANKS"},
-                                     {"US", "TANKS"}, {"FF", "TANKS"}, {"AV", "PIPES"}};
+                                     {"US", "TANKS"}, {"FF", "TANKS"}, {"RAIN", "TANKS"},
+                                     {"AV", "PIPES"}};
     for (const auto& row : kUnpopulated) {
         const char* v = row[0];
         const std::string tag = std::string("_rx_hv_") + v;
@@ -655,6 +657,48 @@ TEST_F(ReactionsConfigTest, PopulatedHydraulicVariablesStayAccepted) {
     EXPECT_EQ(swmm_engine_open(e, "_rx_hv_hyd.inp", "_rx_hv_hyd.rpt", "_rx_hv_hyd.out", nullptr),
               SWMM_OK);
     swmm_engine_destroy(e);
+}
+
+// Only the cells of a 2D mesh receive rain. A network model whose pipe expression reads RAIN runs,
+// with 0 for it, and says so once by species and variable; one that only holds a term for it, or
+// reads another variable, says nothing.
+TEST_F(ReactionsConfigTest, RainWithoutAMeshReadsZeroAndWarns) {
+    const struct {
+        const char *tag, *pipes;
+        int warnings;
+    } cases[] = {{"direct", "RATE A -0.1*A\nFORMULA P 7 + RAIN\n", 1},
+                 {"term", "RATE A -0.1*A\nFORMULA P 7 + wet\n", 1},
+                 {"unused", "RATE A -0.1*A\nFORMULA P 7 + 0*D\n", 0}};
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.tag);
+        const std::string tag = std::string("_rx_rain_") + c.tag;
+        write_rxn(
+            (tag + ".rxn").c_str(),
+            std::string("[REACTION_SPECIES]\nBULK A MG\nBULK P X\n[REACTION_TERMS]\nwet RAIN*2\n"
+                        "[REACTION_PIPES]\n") +
+                c.pipes + "[REACTION_QUALITY]\nGLOBAL P 5\n");
+        write_deck((tag + ".inp").c_str(),
+                   "org.hydrocouple.openswmm.reactions config=\"" + tag + ".rxn\"");
+        openswmm::SWMMEngine engine;
+        ASSERT_EQ(
+            engine.open((tag + ".inp").c_str(), (tag + ".rpt").c_str(), (tag + ".out").c_str()), 0);
+        ASSERT_EQ(engine.initialize(), 0);
+        ASSERT_EQ(engine.start(0), 0);
+        double elapsed = 0.0;
+        do
+            ASSERT_EQ(engine.step(&elapsed), 0);
+        while (elapsed > 0.0);
+        const auto& w = engine.context().warnings;
+        EXPECT_EQ(std::count_if(w.begin(), w.end(),
+                                [](const std::string& line) {
+                                    return line.find("reaction species 'P' reads 'RAIN'") !=
+                                           std::string::npos;
+                                }),
+                  c.warnings);
+        EXPECT_EQ(engine.context().reactions.msx_link_conc.at(1), 7.0);
+        engine.end();
+        engine.close();
+    }
 }
 
 // Physics review A3: TIMESTEP and AREA_UNITS are parsed but nothing uses
@@ -1041,7 +1085,8 @@ TEST_F(ReactionsConfigTest, SubcatchmentExpressionsRejectUnavailableContextTrans
               SWMM_OK);
     const auto before =
         openswmm::transport::serializeReactionSystem(as_cpp_engine(engine_).context());
-    for (const auto* expression : {"W", "wall_term", "HRT", "hrt_term", "D", "GW_THETA", "TSS"}) {
+    for (const auto* expression :
+         {"W", "wall_term", "HRT", "hrt_term", "D", "GW_THETA", "RAIN", "TSS"}) {
         SCOPED_TRACE(expression);
         char error[1024] = {};
         int column = -1;

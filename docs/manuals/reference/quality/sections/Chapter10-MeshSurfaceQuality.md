@@ -160,6 +160,15 @@ roughness and `D` as the hydraulic radius, so that on a uniform slope
 \f$u_* = \sqrt{g\,D\,S}\f$. `Q` has no meaning in a cell, and an expression that
 reads it is refused at initialisation by species name.
 
+`RAIN` is the rainfall intensity on the cell, in in/hr or mm/hr: the gross
+rainfall of `RAINFALL_MODE`, interpolation and rainfall forcings included,
+before infiltration and evaporation take their share. The reaction stage follows
+an advance of one routing step, or one `COUPLING_SYNC` batch, and reads the mean
+rainfall over that advance, so that `RAIN` times the step is the depth of water
+the advance added. On a cell with a mesh snowpack it is what falls on the
+snow-free part: neither snowfall held by the pack nor melt counts. In a
+conduit `RAIN` is 0.
+
 A `WALL` species is an **attached inventory**: a density per `AREA_UNITS` of
 the cell's plan area, outside the transported rows. Advection, dispersion,
 rain, evaporation, infiltration and the 1D coupling do not touch it; only the
@@ -176,6 +185,40 @@ RATE  B     vs*C - kr*B
 therefore conserves the species between water and bed at any depth. `[2D_INITIAL_QUALITY]` seeds the density, a hot start carries
 it, and `swmm_2d_get_cell_attached` reads it. Infiltrating water removes a
 `BULK` species with it unless the species is declared a particle (§10.2.7).
+
+#### Rain detachment as a closure
+
+With `RAIN` and two attached layers the reaction system can hold the
+rain-impact part of the Hairsine and Rose (1991) erosion model for one size class:
+`SOIL` the original soil and `DEP` the layer deposited on it, both per unit
+area, under a suspended concentration `C`. With the rain
+\f$P\f$ as a volume flux, the deposited mass \f$m\f$, and \f$m^*\f$ the deposited
+mass that shields the soil completely,
+
+\f[
+H = \min\left(\frac{m}{m^*}, 1\right), \qquad
+e = a\,P\,(1 - H), \qquad
+e_d = a_d\,P\,H, \qquad
+d = w_s\,C
+\f]
+
+are the shield, the detachment of the original soil, the redetachment of the
+deposited layer and the deposition. The water gains \f$e + e_d - d\f$, `SOIL`
+loses \f$e\f$ and `DEP` gains \f$d - e_d\f$, so the exchange conserves mass.
+\f$e_d\f$ vanishes with \f$m\f$; the original soil needs a factor that vanishes
+with its own store. `examples/reactions/sediment_rain_detachment` writes it so,
+with `C` declared a particle species of `DEP` (§10.2.7).
+
+In water of constant depth that loses \f$C\f$ at a rate \f$q\,C\f$ per unit
+area, the shield settles at
+
+\f[
+H_{eq} = \frac{1}{1 + \dfrac{q}{w_s}\,\dfrac{a_d}{a}}
+\f]
+
+and with no loss at 1, where rain only recycles the deposited layer. The closure
+has no depth dependence: detachabilities fall in water deeper than a few drop
+diameters, and an expression that needs this must write it with `D`.
 
 Three combinations are refused by name rather than run without a part of the
 chemistry. The second-order `RK2` stepping coupled to an aquifer supplies
@@ -555,7 +598,7 @@ water only), and Python and MCP mirrors of the coverage API.
 | Anisotropic dispersion tensor | \status{Planned} | Deferred until a field case shows the difference |
 | Per-cell surface heat fluxes and shading (S5), then a cell-resolved bed layer | \status{Planned} | The `CELL2D` token exists; no flux evaluation on cells |
 | GPU transport kernels (S6) | \status{Planned} | Rows run on the CPU marcher |
-| `WALL` species as a bed inventory per cell; `D`, `U`, `US`, `RE`, `FF` in cell expressions | \status{Implemented} | §10.2.6 |
+| `WALL` species as a bed inventory per cell; `D`, `U`, `US`, `RE`, `FF`, `RAIN` in cell expressions | \status{Implemented} | §10.2.6 |
 | Particle species: infiltration and drying leave them on the bed | \status{Implemented} | §10.2.7 |
 | Bed inventory in the `.h5` and `.rpt` results; kinetics in dry cells and in the built-up store | \status{Planned} | §10.2.6 and §10.9 |
 | `Mesh2_face_washoff`, hotstart carry, 2D species continuity rows | \status{Planned} | §10.10 |

@@ -171,9 +171,9 @@ const FuncDef* findFunc(const std::string& ident) {
 /// Hydraulic variable names + one-line descriptions (E-C1: also served to
 /// the GUI through reactionHydVarInfo — one copy of the truth). Meanings and
 /// units per ReactionTokens.hpp.
-const char* kHydVarNames[] = {"D",        "Q",           "U",     "RE",        "US",
-                              "FF",       "AV",          "HRT",   "DT",        "TEMP",
-                              "GW_THETA", "GW_POROSITY", "GW_SE", "GW_DEPTH_M"};
+const char* kHydVarNames[] = {"D",        "Q",           "U",     "RE",         "US",
+                              "FF",       "AV",          "HRT",   "DT",         "TEMP",
+                              "GW_THETA", "GW_POROSITY", "GW_SE", "GW_DEPTH_M", "RAIN"};
 const char* kHydVarDescs[] = {
     "Depth (project length units)",
     "Flow magnitude (project flow units; pipes only)",
@@ -189,6 +189,7 @@ const char* kHydVarDescs[] = {
     "Groundwater porosity (dimensionless; groundwater only)",
     "Groundwater effective saturation (dimensionless; groundwater only)",
     "Groundwater reactor centre depth (m; groundwater only)",
+    "Rainfall intensity (in/hr or mm/hr; 2D mesh cells, 0 in pipes)",
 };
 static_assert(sizeof(kHydVarNames) / sizeof(kHydVarNames[0]) ==
                   static_cast<std::size_t>(RxHydVar::COUNT_),
@@ -655,6 +656,23 @@ bool reactionHydVarInfo(int idx, const char** name, const char** description) {
 }
 
 /**
+ * @brief Test whether one reactor context supplies a hydraulic variable.
+ * @param[in] idx Valid RxHydVar index.
+ * @param[in] context Context code of reactionContextDiagnostic.
+ * @return True when the context supplies it. RAIN belongs to the pipe expressions, which the 2D
+ * mesh cells run; a term may read anything. AV's WALL_GEOMETRY requirement is not checked.
+ */
+static bool hydVarAvailable(int idx, int context) {
+    if (idx == int(RxHydVar::RAIN))
+        return context <= 1;
+    const bool ground = idx >= int(RxHydVar::GW_THETA);
+    return context == 5   ? (idx == int(RxHydVar::D) || idx >= int(RxHydVar::AV)) && !ground
+           : context >= 3 ? idx == int(RxHydVar::DT) || idx == int(RxHydVar::TEMP)
+           : context == 2 ? idx >= int(RxHydVar::DT)
+                          : reactionHydVarPopulated(idx) || (context == 1 && ground);
+}
+
+/**
  * @brief Recursively reject hydraulic/species/pollutant references unavailable in one reactor
  * context.
  * @param[in] rx Stable compiled species wall flags, wall-geometry switch and acyclic forward
@@ -663,7 +681,7 @@ bool reactionHydVarInfo(int idx, const char** name, const char** description) {
  * @param[in] span Compiled expression span with fitting integer extent and valid species
  * indices.
  * @param[in] context 0 pipe,1 term definition (every variable permitted),2 groundwater,3/4
- * wet/LID contexts,5 tank (D but not Q, U, RE, US or FF).
+ * wet/LID contexts,5 tank (D but not Q, U, RE, US, FF or RAIN).
  * @return First descriptive refusal, or empty. Checks token extent and term index, AV
  * wall-geometry requirement, context hydraulic mask, WALL species in GW/wet and pollutant access
  * in wet/LID. Does not validate all opcode/species/hydvar indices or solve readiness; cyclic
@@ -679,15 +697,7 @@ std::string reactionContextDiagnostic(const ReactionData& rx, const std::vector<
         if (token.op == RxToken::PUSH_HYDVAR) {
             if (token.idx == int(RxHydVar::AV) && !rx.wall_geometry)
                 return "hydraulic variable 'AV' requires [REACTION_OPTIONS] WALL_GEOMETRY YES";
-            const bool ground = token.idx >= int(RxHydVar::GW_THETA);
-            const bool valid =
-                context == 5
-                    ? (token.idx == int(RxHydVar::D) || token.idx >= int(RxHydVar::AV)) && !ground
-                : context >= 3
-                    ? (token.idx == int(RxHydVar::DT) || token.idx == int(RxHydVar::TEMP))
-                : context == 2 ? token.idx >= int(RxHydVar::DT)
-                               : (reactionHydVarPopulated(token.idx) || (context == 1 && ground));
-            if (!valid) {
+            if (!hydVarAvailable(token.idx, context)) {
                 const char* name = nullptr;
                 reactionHydVarInfo(token.idx, &name, nullptr);
                 return "hydraulic variable '" + std::string(name ? name : "unknown") +
@@ -725,7 +735,7 @@ bool reactionHydVarPopulated(int idx) {
 }
 
 /**
- * @brief Report first compiled hydraulic variable not in the network-populated range.
+ * @brief Report first compiled hydraulic variable the expression's context does not supply.
  * @param[in] src Original expression used only to recover case-insensitive token-boundary
  * column.
  * @param[in] pool Stable valid compiled token pool.
@@ -733,21 +743,19 @@ bool reactionHydVarPopulated(int idx) {
  * stops scan.
  * @param[out] error_col 1-based first source spelling match for refused variable, otherwise-1;
  * reset on entry.
- * @param[in] tank True also reports Q, U, RE, US and FF, which tanks do not supply.
+ * @param[in] context Context code of reactionContextDiagnostic.
  * @return Descriptive refusal for first direct unpopulated PUSH_HYDVAR, or empty. Does not
- * recurse term references or distinguish groundwater/wet context; reactionContextDiagnostic
- * handles scoped policy. String allocation may throw; no model/pool/clock mutation.
+ * recurse term references; reactionContextDiagnostic does. String allocation may throw; no
+ * model/pool/clock mutation.
  */
 std::string unpopulatedHydVarDiagnostic(const std::string& src, const std::vector<RxToken>& pool,
-                                        const RxExprSpan& span, int& error_col, bool tank) {
+                                        const RxExprSpan& span, int& error_col, int context) {
     error_col = -1;
     for (int k = span.begin; k < span.begin + span.len; ++k) {
         if (k < 0 || static_cast<std::size_t>(k) >= pool.size())
             break;
         const RxToken& t = pool[static_cast<std::size_t>(k)];
-        const bool pipe_only = t.idx >= int(RxHydVar::Q) && t.idx <= int(RxHydVar::FF);
-        if (t.op != RxToken::PUSH_HYDVAR ||
-            (reactionHydVarPopulated(t.idx) && !(tank && pipe_only)))
+        if (t.op != RxToken::PUSH_HYDVAR || hydVarAvailable(t.idx, context))
             continue;
         const std::string name = kHydVarNames[t.idx];
         // Column of the first whole-word, case-insensitive occurrence.

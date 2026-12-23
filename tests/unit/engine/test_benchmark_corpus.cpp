@@ -70,6 +70,7 @@ const std::vector<Expected>& corpus() {
         {"/manufactured/reaction-bateman-dissolution-sorption/reference.csv", 11},
         {"/manufactured/reaction-heteroaggregation-host-settling/reference.csv", 11},
         {"/manufactured/reaction-logistic-biofilm-detachment/reference.csv", 11},
+        {"/manufactured/reaction-rain-detachment-shield/reference.csv", 21},
         {"/manufactured/reaction-reversible-heteroaggregation/reference.csv", 11},
         {"/manufactured/xsect-circular-ellipse-reference/reference.csv", 21},
     };
