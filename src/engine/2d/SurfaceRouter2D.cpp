@@ -6513,8 +6513,10 @@ void SurfaceRouter2D::amrApply(SimulationContext& ctx, const std::vector<int>& t
     for (const int p : to_join)
         amr_streak_[static_cast<std::size_t>(p)] = 0;
 
-    RunMesh next = updateRunMesh(run_, *forest_, authored_mesh_, pinned_authored_,
-                                 runMeshDelta(*forest_, run_));
+    RunMeshDelta delta = runMeshDelta(*forest_, run_);
+    const std::vector<int> old_of_new = delta.old_of_new, new_of_old = delta.new_of_old;
+    RunMesh next =
+        updateRunMesh(run_, *forest_, authored_mesh_, pinned_authored_, std::move(delta));
     t_forest.stop();
     perf::ProcessTimer t_transfer(perf::ProcessPhase::surface_amr_transfer);
     auto* marcher = dynamic_cast<ExplicitInertialSolver*>(solver_.get());
@@ -6527,15 +6529,17 @@ void SurfaceRouter2D::amrApply(SimulationContext& ctx, const std::vector<int>& t
     from.qcy = marcher->cellDischargeY();
     // The scalars, pointers and sub-objects carry over; the per-cell arrays are resized by the
     // transfer, so they stay out of the copy.
-    SurfaceStateData transferred;
+    // The buffer is the state the previous adapt replaced: its arrays keep their capacity, and
+    // the copy below leaves it (a vector assigned from an empty one keeps its storage).
+    SurfaceStateData transferred = std::move(amr_spare_state_);
     {
         SurfaceStateData cells;
         cells.swapCellArrays(state_);
         transferred = state_;
         cells.swapCellArrays(state_);
     }
-    const TransferReport rep =
-        transferRunState(*forest_, run_, state_, from, next, transferred, to, options_);
+    const TransferReport rep = transferRunState(*forest_, run_, state_, from, next, transferred, to,
+                                                options_, old_of_new, new_of_old);
     t_transfer.stop();
     perf::ProcessTimer t_rebuild(perf::ProcessPhase::surface_amr_rebuild);
 
@@ -6584,7 +6588,8 @@ void SurfaceRouter2D::amrApply(SimulationContext& ctx, const std::vector<int>& t
     // Swap in the new run mesh and state.
     run_ = std::move(next);
     mesh_ = run_.identity ? authored_mesh_ : run_.mesh;
-    state_ = std::move(transferred);
+    std::swap(state_, transferred);
+    amr_spare_state_ = std::move(transferred); // the replaced state: the next adapt's buffer
     state_.boundary = &boundary_;
     amrRefreshLevels();
     if (!amr_infil_rate_.empty())

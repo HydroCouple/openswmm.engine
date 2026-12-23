@@ -677,6 +677,30 @@ RunMesh updateRunMesh(const RunMesh& prev, const RefinementForest& f, const Mesh
     return r;
 }
 
+void runCellMaps(const RunMesh& from, const RunMesh& to, std::vector<int>& old_of_new,
+                 std::vector<int>& new_of_old) {
+    if (from.cells_of_node.size() != to.cells_of_node.size())
+        throw std::invalid_argument("runCellMaps: the run meshes are of different forests");
+    const int no = from.mesh.n_cells(), nn = to.mesh.n_cells();
+    old_of_new.assign(static_cast<std::size_t>(nn), -1);
+    new_of_old.assign(static_cast<std::size_t>(no), -1);
+    for (int n = 0; n < nn; ++n) {
+        const auto un = static_cast<std::size_t>(n);
+        const bool green = to.level[un] < 0;
+        for (const int o : from.cells_of_node[static_cast<std::size_t>(to.leaf.node[un])]) {
+            if (o < 0 || (from.level[static_cast<std::size_t>(o)] < 0) != green)
+                continue;
+            if (from.mesh.cell_vertex(o, 0) == to.mesh.cell_vertex(n, 0) &&
+                from.mesh.cell_vertex(o, 1) == to.mesh.cell_vertex(n, 1) &&
+                from.mesh.cell_vertex(o, 2) == to.mesh.cell_vertex(n, 2)) {
+                old_of_new[un] = o;
+                new_of_old[static_cast<std::size_t>(o)] = n;
+                break;
+            }
+        }
+    }
+}
+
 bool familyMayCoarsen(const RefinementForest& f, const RunMesh& run, const MeshData& a, int parent,
                       int min_level, std::string* why) {
     const auto fail = [&](const std::string& what) {

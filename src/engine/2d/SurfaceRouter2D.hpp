@@ -1915,6 +1915,9 @@ private:
     std::vector<std::int8_t> amr_streak_; ///< per forest node: consecutive eligible checks
     std::vector<std::uint8_t> amr_wet_, amr_front_; ///< amrMark's scratch, kept between checks
     std::vector<double> amr_reach_;
+    /// The state buffer an adapt transfers into; the state it replaces becomes the next one's
+    /// buffer, so the per-cell arrays keep their capacity from adapt to adapt.
+    SurfaceStateData amr_spare_state_;
     double amr_gage_to_si_ = 1.0;         ///< the gage-coordinate factor interp_ was built with
     /// A5' D4: the held infiltration rate per authored cell (the run cells hold its area-weighted
     /// sum), and per run cell the applied depth of the routing step being booked.

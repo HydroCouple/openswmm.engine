@@ -122,6 +122,18 @@ RunMesh updateRunMesh(const RunMesh& prev, const RefinementForest& forest, const
                       std::span<const std::uint8_t> pinned_authored, RunMeshDelta delta);
 
 /**
+ * @brief The cell maps between two run meshes of one forest, by the rule of runMeshDelta(): a
+ * cell of `to` is a cell of `from` when `from` has a cell of the same node with the same three
+ * vertices and the same green flag.
+ * @param[in] from, to Run meshes of the same forest.
+ * @param[out] old_of_new Per cell of `to`: its cell in `from`, -1 when none.
+ * @param[out] new_of_old Per cell of `from`: its cell in `to`, -1 when none.
+ * @throws std::invalid_argument if the two were built over different forests (node counts).
+ */
+void runCellMaps(const RunMesh& from, const RunMesh& to, std::vector<int>& old_of_new,
+                 std::vector<int>& new_of_old);
+
+/**
  * @brief The mesh-side part of plan §4.1 rule 1: may this family be joined?
  * @details True when `parent` is a split node whose four children are leaves at or above
  * `min_level` + 1, none of the children's run cells is pinned, no same-level neighbor across a

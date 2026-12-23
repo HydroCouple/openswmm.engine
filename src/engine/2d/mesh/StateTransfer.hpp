@@ -20,6 +20,7 @@
  * total goes to the new cells by their share of the group's water, by area when the group is
  * dry, so the total is exact and a uniform concentration stays uniform.
  */
+#include <span>
 #include <vector>
 
 #include "../data/SolverOptions2D.hpp"
@@ -68,6 +69,20 @@ TransferReport transferRunState(const RefinementForest& forest, const RunMesh& f
                                 const SurfaceStateData& s_from, const MomentumFields& m_from,
                                 const RunMesh& to, SurfaceStateData& s_to, MomentumFields& m_to,
                                 const SolverOptions2D& opts);
+
+/**
+ * @brief transferRunState() given the cell maps between `from` and `to` (a RunMeshDelta's, or
+ * runCellMaps()), so the unchanged cells are copied in runs straight from the maps and only the
+ * changed cells are grouped by forest node. The form without the maps computes them first.
+ * @param[in] old_of_new Per cell of `to`: its cell in `from`, -1 when added.
+ * @param[in] new_of_old Per cell of `from`: its cell in `to`, -1 when removed.
+ * @throws std::invalid_argument as the form without the maps, or when a map does not fit.
+ */
+TransferReport transferRunState(const RefinementForest& forest, const RunMesh& from,
+                                const SurfaceStateData& s_from, const MomentumFields& m_from,
+                                const RunMesh& to, SurfaceStateData& s_to, MomentumFields& m_to,
+                                const SolverOptions2D& opts, std::span<const int> old_of_new,
+                                std::span<const int> new_of_old);
 
 /**
  * @brief Copy into `dst` exactly the per-cell and per-vertex fields transferRunState() fills,
