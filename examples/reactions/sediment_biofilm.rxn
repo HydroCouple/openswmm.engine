@@ -1,0 +1,65 @@
+; Closure library: biofilm growth, detachment and sloughing. Metric units.
+; Coefficients are illustrative, NOT calibrated.
+;
+; BULK (mg/L)  X_sus    detached biomass in the water
+; WALL (mg/m2) X_bf     attached biofilm biomass
+;              X_grown  cumulative growth (a tally, not a material store)
+;
+; Conservation: biomass is NOT conserved, because growth creates it and no
+; substrate or nutrient is consumed or tracked. What does close is the budget
+;   X_sus + X_bf - X_grown = initial X_bf
+; (mass = X_sus*litres, WALL*reference area), so every gram detached or sloughed
+; appears in X_sus. No solids are involved and X_sus does not settle or decay.
+;
+; CLOSURE growth (logistic)  grow = MU * X_bf * (1 - X_bf/XMAX)          [mg/m2/s]
+;   MU [1/s], XMAX carrying capacity [mg/m2].
+; CLOSURE detachment         det = KDET * X_bf                           [mg/m2/s]
+;   First order, KDET [1/s].
+; CLOSURE sloughing          TAU = RHO * US^2                            [Pa]
+;                            Ksl = K_SL * MAX(TAU/TAU_SL - 1, 0)         [1/s]
+;   TAU_SL shear threshold [Pa], K_SL rate at twice the threshold [1/s].
+;   Pipes only: tanks have no US, so the pond biofilm does not slough.
+; AV is wetted area per litre of water [m2/L]: WALL loss F pairs with BULK +F*AV.
+[REACTION_OPTIONS]
+SOLVER RK5
+COUPLING FULL
+RATE_UNITS SEC
+WALL_GEOMETRY YES
+AREA_UNITS M2
+ATOL 1.0e-8
+RTOL 1.0e-6
+
+[REACTION_SPECIES]
+BULK X_sus MG
+WALL X_bf MG
+WALL X_grown MG
+
+[REACTION_COEFFICIENTS]
+CONSTANT MU 1.0e-4         ; 1/s
+CONSTANT XMAX 5000         ; mg/m2
+CONSTANT KDET 1.0e-5       ; 1/s
+CONSTANT RHO 1000          ; kg/m3
+CONSTANT TAU_SL 2.0        ; Pa
+CONSTANT K_SL 1.0e-4       ; 1/s
+
+[REACTION_TERMS]
+grow MU * X_bf * (1 - X_bf / XMAX)
+det KDET * X_bf
+TAU RHO * US^2
+Ksl K_SL * MAX(TAU / TAU_SL - 1, 0)
+
+[REACTION_PIPES]
+RATE X_bf    grow - det - Ksl * X_bf
+RATE X_grown grow
+RATE X_sus   (det + Ksl * X_bf) * AV
+
+[REACTION_TANKS]
+RATE X_bf    grow - det
+RATE X_grown grow
+RATE X_sus   det * AV
+
+[REACTION_WALLS]
+NODE Pond 200              ; pond bed area, m2
+
+[REACTION_QUALITY]
+GLOBAL X_bf 500

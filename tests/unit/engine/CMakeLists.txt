@@ -285,10 +285,12 @@ add_gtest_unit(test_engine_reactions
     test_reaction_expressions.cpp
     test_reaction_integrators.cpp
     test_reaction_sediment_closed_forms.cpp
+    test_reaction_sediment_examples.cpp
     test_reaction_legacy_binding.cpp
 )
 target_compile_definitions(test_engine_reactions PRIVATE
     "BENCHMARK_DATA_DIR=\"${PROJECT_SOURCE_DIR}/tests/benchmarks\""
+    "SEDIMENT_EXAMPLES_DIR=\"${PROJECT_SOURCE_DIR}/examples/reactions\""
 )
 # BW-MSX (2026-09-19): reactions-component species build up / wash off by the
 # pollutant relations (OVERLAND plan §8.9).

@@ -1,0 +1,49 @@
+[TITLE]
+Sediment closures: particle dissolution and kinetic sorption to background solids
+[OPTIONS]
+FLOW_UNITS CMS
+FLOW_ROUTING DYNWAVE
+QUALITY_SOLVER LEGACY
+START_DATE 01/01/2026
+START_TIME 00:00:00
+END_DATE 01/01/2026
+END_TIME 4:00:00
+ROUTING_STEP 2
+VARIABLE_STEP 0
+REPORT_STEP 00:05:00
+[JUNCTIONS]
+J1 101.0 2 0 0 0
+J2 100.4 2 0 0 0
+[STORAGE]
+Pond 99.0 3 0.5 FUNCTIONAL 0 0 200 0 0
+[OUTFALLS]
+Outlet 98.5 FREE NO
+[CONDUITS]
+C1 J1 J2 150 0.013 0 0 0
+C2 J2 Pond 150 0.013 0 0.5 0
+C3 Pond Outlet 100 0.013 0.5 0 0
+[XSECTIONS]
+C1 CIRCULAR 0.8 0 0 0
+C2 CIRCULAR 0.8 0 0 0
+C3 CIRCULAR 0.5 0 0 0
+[INFLOWS]
+J1 FLOW   Qin
+J1 C_bg   TSS    CONCEN 1.0 1.0
+J1 P_free Target CONCEN 1.0 1.0
+[TIMESERIES]
+Qin    0:00 0.02
+Qin    1:00 0.02
+Qin    1:30 0.30
+Qin    2:00 0.30
+Qin    2:30 0.03
+Qin    4:00:00 0.02
+TSS    0:00 200
+TSS    4:00 200
+Target 0:00 5
+Target 4:00 5
+[PROCESS_COMPONENTS]
+org.hydrocouple.openswmm.reactions config="sediment_sorption_dissolution.rxn"
+[REPORT]
+INPUT NO
+NODES ALL
+LINKS ALL

@@ -173,6 +173,14 @@ docs/figures/cache/
 !/examples/reactions/wet_pool.rxn
 !/examples/reactions/sediment_prototype.inp
 !/examples/reactions/sediment_prototype.rxn
+!/examples/reactions/sediment_settling_resuspension.inp
+!/examples/reactions/sediment_settling_resuspension.rxn
+!/examples/reactions/sediment_heteroaggregation.inp
+!/examples/reactions/sediment_heteroaggregation.rxn
+!/examples/reactions/sediment_sorption_dissolution.inp
+!/examples/reactions/sediment_sorption_dissolution.rxn
+!/examples/reactions/sediment_biofilm.inp
+!/examples/reactions/sediment_biofilm.rxn
 
 # Reusable mapped-outfall split composition.
 !/examples/hydrocouple/split-outfall/

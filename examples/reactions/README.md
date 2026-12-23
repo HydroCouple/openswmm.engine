@@ -47,6 +47,22 @@ LID units use the separate layer scope demonstrated below.
 - `setpoint`: positive clean-water inflow with a 2 mg/L mixed-store target. All three network solvers report Tank A=2.
 - `sediment_prototype`: uncalibrated sediment and target-particle fate (heteroaggregation, settling, erosion, dissolution, sorption, biofilm) with depth-dependent settling and shear-driven pipe erosion. Reaction terms conserve C_bg+BED, and P_free+P_het+C_dis+C_sorb+PH_BED+S_BED, with WALL densities taken over reference area; the routing ledger lists BULK species only and keeps the transport solver's own continuity error. Uses LEGACY with WALL_GEOMETRY.
 
+## Sediment closure library
+
+Small decks that each isolate reusable `[REACTION_TERMS]` closures, on the same
+two-conduit, pond and outfall network. Formulas and units are in each `.rxn`
+header. Coefficients are illustrative, not calibrated. All use LEGACY with
+WALL_GEOMETRY and RK5. Mass is BULK concentration times water volume, or WALL
+density times reference area; the engine test
+`test_reaction_sediment_examples.cpp` checks each invariant.
+
+| Deck | Closures | Invariant |
+| --- | --- | --- |
+| `sediment_settling_resuspension` | depth-dependent settling; excess-shear resuspension (pipes) | C_bg + BED |
+| `sediment_heteroaggregation` | number-form heteroaggregation with shear kernel (pipes), breakup, settling | C_bg + BED; P_free + P_het + PH_BED |
+| `sediment_sorption_dissolution` | dissolution; kinetic linear sorption; settling | C_bg + BED; P_free + C_dis + C_sorb + S_BED |
+| `sediment_biofilm` | logistic growth; detachment; shear sloughing (pipes) | X_sus + X_bf - X_grown = initial X_bf. Biomass itself is not conserved: growth creates it, and no substrate is tracked |
+
 The engine tests separately qualify full native continuation across network solvers,
 wet/dry inventories, bioretention/permeable-pavement layers and bucket/Richards
 storage nodes. Partial capture, covered barrels, WALL porous chemistry and active
