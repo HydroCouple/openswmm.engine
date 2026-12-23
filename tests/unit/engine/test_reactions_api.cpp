@@ -41,6 +41,7 @@
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <utility>
 
 #include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_reactions.h>
@@ -202,7 +203,7 @@ TEST_F(ReactionsApiTest, FunctionVocabularyMatchesTheCompiler) {
     EXPECT_EQ(n_binary, 3);
 
     const int nh = swmm_reaction_hydvar_count();
-    EXPECT_EQ(nh, 14); // Existing IDs retain their order; groundwater variables append.
+    EXPECT_EQ(nh, 15); // Existing IDs retain their order; new variables append.
     char hname[16], hdesc[128];
     ASSERT_EQ(swmm_reaction_hydvar_get(0, hname, 16, hdesc, 128), SWMM_OK);
     EXPECT_STREQ(hname, "D");
@@ -210,6 +211,8 @@ TEST_F(ReactionsApiTest, FunctionVocabularyMatchesTheCompiler) {
     EXPECT_STREQ(hname, "GW_THETA");
     ASSERT_EQ(swmm_reaction_hydvar_get(13, hname, 16, hdesc, 128), SWMM_OK);
     EXPECT_STREQ(hname, "GW_DEPTH_M");
+    ASSERT_EQ(swmm_reaction_hydvar_get(14, hname, 16, hdesc, 128), SWMM_OK);
+    EXPECT_STREQ(hname, "RAIN");
     ASSERT_EQ(swmm_reaction_hydvar_get(0, hname, 16, hdesc, 128), SWMM_OK);
     EXPECT_NE(std::string(hdesc).find("Depth"), std::string::npos);
     EXPECT_EQ(swmm_reaction_hydvar_get(nh, hname, 16, hdesc, 128), SWMM_ERR_BADINDEX);
@@ -242,6 +245,23 @@ TEST_F(ReactionsApiTest, ValidationOutcomes) {
               SWMM_ERR_BADPARAM);
     EXPECT_NE(std::string(err).find("hydraulic variable 'U'"), std::string::npos) << err;
     EXPECT_EQ(col, 27);
+
+    // RAIN is a pipe variable (the mesh cells run those); every other reactor refuses it, and
+    // the column is its own even behind a variable that scope does have.
+    for (const int scope : {SWMM_RXN_SCOPE_PIPE, SWMM_RXN_SCOPE_TERM})
+        EXPECT_EQ(swmm_reaction_validate_expression(engine_, scope, "DT * rain", err, 256, &col),
+                  SWMM_OK)
+            << err;
+    const std::pair<int, std::string> refused[] = {
+        {SWMM_RXN_SCOPE_TANK, "D * HRT * DT * RAIN"},
+        {SWMM_RXN_SCOPE_SUBSURFACE, "GW_THETA * DT * RAIN"},
+        {SWMM_RXN_SCOPE_SUBCATCHMENT, "TEMP * DT * RAIN"}};
+    for (const auto& [scope, expr] : refused) {
+        EXPECT_EQ(swmm_reaction_validate_expression(engine_, scope, expr.c_str(), err, 256, &col),
+                  SWMM_ERR_BADPARAM);
+        EXPECT_NE(std::string(err).find("hydraulic variable 'RAIN'"), std::string::npos) << err;
+        EXPECT_EQ(col, static_cast<int>(expr.find("RAIN")) + 1);
+    }
 
     // Term scope accepts references to ALL terms (D-RC1).
     EXPECT_EQ(

@@ -176,6 +176,10 @@ Hairer, E. and Wanner, G., *Solving Ordinary Differential Equations II:
 Stiff and Differential-Algebraic Problems*, 2nd ed., Springer-Verlag,
 Berlin, 1996.
 
+Hairsine, P.B. and Rose, C.W., "Rainfall Detachment and Deposition: Sediment
+Transport in the Absence of Flow-Driven Processes", *Soil Science Society of
+America Journal*, 55(2):320-324, 1991.
+
 Haseltine, T.R., "Addition of Garbage to Sewage," *Water and Sewage
 Works*, 1950.
 

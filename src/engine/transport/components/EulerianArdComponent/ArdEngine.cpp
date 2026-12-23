@@ -49,6 +49,7 @@
 #include "../HeatFluxModules/SurfaceExchange.hpp"
 #include "../../fvkernels/SpeciesTransportKernels.hpp"
 #include "../ReactionModule/ReactionArdBinding.hpp"
+#include "../ReactionModule/MsxLegacyTransport.hpp"
 
 namespace openswmm::transport {
 
@@ -250,7 +251,7 @@ constexpr double kMinFischerDepth = 0.01;
  * @param[in,out] ctx Fully resolved hydraulic geometry, pollutant/native species, scalar
  * seeds/options, ARD config and output path. May ensure MSX state, resize/reseed public age/heat
  * arrays and open detail file.
- * @return True when mesh/state setup completes; false with warnings for active WALL profile, no
+ * @return True when mesh/state setup completes; false with warnings for no
  * rows, mesh errors or no cells. Caller decides legacy fallback and exposes warnings; earlier
  * setup may remain.
  * @note Replaces owned mesh/inventories/scratch; rows pollutants, MSX, optional age, final
@@ -269,8 +270,8 @@ bool ArdEngine::init(SimulationContext& ctx) {
     // with the legacy pollutant index) plus the MSX species (rows np..) when
     // a reactions component is active — MSX species are TRANSPORTED under
     // this engine, retiring the R4b element-local limitation here. WALL
-    // species have no transport semantics yet: fall back to LEGACY (whose
-    // R4 binding runs them element-locally) with a precise warning.
+    // species keep their row but it stays zero: their densities are held per
+    // cell in cell_attached_ and per node in msx_node_conc.
     // E2: the class enables come from the one policy
     // (transport::network1DEnables — identical values to the pre-E2 inline
     // derivation: this engine only initialises when IGNORE_QUALITY is NO).
@@ -279,15 +280,8 @@ bool ArdEngine::init(SimulationContext& ctx) {
     const transport::ClassEnables en = transport::network1DEnables(ctx);
     const int np = en.n_pollut;
     int nm = 0;
-    if (transport::ardReactionsActive(ctx)) {
-        if (en.msx_has_wall) {
-            warnings_.push_back("QUALITY_SOLVER EULERIAN_ARD: WALL species have no transport "
-                                "semantics under this engine yet — falling back to LEGACY, "
-                                "which runs them per element (R4).");
-            return false;
-        }
+    if (transport::ardReactionsActive(ctx))
         nm = en.n_msx;
-    }
     // A1a: the reserved __WATER_AGE__ species rides the mesh as the LAST
     // row (after pollutants and MSX): zero-order aging + volume-weighted
     // mixing come free from the shared kernels; loaders deliver per-source
@@ -347,6 +341,9 @@ bool ArdEngine::init(SimulationContext& ctx) {
         return false;
 
     state_.resize(nc, nn, ns);
+    cell_attached_.assign(
+        nm > 0 && en.msx_has_wall ? static_cast<std::size_t>(nm) * static_cast<std::size_t>(nc) : 0,
+        0.0);
 
     const auto unc = static_cast<std::size_t>(nc);
     const auto unf = static_cast<std::size_t>(nf);
@@ -452,10 +449,13 @@ bool ArdEngine::init(SimulationContext& ctx) {
             for (int m = 0; m < nm; ++m) {
                 const std::size_t xi =
                     static_cast<std::size_t>(link) * unm_msx + static_cast<std::size_t>(m);
-                state_.cell_phi[static_cast<std::size_t>(np + m) * unc + uc] =
-                    xi < ctx.reactions.msx_link_conc.size()
-                        ? ctx.reactions.msx_link_conc[xi]
-                        : ctx.reactions.init_global[static_cast<std::size_t>(m)];
+                const double seed = xi < ctx.reactions.msx_link_conc.size()
+                                        ? ctx.reactions.msx_link_conc[xi]
+                                        : ctx.reactions.init_global[static_cast<std::size_t>(m)];
+                if (attachedRow(ctx, np + m))
+                    cell_attached_[static_cast<std::size_t>(m) * unc + uc] = seed;
+                else
+                    state_.cell_phi[static_cast<std::size_t>(np + m) * unc + uc] = seed;
             }
             if (age_row_ >= 0)
                 state_.cell_phi[static_cast<std::size_t>(age_row_) * unc + uc] =
@@ -477,6 +477,8 @@ bool ArdEngine::init(SimulationContext& ctx) {
                 ctx.nodes.conc[und * unp + static_cast<std::size_t>(s)] * node_vol_[und];
         // U2: node MSX seeds from msx_node_conc (see the link loop).
         for (int m = 0; m < nm; ++m) {
+            if (attachedRow(ctx, np + m))
+                continue; // stays in msx_node_conc
             const std::size_t xi = und * unm_msx + static_cast<std::size_t>(m);
             node_mass_[und * uns + static_cast<std::size_t>(np + m)] =
                 (xi < ctx.reactions.msx_node_conc.size()
@@ -983,11 +985,13 @@ void ArdEngine::substep(SimulationContext& ctx, double dt_sub, double load_frac)
             if (nm_ > 0 &&
                 ctx.reactions.msx_ext_mass_in.size() >=
                     static_cast<std::size_t>(ctx.n_nodes()) * static_cast<std::size_t>(nm_))
-                for (int m = 0; m < nm_; ++m)
-                    credit_mass(
-                        uf, static_cast<std::size_t>(np_v + m),
+                for (int m = 0; m < nm_; ++m) {
+                    const double amount =
                         dt_sub * ctx.reactions.msx_ext_mass_in[und * static_cast<std::size_t>(nm_) +
-                                                               static_cast<std::size_t>(m)]);
+                                                               static_cast<std::size_t>(m)];
+                    credit_mass(uf, static_cast<std::size_t>(np_v + m), amount);
+                    bookSpeciesInflow(ctx, m, amount);
+                }
             if (age_row_ >= 0 && und < ctx.water_age_state.node_age_vol_in.size())
                 credit_mass(uf, static_cast<std::size_t>(age_row_),
                             dt_sub * ctx.water_age_state.node_age_vol_in[und]);
@@ -1004,9 +1008,11 @@ void ArdEngine::substep(SimulationContext& ctx, double dt_sub, double load_frac)
                 continue;
             const int f = mesh_.node_vj_face[und];
             const double vol_ext = load_frac * ctx.nodes.qual_vol_in[und];
-            if (f >= 0 && vol_ext > 0.0 && bc_now_[i] > 0.0)
+            if (f >= 0 && vol_ext > 0.0 && bc_now_[i] > 0.0) {
                 credit_mass(static_cast<std::size_t>(f), static_cast<std::size_t>(bc_srow_[i]),
                             vol_ext * bc_now_[i]);
+                bookSpeciesInflow(ctx, bc_srow_[i] - np_v, vol_ext * bc_now_[i]);
+            }
         }
     }
 
@@ -1050,6 +1056,7 @@ void ArdEngine::substep(SimulationContext& ctx, double dt_sub, double load_frac)
                     if (delta < 0.0 && mstore + delta < 0.0)
                         delta = -mstore;
                     mstore += delta;
+                    bookSpeciesInflow(ctx, m, delta);
                 }
             }
             // Persistent user quality mass flux is NOT added here: it is
@@ -1091,8 +1098,10 @@ void ArdEngine::substep(SimulationContext& ctx, double dt_sub, double load_frac)
         if (und < mesh_.node_kind.size() && mesh_.node_kind[und] == fv::kNodeVirtual)
             continue; // routed to the spliced cells in 1a'
         const double vol_ext = load_frac * ctx.nodes.qual_vol_in[und];
-        if (vol_ext > 0.0 && bc_now_[i] > 0.0)
+        if (vol_ext > 0.0 && bc_now_[i] > 0.0) {
             node_mass_[und * uns + static_cast<std::size_t>(bc_srow_[i])] += vol_ext * bc_now_[i];
+            bookSpeciesInflow(ctx, bc_srow_[i] - ctx.n_pollutants(), vol_ext * bc_now_[i]);
+        }
     }
 
     // 1c. Face INFLOWS are mixed in before the donor is read, for the same
@@ -1363,6 +1372,7 @@ void ArdEngine::substep(SimulationContext& ctx, double dt_sub, double load_frac)
                 dphi = -phi;
             }
             phi += dphi;
+            bookSpeciesInflow(ctx, src_srow_[i] - ctx.n_pollutants(), dphi * a * mesh_.cell_dx[uc]);
         }
         if (shortfall > 0.0)
             quality::bookNegativeCellSourceClamp(ctx, src_crow_[i], shortfall);
@@ -1410,6 +1420,9 @@ void ArdEngine::step(SimulationContext& ctx, double dt) {
     // conc_old bookkeeping matches the legacy engine's convention.
     ctx.links.conc_old = ctx.links.conc;
     ctx.nodes.conc_old = ctx.nodes.conc;
+
+    if (!cell_attached_.empty())
+        transport::armMsxRoutingLedger(ctx);
 
     projectHydraulics(ctx, dt);
     if (disp_active_)
@@ -1522,7 +1535,10 @@ void ArdEngine::step(SimulationContext& ctx, double dt) {
                              mesh_.cell_dx.data(), mesh_.n_cells(), node_mass_.data(),
                              node_vol_.data(), static_cast<int>(node_vol_.size()),
                              ctx.n_pollutants(), state_.n_species, kMinStoreVol, temp_row_,
-                             mesh_.cell_conduit.data(), mesh_.conduit_link.data());
+                             mesh_.cell_conduit.data(), mesh_.conduit_link.data(), nullptr, nullptr,
+                             cell_attached_.empty() ? nullptr : cell_attached_.data(),
+                             cell_attached_.empty() ? nullptr : ctx.reactions.msx_node_conc.data());
+    reactStructureWalls(ctx, dt);
 
     // H6b-ARD: bed/channel SOLUTE exchange, per cell, in the same Lie-split
     // slot as the other source stages — after reactions so the bed sees the
@@ -1535,6 +1551,59 @@ void ArdEngine::step(SimulationContext& ctx, double dt) {
     if (detail_active_) {
         detail_time_s_ += dt;
         writeDetailRows(ctx);
+    }
+}
+
+/**
+ * @brief Test whether a state row is a WALL species' (held at zero, never transported).
+ * @param[in] ctx Matching reaction species flags.
+ * @param[in] row Flattened state row; pollutant, age and temperature rows return false.
+ * @return True for a WALL species row of an owner that holds attached densities.
+ */
+bool ArdEngine::attachedRow(const SimulationContext& ctx, int row) const {
+    const int m = row - ctx.n_pollutants();
+    return !cell_attached_.empty() && m >= 0 && m < nm_ &&
+           ctx.reactions.species_is_wall[static_cast<std::size_t>(m)] != 0;
+}
+
+/**
+ * @brief Book reaction-species mass entering the network from outside.
+ * @param[in,out] ctx Armed species routing ledger.
+ * @param[in] m Reaction species index.
+ * @param[in] mass Signed concentration*ft3 actually added to the state.
+ */
+void ArdEngine::bookSpeciesInflow(SimulationContext& ctx, int m, double mass) const {
+    if (!cell_attached_.empty())
+        ctx.reactions.msx_ledger.inflow[static_cast<std::size_t>(m)] += mass;
+}
+
+/**
+ * @brief React the attached species of links that have no cells, as LEGACY does.
+ * @param[in,out] ctx Published link concentrations; only WALL entries of msx_link_conc change.
+ * @param[in] dt Accepted routing seconds.
+ * @note Pumps, orifices, weirs, outlets and DUMMY conduits hold no water. WALL_GEOMETRY YES
+ * therefore never reacts them; without it LEGACY integrates their density against the donor
+ * node's water, and the bulk side has no store to act on.
+ */
+void ArdEngine::reactStructureWalls(SimulationContext& ctx, double dt) {
+    auto& rx = ctx.reactions;
+    if (cell_attached_.empty() || rx.wall_geometry)
+        return;
+    const auto unm = static_cast<std::size_t>(nm_);
+    const auto unp = static_cast<std::size_t>(ctx.n_pollutants());
+    std::vector<double> block(unm);
+    for (const int link : mesh_.struct_link) {
+        if (link < 0 || link >= ctx.n_links())
+            continue;
+        const auto ul = static_cast<std::size_t>(link);
+        double* held = &rx.msx_link_conc[ul * unm];
+        std::copy_n(held, unm, block.begin());
+        reactSpeciesBlock(ctx, false, dt, block.data(),
+                          unp > 0 ? &ctx.links.conc[ul * unp] : nullptr, 0.0,
+                          temp_row_ >= 0 ? ctx.heat_state.link_temp[ul] : rx.default_temp_c, link);
+        for (std::size_t m = 0; m < unm; ++m)
+            if (rx.species_is_wall[m])
+                held[m] = block[m];
     }
 }
 
@@ -1582,7 +1651,8 @@ void ArdEngine::absorbTreatedNodeConc(SimulationContext& ctx) {
  * @brief Append every cell/node carried concentration to the open diagnostic CSV stream.
  * @param[in] ctx Stable native link/node/species names matching state rows.
  * @note Requires active open writer. Uses private detail_time_s elapsed seconds, cell index
- * local to conduit and node cell0. Values in declared concentration/age seconds/degC; tiny node
+ * local to conduit and node cell0. Values in declared concentration/age seconds/degC, a WALL
+ * species' density per AREA_UNITS; tiny node
  * volume yields0. Names emitted unquoted, stream failure not converted to an engine error here;
  * normal iostream policy applies. No physical/clock/ledger mutation; output writes/temporary
  * strings can fail after partial rows.
@@ -1613,7 +1683,10 @@ void ArdEngine::writeDetailRows(SimulationContext& ctx) {
             for (int s = 0; s < ns; ++s)
                 detail_out_ << detail_time_s_ << ',' << lname << ",L," << i << ','
                             << species_name(s) << ','
-                            << state_.cell_phi[static_cast<std::size_t>(s) * unc + uc] << '\n';
+                            << (attachedRow(ctx, s)
+                                    ? cell_attached_[static_cast<std::size_t>(s - np) * unc + uc]
+                                    : state_.cell_phi[static_cast<std::size_t>(s) * unc + uc])
+                            << '\n';
         }
     }
     const int nn = std::min(ctx.n_nodes(), static_cast<int>(node_vol_.size()));
@@ -1622,9 +1695,10 @@ void ArdEngine::writeDetailRows(SimulationContext& ctx) {
         const double vol = node_vol_[und];
         const std::string& nname = ctx.node_names.names()[und];
         for (int s = 0; s < ns; ++s) {
-            const double c = (vol > kMinStoreVol)
-                                 ? node_mass_[und * uns + static_cast<std::size_t>(s)] / vol
-                                 : 0.0;
+            const double c =
+                attachedRow(ctx, s) ? ctx.reactions.msx_node_conc[und * std::size_t(nm_) + (s - np)]
+                : (vol > kMinStoreVol) ? node_mass_[und * uns + static_cast<std::size_t>(s)] / vol
+                                       : 0.0;
             detail_out_ << detail_time_s_ << ',' << nname << ",N,0," << species_name(s) << ',' << c
                         << '\n';
         }
@@ -1940,7 +2014,9 @@ void ArdEngine::applyHeatFluxes(SimulationContext& ctx, double dt) {
  * init.
  * @note Conduit means weighted by native cell volume; tiny pool concentration0 except thermal
  * value retained unless water>one litre. Node concentrations from stored mass/water, same
- * thermal threshold. Structures copy signed-flow donor node values, even at zero flow selecting
+ * thermal threshold. A WALL species' link value is the length-weighted mean density of the
+ * conduit's cells; its node and structure entries are the held state and are left alone.
+ * Structures copy signed-flow donor node values, even at zero flow selecting
  * node1. Does not copy current pollutant values to old histories or advance clocks. Allocation
  * can leave partial publication; exclusive completed owner/context, no separate mass ledger
  * booking.
@@ -1983,6 +2059,19 @@ void ArdEngine::publish(SimulationContext& ctx) {
         for (int s = 0; s < ns; ++s) {
             const auto sb = static_cast<std::size_t>(s);
             double m = 0.0, vol = 0.0;
+            if (attachedRow(ctx, s)) {
+                // Cell shares of the reference wall go with length, so this mean
+                // times the conduit's reference area is the attached inventory.
+                for (int i = 0; i < n; ++i) {
+                    const auto uc = static_cast<std::size_t>(b + i);
+                    m += mesh_.cell_dx[uc] *
+                         cell_attached_[static_cast<std::size_t>(s - np) * unc + uc];
+                    vol += mesh_.cell_dx[uc];
+                }
+                rx.msx_link_conc[static_cast<std::size_t>(link) * unm +
+                                 static_cast<std::size_t>(s - np)] = m / vol;
+                continue;
+            }
             for (int i = 0; i < n; ++i) {
                 const auto uc = static_cast<std::size_t>(b + i);
                 const double dv = state_.cell_a[uc] * mesh_.cell_dx[uc];
@@ -2029,6 +2118,8 @@ void ArdEngine::publish(SimulationContext& ctx) {
                 donor = face_q_[face] >= 0 ? mesh_.face_cl[face] : mesh_.face_cr[face];
         }
         for (int s = 0; s < ns; ++s) {
+            if (attachedRow(ctx, s))
+                continue;
             const double conc =
                 donor >= 0
                     ? state_.cell_phi[static_cast<std::size_t>(s) * unc + donor]
@@ -2067,9 +2158,12 @@ void ArdEngine::publish(SimulationContext& ctx) {
         for (int s = 0; s < np; ++s)
             ctx.links.conc[static_cast<std::size_t>(link) * unp + static_cast<std::size_t>(s)] =
                 ctx.nodes.conc[ud * unp + static_cast<std::size_t>(s)];
-        for (int m2 = 0; m2 < nm; ++m2)
+        for (int m2 = 0; m2 < nm; ++m2) {
+            if (attachedRow(ctx, np + m2))
+                continue;
             rx.msx_link_conc[static_cast<std::size_t>(link) * unm + static_cast<std::size_t>(m2)] =
                 rx.msx_node_conc[ud * unm + static_cast<std::size_t>(m2)];
+        }
         if (age_row_ >= 0 && static_cast<std::size_t>(link) < ctx.water_age_state.link_age.size() &&
             ud < ctx.water_age_state.node_age.size())
             ctx.water_age_state.link_age[static_cast<std::size_t>(link)] =
@@ -2089,6 +2183,7 @@ void ArdEngine::publish(SimulationContext& ctx) {
 
 /**
  * @brief Sum represented inventory over cells and physical node stores for every carried row.
+ * A WALL species' row is zero: its inventory is density times reactionWallArea, not in the water.
  * @param[in] ctx Unused context retained for diagnostics interface.
  * @return Owning total-row vector of concentration*ft3 inventories, age s*ft3, temperature
  * degC*ft3; no litre/user-mass or heat-capacity conversion. No physical/clock mutation, array
@@ -2156,6 +2251,10 @@ std::string ArdEngine::checkpointState() const {
         auto warned = warned_cfl_clamp_;
         ardRestartFields(a, state);
         a(mass, volume, flux, warnings, warned);
+        if (!cell_attached_.empty()) {
+            auto attached = cell_attached_;
+            a(attached);
+        }
     }
     return a.bytes();
 }
@@ -2182,10 +2281,12 @@ void ArdEngine::restoreCheckpointState(const std::string& bytes, SimulationConte
         ardRestartFields(a, state_);
         a.fixed(node_mass_, node_vol_, face_q_);
         a(warnings_, warned_cfl_clamp_);
-        for (const auto* v :
-             {&state_.cell_a, &state_.cell_q, &state_.cell_h, &state_.node_volume,
-              &state_.node_head, &state_.node_surf_area, &state_.node_overflow,
-              &state_.node_overflow_vol, &state_.cell_phi, &node_mass_, &node_vol_, &face_q_})
+        if (!cell_attached_.empty())
+            a.fixed(cell_attached_);
+        for (const auto* v : {&state_.cell_a, &state_.cell_q, &state_.cell_h, &state_.node_volume,
+                              &state_.node_head, &state_.node_surf_area, &state_.node_overflow,
+                              &state_.node_overflow_vol, &state_.cell_phi, &node_mass_, &node_vol_,
+                              &face_q_, &cell_attached_})
             for (double value : *v)
                 if (!std::isfinite(value))
                     throw std::runtime_error("Nonfinite ARD checkpoint state.");

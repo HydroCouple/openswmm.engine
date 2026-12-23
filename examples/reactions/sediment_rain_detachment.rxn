@@ -1,0 +1,63 @@
+; Closure library: rain detachment with a deposited-layer shield (Hairsine and
+; Rose, one size class) on the cells of a 2D mesh. Metric units.
+; Coefficients are illustrative, NOT calibrated.
+;
+; BULK (mg/L)  C     suspended sediment
+; WALL (mg/m2) SOIL  original soil that rain can still detach
+;              DEP   deposited layer lying on it
+;
+; Invariant (mass = C*litres + (SOIL+DEP)*area): C + SOIL + DEP, less what the
+; water carries out of the domain.
+;
+; RAIN is the rainfall intensity on the cell [mm/hr], 0 in a conduit, where
+; only the settling below acts.
+; P = RAIN / 3600                          rainfall in litres/m2/s (1 mm = 1 L/m2)
+; CLOSURE shield        H   = MIN(DEP / M_STAR, 1)                       [-]
+;   M_STAR deposited mass that shields the soil completely [mg/m2].
+; CLOSURE detachment    e   = A_DET * P * (1 - H) * MIN(SOIL / S_LIM, 1) [mg/m2/s]
+;   A_DET detachability of the original soil, mg per litre of rain. The last
+;   factor is 1 until less than S_LIM [mg/m2] is left and then falls to 0 with
+;   SOIL, so detachment stops as the soil runs out.
+; CLOSURE redetachment  e_d = A_RED * P * H                              [mg/m2/s]
+;   A_RED detachability of the deposited layer [mg/L]; H is 0 when DEP is.
+; CLOSURE deposition    Ks  = WS / MAX(D, D_MIN)                         [1/s]
+;   WS settling velocity [m/s], D depth [m]. The flux Ks*C/AV is WS*C.
+; Both detachabilities are taken as independent of the water depth. Deep water
+; damps the impact, so do not read the closure beyond shallow sheet flow.
+; AV is bed area per litre of water [m2/L]: BULK +F*AV pairs with WALL -F.
+[REACTION_OPTIONS]
+SOLVER RK5
+COUPLING FULL
+RATE_UNITS SEC
+WALL_GEOMETRY YES
+AREA_UNITS M2
+ATOL 1.0e-8
+RTOL 1.0e-6
+
+[REACTION_SPECIES]
+BULK C MG
+WALL SOIL MG
+WALL DEP MG
+
+[REACTION_COEFFICIENTS]
+CONSTANT A_DET 2.0e4       ; mg/L
+CONSTANT A_RED 2.0e5       ; mg/L
+CONSTANT M_STAR 5.0e4      ; mg/m2
+CONSTANT S_LIM 1.0e3       ; mg/m2
+CONSTANT WS 1.0e-3         ; m/s
+CONSTANT D_MIN 1.0e-4      ; m
+
+[REACTION_TERMS]
+P RAIN / 3600
+H MIN(DEP / M_STAR, 1)
+e A_DET * P * (1 - H) * MIN(SOIL / S_LIM, 1)
+e_d A_RED * P * H
+Ks STEP(AV) * WS / MAX(D, D_MIN)
+
+[REACTION_PIPES]
+RATE C    (e + e_d) * AV - Ks * C
+RATE SOIL -e
+RATE DEP  Ks * C / MAX(AV, 1.0e-12) - e_d
+
+[REACTION_PARTICLES]
+C DEP

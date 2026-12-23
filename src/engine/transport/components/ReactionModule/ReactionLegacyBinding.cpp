@@ -480,4 +480,23 @@ void warnIfLegacyBindingBypassed(SimulationContext& ctx) {
     // transported on the mesh. The R4-era warning is retired.
 }
 
+/**
+ * @brief Name the first species whose pipe expression reads RAIN, directly or by a term.
+ * @param[in] ctx Compiled reaction system of a model whose mesh, if any, carries no species.
+ * @return Warning text, or empty when no pipe expression reads it. No mutation.
+ */
+std::string rainWithoutMeshWarning(const SimulationContext& ctx) {
+    const auto& rx = ctx.reactions;
+    if (!legacyReactionsActive(ctx))
+        return {};
+    for (std::size_t s = 0; s < rx.pipe_form.size(); ++s)
+        if (rx.pipe_form[s] != ReactionExprForm::NONE &&
+            reactionReadsHydVar(rx, rx.pipe_expr[s], RxHydVar::RAIN))
+            return "The pipe expression of reaction species '" + rx.species_name[s] +
+                   "' reads 'RAIN', which only the cells of a 2D mesh carrying reaction species "
+                   "supply. This model has none, and conduits receive no rain, so 'RAIN' is 0 "
+                   "throughout.";
+    return {};
+}
+
 } // namespace openswmm::transport

@@ -41,8 +41,9 @@
  *          MSX species are TRANSPORTED on the mesh under this engine (R6):
  *          the ARD state carries n_pollutants + n_msx species rows, so the
  *          R4b element-local limitation does not apply here. WALL species
- *          have no transport semantics yet — a model with WALL species
- *          under EULERIAN_ARD falls back to LEGACY with a warning.
+ *          are attached: they are held outside the transported rows, as a
+ *          density per cell and per node (cell_attached / node_attached), and
+ *          react with the water of their own cell or store.
  *
  *          Failure containment matches R4: a failed integration leaves the
  *          element's block unchanged and warns once per run with the
@@ -70,13 +71,12 @@ namespace openswmm::transport {
 /// the ARD engine's condition for carrying MSX species on the mesh.
 bool ardReactionsActive(const SimulationContext& ctx);
 
-/// True when any declared MSX species is WALL — unsupported under the ARD
-/// engine (no transport semantics for attached species yet); the engine
-/// falls back to LEGACY, whose R4 binding runs them element-locally.
+/// True when any declared MSX species is WALL (attached, never transported).
 bool ardHasWallSpecies(const SimulationContext& ctx);
 
-/// Values per cell in reactArdStage's cell_hydraulics: D, Q, U, RE, US, FF.
-inline constexpr int kReactionHydraulicVars = 6;
+/// Values per cell in reactArdStage's cell_hydraulics: D, Q, U, RE, US, FF in RxHydVar order, then
+/// RAIN.
+inline constexpr int kReactionHydraulicVars = 7;
 
 /**
  * @brief The E4 reaction stage over one routing step.
@@ -95,17 +95,28 @@ inline constexpr int kReactionHydraulicVars = 6;
  * active, else n_pollut).
  * - Argument min_store_vol: Below this volume a store has no meaningful concentration: MSX tank
  * integration is skipped there (mass-form kdecay still applies).
- * - Argument cell_hydraulics: Optional per-cell D, Q, U, RE, US, FF (kReactionHydraulicVars
- * per cell, cell-major; project units). Null: each cell reads its conduit's values.
+ * - Argument cell_hydraulics: Optional per-cell D, Q, U, RE, US, FF, RAIN (kReactionHydraulicVars
+ * per cell, cell-major; project units). Null: each cell reads its conduit's values and RAIN = 0.
  * - Argument cell_av: Optional per-cell contact area per litre of water (AV, AREA_UNITS/L), read
  * under WALL_GEOMETRY YES; a WALL species' row of cell_phi then holds a density on that area.
  * Null: AV from the cell's conduit.
+ * - Argument cell_attached: The 1D network's attached densities (per AREA_UNITS), [m * n_cells + c]
+ * for every reaction species m, only WALL entries used; needs cell_conduit and conduit_link. Given,
+ * the stage follows the LEGACY engine's WALL rules: under WALL_GEOMETRY YES a WALL rate is scaled
+ * by active / reference area and AV is the cell's share of its conduit's wetted wall over the
+ * cell's own litres (shares proportional to cell length); a conduit or cell holding no more than
+ * its share of one litre does not react and keeps its density. Only nodes LEGACY treats as
+ * reactors react. BULK mass reacted and clamped is booked in ReactionData::msx_ledger.
+ * Null: every row of cell_phi / node_mass is the species' own state.
+ * - Argument node_attached: Attached densities per node, [nd * n_species + m]; required with
+ * cell_attached.
  */
 void reactArdStage(SimulationContext& ctx, double dt, double* cell_phi, const double* cell_a,
                    const double* cell_dx, int n_cells, double* node_mass, const double* node_vol,
                    int n_nodes, int n_pollut, int ns_total, double min_store_vol, int temp_row = -1,
                    const int* cell_conduit = nullptr, const int* conduit_link = nullptr,
-                   const double* cell_hydraulics = nullptr, const double* cell_av = nullptr);
+                   const double* cell_hydraulics = nullptr, const double* cell_av = nullptr,
+                   double* cell_attached = nullptr, double* node_attached = nullptr);
 
 } // namespace openswmm::transport
 

@@ -41,8 +41,9 @@
  *          through the shared reaction module. MSX species are TRANSPORTED
  *          on the mesh under this engine — the state carries pollutant
  *          rows first (np-aligned) then the MSX rows; the R4b
- *          element-local limitation is LEGACY-only. WALL species fall
- *          back to LEGACY with a warning.
+ *          element-local limitation is LEGACY-only. WALL species are not
+ *          transported: each cell and each node holds its own attached
+ *          density, and their transported rows stay zero.
  *
  *          Treatment interop, sources/BCs and the mass-balance ledger rows
  *          LANDED with E5a (`cbb9d321`) and E5b (`721ae60c`) — this comment
@@ -230,6 +231,18 @@ private:
     /// U2: MSX species rows carried on the mesh (rows np .. np+nm_-1); the
     /// [INFLOWS] species loads (ReactionData::msx_ext_mass_in) land there.
     int nm_ = 0;
+
+    /// Attached (WALL) densities per cell, per AREA_UNITS of the cell's share
+    /// of its conduit's reference wall: [m * nc + c] over all nm_ species,
+    /// WALL rows used. Empty without a WALL species. The nodes' densities
+    /// live in ReactionData::msx_node_conc. Rows m of cell_phi / node_mass_
+    /// are zero for a WALL species, so transport moves nothing.
+    std::vector<double> cell_attached_;
+    bool attachedRow(const SimulationContext& ctx, int row) const;
+    void reactStructureWalls(SimulationContext& ctx, double dt);
+    /// Book a species mass (conc*ft3) entering the network. Only a system with WALL species
+    /// keeps the species routing ledger under this engine.
+    void bookSpeciesInflow(SimulationContext& ctx, int m, double mass) const;
 
     /// H4: per-cell surface heat exchange (plan §1's source term), the
     /// mesh twin of the LEGACY mirror's whole-link application.

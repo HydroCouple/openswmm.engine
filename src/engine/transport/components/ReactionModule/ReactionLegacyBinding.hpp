@@ -49,6 +49,7 @@
 #define OPENSWMM_ENGINE_TRANSPORT_REACTION_LEGACY_BINDING_HPP
 
 #include <limits>
+#include <string>
 
 namespace openswmm {
 struct SimulationContext;
@@ -103,6 +104,11 @@ void reactLegacyLinks(SimulationContext& ctx, double dt);
 /// this a user who wrote a .rxn file gets a run in which nothing reacted
 /// and nothing said so.
 void warnIfLegacyBindingBypassed(SimulationContext& ctx);
+
+/// Warning naming the first species whose pipe expression reads RAIN, or empty
+/// when none does. For a model without a 2D mesh that carries reaction species:
+/// conduits receive no rain, so RAIN is 0 throughout.
+std::string rainWithoutMeshWarning(const SimulationContext& ctx);
 
 } // namespace openswmm::transport
 

@@ -150,9 +150,10 @@ inventories; state-only hotstarts refuse them.
 `WALL_GEOMETRY YES` enables AV (AREA_UNITS/litre). Conduits derive contact
 from wetted perimeter, physical length and barrels; storage uses explicit
 `[REACTION_WALLS]` areas. WALL density refers to fixed reference area, with
-wetted-fraction kinetics and retained dry mass. ARD falls back to LEGACY for
-WALL systems; LAGRANGIAN refuses them. LEGACY/LAGRANGIAN tank kinetics skip
-zero/sub-litre water; ARD retains its 1e-9 ft³ store threshold.
+wetted-fraction kinetics and retained dry mass. EULERIAN_ARD holds WALL
+densities per mesh cell, so a bed varies along a pipe; LAGRANGIAN refuses WALL
+systems. LEGACY/LAGRANGIAN tank kinetics skip zero/sub-litre water; ARD retains
+its 1e-9 ft³ store threshold, except in WALL systems, which use LEGACY's.
 
 Exact native checkpoint/output continuation is checked for CPU 1D network,
 wet/dry subcatchment and qualified LID chemistry. Heat/age, active 2D chemistry,

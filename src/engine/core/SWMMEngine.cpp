@@ -12043,6 +12043,17 @@ void SWMMEngine::initHydraulics() noexcept {
         set_error(SWMM_ERR_PARSE, ctx_.errors.back().c_str());
     }
 #endif
+    {
+        bool mesh_reacts = false;
+#ifdef OPENSWMM_HAS_2D
+        const auto& tr = surface_router_.state().transport;
+        mesh_reacts = surface_router_.isActive() && tr.n_msx + int(tr.attached_species.size()) > 0;
+#endif
+        const std::string rain =
+            mesh_reacts ? std::string{} : transport::rainWithoutMeshWarning(ctx_);
+        if (!rain.empty())
+            push_report_warning(rain, 0);
+    }
 
     // 1b. Configure OpenMP thread count from THREADS option.
     //     0 = auto (omp_get_max_threads() + heuristics); N = honoured exactly,

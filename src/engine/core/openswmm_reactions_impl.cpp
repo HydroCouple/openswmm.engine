@@ -178,18 +178,16 @@ SWMM_ENGINE_API int swmm_reaction_validate_expression(SWMM_Engine engine, int sc
     int col = -1;
     std::string err = openswmm::transport::compileReactionExpression(expr, sym, pool, span, col);
     // Physics review A1: the editor refuses what the load refuses.
+    const int context = scope == SWMM_RXN_SCOPE_SUBCATCHMENT ? 3
+                        : scope == SWMM_RXN_SCOPE_SUBSURFACE ? 2
+                        : scope == SWMM_RXN_SCOPE_TERM       ? 1
+                        : scope == SWMM_RXN_SCOPE_TANK       ? 5
+                                                             : 0;
     if (err.empty())
-        err =
-            openswmm::transport::reactionContextDiagnostic(rx, pool, span,
-                                                           scope == SWMM_RXN_SCOPE_SUBCATCHMENT ? 3
-                                                           : scope == SWMM_RXN_SCOPE_SUBSURFACE ? 2
-                                                           : scope == SWMM_RXN_SCOPE_TERM       ? 1
-                                                           : scope == SWMM_RXN_SCOPE_TANK       ? 5
-                                                                                          : 0);
+        err = openswmm::transport::reactionContextDiagnostic(rx, pool, span, context);
     if (!err.empty()) {
         int precise = -1;
-        openswmm::transport::unpopulatedHydVarDiagnostic(expr, pool, span, precise,
-                                                         scope == SWMM_RXN_SCOPE_TANK);
+        openswmm::transport::unpopulatedHydVarDiagnostic(expr, pool, span, precise, context);
         if (precise > 0)
             col = precise;
     }

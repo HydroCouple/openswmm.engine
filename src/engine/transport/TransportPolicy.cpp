@@ -418,10 +418,8 @@ Matrix resolve(const SimulationContext& ctx, const Draft* draft) {
             disabled(msx, "IGNORE_QUALITY");
         else
             enabled(msx, nm);
-        if (msx.state == CellState::ENABLED && msxWall &&
-            (draft || ctx.options.quality_solver == QualitySolverKind::EULERIAN_ARD))
-            msx.reason = draft ? "WALL species: solver support confirmed at initialization"
-                               : "WALL species: EULERIAN_ARD falls back to LEGACY";
+        if (msx.state == CellState::ENABLED && msxWall && draft)
+            msx.reason = "WALL species: solver support confirmed at initialization";
 
         Cell& age = m.at(Domain::NETWORK_1D, SpeciesClass::AGE);
         if (!ageOn)
