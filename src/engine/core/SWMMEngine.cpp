@@ -1775,6 +1775,43 @@ int SWMMEngine::initialize() noexcept {
         }
     }
 
+    // The dynamic wave updates a storage unit's depth on MAX(curve area,
+    // MIN_SURFAREA) but reads its volume from the curve. A unit whose curve
+    // never reaches the floor therefore holds more water than it reports,
+    // and routing and quality continuity do not close while its volume
+    // changes (quality manual 8.5.1). Say so at start-up.
+    if (!ctx_.options.ignore_routing && ctx_.options.routing_model == RoutingModel::DYNWAVE) {
+        const int us = ucf::getUnitSystem(static_cast<int>(ctx_.options.flow_units));
+        const double ucf_area = ucf::Ucf[ucf::LENGTH][us] * ucf::Ucf[ucf::LENGTH][us];
+        const double floor_area = (ctx_.options.min_surf_area > 0.0)
+                                      ? ctx_.options.min_surf_area / ucf_area
+                                      : constants::MIN_SURFAREA;
+        for (int i = 0; i < ctx_.n_nodes(); ++i) {
+            const auto ui = static_cast<std::size_t>(i);
+            if (ctx_.nodes.type[ui] != NodeType::STORAGE || ctx_.nodes.storage_area[ui] > 0.0)
+                continue;
+            // A LID storage node keeps its own layered water budget.
+            const int row = ctx_.node_subtypes.storage_row(i);
+            if (row >= 0 && !ctx_.node_subtypes.storages.lid_state[row].cells.empty())
+                continue;
+            const double area = node::getSurfArea(ctx_.nodes, i, ctx_.nodes.full_depth[ui],
+                                                  &ctx_.tables, us, &ctx_.node_subtypes);
+            // Relative slack: a floor set to the unit's own area must not warn.
+            if (area >= floor_area * (1.0 - 1.0e-9))
+                continue;
+            char text[320];
+            std::snprintf(text, sizeof text,
+                          "Storage unit %s: surface area at full depth (%.4g %s) is below "
+                          "MIN_SURFAREA (%.4g %s). Under DYNWAVE its depth is routed on the "
+                          "larger area, so its stored volume, and any routing or quality "
+                          "continuity that depends on it, is understated. Set [OPTIONS] "
+                          "MIN_SURFAREA to the unit's area or enlarge the unit.",
+                          ctx_.node_names.names()[ui].c_str(), area * ucf_area,
+                          us == 0 ? "ft2" : "m2", floor_area * ucf_area, us == 0 ? "ft2" : "m2");
+            ctx_.warnings.push_back(text);
+        }
+    }
+
     // Legacy flowrout_init runs initNodeDepths (with the outfall depths) and
     // initLinkDepths for dynamic wave only; kinematic-wave and steady models
     // start with dry junctions and empty flowless conduits. Run for them, the
