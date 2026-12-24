@@ -388,7 +388,10 @@ void validateView(const J& v, const SimulationContext& ctx) {
     }
 }
 void balance(J& j, SimulationContext::MassBalance2D& b, bool read) {
+    // Counted, not written out: a field added below must not leave the reader's check behind.
+    std::size_t fields = 1; // tier_cells
 #define FIELD(name)                                                                                \
+    ++fields;                                                                                      \
     if (read)                                                                                      \
         b.name = scalar<decltype(b.name)>(j.at(#name));                                            \
     else                                                                                           \
@@ -426,7 +429,7 @@ void balance(J& j, SimulationContext::MassBalance2D& b, bool read) {
     FIELD(amr_cells_max)
 #undef FIELD
     if (read) {
-        need(j.size() == 26, "Material balance fields differ");
+        need(j.size() == fields, "Material balance fields differ");
         const auto& a = j.at("tier_cells");
         need(a.is_array() && a.size() == 8, "Invalid material tier extent");
         for (int k = 0; k < 8; ++k)
