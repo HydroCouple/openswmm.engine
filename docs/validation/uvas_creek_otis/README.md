@@ -5,13 +5,17 @@ transport of a conservative tracer (chloride) and a sorbing tracer (strontium)
 through a 669 m reach of Uvas Creek, California, compared with the USGS OTIS
 model run on its own shipped inputs (applications 1 and 2 of Runkel, 1998).
 
-**Result: not qualified at the thresholds set beforehand.** The engine is
-close to OTIS (efficiency 0.97 to 1.00 at every station) and conserves mass,
-but it fails the timing or peak thresholds at the two or three downstream
-stations for both species. A diagnostic against an exact solution traces the
-peak error to the engine: longitudinal dispersion under `EULERIAN_ARD` does
-not act across junctions, and this model needs junctions to take in lateral
-inflow. See `review.md`.
+**Result: `EULERIAN_ARD` meets the thresholds set beforehand, after one engine
+correction made because of this record.** Chloride passes at 5 of 5 stations.
+Strontium passes at 4 of 5; at the fifth (619 m) three of the four criteria
+pass and the fourth cannot be evaluated, because the OTIS curve itself has not
+fallen back through half its peak by the end of the run. `LEGACY` does not
+meet the thresholds, and `LAGRANGIAN` refuses the model.
+
+The first comparison did not qualify (3 of 5 and 2 of 5). A diagnostic traced
+that to the engine: dispersion under `EULERIAN_ARD` stopped at junctions. The
+engine now solves dispersion across junctions, and the thresholds were not
+changed. Both sets of results are in `review.md`.
 
 ## What is compared
 
@@ -31,18 +35,22 @@ Every physical number is read from the OTIS input files by
 Pass needs efficiency of at least 0.99, peak within 2 %, and half-rise and
 half-fall times within 6 minutes (`acceptance.json`, written first).
 
-| Case | Stations passing | Worst peak error | Worst timing error |
-|---|---|---|---|
-| Chloride, `EULERIAN_ARD`, 36 conduits | 3 of 5 | +11.7 % at 619 m | -6.6 min at 433 m |
-| Chloride, `LEGACY`, 36 conduits | 3 of 5 | +2.6 % at 619 m | -7.2 min at 433 m |
-| Chloride, `EULERIAN_ARD`, 6 conduits (added later) | 2 of 5 | +4.3 % at 619 m | -7.8 min at 433 m |
-| Strontium, `EULERIAN_ARD`, 36 conduits | 2 of 5 | +10.8 % at 433 m | -7.0 min at 433 m |
-| Strontium, `LEGACY`, 36 conduits | 2 of 5 | +4.1 % at 433 m | -10.9 min at 433 m |
-| Strontium, `EULERIAN_ARD`, 6 conduits (added later) | 3 of 5 | +7.3 % at 433 m | -9.3 min at 433 m |
+| Case | Stations passing | Lowest efficiency | Worst peak error | Worst timing error |
+|---|---|---|---|---|
+| Chloride, `EULERIAN_ARD`, 36 conduits | 5 of 5 | 0.9996 | -1.1 % at 105 m | -1.1 min at 619 m |
+| Chloride, `EULERIAN_ARD`, half cell size and step | 5 of 5 | 0.9996 | -1.2 % at 105 m | -1.0 min at 619 m |
+| Chloride, `EULERIAN_ARD`, no storage (OTIS likewise) | 5 of 5 | | | |
+| Chloride, `LEGACY`, 36 conduits | 3 of 5 | 0.990 | +2.6 % at 619 m | -7.2 min at 433 m |
+| Strontium, `EULERIAN_ARD`, 36 conduits | 4 of 5 | 0.9994 | -1.7 % at 105 m | -1.4 min at 433 m |
+| Strontium, `EULERIAN_ARD`, half cell size and step | 4 of 5 | 0.9993 | -1.8 % at 105 m | -1.3 min at 433 m |
+| Strontium, `LEGACY`, 36 conduits | 2 of 5 | 0.983 | +4.1 % at 433 m | -10.9 min at 433 m |
+| Chloride, `EULERIAN_ARD`, 6 conduits (added later) | 2 of 5 | 0.996 | -5.4 % at 105 m | -2.4 min at 433 m |
+| Strontium, `EULERIAN_ARD`, 6 conduits (added later) | 1 of 5 | 0.995 | -5.9 % at 105 m | -5.1 min at 433 m |
 
-`LAGRANGIAN` refuses the model because it has WALL species. Halving
-`TARGET_DX` and the routing step changes no station efficiency by more than
-0.0004. All per-station numbers are in `code_to_code.csv`.
+The six-conduit model fails on peak height because it lumps each reach's
+lateral inflow at the ends of one long conduit; it is kept as a record of that
+limit, not as a recommended set-up. All per-station numbers are in
+`code_to_code.csv`.
 
 Mass balance (`balances.csv`): flow continuity 0.002 %, species routing
 continuity at most 0.004 % under `EULERIAN_ARD` and 0.32 % under `LEGACY`,
@@ -60,7 +68,7 @@ Looser thresholds (efficiency 0.90, peak within 10 %), reported separately in
 | Engine, `EULERIAN_ARD`, 36 conduits | 5 of 5 | 3 of 5 |
 
 Both models miss the same two strontium stations (peak at 281 m, efficiency
-0.67 to 0.68 at 619 m).
+0.68 to 0.69 at 619 m).
 
 ## Reproduce
 
@@ -78,9 +86,10 @@ taken from `build/sed/bin/RelWithDebInfo/openswmm`.
 
 - `acceptance.json`: thresholds, written before any comparison.
 - `code_to_code.csv`, `field_comparison.csv`, `balances.csv`,
-  `results_summary.json`: scores.
-- `dispersion_diagnostic.csv`: uniform channel against the Ogata-Banks
-  solution for different conduit splits.
+  `results_summary.json`: scores with the corrected engine.
+- `before_fix/`: the same score files from the engine before the correction.
+- `dispersion_diagnostic.csv`: uniform channel against the exact solution for
+  different conduit splits (`before_fix/` holds the earlier one).
 - `data_derived/`: engine and OTIS series on the OTIS print times, and the
   field observations shipped with OTIS.
 - `decks/`: the chloride and strontium decks (36 and 6 conduits) and the
@@ -88,4 +97,7 @@ taken from `build/sed/bin/RelWithDebInfo/openswmm`.
 - `figures/`: breakthrough curves and the dispersion diagnostic.
 - `data_raw/`: downloaded archives and the OTIS build, not committed.
 
-There is no regression test for this rung.
+The junction correction is pinned by
+`ArdJunctionDispersion.FrontDoesNotDependOnHowAChannelIsSplit` in
+`tests/unit/engine/test_ard_dispersion.cpp`. There is no regression test on
+the Uvas Creek numbers themselves.

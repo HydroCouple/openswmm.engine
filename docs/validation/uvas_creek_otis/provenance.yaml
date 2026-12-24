@@ -58,5 +58,5 @@ not_committed: data_raw/ (USGS archives, unpacked files and the OTIS build)
 engine:
   repository: hydrocouple/openswmm.engine
   branch: experimental/sediment-reactive-fate
-  commit: f6f8a8b
+  commit: first comparison at f6f8a8b; final scores with the junction dispersion correction committed together with this record
   build: build/sed, RelWithDebInfo

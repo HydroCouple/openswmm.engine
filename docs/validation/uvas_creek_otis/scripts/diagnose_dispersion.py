@@ -1,13 +1,14 @@
-"""Diagnostic: a step of tracer in a uniform channel against the Ogata-Banks solution.
+"""Diagnostic: a step of tracer in a uniform channel against the exact solution.
 
 One 650 m reach (A = 0.40 m2, Q = 0.0125 m3/s, D = 0.30 m2/s, no storage, no lateral
 inflow) is split into conduits of different lengths. The exact solution does not depend
 on the split, so any dependence is the engine's. Writes dispersion_diagnostic.csv.
 """
 import csv
-from math import erfc, exp, sqrt
+from math import erfc, exp, pi, sqrt
 
 import numpy as np
+from scipy.special import erfcx
 
 import compare as c
 import uvas
@@ -20,10 +21,18 @@ U, D = O["q0"] / 0.40, 0.30
 
 
 def exact(x, t):
-    t = np.maximum(t, 1e-9)
-    return np.array([0.5 * (erfc((x - U * s) / (2 * sqrt(D * s)))
-                            + exp(min(U * x / D, 700)) * erfc((x + U * s) / (2 * sqrt(D * s))))
-                     for s in t])
+    """Step response for a flux (third-type) inlet, which is what an inflow concentration is.
+
+    van Genuchten and Alves (1982), case A2. The fixed-concentration (Ogata-Banks) solution
+    arrives D / U**2 = 5.1 minutes earlier and is the wrong reference for this inlet.
+    """
+    out = []
+    for s in np.maximum(t, 1e-9):
+        r = 2 * sqrt(D * s)
+        g = exp(-((x - U * s) ** 2) / (4 * D * s))
+        out.append(0.5 * erfc((x - U * s) / r) + sqrt(U * U * s / (pi * D)) * g
+                   - 0.5 * (1 + U * x / D + U * U * s / D) * erfcx((x + U * s) / r) * g)
+    return np.array(out)
 
 
 def main():

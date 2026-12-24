@@ -214,6 +214,16 @@ private:
     std::vector<double> conduit_disp_ft_; ///< per mesh-conduit override, ft²/s (<0 ⇒ none)
     std::vector<double> cell_disp_;       ///< per-cell D handed to the kernel
 
+    // Dispersion across plain junctions. The shared chain kernel closes a
+    // conduit end; when two or more conduit ends meet at a JUNCTION node the
+    // engine instead solves chains and junctions together (coupledDispersion).
+    // chain_ja_/chain_jb_ give the junction slot at each chain's first/last
+    // cell (-1: closed end); n_disp_junc_ counts the slots.
+    std::vector<int> chain_ja_, chain_jb_;
+    int n_disp_junc_ = 0;
+    std::vector<double> disp_qa_, disp_qb_, disp_work_;
+    void coupledDispersion(double dt_sub);
+
     // E5b: per-cell CSV sidecar ([TRANSPORT_OPTIONS] DETAILED_OUTPUT).
     // Written every routing step (documented decision — a detail feature
     // for short diagnostic runs; cadence control can come later if sizes

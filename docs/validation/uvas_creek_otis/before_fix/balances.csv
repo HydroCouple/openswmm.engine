@@ -1,0 +1,13 @@
+case,flow_continuity_pct,species_continuity_pct,attached_continuity_pct,area_error_max_pct,warnings,min_conc,refused_or_failed
+cl_ard,0.002,0.002,0.0,0.010228157043457031,0,3.6984424591064453,
+cl_legacy,0.002,0.039,0.0,0.010228157043457031,0,3.700000047683716,
+cl_lagrangian,,,,,,,['Error opening input file: LAGRANGIAN reaction transport does not support attached WALL species; use QUALITY_SOLVER LEGACY.']
+cl_ard_fine,0.001,0.001,0.0,0.010228157043457031,0,3.6974802017211914,
+cl_ard_nostorage,0.002,0.002,0.0,0.010228157043457031,0,3.6984424591064453,
+cl_ard_coarse,0.002,0.004,0.0,0.008881092071533203,0,3.6939022541046143,
+sr_ard,0.002,0.001,0.0,0.010228157043457031,0,0.12995772063732147,
+sr_legacy,0.002,0.315,0.0,0.010228157043457031,0,0.1300000101327896,
+sr_lagrangian,,,,,,,['Error opening input file: LAGRANGIAN reaction transport does not support attached WALL species; use QUALITY_SOLVER LEGACY.']
+sr_ard_fine,0.001,0.001,0.0,0.010228157043457031,0,0.12992092967033386,
+sr_ard_nostorage,0.002,0.002,0.0,0.010228157043457031,0,0.12995772063732147,
+sr_ard_coarse,0.002,0.002,0.0,0.008881092071533203,0,0.12979187071323395,

@@ -67,6 +67,7 @@
 #include <cstdio>
 #include <ctime>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <tuple>
@@ -132,9 +133,14 @@ struct SpeciesTable {
     std::vector<Column> columns;
 };
 
+/// Species continuity error, percent, above which the report adds a warning line.
+static constexpr double kSpeciesContinuityWarnPct = 5.0;
+
 /** @brief Write a species table in the layout of Quality Routing Continuity, five species a block.
  * @param f Open report stream.
- * @param table Labels of 26 characters and as many values per column; no columns writes nothing. */
+ * @param table Labels of 26 characters and as many values per column; no columns writes nothing.
+ * @note A table whose last row is the continuity error is followed by one WARNING line for each
+ * species whose error exceeds kSpeciesContinuityWarnPct in magnitude. */
 static void writeSpeciesTable(FILE* f, const SpeciesTable& table) {
     const auto& cols = table.columns;
     for (std::size_t c1 = 0; c1 < cols.size(); c1 += 5) {
@@ -159,6 +165,15 @@ static void writeSpeciesTable(FILE* f, const SpeciesTable& table) {
                     std::fprintf(f, "%14.3f", cols[c].values[k]);
         }
         std::fprintf(f, "\n  \n  ");
+    }
+    // A species balance that does not close is easy to miss in a table, so say it in words.
+    if (table.labels.empty() || std::strncmp(table.labels.back(), "Continuity Error", 16) != 0)
+        return;
+    for (const auto& col : cols) {
+        const double err = col.values.back();
+        if (std::isfinite(err) && std::fabs(err) > kSpeciesContinuityWarnPct)
+            std::fprintf(f, "\n  WARNING: %s continuity error of %.1f %% for species %s.\n  ",
+                         table.title.c_str(), err, col.name.c_str());
     }
 }
 

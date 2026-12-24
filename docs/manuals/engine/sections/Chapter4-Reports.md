@@ -181,6 +181,10 @@ Percent of time that the pump operates above its pump curve
 | Subcatchment MSX Washoff Summary | MSX species carry buildup and washoff | Mass washed off per subcatchment and species. |
 | 2D Surface Washoff Summary | the mesh carries `[2D_COVERAGES]` | Per species: initial buildup, net buildup, washed off, swept, removed by BMPs and remaining on the mesh; the cell and land-use counts and the buildup basis (per hectare or acre). |
 
+Each of the four reaction species tables is followed by one `WARNING` line for
+every species whose continuity error is larger than 5 % in magnitude, naming
+the table, the species and the error.
+
 ## 4.3 Time-Series Output Variables
 
 The engine writes a value for each variable below at every reporting time step, for every subcatchment, node and link selected for detailed reporting. That is all of them unless the [REPORT] section names a subset. The values go to the binary output file described in @ref engine_manual_ch3_files, which is what a client reads to plot, tabulate or animate results.

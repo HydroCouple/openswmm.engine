@@ -206,6 +206,9 @@ namespace {
 constexpr double kCfl = 0.9;
 /// Hard cap on substeps per routing step (pathological velocities).
 constexpr int kMaxSubsteps = 512;
+/// Coupled dispersion: cap and relative tolerance of the sweeps on the junction balances.
+constexpr int kMaxJunctionSweeps = 500;
+constexpr double kJunctionSweepTol = 1.0e-12;
 /// Below this store volume (ft3) a node holds no meaningful concentration —
 /// used to decide when a store has emptied rather than merely shrunk.
 constexpr double kMinStoreVol = 1.0e-9;
@@ -534,6 +537,48 @@ bool ArdEngine::init(SimulationContext& ctx) {
                     conduit_disp_ft_[r] = d_ft;
         }
         disp_active_ = true;
+
+        // Junction slots for the coupled dispersion solve: a JUNCTION node
+        // where two or more chain ends meet. A chain end is the boundary face
+        // of its first or last cell.
+        const auto end_node = [&](int cell, bool last, bool single) {
+            const auto uc = static_cast<std::size_t>(cell);
+            const int f0 = mesh_.cell_face0[uc], f1 = mesh_.cell_face1[uc];
+            const int n0 = mesh_.face_node[static_cast<std::size_t>(f0)];
+            const int n1 = mesh_.face_node[static_cast<std::size_t>(f1)];
+            if (single)
+                return last ? n1 : n0;
+            return (n0 >= 0) ? n0 : n1;
+        };
+        const int nch = mesh_.n_chains();
+        std::vector<int> ends_at(ctx.nodes.type.size(), 0),
+            node_a(static_cast<std::size_t>(nch), -1), node_b(static_cast<std::size_t>(nch), -1);
+        for (int ch = 0; ch < nch; ++ch) {
+            const auto uch = static_cast<std::size_t>(ch);
+            const int b = mesh_.chain_ptr[uch], e = mesh_.chain_ptr[uch + 1];
+            if (e <= b)
+                continue;
+            const bool single = (e - b == 1);
+            node_a[uch] = end_node(mesh_.chain_cells[static_cast<std::size_t>(b)], false, single);
+            node_b[uch] =
+                end_node(mesh_.chain_cells[static_cast<std::size_t>(e - 1)], true, single);
+            for (const int n : {node_a[uch], node_b[uch]})
+                if (n >= 0 && ctx.nodes.type[static_cast<std::size_t>(n)] == NodeType::JUNCTION)
+                    ++ends_at[static_cast<std::size_t>(n)];
+        }
+        std::vector<int> slot(ctx.nodes.type.size(), -1);
+        n_disp_junc_ = 0;
+        for (std::size_t n = 0; n < slot.size(); ++n)
+            if (ends_at[n] >= 2)
+                slot[n] = n_disp_junc_++;
+        chain_ja_.assign(static_cast<std::size_t>(nch), -1);
+        chain_jb_.assign(static_cast<std::size_t>(nch), -1);
+        for (std::size_t ch = 0; ch < static_cast<std::size_t>(nch); ++ch) {
+            if (node_a[ch] >= 0)
+                chain_ja_[ch] = slot[static_cast<std::size_t>(node_a[ch])];
+            if (node_b[ch] >= 0)
+                chain_jb_[ch] = slot[static_cast<std::size_t>(node_b[ch])];
+        }
     }
 
     // E4: kdecay is applied by the reaction stage (exact exponential) — the
@@ -1389,11 +1434,212 @@ void ArdEngine::substep(SimulationContext& ctx, double dt_sub, double load_frac)
     //    choice rather than an accuracy claim. Symmetrizing it is an E5
     //    option, not a defect. The kernel
     //    early-outs when v.cell_dispersion is null (disp_active_ false), so
-    //    the pre-E3 substep is bit-identical. Node stores do not disperse:
-    //    the solve spans conduit chains (including splice virtual
-    //    junctions), matching the FV solver's D-FV1 behavior; junction
-    //    mixing remains the CSTR exchange above.
-    fvk::dispersionSolve(v, dt_sub);
+    //    the pre-E3 substep is bit-identical. The kernel spans conduit
+    //    chains (including splice virtual junctions) and closes their ends;
+    //    where conduits meet at a plain junction, coupledDispersion solves
+    //    chains and junctions together instead. Node stores themselves do
+    //    not disperse.
+    if (disp_active_ && n_disp_junc_ > 0)
+        coupledDispersion(dt_sub);
+    else
+        fvk::dispersionSolve(v, dt_sub);
+}
+
+/**
+ * @brief Implicit dispersion over conduit chains joined at junctions.
+ * @param[in] dt_sub Substep duration, s.
+ * @note Used in place of the shared chain kernel when at least one JUNCTION node joins two or
+ * more conduit ends; that kernel closes every conduit end, so a front sharpened each time it
+ * passed a junction. Interior faces are discretised exactly as in the kernel. A conduit end at a
+ * junction exchanges with a zero-volume interface value c_n through the conductance
+ * g = D A / (dx / 2), and c_n is the value at which the fluxes into the junction sum to zero, so
+ * mass is conserved. The whole system is backward Euler and is solved without splitting: each
+ * chain is reduced to its response to the interface values at its two ends (Thomas solves), and
+ * the interface values follow from Jacobi sweeps on the junction balances, which are
+ * diagonally dominant. For two conduits this is the ordinary face between two cells. The
+ * junction's own mixed store takes no part. Storage nodes, outfalls and dividers stay closed, as
+ * do dry end cells, ends with D = 0 and junctions left with fewer than two open ends.
+ */
+void ArdEngine::coupledDispersion(double dt_sub) {
+    const int ns = state_.n_species;
+    const int nc = mesh_.n_cells();
+    const int nch = mesh_.n_chains();
+    const auto unc = static_cast<std::size_t>(nc);
+    const auto unj = static_cast<std::size_t>(n_disp_junc_);
+    // Per chain end: beta = dt g / V and g, zero when the end is closed.
+    static thread_local std::vector<double> beta_a, beta_b, g_a, g_b, lo, di, hi, dw, rhs, cn, num;
+    static thread_local std::vector<int> open_ends;
+    const auto uch_n = static_cast<std::size_t>(nch);
+    beta_a.assign(uch_n, 0.0);
+    beta_b.assign(uch_n, 0.0);
+    g_a.assign(uch_n, 0.0);
+    g_b.assign(uch_n, 0.0);
+    open_ends.assign(unj, 0);
+    const auto end_g = [&](int cell, double& g, double& beta) {
+        const auto uc = static_cast<std::size_t>(cell);
+        const double a = state_.cell_a[uc], d = cell_disp_[uc], dx = mesh_.cell_dx[uc];
+        if (a <= k::kDryArea || d <= 0.0)
+            return false;
+        g = 2.0 * d * a / dx;
+        beta = 2.0 * d * dt_sub / (dx * dx);
+        return true;
+    };
+    for (int ch = 0; ch < nch; ++ch) {
+        const auto uch = static_cast<std::size_t>(ch);
+        const int b = mesh_.chain_ptr[uch], e = mesh_.chain_ptr[uch + 1];
+        if (e <= b)
+            continue;
+        if (chain_ja_[uch] >= 0 &&
+            end_g(mesh_.chain_cells[static_cast<std::size_t>(b)], g_a[uch], beta_a[uch]))
+            ++open_ends[static_cast<std::size_t>(chain_ja_[uch])];
+        if (chain_jb_[uch] >= 0 &&
+            end_g(mesh_.chain_cells[static_cast<std::size_t>(e - 1)], g_b[uch], beta_b[uch]))
+            ++open_ends[static_cast<std::size_t>(chain_jb_[uch])];
+    }
+    for (std::size_t ch = 0; ch < uch_n; ++ch) {
+        if (chain_ja_[ch] >= 0 && open_ends[static_cast<std::size_t>(chain_ja_[ch])] < 2)
+            g_a[ch] = beta_a[ch] = 0.0;
+        if (chain_jb_[ch] >= 0 && open_ends[static_cast<std::size_t>(chain_jb_[ch])] < 2)
+            g_b[ch] = beta_b[ch] = 0.0;
+    }
+
+    // Tridiagonal rows (species independent) and the forward-elimination factors, stored by
+    // position in chain_cells; then the chain responses to a unit interface value at each end.
+    const auto npos = mesh_.chain_cells.size();
+    lo.assign(npos, 0.0);
+    di.assign(npos, 1.0);
+    hi.assign(npos, 0.0);
+    dw.assign(npos, 0.0);
+    disp_qa_.assign(npos, 0.0);
+    disp_qb_.assign(npos, 0.0);
+    disp_work_.assign(npos, 0.0);
+    const auto solve = [&](int b, int e, std::vector<double>& x) { // x holds the rhs on entry
+        for (int i = b + 1; i < e; ++i) {
+            const auto ui = static_cast<std::size_t>(i);
+            x[ui] -= dw[ui] * x[ui - 1];
+        }
+        x[static_cast<std::size_t>(e - 1)] /= di[static_cast<std::size_t>(e - 1)];
+        for (int i = e - 2; i >= b; --i) {
+            const auto ui = static_cast<std::size_t>(i);
+            x[ui] = (x[ui] - hi[ui] * x[ui + 1]) / di[ui];
+        }
+    };
+    for (int ch = 0; ch < nch; ++ch) {
+        const auto uch = static_cast<std::size_t>(ch);
+        const int b = mesh_.chain_ptr[uch], e = mesh_.chain_ptr[uch + 1];
+        if (e <= b)
+            continue;
+        for (int i = b; i < e; ++i) {
+            const auto ui = static_cast<std::size_t>(i);
+            const auto uc = static_cast<std::size_t>(mesh_.chain_cells[ui]);
+            const double dx = mesh_.cell_dx[uc];
+            const double a = std::max(state_.cell_a[uc], k::kDryArea);
+            double l = 0.0, h = 0.0;
+            if (i > b) {
+                const auto um = static_cast<std::size_t>(mesh_.chain_cells[ui - 1]);
+                const double am = std::max(state_.cell_a[um], k::kDryArea);
+                l = 0.5 * (cell_disp_[uc] + cell_disp_[um]) * 0.5 * (a + am) * dt_sub /
+                    (dx * 0.5 * (dx + mesh_.cell_dx[um]) * a);
+            }
+            if (i < e - 1) {
+                const auto up = static_cast<std::size_t>(mesh_.chain_cells[ui + 1]);
+                const double ap = std::max(state_.cell_a[up], k::kDryArea);
+                h = 0.5 * (cell_disp_[uc] + cell_disp_[up]) * 0.5 * (a + ap) * dt_sub /
+                    (dx * 0.5 * (dx + mesh_.cell_dx[up]) * a);
+            }
+            lo[ui] = -l;
+            hi[ui] = -h;
+            di[ui] = 1.0 + l + h;
+        }
+        di[static_cast<std::size_t>(b)] += beta_a[uch];
+        di[static_cast<std::size_t>(e - 1)] += beta_b[uch];
+        for (int i = b + 1; i < e; ++i) {
+            const auto ui = static_cast<std::size_t>(i);
+            dw[ui] = lo[ui] / di[ui - 1];
+            di[ui] -= dw[ui] * hi[ui - 1];
+        }
+        if (beta_a[uch] > 0.0) {
+            disp_qa_[static_cast<std::size_t>(b)] = beta_a[uch];
+            solve(b, e, disp_qa_);
+        }
+        if (beta_b[uch] > 0.0) {
+            disp_qb_[static_cast<std::size_t>(e - 1)] = beta_b[uch];
+            solve(b, e, disp_qb_);
+        }
+    }
+
+    cn.assign(unj, 0.0);
+    num.assign(unj, 0.0);
+    rhs.assign(unj, 0.0); // junction denominators, species independent
+    for (std::size_t ch = 0; ch < uch_n; ++ch) {
+        const int b = mesh_.chain_ptr[ch], e = mesh_.chain_ptr[ch + 1];
+        if (e <= b)
+            continue;
+        const auto ub = static_cast<std::size_t>(b), ue = static_cast<std::size_t>(e - 1);
+        const bool loop = chain_ja_[ch] >= 0 && chain_ja_[ch] == chain_jb_[ch];
+        if (g_a[ch] > 0.0)
+            rhs[static_cast<std::size_t>(chain_ja_[ch])] +=
+                g_a[ch] * (1.0 - disp_qa_[ub] - (loop ? disp_qb_[ub] : 0.0));
+        if (g_b[ch] > 0.0)
+            rhs[static_cast<std::size_t>(chain_jb_[ch])] +=
+                g_b[ch] * (1.0 - disp_qb_[ue] - (loop ? disp_qa_[ue] : 0.0));
+    }
+
+    for (int s = 0; s < ns; ++s) {
+        const auto base = static_cast<std::size_t>(s) * unc;
+        double scale = 0.0;
+        for (std::size_t i = 0; i < npos; ++i) {
+            disp_work_[i] = state_.cell_phi[base + static_cast<std::size_t>(mesh_.chain_cells[i])];
+            scale = std::max(scale, std::fabs(disp_work_[i]));
+        }
+        for (int ch = 0; ch < nch; ++ch) {
+            const auto uch = static_cast<std::size_t>(ch);
+            if (mesh_.chain_ptr[uch + 1] > mesh_.chain_ptr[uch])
+                solve(mesh_.chain_ptr[uch], mesh_.chain_ptr[uch + 1], disp_work_);
+        }
+        // Junction balances: sum over open ends of g (c_end - c_n) = 0, with
+        // c_end = p + q_self c_n + q_other c_other.
+        std::fill(cn.begin(), cn.end(), 0.0);
+        for (int it = 0; it < kMaxJunctionSweeps; ++it) {
+            std::fill(num.begin(), num.end(), 0.0);
+            double change = 0.0;
+            for (std::size_t ch = 0; ch < uch_n; ++ch) {
+                const int b = mesh_.chain_ptr[ch], e = mesh_.chain_ptr[ch + 1];
+                if (e <= b)
+                    continue;
+                const auto ub = static_cast<std::size_t>(b), ue = static_cast<std::size_t>(e - 1);
+                const int ja = chain_ja_[ch], jb = chain_jb_[ch];
+                const bool loop = ja >= 0 && ja == jb;
+                const double ca = (g_a[ch] > 0.0) ? cn[static_cast<std::size_t>(ja)] : 0.0;
+                const double cb = (g_b[ch] > 0.0) ? cn[static_cast<std::size_t>(jb)] : 0.0;
+                if (g_a[ch] > 0.0)
+                    num[static_cast<std::size_t>(ja)] +=
+                        g_a[ch] * (disp_work_[ub] + (loop ? 0.0 : disp_qb_[ub] * cb));
+                if (g_b[ch] > 0.0)
+                    num[static_cast<std::size_t>(jb)] +=
+                        g_b[ch] * (disp_work_[ue] + (loop ? 0.0 : disp_qa_[ue] * ca));
+            }
+            for (std::size_t j = 0; j < unj; ++j) {
+                if (rhs[j] <= 0.0)
+                    continue;
+                const double v_new = num[j] / rhs[j];
+                change = std::max(change, std::fabs(v_new - cn[j]));
+                cn[j] = v_new;
+            }
+            if (change <= kJunctionSweepTol * scale)
+                break;
+        }
+        for (std::size_t ch = 0; ch < uch_n; ++ch) {
+            const int b = mesh_.chain_ptr[ch], e = mesh_.chain_ptr[ch + 1];
+            const double ca = (g_a[ch] > 0.0) ? cn[static_cast<std::size_t>(chain_ja_[ch])] : 0.0;
+            const double cb = (g_b[ch] > 0.0) ? cn[static_cast<std::size_t>(chain_jb_[ch])] : 0.0;
+            for (int i = b; i < e; ++i) {
+                const auto ui = static_cast<std::size_t>(i);
+                state_.cell_phi[base + static_cast<std::size_t>(mesh_.chain_cells[ui])] =
+                    disp_work_[ui] + disp_qa_[ui] * ca + disp_qb_[ui] * cb;
+            }
+        }
+    }
 }
 
 // ===========================================================================

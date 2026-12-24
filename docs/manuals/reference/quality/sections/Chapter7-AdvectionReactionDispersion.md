@@ -130,6 +130,14 @@ additional restriction on the step size. Chains span splice junctions, so a
 conduit interrupted by a virtual junction disperses as one length rather than
 as two.
 
+Dispersion also acts across an ordinary junction where two or more conduits
+meet. Each conduit end exchanges with the junction through its own half cell,
+and the exchange is solved together with the conduits, so a front keeps its
+shape whether a channel is entered as one conduit or as many. No mass is
+gained or lost at the junction, and the junction's own mixed volume takes no
+part in the exchange. Storage nodes, outfalls and dividers remain closed to
+dispersion, as does a conduit end that is dry or whose coefficient is zero.
+
 The coefficient \f$D\f$ is set by `[TRANSPORT_OPTIONS] DISPERSION`:
 
 | Mode | Coefficient |

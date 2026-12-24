@@ -700,6 +700,104 @@ TEST_F(ArdDispersionEngineTest, PerConduitOverrideStaysInItsConduit) {
            "the link → mesh-conduit override mapping is broken.";
 }
 
+/**
+ * @brief Write a uniform 600 m channel split into equal conduits, with a step of TSS at the inlet.
+ *
+ * Rectangular open channel of area 0.40 m2 at 0.30 m normal depth carrying 0.0125 m3/s (Manning n
+ * chosen for that), fixed-stage outfall, D = 0.30 m2/s on every conduit, TARGET_DX 5 m. TSS at the
+ * inlet steps from 0 to 10 mg/L at 00:10. Nodes are N0..N<n>, so the midpoint is N<n/2>.
+ *
+ * @param[in] stem Non-null file stem; writes <stem>.inp and <stem>.ard in the working directory.
+ * @param[in] n_conduits Even number of equal conduits.
+ */
+void write_split_channel(const std::string& stem, int n_conduits) {
+    const double len = 600.0 / n_conduits, slope = 1.0e-3;
+    std::ofstream f(stem + ".inp");
+    f << "[TITLE]\nUniform channel split into " << n_conduits << " conduits\n\n[OPTIONS]\n"
+      << "FLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nQUALITY_SOLVER EULERIAN_ARD\n"
+      << "START_DATE 01/01/2026\nSTART_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 05:00:00\n"
+      << "ROUTING_STEP 5\nVARIABLE_STEP 0\nREPORT_STEP 00:10:00\nMIN_SURFAREA 0.001\n"
+      << "INERTIAL_DAMPING NONE\n\n[JUNCTIONS]\n";
+    for (int i = 0; i < n_conduits; ++i)
+        f << "N" << i << " " << slope * (600.0 - i * len) << " 2 0.3 0 0\n";
+    f << "\n[OUTFALLS]\nN" << n_conduits << " 0 FIXED 0.3\n\n[CONDUITS]\n";
+    for (int i = 0; i < n_conduits; ++i)
+        f << "C" << i << " N" << i << " N" << i + 1 << " " << len << " 0.354 0 0 0.0125\n";
+    f << "\n[XSECTIONS]\n";
+    for (int i = 0; i < n_conduits; ++i)
+        f << "C" << i << " RECT_OPEN 2 1.333333 0 0\n";
+    f << "\n[INFLOWS]\nN0 FLOW \"\" FLOW 1.0 1.0 0.0125\nN0 TSS STEP CONCEN 1.0 1.0\n\n"
+      << "[TIMESERIES]\nSTEP 0:00:00 0\nSTEP 0:09:59 0\nSTEP 0:10:00 10\nSTEP 6:00:00 10\n\n"
+      << "[POLLUTANTS]\nTSS MG/L 0 0 0 0 NO * 0 0 0\n\n"
+      << "[PROCESS_COMPONENTS]\norg.hydrocouple.openswmm.transport.ard config=\"" << stem
+      << ".ard\"\n\n[REPORT]\nINPUT NO\n";
+    std::ofstream a(stem + ".ard");
+    a << "[TRANSPORT_OPTIONS]\nDISPERSION 0.30\nTARGET_DX 5\n";
+}
+
+/**
+ * @brief Run a deck and record the TSS concentration at one node after every step.
+ * @param[in] stem File stem of the deck written by write_split_channel.
+ * @param[in] node Node index to sample.
+ * @param[out] hours Elapsed time of each sample, hours.
+ * @param[out] conc Concentration of each sample, mg/L.
+ * @return False if the engine refused any lifecycle call.
+ */
+bool run_node_series(const std::string& stem, int node, std::vector<double>& hours,
+                     std::vector<double>& conc) {
+    SWMM_Engine e = swmm_engine_create();
+    bool ok = e != nullptr &&
+              swmm_engine_open(e, (stem + ".inp").c_str(), (stem + ".rpt").c_str(),
+                               (stem + ".out").c_str(), nullptr) == SWMM_OK &&
+              swmm_engine_initialize(e) == SWMM_OK && swmm_engine_start(e, 1) == SWMM_OK;
+    if (ok) {
+        auto& ctx = as_cpp_engine(e).context();
+        double elapsed = 0.0;
+        int guard = 0;
+        do {
+            if (swmm_engine_step(e, &elapsed) != SWMM_OK) {
+                ok = false;
+                break;
+            }
+            hours.push_back(elapsed * 24.0);
+            conc.push_back(ctx.nodes.conc[static_cast<std::size_t>(node)]);
+        } while (elapsed > 0.0 && ++guard < 20000);
+        if (ok)
+            swmm_engine_end(e);
+    }
+    if (e != nullptr)
+        swmm_engine_destroy(e);
+    return ok;
+}
+
+TEST(ArdJunctionDispersion, FrontDoesNotDependOnHowAChannelIsSplit) {
+    // Dispersion must act across junctions: the same uniform channel split into 2 or into 8
+    // conduits has one exact solution, so the front at its midpoint (300 m) must agree. With
+    // conduit ends closed to dispersion the 8-conduit front is several percent of the step
+    // sharper; coupled, the two agree to a fraction of a percent.
+    write_split_channel("_e3_split2", 2);
+    write_split_channel("_e3_split8", 8);
+    std::vector<double> t2, c2, t8, c8;
+    ASSERT_TRUE(run_node_series("_e3_split2", 1, t2, c2));
+    ASSERT_TRUE(run_node_series("_e3_split8", 4, t8, c8));
+    ASSERT_EQ(c2.size(), c8.size());
+    ASSERT_GT(c2.size(), 3000u);
+
+    double worst = 0.0, peak = 0.0, t_half = 0.0;
+    for (std::size_t i = 0; i < c2.size(); ++i) {
+        worst = std::max(worst, std::fabs(c2[i] - c8[i]));
+        peak = std::max(peak, c8[i]);
+        if (t_half == 0.0 && c8[i] >= 5.0)
+            t_half = t8[i];
+    }
+    EXPECT_GT(peak, 9.0) << "the front never reached the midpoint: deck defect";
+    EXPECT_LT(worst, 0.05)
+        << "2-conduit and 8-conduit fronts differ by more than 0.5 % of the step";
+    // Half rise against the exact solution for a flux inlet (van Genuchten and Alves 1982):
+    // 160.15 minutes after the step at 00:10, that is 2.836 h.
+    EXPECT_NEAR(t_half, 2.836, 0.02);
+}
+
 TEST_F(ArdDispersionEngineTest, FischerModeIsActiveFiniteAndBounded) {
     // Sloped chain with C3 dead-flat: the slope floor must keep U* > 0
     // (finite D) rather than dividing by zero.

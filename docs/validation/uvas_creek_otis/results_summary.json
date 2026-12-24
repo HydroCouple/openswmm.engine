@@ -1,7 +1,7 @@
 {
  "code_to_code_pass": {
   "cl_ard": [
-   3,
+   5,
    5
   ],
   "cl_legacy": [
@@ -9,11 +9,11 @@
    5
   ],
   "cl_ard_fine": [
-   3,
+   5,
    5
   ],
   "cl_ard_nostorage": [
-   3,
+   5,
    5
   ],
   "cl_ard_coarse": [
@@ -21,7 +21,7 @@
    5
   ],
   "sr_ard": [
-   2,
+   4,
    5
   ],
   "sr_legacy": [
@@ -29,15 +29,15 @@
    5
   ],
   "sr_ard_fine": [
-   2,
+   4,
    5
   ],
   "sr_ard_nostorage": [
-   2,
+   4,
    5
   ],
   "sr_ard_coarse": [
-   3,
+   1,
    5
   ]
  },
@@ -49,7 +49,7 @@
    "attached_continuity_pct": 0.0,
    "area_error_max_pct": 0.010228157043457031,
    "warnings": 0,
-   "min_conc": 3.6984424591064453
+   "min_conc": 3.698590040206909
   },
   {
    "case": "cl_legacy",
@@ -73,7 +73,7 @@
    "attached_continuity_pct": 0.0,
    "area_error_max_pct": 0.010228157043457031,
    "warnings": 0,
-   "min_conc": 3.6974802017211914
+   "min_conc": 3.69820237159729
   },
   {
    "case": "cl_ard_nostorage",
@@ -82,7 +82,7 @@
    "attached_continuity_pct": 0.0,
    "area_error_max_pct": 0.010228157043457031,
    "warnings": 0,
-   "min_conc": 3.6984424591064453
+   "min_conc": 3.698590040206909
   },
   {
    "case": "cl_ard_coarse",
@@ -91,7 +91,7 @@
    "attached_continuity_pct": 0.0,
    "area_error_max_pct": 0.008881092071533203,
    "warnings": 0,
-   "min_conc": 3.6939022541046143
+   "min_conc": 3.6878278255462646
   },
   {
    "case": "sr_ard",
@@ -100,7 +100,7 @@
    "attached_continuity_pct": 0.0,
    "area_error_max_pct": 0.010228157043457031,
    "warnings": 0,
-   "min_conc": 0.12995772063732147
+   "min_conc": 0.12996014952659607
   },
   {
    "case": "sr_legacy",
@@ -124,7 +124,7 @@
    "attached_continuity_pct": 0.0,
    "area_error_max_pct": 0.010228157043457031,
    "warnings": 0,
-   "min_conc": 0.12992092967033386
+   "min_conc": 0.1299438774585724
   },
   {
    "case": "sr_ard_nostorage",
@@ -133,7 +133,7 @@
    "attached_continuity_pct": 0.0,
    "area_error_max_pct": 0.010228157043457031,
    "warnings": 0,
-   "min_conc": 0.12995772063732147
+   "min_conc": 0.12996014952659607
   },
   {
    "case": "sr_ard_coarse",
@@ -142,7 +142,7 @@
    "attached_continuity_pct": 0.0,
    "area_error_max_pct": 0.008881092071533203,
    "warnings": 0,
-   "min_conc": 0.12979187071323395
+   "min_conc": 0.12957866489887238
   }
  ]
 }
