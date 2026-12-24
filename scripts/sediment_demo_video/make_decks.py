@@ -82,10 +82,12 @@ shutil.copy(src / "sediment_inlet_trap.rxn", out / "street_pot.rxn")
 text = (src / "sediment_settling_resuspension.inp").read_text()
 text = text.replace("QUALITY_SOLVER LEGACY", "QUALITY_SOLVER EULERIAN_ARD")
 text = text.replace("REPORT_STEP 00:05:00", "REPORT_STEP 00:01:00")
+# at the shipped 2 s the transport cannot keep its stability target on 10 m cells
+text = text.replace("ROUTING_STEP 2", "ROUTING_STEP 0.5")
 text = text.replace(
     'config="sediment_settling_resuspension.rxn"',
     'config="pipes_pond.rxn"\norg.hydrocouple.openswmm.transport.ard config="pipes_pond.ard"')
 (out / "pipes_pond.inp").write_text(text)
-(out / "pipes_pond.ard").write_text("[TRANSPORT_OPTIONS]\nTARGET_DX 5\nDETAILED_OUTPUT pipes_pond_cells.csv\n")
+(out / "pipes_pond.ard").write_text("[TRANSPORT_OPTIONS]\nTARGET_DX 10\nDETAILED_OUTPUT pipes_pond_cells.csv\n")
 shutil.copy(src / "sediment_settling_resuspension.rxn", out / "pipes_pond.rxn")
 print("decks written to", out)

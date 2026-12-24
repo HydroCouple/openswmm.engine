@@ -42,6 +42,8 @@ org.hydrocouple.openswmm.reactions config="sediment_rain_detachment.rxn"
 INTEGRATOR EXPLICIT
 RAINFALL_MODE SYSTEM
 DRY_DEPTH 0.0001
+;; the sheet flow is under 1 mm deep: at the default of 3 mm cells hold their rain and release it in surges
+H_MOVE 0.0001
 [2D_VERTICES]
 0 0 0.36
 2 0 0.3

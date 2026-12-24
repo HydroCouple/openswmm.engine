@@ -331,7 +331,7 @@ def rain(runs, movie):
               (20, "20 mm/h: rain lifts the deposited layer again, detachment slows"),
               (30, "Rain stops: the plot drains, 10 mm/h infiltrates, cells dry out"),
               (36, "Drying and infiltration leave the suspended particles on the bed")]
-    n = int(13 * FPS)
+    n = int(26 * FPS)
 
     def draw(i):
         f = int(round(i / (n - 1) * last))
@@ -429,7 +429,7 @@ def street(runs, movie):
               (8, "Capture by settling: coarse is held almost entirely, fine passes through"),
               (60, "Storm: 7 L/s of clean water. Inflow above the critical flows stirs the stores up"),
               (76, "After the storm the stores build again")]
-    n = int(12 * FPS)
+    n = int(24 * FPS)
 
     def draw(i):
         f = int(round(i / (n - 1) * (len(tm) - 1)))
@@ -539,7 +539,7 @@ def pipes(runs, movie):
     phases = [(0, "Low flow: solids settle. Coarse stays near the inlet, so the bed has a profile"),
               (60, "Storm: shear velocity US rises; TAU = RHO*US\u00b2 above the critical shear erodes the bed"),
               (150, "Flow recedes: the bed builds again where it was stripped")]
-    n = int(9 * FPS)
+    n = int(16 * FPS)
 
     def draw(i):
         f = int(round(i / (n - 1) * (len(tm) - 1)))
