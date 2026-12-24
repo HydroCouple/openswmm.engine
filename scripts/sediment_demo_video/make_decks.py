@@ -4,7 +4,8 @@
 Reactions (.rxn) are copied unchanged. The two mesh decks keep every option, coefficient, storm and
 boundary rate of the shipped deck and only replace the 24-cell mesh by a finer one, so that there is
 something to look at; the rain plot also gets a shallow swale and small hollows on its 3 percent
-slope. The pipe deck switches to EULERIAN_ARD, which gives the bed a profile along each pipe.
+slope. The pipe deck switches to EULERIAN_ARD, which gives the bed a profile along each pipe. The
+heteroaggregation deck is the shipped one.
 
     make_decks.py <examples/reactions> <output directory>
 """
@@ -90,4 +91,9 @@ text = text.replace(
 (out / "pipes_pond.inp").write_text(text)
 (out / "pipes_pond.ard").write_text("[TRANSPORT_OPTIONS]\nTARGET_DX 10\nDETAILED_OUTPUT pipes_pond_cells.csv\n")
 shutil.copy(src / "sediment_settling_resuspension.rxn", out / "pipes_pond.rxn")
+# --- heteroaggregation: the shipped deck as it is ---------------------------------------------
+text = (src / "sediment_heteroaggregation.inp").read_text()
+(out / "heteroaggregation.inp").write_text(
+    text.replace("sediment_heteroaggregation.rxn", "heteroaggregation.rxn"))
+shutil.copy(src / "sediment_heteroaggregation.rxn", out / "heteroaggregation.rxn")
 print("decks written to", out)

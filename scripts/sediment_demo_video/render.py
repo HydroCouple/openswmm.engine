@@ -76,7 +76,9 @@ class Stage:
                                       interpolation="none")
         self.title = self.fig.text(0.03, 0.935, "", fontsize=30, fontweight="bold")
         self.sub = self.fig.text(0.03, 0.89, "", fontsize=19, color=INK)
-        self.clock = self.fig.text(0.03, 0.845, "", fontsize=17, color=INK2,
+        self.eq = self.fig.text(0.03, 0.848, "", fontsize=15.5, color="#d9c27a",
+                                family=["DejaVu Sans Mono"])
+        self.clock = self.fig.text(0.03, 0.81, "", fontsize=15, color=INK2,
                                    family=["DejaVu Sans Mono"])
         self.foot = self.fig.text(0.03, 0.028, "", fontsize=13.5, color=INK2, linespacing=1.5)
 
@@ -120,7 +122,7 @@ def timeline(ax, t_min, y, title, colors=None, labels=None, ylim=None, step=Fals
                     clip_on=False)
             ax.plot([t_min[-1]], [row[-1]], "o", ms=5, color=c, clip_on=False)
     if legend:
-        ax.legend(loc="upper right", frameon=False, fontsize=11, labelcolor=INK, handlelength=1.4)
+        ax.legend(loc=legend if isinstance(legend, str) else "upper right", frameon=False, fontsize=11, labelcolor=INK, handlelength=1.4)
     ax.set_title(title)
     ax.set_xlim(t_min[0], t_min[-1])
     ax.set_ylim(0, ylim if ylim else max(1e-9, y.max()) * 1.12)
@@ -225,9 +227,9 @@ def card(movie, seconds, lines):
     """A text card: (y, text, size, colour, weight) rows."""
     st = Stage()
     st.image.set_visible(False)
-    for y, text, size, color, weight in lines:
+    for y, text, size, color, weight, *mono in lines:
         st.fig.text(0.08, y, text, fontsize=size, color=color, fontweight=weight, va="top",
-                    linespacing=1.55)
+                    linespacing=1.55, family=["DejaVu Sans Mono"] if mono else None)
     rgb = st.grab().copy()
     play(movie, int(seconds * FPS), lambda i: rgb)
     plt.close(st.fig)
@@ -237,34 +239,35 @@ def title(runs, movie):
     card(movie, 3.5, [
         (0.74, "OpenSWMM engine", 26, INK2, "normal"),
         (0.66, "Sediment and reactive fate", 62, INK, "bold"),
-        (0.50, "Rain detachment, settling and resuspension, deposits that flow does not move,\n"
-               "and a settling trap at a street inlet: written as reaction expressions.", 25, INK,
+        (0.50, "Rain detachment, settling and resuspension, heteroaggregation, deposits that flow\n"
+               "does not move, and a settling trap at a street inlet: written as reaction expressions.", 25, INK,
          "normal"),
-        (0.30, "Branch experimental/sediment-reactive-fate.  Three shipped example decks, run on "
+        (0.30, "Branch experimental/sediment-reactive-fate.  Four shipped example decks, run on "
                "the CPU.\nAll coefficients are illustrative, not calibrated.", 20, INK2, "normal"),
     ])
 
 
 def closing(runs, movie):
-    card(movie, 6.5, [
-        (0.90, "What you saw, and what it is not", 40, INK, "bold"),
-        (0.76, "\u2022  Reaction expressions read the hydraulics: D, Q, U, RE, US, FF and RAIN, in "
+    card(movie, 8.0, [
+        (0.92, "What you saw, and what it is not", 40, INK, "bold"),
+        (0.79, "\u2022  Reaction expressions read the hydraulics: D, Q, U, RE, US, FF and RAIN, in "
                "pipes, tanks and mesh cells.\n"
                "\u2022  Bed (WALL) species per mesh cell and per transport cell of a pipe: deposits "
                "stay where they settle.\n"
                "\u2022  [REACTION_PARTICLES] leaves suspended particles on the bed with "
                "infiltration and drying.\n"
-               "\u2022  New report tables: reaction species routing and attached species storage.",
+               "\u2022  New report tables: reaction species routing and attached species storage.\n"
+               "\u2022  Also shipped, not shown: sorption and dissolution, biofilm growth and sloughing.",
          21, INK, "normal"),
-        (0.47, "Limits", 26, INK, "bold"),
-        (0.40, "\u2022  Every coefficient shown is illustrative. Nothing here is calibrated.\n"
+        (0.44, "Limits", 26, INK, "bold"),
+        (0.37, "\u2022  Every coefficient shown is illustrative. Nothing here is calibrated.\n"
                "\u2022  The mesh decks are the shipped 24-cell examples on a finer mesh;\n"
                "    the pipe deck is the shipped one under EULERIAN_ARD.\n"
                "\u2022  Laboratory street validation (WASHTREET, 36 m\u00b2, two gully pots): "
-               "matched for the finest grading (D1) only.\n"
-               "    It did NOT qualify for coarse sediments. See docs/validation/washtreet.\n"
+               "the sediment model did NOT qualify.\n"
+               "    Only the finest grading (D1) is reproduced, at 50 and 80 mm/h, not at 30. See docs/validation/washtreet.\n"
                "\u2022  Computed on the CPU. Nothing was run on a real GPU.", 21, INK2, "normal"),
-        (0.08, "examples/reactions/README.md lists every deck and the quantity it conserves.", 19,
+        (0.04, "examples/reactions/README.md lists every deck and the quantity it conserves.", 19,
          INK2, "normal"),
     ])
 
@@ -325,12 +328,18 @@ def rain(runs, movie):
                        font_family="arial")
     rng = np.random.default_rng(1)
     dactor = [None]
-    phases = [(0, "Rain at 30 mm/h: RAIN is a variable of the reaction expressions"),
-              (5, "60 mm/h: three size classes go into suspension"),
-              (10, "Coarse settles within metres; the deposited layer now shields the soil"),
-              (20, "20 mm/h: rain lifts the deposited layer again, detachment slows"),
-              (30, "Rain stops: the plot drains, 10 mm/h infiltrates, cells dry out"),
-              (36, "Drying and infiltration leave the suspended particles on the bed")]
+    phases = [(0, "Rain at 30 mm/h: RAIN is a variable of the reaction expressions",
+               "detachment  e_k = F_k a P (1 - H) min(SOIL/S_lim, 1),   P = RAIN/3600"),
+              (5, "60 mm/h: three size classes go into suspension",
+               "detachment  e_k = F_k a P (1 - H) min(SOIL/S_lim, 1),   P = RAIN/3600"),
+              (10, "Coarse settles within metres; the deposited layer now shields the soil",
+               "deposition  d_k = w_k C_k     shield  H = min(sum DEP / M*, 1)"),
+              (20, "20 mm/h: rain lifts the deposited layer again, detachment slows",
+               "redetachment  e_dk = a_d P H DEP_k / sum DEP"),
+              (30, "Rain stops: the plot drains, 10 mm/h infiltrates, cells dry out",
+               "RAIN = 0: only deposition acts,  d_k = w_k C_k"),
+              (36, "Drying and infiltration leave the suspended particles on the bed",
+               "[REACTION_PARTICLES]  C_k -> DEP_k  where water infiltrates or a cell dries")]
     n = int(26 * FPS)
 
     def draw(i):
@@ -363,7 +372,9 @@ def rain(runs, movie):
         p.camera.up = (0, 0, 1)
         p.camera.view_angle = 30
         minute = d["t"][f] / 60
-        st.sub.set_text([text for start, text in phases if minute >= start][-1])
+        phase = [ph for ph in phases if minute >= ph[0]][-1]
+        st.sub.set_text(phase[1])
+        st.eq.set_text(phase[2])
         st.clock.set_text(clock(d["t"][f]) + f"    rain {mmh:.0f} mm/h")
         for c in cur:
             c.set_xdata([minute, minute])
@@ -425,10 +436,14 @@ def street(runs, movie):
     potwater = Layer(p, scalars="c", cmap=WATER, clim=[0, 0.6], show_scalar_bar=False,
                      opacity=0.6)
     layers = [Layer(p, color=CLASS[k], ambient=0.45) for k in range(3)]
-    phases = [(0, "1 L/s carrying 200 mg/L of each class runs down the street to the pot"),
-              (8, "Capture by settling: coarse is held almost entirely, fine passes through"),
-              (60, "Storm: 7 L/s of clean water. Inflow above the critical flows stirs the stores up"),
-              (76, "After the storm the stores build again")]
+    phases = [(0, "1 L/s carrying 200 mg/L of each class runs down the street to the pot",
+               "pot as a mixed tank:  dC_k/dt = -Ks_k C_k + Kr_k TRAP_k AV"),
+              (8, "Capture by settling: coarse is held almost entirely, fine passes through",
+               "capture  Ks_k = w_k / D     steady:  C_out = C_in / (1 + Ks_k V / Q)"),
+              (60, "Storm: 7 L/s of clean water. Inflow above the critical flows stirs the stores up",
+               "release  Kr_k = K_rel max(Q / Qc_k - 1, 0),   Qc = 2, 3, 4 L/s"),
+              (76, "After the storm the stores build again",
+               "capture  Ks_k = w_k / D     steady:  C_out = C_in / (1 + Ks_k V / Q)")]
     n = int(24 * FPS)
 
     def draw(i):
@@ -457,7 +472,9 @@ def street(runs, movie):
         p.camera.up = (0, 0, 1)
         p.camera.view_angle = 30
         minute = tm[f]
-        st.sub.set_text([text for start, text in phases if minute >= start][-1])
+        phase = [ph for ph in phases if minute >= ph[0]][-1]
+        st.sub.set_text(phase[1])
+        st.eq.set_text(phase[2])
         st.clock.set_text(clock(d["t"][f]) + f"    into the pot {q[f]:.1f} L/s")
         for c in cur:
             c.set_xdata([minute, minute])
@@ -536,9 +553,12 @@ def pipes(runs, movie):
         p.add_mesh(pv.Cylinder(center=(x, 0, (zc - z0) * VE + 22), direction=(0, 0, 1), radius=5.0,
                                height=48), color="#8a919c", opacity=0.35)
     ipond = meta["nodes"].index("Pond")
-    phases = [(0, "Low flow: solids settle. Coarse stays near the inlet, so the bed has a profile"),
-              (60, "Storm: shear velocity US rises; TAU = RHO*US\u00b2 above the critical shear erodes the bed"),
-              (150, "Flow recedes: the bed builds again where it was stripped")]
+    phases = [(0, "Low flow: solids settle. Coarse stays near the inlet, so the bed has a profile",
+               "settling  Ks_k = w_k / D,   w = 0.015, 0.35, 9 mm/s"),
+              (60, "Storm: the shear velocity US rises and erodes the fine and medium stores",
+               "erosion  E_k = M max(tau/tau_c,k - 1, 0) BED_k,   tau = rho US^2,   tau_c = 0.2, 1, 4 Pa"),
+              (150, "Flow recedes: the bed builds again where it was stripped",
+               "settling  Ks_k = w_k / D,   w = 0.015, 0.35, 9 mm/s")]
     n = int(16 * FPS)
 
     def draw(i):
@@ -567,7 +587,9 @@ def pipes(runs, movie):
         p.camera.up = (0, 0, 1)
         p.camera.view_angle = 30
         minute = tm[f]
-        st.sub.set_text([text for start, text in phases if minute >= start][-1])
+        phase = [ph for ph in phases if minute >= ph[0]][-1]
+        st.sub.set_text(phase[1])
+        st.eq.set_text(phase[2])
         st.clock.set_text(clock(d["t"][f]) + f"    inflow {d['node_inflow'][f, 0]:.2f} m\u00b3/s"
                           f"    velocity in the first pipe {d['link_vel'][f, 0]:.1f} m/s")
         for c in cur:
@@ -579,7 +601,193 @@ def pipes(runs, movie):
     plt.close(st.fig)
 
 
-SCENES = {"title": title, "rain": rain, "street": street, "pipes": pipes, "closing": closing}
+def assumptions(heading, source, equations, bullets, seconds=8.0):
+    """A card before a scene: the closure as written in the .rxn file, and what it assumes."""
+    def scene(runs, movie):
+        card(movie, seconds, [
+            (0.93, "Model and assumptions", 20, INK2, "normal"),
+            (0.885, heading, 36, INK, "bold"),
+            (0.805, source, 17, INK2, "normal"),
+            (0.735, equations, 19, "#d9c27a", "normal", True),
+            (0.735 - 0.047 * (equations.count("\n") + 1) - 0.035, "Assumes", 22, INK, "bold"),
+            (0.735 - 0.047 * (equations.count("\n") + 1) - 0.09, bullets, 19, INK, "normal"),
+        ])
+    return scene
+
+
+B = "\u2022  "
+about_rain = assumptions(
+    "Rain-impact detachment with a deposited-layer shield",
+    "Hairsine and Rose form, three size classes.  examples/reactions/sediment_rain_detachment.rxn",
+    "shield         H    = min( sum DEP_k / M* , 1 )\n"
+    "detachment     e_k  = F_k a P (1 - H) min( SOIL / S_lim , 1 )      P = rain, L/m\u00b2/s\n"
+    "redetachment   e_dk = a_d P H DEP_k / sum DEP_k\n"
+    "deposition     d_k  = w_k C_k",
+    B + "Rain is the only agent of detachment: no entrainment by the flow (no shear or stream-power term).\n"
+    + B + "Detachability does not depend on water depth, so it holds for shallow sheet flow only.\n"
+    + B + "Three classes of fixed composition F = 0.40, 0.35, 0.25 with w = 0.35, 3 and 20 mm/s; no clay class.\n"
+    + B + "Each cell is mixed over its depth: the deposition flux is w C, without a concentration profile.\n"
+    + B + "Infiltrating water and a drying cell leave their particles on the bed.\n"
+    + B + "a = 20 g/L, a_d = 200 g/L, M* = 50 g/m\u00b2, infiltration a constant 10 mm/h: illustrative values.")
+about_street = assumptions(
+    "A gully pot as a mixed tank with a trap store per size class",
+    "examples/reactions/sediment_inlet_trap.rxn, in tank scope",
+    "capture   Ks_k = w_k / max(D, D_min)                [1/s]\n"
+    "release   Kr_k = K_rel max( Q / Qc_k - 1 , 0 )      [1/s]\n"
+    "pot       dC_k/dt = -Ks_k C_k + Kr_k TRAP_k AV      plus inflow and outflow\n"
+    "steady    C_out = C_in / ( 1 + Ks_k V / Q )",
+    B + "The pot is completely mixed: no stratification, no short-circuiting.\n"
+    + B + "Release starts above a critical inflow Qc (2, 3, 4 L/s) that belongs to a pot of this size and shape;\n"
+    "    it is an empirical threshold, not a shear model. It is first order in the store.\n"
+    + B + "The store has no capacity limit and does not take up pot volume.\n"
+    + B + "Classes do not interact. w = 0.1, 3 and 30 mm/s.\n"
+    + B + "The street only carries the classes: nothing settles on it in this deck.")
+about_pipes = assumptions(
+    "Settling and excess-shear resuspension in pipes",
+    "examples/reactions/sediment_settling_resuspension.rxn",
+    "settling   Ks_k = w_k / max(D, D_min)                         [1/s]\n"
+    "shear      tau  = rho US\u00b2            US = shear velocity      [Pa]\n"
+    "erosion    E_k  = M max( tau / tau_c,k - 1 , 0 ) BED_k        [mg/m\u00b2/s]",
+    B + "w = 0.015, 0.35 and 9 mm/s, about the Stokes velocities of 4, 20 and 100 \u00b5m grains.\n"
+    + B + "tau_c = 0.2, 1 and 4 Pa, rising with size as for non-cohesive grains (doubled in the outlet pipe).\n"
+    + B + "Each class erodes from its own store: no hiding, no armouring, no consolidation.\n"
+    + B + "Erosion is first order in the store, so it cannot exceed what was deposited.\n"
+    + B + "Deposits do not move along the bed (no bedload) and do not change the pipe's section or roughness.\n"
+    + B + "The pond has no shear velocity: it only settles.")
+about_hetero = assumptions(
+    "Heteroaggregation of target particles with background solids",
+    "Number form with a shear kernel.  examples/reactions/sediment_heteroaggregation.rxn",
+    "number      N_k    = C_k / ( rho pi/6 d_k\u00b3 )                              [1/m\u00b3]\n"
+    "shear rate  G      = sqrt( US\u00b3 / (kappa D nu) )                          [1/s]\n"
+    "kernel      beta_k = beta_Br,k + beta_DS,k + 4/3 (r_T + r_k)\u00b3 G          [m\u00b3/s]\n"
+    "attachment  dP_free/dt = - sum_k ( alpha beta_k N_k P_free - k_b P_het,k )",
+    B + "Target particles of 1 \u00b5m at 5 mg/L; background 200 mg/L in classes of 4, 20 and 100 \u00b5m, 2650 kg/m\u00b3.\n"
+    + B + "One attachment efficiency, alpha = 0.1, constant: no dependence on chemistry or on class.\n"
+    + B + "First order in the free target: the background is not changed by what attaches to it.\n"
+    + B + "No homoaggregation of the target or of the background; classes are monodisperse and stay so.\n"
+    + B + "Rectilinear shear kernel; the Brownian and differential-settling kernels are constants of the right order.\n"
+    + B + "An aggregate settles as its carrier class; free target does not settle. Breakup k_b = 1e-4 per second.\n"
+    + B + "G is one value per pipe from the shear velocity; the pond has no shear term.", 9.0)
+
+
+def hetero(runs, movie):
+    meta, d = load(runs / "heteroaggregation")
+    tm = d["t"] / 60
+    sp = meta["species"]
+    links, ipond = ["C1", "C2", "C3"], meta["nodes"].index("Pond")
+    free = sp.index("P_free")
+    het = [sp.index(f"P_het{k}") for k in (1, 2, 3)]
+    phb = [sp.index(f"PH_BED_{k}") for k in (1, 2, 3)]
+
+    def fraction(c):  # attached share of the suspended target
+        return c[..., het].sum(-1) / np.maximum(c[..., het].sum(-1) + c[..., free], 1e-12)
+
+    out = d["link_c"][:, 2, :]
+    pond_bed = d["node_c"][:, ipond, :][:, phb] * 200.0 / 1000.0  # g on 200 m2
+    VE, RX, z0, NB = 50.0, 20.0, 98.5, 15
+    run = {"C1": (0.0, 150.0, 101.0, 100.4, 0.8), "C2": (150.0, 300.0, 100.4, 99.5, 0.8),
+           "C3": (324.0, 424.0, 99.5, 98.5, 0.5)}
+    FRAC = LinearSegmentedColormap.from_list("attached", ["#12303a", "#0e7f86", "#35c9c0", "#d6fff6"])
+
+    st = Stage()
+    st.title.set_text("Target particles attach to the background solids")
+    st.foot.set_text("examples/reactions/sediment_heteroaggregation as shipped (one value per pipe).  "
+                     "5 mg/L of 1 \u00b5m target particles in 200 mg/L of solids.\n"
+                     f"Heights \u00d7{VE:g}, widths \u00d7{RX:g}.  Water on the near half of each bed, deposited target "
+                     "on the far half.  Illustrative coefficients, not calibrated.")
+    st.colorbar(FRAC, 15, "Share of the suspended target that is attached (%)", 0.03)
+    st.colorbar(BED, 150, "Target deposited with its carrier (mg/m\u00b2)", 0.27)
+    ax = st.panel(4)
+    cur = [timeline(ax[0], tm, d["node_inflow"][:, 0], "Inflow (m\u00b3/s)", ylim=0.34),
+           timeline(ax[1], tm, 100 * fraction(out), "Attached share leaving the pond (%)"),
+           timeline(ax[2], tm, out[:, het].T, "Attached target leaving, by carrier (mg/L)", CLASS,
+                    CLASS_NAME, legend="upper left"),
+           timeline(ax[3], tm, pond_bed.T, "Target on the pond bed, by carrier (g)", CLASS,
+                    CLASS_NAME)]
+    spread_labels(ax[3])
+    ax[3].set_xlabel("minutes")
+    for a in ax[:3]:
+        a.set_xticklabels([])
+
+    p = plotter()
+    geom = {}
+    for link, (xa, xb, za, zb, dia) in run.items():
+        xe = np.linspace(xa, xb, NB + 1)
+        ze = (np.linspace(za, zb, NB + 1) - z0) * VE
+        r = dia / 2 * RX
+        lo = np.column_stack([xe[:-1], np.full(NB, -r), np.minimum(ze[:-1], ze[1:]) - 0.6])
+        hi = np.column_stack([xe[1:], np.full(NB, r), np.minimum(ze[:-1], ze[1:])])
+        p.add_mesh(boxes(lo, hi), color="#59606b", ambient=0.3)
+        wl, wh = lo.copy(), hi.copy()
+        wl[:, 1], wh[:, 1] = r, r + 0.5
+        wh[:, 2] = hi[:, 2] + dia * VE * 0.4
+        p.add_mesh(boxes(wl, wh), color="#454b55", ambient=0.3)
+        geom[link] = (xe, hi[:, 2], r,
+                      Layer(p, scalars="b", cmap=BED, clim=[0, 150], show_scalar_bar=False, ambient=0.4),
+                      Layer(p, scalars="f", cmap=FRAC, clim=[0, 15], show_scalar_bar=False, ambient=0.35))
+    pz = (99.0 - z0) * VE
+    p.add_mesh(boxes([[300, -12, pz - 0.6]], [[324, 12, pz]]), color="#59606b", ambient=0.3)
+    pond = Layer(p, scalars="f", cmap=FRAC, clim=[0, 15], show_scalar_bar=False, ambient=0.35)
+    pondbed = Layer(p, scalars="b", cmap=BED, clim=[0, 150], show_scalar_bar=False, ambient=0.4)
+    for x, zc in ((0, 101.0), (150, 100.4)):
+        p.add_mesh(pv.Cylinder(center=(x, 0, (zc - z0) * VE + 22), direction=(0, 0, 1), radius=5.0,
+                               height=48), color="#8a919c", opacity=0.35)
+    phases = [(0, "Low flow: little shear, the fine and medium classes carry what attaches",
+               "Kf_k = alpha beta_k N_k,   beta_k = beta_Br + beta_DS + 4/3 (r_T + r_k)^3 G,   alpha = 0.1"),
+              (60, "Storm: the shear rate G rises; the coarse class now takes up target and settles with it",
+               "G = sqrt( US^3 / (kappa D nu) ):  the shear term of the kernel grows with the flow"),
+              (150, "After the storm: aggregates settle with their carrier; most of the target left free",
+               "aggregate settles at w_k of its carrier;   free target does not settle")]
+    n = int(15 * FPS)
+
+    def draw(i):
+        f = int(round(i / (n - 1) * (len(tm) - 1)))
+        for li, link in enumerate(links):
+            xe, zf, r, bars, wat = geom[link]
+            c = d["link_c"][f, li]
+            b = c[phb].sum()
+            # bars on the far half of the bed, the water on the near half
+            lo = np.column_stack([xe[:-1] + 0.6, np.full(NB, 0.1 * r), zf])
+            hi = np.column_stack([xe[1:] - 0.6, np.full(NB, 0.95 * r),
+                                  zf + min(b / 150.0, 1.6) * 30.0 + 0.05])
+            mesh = boxes(lo, hi)
+            mesh.cell_data["b"] = np.full(NB * 6, b)
+            bars.show(mesh)
+            wd = max(d["link_depth"][f, li] * VE, 0.02)
+            mesh = boxes(np.column_stack([xe[:-1], np.full(NB, -r), zf]),
+                         np.column_stack([xe[1:], np.full(NB, 0.0), zf + wd]))
+            mesh.cell_data["f"] = np.full(NB * 6, 100 * fraction(c))
+            wat.show(mesh)
+        cp = d["node_c"][f, ipond]
+        slab = boxes([[301, 1, pz]], [[323, 11, pz + min(cp[phb].sum() / 150.0, 1.6) * 30.0 + 0.05]])
+        slab.cell_data["b"] = np.full(6, cp[phb].sum())
+        pondbed.show(slab)
+        mesh = boxes([[300, -12, pz]], [[324, 0, pz + max(d["node_depth"][f, ipond], .01) * VE]])
+        mesh.cell_data["f"] = np.full(6, 100 * fraction(cp))
+        pond.show(mesh)
+        az = np.radians(-102 + 24 * i / (n - 1))
+        p.camera.focal_point = (210, 0, 60)
+        p.camera.position = (210 + 530 * np.cos(az), 530 * np.sin(az), 250)
+        p.camera.up = (0, 0, 1)
+        p.camera.view_angle = 30
+        minute = tm[f]
+        phase = [ph for ph in phases if minute >= ph[0]][-1]
+        st.sub.set_text(phase[1])
+        st.eq.set_text(phase[2])
+        st.clock.set_text(clock(d["t"][f]) + f"    inflow {d['node_inflow'][f, 0]:.2f} m\u00b3/s"
+                          f"    leaving free {out[f, free]:.2f} of 5 mg/L")
+        for c in cur:
+            c.set_xdata([minute, minute])
+        return st.grab(p.screenshot(return_img=True))
+
+    play(movie, n, draw)
+    p.close()
+    plt.close(st.fig)
+
+
+SCENES = {"title": title, "about_rain": about_rain, "rain": rain, "about_street": about_street,
+          "street": street, "about_pipes": about_pipes, "pipes": pipes,
+          "about_hetero": about_hetero, "hetero": hetero, "closing": closing}
 
 if __name__ == "__main__":
     args = [a for a in sys.argv[1:] if a != "--still"]
