@@ -1,0 +1,62 @@
+validation: uvas_creek_otis
+type: code_to_code
+verification_class: code_to_code, with field observations as a secondary check
+description: >
+  Steady-flow tracer injection in Uvas Creek, California, September 1972:
+  chloride (conservative) and strontium (sorbing) at five stations over 619 m.
+  The engine is compared with USGS OTIS run on the inputs USGS ships.
+
+engine_target: 1D advection and dispersion (EULERIAN_ARD, LEGACY) with
+  transient storage and kinetic sorption written as WALL species in a .rxn file
+
+source:
+  - author: "Runkel, R.L."
+    year: 1998
+    title: "One-dimensional transport with inflow and storage (OTIS): a solute transport model for streams and rivers"
+    report: U.S. Geological Survey Water-Resources Investigations Report 98-4018
+    software_version: MOD40, February 1998
+    url: https://water.usgs.gov/software/OTIS/
+    license: >
+      U.S. Geological Survey software, free to use, copy, modify and distribute
+      subject to the USGS software User's Rights Notice
+      (https://water.usgs.gov/software/software_notice.html)
+    retrieved: 2026-12-24
+    files:
+      - name: otis.examples.tar.Z
+        bytes: 362499
+        sha256: 775a46c07c92b956745fded894e9d033a24f984cd7872d77b0913a04cd34a6e3
+        used: examples/app1 (chloride) and examples/app2 (strontium), inputs, outputs and obs*.dat
+      - name: otis.source.tar.Z
+        bytes: 277805
+        sha256: 39313c834b7dbe510b2302deb962d5f2e9083c8a7efacca73a2c9ba5bd851fba
+        used: source/share and source/otis, built with gfortran 13.3.0, -O -std=legacy
+  - author: "Bencala, K.E., Walters, R.A."
+    year: 1983
+    title: "Simulation of solute transport in a mountain pool-and-riffle stream: a transient storage model"
+    journal: Water Resources Research
+    volume: 19
+    issue: 3
+    pages: 718-724
+    used_for: named in the OTIS input files as the source of the chloride parameters; not retrieved
+  - author: "Bencala, K.E."
+    year: 1983
+    title: "Simulation of solute transport in a mountain pool-and-riffle stream with a kinetic mass transfer model for sorption"
+    journal: Water Resources Research
+    volume: 19
+    issue: 3
+    pages: 732-738
+    used_for: named in the OTIS input files as the source of the strontium parameters; not retrieved
+
+reference_check: >
+  The OTIS executable built by fetch_data.sh reproduces cl.out, str.out and
+  sorb.out of the USGS distribution byte for byte; compare.py asserts this on
+  every run.
+
+committed: decks, scripts, derived series, scores and figures
+not_committed: data_raw/ (USGS archives, unpacked files and the OTIS build)
+
+engine:
+  repository: hydrocouple/openswmm.engine
+  branch: experimental/sediment-reactive-fate
+  commit: f6f8a8b
+  build: build/sed, RelWithDebInfo

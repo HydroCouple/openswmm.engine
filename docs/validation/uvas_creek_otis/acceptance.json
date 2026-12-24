@@ -1,0 +1,28 @@
+{
+  "written": "before any engine result was compared with OTIS or with the field data",
+  "quantity": "concentration above background (chloride 3.7 mg/L, strontium 0.13 mg/L) at the five OTIS print locations, 38, 105, 281, 433 and 619 m, on the OTIS print times (0.1 h)",
+  "code_to_code_vs_otis": {
+    "nse_min": 0.99,
+    "peak_excess_error_max_pct": 2.0,
+    "half_rise_time_error_max_min": 6.0,
+    "half_fall_time_error_max_min": 6.0,
+    "note": "applies to each station, species and quality solver separately; 6 min is one OTIS print step"
+  },
+  "field_observations": {
+    "nse_min": 0.90,
+    "peak_excess_error_max_pct": 10.0,
+    "note": "looser and reported separately; OTIS itself is scored against the same observations for reference"
+  },
+  "mass_balance": {
+    "flow_routing_continuity_max_pct": 0.1,
+    "species_routing_continuity_max_pct": 0.5,
+    "attached_storage_continuity_max_pct": 0.01
+  },
+  "hydraulics": {
+    "area_error_max_pct": 1.0,
+    "note": "main-channel area of every conduit against the OTIS AREA of its reach, at the end of the run"
+  },
+  "refinement": {
+    "note": "halving TARGET_DX and the routing step must change every station NSE against OTIS by less than 0.002"
+  }
+}
