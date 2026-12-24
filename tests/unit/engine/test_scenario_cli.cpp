@@ -106,6 +106,17 @@ TEST(ScenarioCli, InputFilesNamedLikeSubcommandsStillRun) {
     }
 }
 
+TEST(ScenarioCli, HelpAfterASubcommandSucceeds) {
+    for (const char* args : {"scenario --help", "scenario -h", "scenario commit --help",
+                             "diff --help", "patch --help", "patch apply -h"}) {
+        const Result r = cli(args);
+        EXPECT_EQ(r.code, 0) << args << "\n" << r.output;
+        EXPECT_NE(r.output.find("openswmm scenario status"), std::string::npos) << args;
+        EXPECT_EQ(r.output.find("Error"), std::string::npos) << args << "\n" << r.output;
+    }
+    EXPECT_EQ(cli("scenario").code, 2);
+}
+
 TEST(ScenarioCli, HelpListsTheVerbs) {
     const Result r = cli("--help");
     EXPECT_EQ(r.code, 0);

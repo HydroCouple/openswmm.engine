@@ -1222,6 +1222,13 @@ int run_scenario_cli(int argc, char* argv[]) {
     // `openswmm diff` takes the project next; `scenario` and `patch` take a verb first.
     const std::string word = argv[0];
     const int at = word == "diff" ? 1 : 2;
+    // Asked for right after the subcommand or after its verb; later it may be an option's value.
+    for (int i = 1; i < argc && i <= 2; ++i) {
+        if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
+            print_scenario_usage();
+            return 0;
+        }
+    }
     if (argc <= at) {
         std::fprintf(stderr, "Error: need %s. Usage:\n",
                      at == 1 ? "a project" : "a verb and a project or file");
