@@ -171,6 +171,13 @@ TEST(ScenarioExport, RunsCanBeTheNewestOrNone) {
         scn::exportProject(db.get(), newest.string(), {true, scn::ExportRuns::Newest});
         scn::exportProject(db.get(), none.string(), {true, scn::ExportRuns::None});
     }
+    {
+        // The sizes hold for a small project too, whose file is mostly empty tables.
+        Db db(p.gpkg);
+        const scn::ExportReport r = scn::exportCheck(db.get());
+        const auto size = static_cast<double>(fs::file_size(none));
+        EXPECT_NEAR(static_cast<double>(r.model_bytes + r.history_bytes), size, 0.25 * size);
+    }
     for (const auto& [file, runs] :
          {std::pair<fs::path, std::set<std::string>>{newest, {"run_b", "run_c", "run_d"}},
           std::pair<fs::path, std::set<std::string>>{none, {}}}) {

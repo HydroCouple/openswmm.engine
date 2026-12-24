@@ -187,8 +187,12 @@ Sizes measure(sqlite3* db) {
     }
     sizes.used_bytes =
         (pragma(db, "page_count") - pragma(db, "freelist_count")) * pragma(db, "page_size");
+    // Every table and index takes a page even when it is empty, which no partition's rows free.
+    const long long trees = std::stoll(
+        scalar(db, "SELECT count(*) FROM sqlite_master WHERE type IN ('table', 'index')"));
+    const long long rows = std::max(0LL, sizes.used_bytes - trees * pragma(db, "page_size"));
     if (total > 0.0)
-        sizes.bytes_per_weight = static_cast<double>(sizes.used_bytes) / total;
+        sizes.bytes_per_weight = static_cast<double>(rows) / total;
     return sizes;
 }
 

@@ -113,7 +113,8 @@ struct PruneReport {
 };
 
 /// About how many bytes of the file each partition's rows take, by table. SQLite does not say,
-/// so the used part of the file is shared out by the rows' content and their index entries.
+/// so the used part of the file, less a page for each table and index, is shared out by the rows'
+/// content and their index entries.
 struct Sizes {
     /// partition -> table -> weight; the tables that are not partitioned are under "".
     std::map<std::string, std::map<std::string, double>> parts;
