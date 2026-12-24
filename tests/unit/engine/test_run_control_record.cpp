@@ -10,11 +10,13 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <string>
 #include <vector>
@@ -257,6 +259,73 @@ TEST(RunControlRecord, RuleActionsAreTheReportsRowForRow) {
         if (last.count(a.link))
             EXPECT_EQ(a.before, last[a.link]) << "action " << a.seq;
         last[a.link] = a.after;
+    }
+}
+
+// A pump starts from its initial status whichever file the model is read from, and when the status
+// is set through the API; without a status it is ON (#437).
+TEST(RunControlRecord, APumpStartsFromItsStatusInEveryFormat) {
+    const fs::path dir = caseDir("pump_status");
+    /// The pump's setting before the first step and its largest flow over the run.
+    struct Start {
+        double setting = -1.0, flow = 0.0;
+    };
+    const auto start = [](const fs::path& model, int api_status = -1) {
+        Start out;
+        Hooks hooks;
+        hooks.before_start = [&](SWMM_Engine e) {
+            const int p1 = swmm_link_index(e, "P1");
+            if (api_status >= 0)
+                EXPECT_EQ(swmm_link_set_pump_init_state(e, p1, api_status), SWMM_OK);
+            EXPECT_EQ(swmm_link_get_control_setting(e, p1, &out.setting), SWMM_OK);
+        };
+        hooks.at_step = [&](SWMM_Engine e, int) {
+            double q = 0.0;
+            swmm_link_get_flow(e, swmm_link_index(e, "P1"), &q);
+            out.flow = std::max(out.flow, q);
+        };
+        const char* plugin = model.extension() == ".gpkg" ? kGeoPackagePlugin : nullptr;
+        std::string why;
+        EXPECT_EQ(runModel(model, hooks, &why, plugin), SWMM_OK) << why;
+        return out;
+    };
+    const struct {
+        const char* name;
+        const char* line; ///< The [PUMPS] line.
+        double setting;
+    } cases[] = {{"off", "P1 ST1 O1 PC1 OFF 0 0", 0.0},
+                 {"on", "P1 ST1 O1 PC1 ON 0 0", 1.0},
+                 {"none", "P1 ST1 O1 PC1", 1.0}};
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.name);
+        const fs::path sub = dir / c.name;
+        fs::create_directories(sub);
+        const fs::path inp = writeModel(sub, {}, "", "");
+        std::ifstream in(inp);
+        std::string text((std::istreambuf_iterator<char>(in)), {});
+        in.close();
+        const std::string line = "P1 ST1 O1 PC1 OFF 0 0";
+        ASSERT_NE(text.find(line), std::string::npos);
+        text.replace(text.find(line), line.size(), c.line);
+        std::ofstream(inp) << text;
+
+        const fs::path gpkg = sub / "model.gpkg";
+        SWMM_Engine e = swmm_engine_create();
+        ASSERT_EQ(swmm_engine_open(e, inp.string().c_str(), nullptr, nullptr, nullptr), SWMM_OK);
+        ASSERT_EQ(swmm_model_write_with_plugin(e, gpkg.string().c_str(), kGeoPackagePlugin),
+                  SWMM_OK);
+        swmm_engine_close(e);
+        swmm_engine_destroy(e);
+
+        const Start from_inp = start(inp), from_gpkg = start(gpkg);
+        EXPECT_EQ(from_inp.setting, c.setting);
+        EXPECT_EQ(from_gpkg.setting, c.setting);
+        EXPECT_EQ(from_inp.flow > 0.0, c.setting > 0.0);
+        EXPECT_EQ(from_gpkg.flow, from_inp.flow);
+
+        const Start flipped = start(gpkg, c.setting > 0.0 ? 0 : 1);
+        EXPECT_EQ(flipped.setting, 1.0 - c.setting);
+        EXPECT_EQ(flipped.flow > 0.0, c.setting == 0.0);
     }
 }
 

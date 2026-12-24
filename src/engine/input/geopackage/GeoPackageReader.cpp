@@ -1002,6 +1002,9 @@ static void read_links(sqlite3* db, SimulationContext& ctx, const std::string& s
                 ctx.links.pump_curve_name[idx] = column_text(ps.get(), 1);
             const auto u = (size_t)pr;
             PD.init_state[u] = (column_double(ps.get(), 2) > 0.5) ? uint8_t{1} : uint8_t{0};
+            // The run starts from the settings, as the [PUMPS] handler leaves them.
+            ctx.links.setting[idx] = PD.init_state[u];
+            ctx.links.target_setting[idx] = PD.init_state[u];
             PD.startup[u] = column_double(ps.get(), 3);
             PD.shutoff[u] = column_double(ps.get(), 4);
         }

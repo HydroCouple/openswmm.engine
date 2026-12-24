@@ -310,7 +310,8 @@ void handle_pumps(SimulationContext& ctx, const std::vector<std::string>& lines)
             ctx.link_subtypes.pumps.curve[upr] = ctx.find_curve(tok[3]);
         }
         // tok[4]: init status (legacy link.c pump_readParams: findmatch over OffOnWords,
-        // ERROR 205 when the word begins with neither OFF nor ON)
+        // ERROR 205 when the word begins with neither OFF nor ON); ON when left out
+        ctx.link_subtypes.pumps.init_state[upr] = uint8_t{1};
         if (tok.size() > 4) {
             const int state = legacy_findmatch(tok[4], {"OFF", "ON"});
             if (state < 0) {

@@ -1619,9 +1619,13 @@ SWMM_ENGINE_API int swmm_link_set_pump_init_state(SWMM_Engine engine, int idx, i
     CHECK_INDEX(idx >= 0 && idx < ctx.n_links());
     {
         const int pr = ctx.link_subtypes.pump_row(idx);
-        if (pr >= 0)
+        if (pr >= 0) {
             ctx.link_subtypes.pumps.init_state[static_cast<std::size_t>(pr)] =
                 (on != 0) ? uint8_t{1} : uint8_t{0};
+            // The run starts from the settings, as the [PUMPS] handler leaves them.
+            ctx.links.setting[static_cast<std::size_t>(idx)] = on != 0 ? 1.0 : 0.0;
+            ctx.links.target_setting[static_cast<std::size_t>(idx)] = on != 0 ? 1.0 : 0.0;
+        }
     }
     return SWMM_OK;
 }
