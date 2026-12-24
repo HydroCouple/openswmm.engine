@@ -957,6 +957,22 @@ class TestExport(HistoryCase):
         self.assertFalse(os.path.exists(missing))
 
 
+    def test_export_project(self):
+        path = self.project()
+        gpkg, history = self.open(path)
+        first = history.commit("Imported", author="Ada Modeler")
+        out = artifact_dir(self)
+        whole, model = os.path.join(out, "whole.gpkg"), os.path.join(out, "model.gpkg")
+        history.export_project(whole)
+        history.export_project(model, history=False)
+        self.assertEqual([r.revision_id for r in self.open(whole)[1].log()], [first])
+        self.assertEqual(self.open(model)[1].status().base_revision_id, "")
+        with self.assertRaises(ValueError):
+            history.export_project(whole, runs="some")
+        with self.assertRaises(HistoryError) as caught:
+            history.export_project(path)
+        self.assertEqual(caught.exception.reason, "invalid")
+
 class TestAttachments(HistoryCase):
 
     def test_attach_list_and_replace(self):

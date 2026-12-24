@@ -52,6 +52,8 @@
 
 #include <sqlite3.h>
 
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -109,6 +111,25 @@ struct PruneReport {
     long long free_bytes = 0;              ///< Free space inside the file, after a prune.
     long long compacted_bytes = -1;        ///< File size after VACUUM; -1 when not compacted.
 };
+
+/// About how many bytes of the file each partition's rows take, by table. SQLite does not say,
+/// so the used part of the file is shared out by the rows' content and their index entries.
+struct Sizes {
+    /// partition -> table -> weight; the tables that are not partitioned are under "".
+    std::map<std::string, std::map<std::string, double>> parts;
+    double bytes_per_weight = 0.0; ///< Bytes of the file one unit of weight stands for.
+    long long used_bytes = 0;      ///< The used part of the file.
+
+    /// A partition's bytes, without those of the tables in @p except.
+    long long of(const std::string& partition, const std::set<std::string>& except = {}) const;
+};
+
+/// Estimate the sizes from a sample of each partition's rows.
+Sizes measure(sqlite3* db);
+
+/// Delete a run and every row it wrote: its model partition, if it still has one, then its
+/// results. Call it with foreign keys on; the catalogue row's cascades take the rest.
+void deleteRun(sqlite3* db, const std::string& run);
 
 /**
  * @brief What prune() would free, writing nothing.

@@ -1548,6 +1548,88 @@ SWMM_ENGINE_API void swmm_scn_attachments_free(SWMM_ScnAttachments list);
 SWMM_ENGINE_API int swmm_scn_export_inp(SWMM_Gpkg g, const char* ref, const char* inp_path);
 
 /* =========================================================================
+ * Project export
+ * ========================================================================= */
+
+#define SWMM_SCN_EXPORT_RUNS_ALL 0    /**< Every run. */
+#define SWMM_SCN_EXPORT_RUNS_NEWEST 1 /**< The newest run of each scenario and milestone. */
+#define SWMM_SCN_EXPORT_RUNS_NONE 2   /**< No run. */
+
+/** @brief What swmm_scn_export_project() leaves out; NULL or all zero leaves out nothing. */
+typedef struct SWMM_ScnExportOptions {
+    int without_history; /**< Nonzero: the working copy alone, without history or runs. */
+    int runs;            /**< SWMM_SCN_EXPORT_RUNS_*; not read when without_history is set. */
+} SWMM_ScnExportOptions;
+
+/** @brief Opaque report of an export; free with swmm_scn_export_project_free(). */
+typedef void* SWMM_ScnExportReport;
+
+/** @brief What a project holds, by the parts an export can leave out. Sizes are estimates, as
+ *         in SWMM_ScnPruneSummary. */
+typedef struct SWMM_ScnExportSummary {
+    int scenarios;              /**< Scenarios. */
+    int milestones;             /**< Milestones. */
+    int revisions;              /**< Revisions. */
+    int runs;                   /**< Runs. */
+    int newest_runs;            /**< Runs SWMM_SCN_EXPORT_RUNS_NEWEST keeps. */
+    long long model_bytes;      /**< The model, its input files and whatever else always goes. */
+    long long history_bytes;    /**< The stored revisions and their records. */
+    long long run_bytes;        /**< Every run. */
+    long long newest_run_bytes; /**< The runs SWMM_SCN_EXPORT_RUNS_NEWEST keeps. */
+} SWMM_ScnExportSummary;
+
+/** @brief An input file the working copy names. Strings are owned by the report. */
+typedef struct SWMM_ScnExportFile {
+    const char* name; /**< Its name; the path as stored when the project holds no copy. */
+    int stored;       /**< 1: the project holds a copy, which every export carries. 0: the file
+                           did not exist when the model was saved, so no export carries it. */
+    long long bytes;  /**< The copy's size; 0 when there is none. */
+} SWMM_ScnExportFile;
+
+/**
+ * @brief Report what an export of the project would hold, writing nothing.
+ *
+ * @param[in] g Open GeoPackage.
+ * @param[out] out The report; free with swmm_scn_export_project_free().
+ * @return SWMM_SCN_OK, or a negative error code.
+ */
+SWMM_ENGINE_API int swmm_scn_export_project_check(SWMM_Gpkg g, SWMM_ScnExportReport* out);
+
+/** @brief Read a report's totals; SWMM_SCN_ERR_INVALID for a NULL argument. */
+SWMM_ENGINE_API int swmm_scn_export_project_summary(SWMM_ScnExportReport report,
+                                                    SWMM_ScnExportSummary* out);
+
+/** @brief Number of input files the working copy names; -1 for a NULL report. */
+SWMM_ENGINE_API int swmm_scn_export_project_file_count(SWMM_ScnExportReport report);
+
+/** @brief Read one input file; SWMM_SCN_ERR_INVALID for a bad argument. */
+SWMM_ENGINE_API int swmm_scn_export_project_file_get(SWMM_ScnExportReport report, int index,
+                                                     SWMM_ScnExportFile* out);
+
+/** @brief Free a report from swmm_scn_export_project_check(); NULL is ignored. */
+SWMM_ENGINE_API void swmm_scn_export_project_free(SWMM_ScnExportReport report);
+
+/**
+ * @brief Write a copy of the project to one self-contained GeoPackage, to send or archive.
+ *
+ * @details The copy holds the working copy as last saved, with the input files the project
+ *          stores, and the history and runs unless the options leave them out; the project is
+ *          only read. It is compact. Revisions keep their IDs, authors and models, so a copy
+ *          with the history can exchange patches with the project. The newest run of a scenario
+ *          is that of the last revision in its log that has one; of a milestone, its own
+ *          revision's; a run one of them started from goes with it.
+ *
+ * @param[in] g Open GeoPackage.
+ * @param[in] path The GeoPackage to write; an existing file is replaced once the copy is whole.
+ * @param[in] opt Options; NULL copies everything.
+ * @return SWMM_SCN_OK; SWMM_SCN_ERR_INVALID when path is the project itself, its folder does not
+ *     exist, the disk has no room (up to twice the project's size when something is left out) or
+ *     an option is unknown; or another negative error code. After an error path is as it was.
+ */
+SWMM_ENGINE_API int swmm_scn_export_project(SWMM_Gpkg g, const char* path,
+                                            const SWMM_ScnExportOptions* opt);
+
+/* =========================================================================
  * Provenance export
  * ========================================================================= */
 

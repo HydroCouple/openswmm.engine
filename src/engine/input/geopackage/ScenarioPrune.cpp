@@ -108,22 +108,6 @@ Handed handedOver(sqlite3* db, const std::vector<std::string>& free) {
     return groups;
 }
 
-/// About how many bytes of the file each partition's rows take, by table. SQLite does not say,
-/// so the used part of the file is shared out by the rows' content and their index entries.
-struct Sizes {
-    std::map<std::string, std::map<std::string, double>> parts; ///< partition -> table -> weight.
-    double bytes_per_weight = 0.0;
-
-    long long of(const std::string& partition, const std::set<std::string>& except = {}) const {
-        double weight = 0.0;
-        if (const auto it = parts.find(partition); it != parts.end())
-            for (const auto& [table, w] : it->second)
-                if (!except.count(table))
-                    weight += w;
-        return static_cast<long long>(weight * bytes_per_weight);
-    }
-};
-
 /// SQL for the bytes a row of a table takes, in the table and in its indexes.
 std::string rowWeight(sqlite3* db, const std::string& table) {
     const bool without_rowid =
@@ -154,6 +138,17 @@ std::string rowWeight(sqlite3* db, const std::string& table) {
     return sql;
 }
 
+} // namespace
+
+long long Sizes::of(const std::string& partition, const std::set<std::string>& except) const {
+    double weight = 0.0;
+    if (const auto it = parts.find(partition); it != parts.end())
+        for (const auto& [table, w] : it->second)
+            if (!except.count(table))
+                weight += w;
+    return static_cast<long long>(weight * bytes_per_weight);
+}
+
 Sizes measure(sqlite3* db) {
     // A partition's rows are alike, so a few stand for the rest.
     constexpr const char* kSample = " LIMIT 200)";
@@ -169,8 +164,11 @@ Sizes measure(sqlite3* db) {
                                                                 : nullptr;
         if (!key) {
             auto s = prepare(db, "SELECT (SELECT count(*)" + from + ") * (" + mean + kSample + ")");
-            if (sqlite3_step(s.get()) == SQLITE_ROW)
-                total += sqlite3_column_double(s.get(), 0);
+            if (sqlite3_step(s.get()) == SQLITE_ROW) {
+                const double w = sqlite3_column_double(s.get(), 0);
+                sizes.parts[""][table] += w;
+                total += w;
+            }
             continue;
         }
         auto width = prepare(db, mean + " WHERE " + key + " = ?1" + kSample);
@@ -187,12 +185,14 @@ Sizes measure(sqlite3* db) {
             total += w;
         }
     }
-    const long long used =
+    sizes.used_bytes =
         (pragma(db, "page_count") - pragma(db, "freelist_count")) * pragma(db, "page_size");
     if (total > 0.0)
-        sizes.bytes_per_weight = static_cast<double>(used) / total;
+        sizes.bytes_per_weight = static_cast<double>(sizes.used_bytes) / total;
     return sizes;
 }
+
+namespace {
 
 Plan makePlan(sqlite3* db, const PruneOptions& options) {
     Plan plan;
@@ -373,8 +373,8 @@ PruneReport reportOf(sqlite3* db, const Plan& plan) {
     return report;
 }
 
-/// Delete a run and every row it wrote: its model partition, if it still has one, then its
-/// results (the catalogue row last; its cascades take the rest).
+} // namespace
+
 void deleteRun(sqlite3* db, const std::string& run) {
     clearPartition(db, run);
     const auto tables = existingTables(db);
@@ -389,6 +389,8 @@ void deleteRun(sqlite3* db, const std::string& run) {
     bind_text(s.get(), 1, run);
     checked_model_step(db, s.get());
 }
+
+namespace {
 
 /// Hand every table a freed snapshot holds for snapshots that stay to the oldest of them, which
 /// then holds it; the others share it from there. Then copy to each new holder the tables its

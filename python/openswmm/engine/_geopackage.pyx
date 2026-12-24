@@ -1200,6 +1200,11 @@ cdef extern from "openswmm_scenario.h":
     void swmm_scn_attachments_free(SWMM_ScnAttachments attachments)
     int swmm_scn_export_inp(SWMM_Gpkg g, const char* ref, const char* inp_path) nogil
     int swmm_scn_export_prov(SWMM_Gpkg g, const char* simulation_id, const char* path) nogil
+    ctypedef struct SWMM_ScnExportOptions:
+        int without_history
+        int runs
+    int swmm_scn_export_project(SWMM_Gpkg g, const char* path,
+                                const SWMM_ScnExportOptions* opt) nogil
     ctypedef struct SWMM_ScnPruneOptions:
         double runs_older_than_days
         int keep_latest_run
@@ -2115,6 +2120,35 @@ cdef class History:
         with nogil:
             rc = swmm_scn_export_prov(g, c_run, c_path)
         self._check(rc, f"Writing provenance {path} failed")
+
+    def export_project(self, str path, bint history=True, runs="all"):
+        """Write a copy of the project to one self-contained GeoPackage.
+
+        The copy holds the working copy as last saved, with the input files the
+        project stores, and the history and runs unless they are left out. The
+        project is only read.
+
+        @param path: The GeoPackage to write; it is replaced once the copy is
+            whole.
+        @param history: C{False} for the working copy alone, without any run.
+        @param runs: C{"all"}, C{"newest"} (the newest run of each scenario and
+            milestone) or C{"none"}.
+        @raise HistoryError: Reason C{invalid} when C{path} is the project
+            itself, its folder does not exist or the disk has no room.
+        """
+        cdef dict kept = {"all": 0, "newest": 1, "none": 2}
+        if runs not in kept:
+            raise ValueError("runs must be 'all', 'newest' or 'none'")
+        cdef SWMM_ScnExportOptions o
+        o.without_history = 0 if history else 1
+        o.runs = kept[runs]
+        cdef bytes b_path = _enc(path)
+        cdef SWMM_Gpkg g = self._gpkg._h()
+        cdef const char* c_path = _ptr(b_path)
+        cdef int rc
+        with nogil:
+            rc = swmm_scn_export_project(g, c_path, &o)
+        self._check(rc, f"Exporting the project to {path} failed")
 
     def check_patch(self, str path, mode="strict", reverse=False, id_map=None,
                     resolutions=None, match_tolerance=0.0, write_map=None) -> object:

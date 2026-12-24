@@ -30,6 +30,7 @@
 #include "ScenarioApply.hpp"
 #include "ScenarioCompare.hpp"
 #include "ScenarioDirty.hpp"
+#include "ScenarioExport.hpp"
 #include "ScenarioHistory.hpp"
 #include "ScenarioMerge.hpp"
 #include "ScenarioPatch.hpp"
@@ -95,6 +96,9 @@ struct DirtyList {
 
 struct PruneList {
     scn::PruneReport report;
+};
+struct ExportList {
+    scn::ExportReport report;
 };
 
 int codeOf(scn::Error e) {
@@ -1465,6 +1469,60 @@ SWMM_ENGINE_API int swmm_scn_prune_run_get(SWMM_ScnPruneReport report, int index
 
 SWMM_ENGINE_API void swmm_scn_prune_free(SWMM_ScnPruneReport report) {
     delete static_cast<PruneList*>(report);
+}
+
+SWMM_ENGINE_API int swmm_scn_export_project_check(SWMM_Gpkg g, SWMM_ScnExportReport* out) {
+    if (!out)
+        return SWMM_SCN_ERR_INVALID;
+    *out = nullptr;
+    return guarded(g, [&](sqlite3* db) {
+        auto list = std::make_unique<ExportList>();
+        list->report = scn::exportCheck(db);
+        *out = list.release();
+        return SWMM_SCN_OK;
+    });
+}
+
+SWMM_ENGINE_API int swmm_scn_export_project_summary(SWMM_ScnExportReport report,
+                                                    SWMM_ScnExportSummary* out) {
+    if (!report || !out)
+        return SWMM_SCN_ERR_INVALID;
+    const scn::ExportReport& r = static_cast<ExportList*>(report)->report;
+    *out = {r.scenarios,     r.milestones, r.revisions,       r.runs, r.newest_runs, r.model_bytes,
+            r.history_bytes, r.run_bytes,  r.newest_run_bytes};
+    return SWMM_SCN_OK;
+}
+
+SWMM_ENGINE_API int swmm_scn_export_project_file_count(SWMM_ScnExportReport report) {
+    return report ? static_cast<int>(static_cast<ExportList*>(report)->report.files.size()) : -1;
+}
+
+SWMM_ENGINE_API int swmm_scn_export_project_file_get(SWMM_ScnExportReport report, int index,
+                                                     SWMM_ScnExportFile* out) {
+    if (!out || index < 0 || index >= swmm_scn_export_project_file_count(report))
+        return SWMM_SCN_ERR_INVALID;
+    const scn::ExportFile& f =
+        static_cast<ExportList*>(report)->report.files[static_cast<std::size_t>(index)];
+    *out = {f.name.c_str(), f.stored ? 1 : 0, f.bytes};
+    return SWMM_SCN_OK;
+}
+
+SWMM_ENGINE_API void swmm_scn_export_project_free(SWMM_ScnExportReport report) {
+    delete static_cast<ExportList*>(report);
+}
+
+SWMM_ENGINE_API int swmm_scn_export_project(SWMM_Gpkg g, const char* path,
+                                            const SWMM_ScnExportOptions* opt) {
+    const int runs = opt ? opt->runs : SWMM_SCN_EXPORT_RUNS_ALL;
+    if (!path || !*path || runs < SWMM_SCN_EXPORT_RUNS_ALL || runs > SWMM_SCN_EXPORT_RUNS_NONE)
+        return SWMM_SCN_ERR_INVALID;
+    return guarded(g, [&](sqlite3* db) {
+        scn::ExportOptions o;
+        o.history = !opt || opt->without_history == 0;
+        o.runs = static_cast<scn::ExportRuns>(runs);
+        scn::exportProject(db, path, o);
+        return SWMM_SCN_OK;
+    });
 }
 
 SWMM_ENGINE_API void swmm_scn_update_free(SWMM_ScnUpdateReport report) {

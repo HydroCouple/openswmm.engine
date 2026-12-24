@@ -913,6 +913,10 @@ class History:
         """Write a W3C PROV-JSON document: a run's, or the head revision's lineage."""
         ...
 
+    def export_project(self, path: str, history: bool = True, runs: str = "all") -> None:
+        """Write a copy of the project to one self-contained GeoPackage."""
+        ...
+
     def check_patch(self, path: str, mode: str = "strict", reverse: bool = False,
                     id_map: Optional[str] = None,
                     resolutions: Optional[Dict[int, Any]] = None,
