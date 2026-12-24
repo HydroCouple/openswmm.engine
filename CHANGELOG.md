@@ -23,6 +23,15 @@ retroactive.
 
 ## [Unreleased]
 
+- **Results change for 2D-coupled models under dynamic wave routing: the `[2D_OPTIONS]
+  COUPLING_EQUALIZE` cap, on by default, allows for the flow a junction's pipes carry away.** Below
+  the rim the cap treated a manhole as a closed tank and held its exchange with the surface to a
+  fraction of what the pipes can carry, so a manhole under standing water could settle in either of
+  two states. On a 7.5 h Bellinge interval, eight runs that differ only in report step and
+  groundwater clock ended up to 0.38 m apart in average node depth; they now agree within 0.05 m.
+  More water passes between the pipes and the surface, and flow routing continuity there is 0.75 to
+  0.80 % against 0.59 to 0.64 %. Storage nodes, `COUPLING_EQUALIZE NO` and models with no coupled
+  junction are unchanged. Hydraulic checkpoints are version 10; versions 5 to 9 still load.
 - **Results change under `GW_CLOCK INDEPENDENT`: fewer groundwater cell updates.** This clock is
   experimental and off by default; `SHARED`, the default, is unchanged. A cell that wants a longer
   step now takes it at its next deadline. A cell that holds a node bed (SIGMA column, no layered
