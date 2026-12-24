@@ -51,9 +51,9 @@ struct GwClockTelemetry {
         // limit, the part of it that was smallest, and for a held rung the
         // number of rungs it wanted to loosen by.
         unsigned char limit = kInitial, part = 0, gap = 0;
-        unsigned char receipt = kNone; // the budget that sized the receipt limit
+        unsigned char receipt = kNone;     // the budget that sized the receipt limit
         unsigned char bed_receipt = kNone; // and the bed side's, where it has its own
-        unsigned char wake = kNone;    // the budget that woke the cell early
+        unsigned char wake = kNone;        // the budget that woke the cell early
     };
     struct Attribution {
         // [cell without / with a node bed][limit][part]
