@@ -23,6 +23,18 @@ retroactive.
 
 ## [Unreleased]
 
+- **Results change under `GW_CLOCK INDEPENDENT`: fewer groundwater cell updates.** This clock is
+  experimental and off by default; `SHARED`, the default, is unchanged. A cell that wants a longer
+  step now takes it at its next deadline. A cell that holds a node bed (SIGMA column, no layered
+  transport) keeps the fine step for the bed's exchange only, and its surface intake follows the
+  same rules as any other cell's. On a 12 h storm on a 25,600-cell model the second change cut
+  updates from 72 to 40 million and one timed run from 1,435 to 977 s. Heads in flooded cells with
+  a node bed still depend on the time step: they moved by up to 0.13 m on that storm at the default
+  options, and by up to 0.24 m with `GW_CHECK_MARGIN 5`. A checkpoint an earlier build wrote with
+  this clock is refused.
+- **`[2D_AQUIFER_OPTIONS] GW_CHECK_MARGIN` (`AUTO` or seconds).** Under `GW_CLOCK INDEPENDENT`, how
+  late a check may come after a deadline set by a cell's accuracy limit. `AUTO` is the surface
+  `MAX_TIMESTEP`; a larger value is reduced to it. A smaller value lets cells take longer steps.
 - **Less fixed work per window on the 2D GPU solver (#411).** The Kokkos solver rebuilds its lists
   only when a cell changes activity or time-step tier, forms edge fluxes only when something reads
   them, and runs infiltration and its share of the mass balance on the device. Results are
