@@ -1,6 +1,6 @@
 """Qualify component-module collective recovery using independent fresh executable hosts."""
 from pathlib import Path
-import argparse, hashlib, json, os, shutil, struct, subprocess, zlib
+import argparse, hashlib, json, os, shutil, struct, subprocess, zlib, re
 
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--caller',type=Path,required=True)
@@ -52,6 +52,9 @@ def same_hdf(first,second,folder):
     values=[]
     for tag,file in [('expected',first),('actual',second)]:
         value=subprocess.check_output([h5dump,'-m','%.17g','-w','0',str(file)]).split(b'\n',1)[1]
+        # h5dump prints an object reference (a DIMENSION_LIST entry) as DATASET <number> "<path>";
+        # the number differs between two h5dump runs, so a reference is compared by its path.
+        value=re.sub(rb'DATASET \d+ "',b'DATASET "',value)
         (folder/(tag+'.h5dump')).write_bytes(value);values.append(value)
     assert values[0]==values[1] and b'DATASET "Mesh2_face_species_conc"' in values[1]
     with (folder/'h5diff.log').open('w') as log:subprocess.run([h5diff,str(first),str(second)],stdout=log,stderr=subprocess.STDOUT,check=True)
