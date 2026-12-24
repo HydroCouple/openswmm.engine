@@ -1143,11 +1143,37 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Download all artifacts
         uses: actions/download-artifact@v5
         with:
           path: dist
+
+      # The test job's logs are an artifact of this run, not a release file. SHA256SUMS lists
+      # every file the release carries, by the name it is published under.
+      - name: Drop the test logs and checksum the release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf dist/release-gate-unit-test-logs
+          find dist -type f | while IFS= read -r file; do
+            printf '%s  %s\n' "$(sha256sum "$file" | cut -d' ' -f1)" "$(basename "$file")"
+          done | sort -u -k2 -k1 > SHA256SUMS
+          # The release holds one file per name: two artifacts with one name and different
+          # contents would leave whichever was uploaded last.
+          clash=$(cut -d' ' -f3- SHA256SUMS | uniq -d)
+          if [ -n "$clash" ]; then
+            echo "::error::two artifacts carry different files of the same name:"; echo "$clash"; exit 1
+          fi
+          mv SHA256SUMS dist/SHA256SUMS
+          cat dist/SHA256SUMS
+
+      - name: Attest the release files' build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/**/*
 
       - name: Create release
         uses: softprops/action-gh-release@v2
