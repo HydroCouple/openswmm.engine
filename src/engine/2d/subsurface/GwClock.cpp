@@ -33,8 +33,43 @@ double GwClock::period(int k) const {
     return std::ldexp(options_.base_step, k);
 }
 
+std::size_t GwClock::checkedCells() const noexcept {
+    std::size_t count = 0;
+    for (const auto n : checked_)
+        count += n;
+    return count;
+}
+
 double GwClock::producerStep() const {
-    return std::min(options_.base_step, period(select(infinity, infinity, 0, margin())));
+    int finest = 0;
+    for (std::size_t k = 0; k < checked_.size(); ++k)
+        if (checked_[k] != 0) {
+            finest = static_cast<int>(k);
+            break;
+        }
+    return std::min(period(finest), period(select(infinity, infinity, 0, margin())));
+}
+
+int GwClock::select(int id, double bound, double accuracy, double bed_accuracy, Limit* why,
+                    bool* bed_side) const {
+    int k = select(bound, accuracy, floorRung(id), accuracyAllowance(id), why);
+    if (bed_side)
+        *bed_side = false;
+    if (!bedCell(id))
+        return k;
+    // The bed side keeps the rules every part of a bed cell had before the two
+    // sides were told apart: the base step as its floor, the surface step as
+    // its allowance.
+    Limit bed_why;
+    const int bed = select(bound, bed_accuracy, 0, margin(), &bed_why);
+    if (bed < k) {
+        k = bed;
+        if (why)
+            *why = bed_why;
+        if (bed_side)
+            *bed_side = true;
+    }
+    return k;
 }
 
 int GwClock::select(double bound, double accuracy, int floor, double allowance, Limit* why) const {
@@ -162,14 +197,17 @@ GwClock::GwClock(Options options, std::span<const double> bounds, std::vector<Fa
 
 void GwClock::schedule(int id, int k, double after) {
     auto& cell = cells_[id];
-    if (std::isfinite(due_[id]) && cell.rung == 0)
-        --base_cells_;
+    if (std::isfinite(due_[id]) && checkRung(id, cell.rung) >= 0)
+        --checked_[checkRung(id, cell.rung)];
     (cell.rung < 0 ? fine_ : coarse_).erase({due_[id], id});
     if (cell.rung >= 0)
         limits_.erase({latest_[id], id});
     cell.rung = k;
-    if (k == 0)
-        ++base_cells_;
+    if (const int check = checkRung(id, k); check >= 0) {
+        if (checked_.size() <= static_cast<std::size_t>(check))
+            checked_.resize(static_cast<std::size_t>(check) + 1);
+        ++checked_[check];
+    }
     due_[id] = next(after, k);
     (k < 0 ? fine_ : coarse_).emplace(due_[id], id);
     latest_[id] = infinity;
@@ -220,7 +258,9 @@ void GwClock::event(double t, std::vector<int> ids, std::optional<double> extern
         auto& c = cells_[i];
         const double bound = owner.stability(i);
         Limit why;
-        int k = select(bound, owner.accuracy(i), floorRung(i), accuracyAllowance(i), &why);
+        bool bed_side;
+        int k = select(i, bound, owner.accuracy(i), bedCell(i) ? owner.bedAccuracy(i) : 1e30, &why,
+                       &bed_side);
         if (c.last == t) {
             c.committed_bound = bound;
             const int wanted = k;
@@ -236,18 +276,18 @@ void GwClock::event(double t, std::vector<int> ids, std::optional<double> extern
                                           period(k), options_.epoch) != due_[i])))
                 k = c.rung;
             schedule(i, k, t);
-            owner.selected(i, k < wanted ? Limit::held : why, k, wanted);
+            owner.selected(i, k < wanted ? Limit::held : why, k, wanted, bed_side);
         } else if (k < c.rung) {
             // If the old coarse firing is already owed at the imminent check,
             // preserve it. Substituting a deadline later than the old deadline
             // can skip that firing even though the requested rung is finer.
             if (due_[i] > t) {
                 schedule(i, k, t);
-                owner.selected(i, why, k, k);
+                owner.selected(i, why, k, k, bed_side);
             } else if (k < 0) {
                 landing.insert(i);
                 schedule(i, k, t); // honour finer interior ticks and the owed endpoint
-                owner.selected(i, why, k, k);
+                owner.selected(i, why, k, k, bed_side);
             }
         }
     }
@@ -320,22 +360,24 @@ void GwClock::refresh(Owner& owner) {
         if (cells_[i].last == time_)
             cells_[i].committed_bound = bound;
         Limit why;
-        const int k = select(bound, owner.accuracy(i), floorRung(i), accuracyAllowance(i), &why);
+        bool bed_side;
+        const int k = select(i, bound, owner.accuracy(i), bedCell(i) ? owner.bedAccuracy(i) : 1e30,
+                             &why, &bed_side);
         // Rebuild the hard limit even when an edited bound leaves the rung
         // unchanged. Only tighten a held owner's selected period.
         const int held = cells_[i].rung;
         schedule(i, std::min(k, held), time_);
-        owner.selected(i, k > held ? Limit::held : why, std::min(k, held), k);
+        owner.selected(i, k > held ? Limit::held : why, std::min(k, held), k, bed_side);
     }
 }
 
 void GwClock::checkpoint(detail::CompletedSourceArchive& ar) {
     // The clock record accompanies its owner's pending state.
     // Validate identity and all clock fields on a private copy before adoption.
-    std::string tag = "Independent groundwater clock v3 loosens at any deadline";
+    std::string tag = "Independent groundwater clock v4 bed side selects its own rung";
     auto options = options_;
     ar(tag, options.epoch, options.base_step, options.max_step, options.surface_max_step);
-    if (tag != "Independent groundwater clock v3 loosens at any deadline" ||
+    if (tag != "Independent groundwater clock v4 bed side selects its own rung" ||
         options.epoch != options_.epoch || options.base_step != options_.base_step ||
         options.max_step != options_.max_step ||
         options.surface_max_step != options_.surface_max_step)
@@ -363,7 +405,7 @@ void GwClock::checkpoint(detail::CompletedSourceArchive& ar) {
     restored.fine_.clear();
     restored.coarse_.clear();
     restored.limits_.clear();
-    restored.base_cells_ = 0;
+    restored.checked_.clear();
     std::fill(restored.due_.begin(), restored.due_.end(), infinity);
     for (int i = 0; i < static_cast<int>(restored.cells_.size()); ++i) {
         const auto& c = restored.cells_[i];

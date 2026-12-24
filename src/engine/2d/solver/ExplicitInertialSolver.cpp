@@ -5054,7 +5054,7 @@ double ExplicitInertialSolver::advanceImpl(double t_current, double t_target) {
                     perf::count(perf::ProcessCounter::gw_check_step_ratio,
                                 static_cast<unsigned long long>(dt0_ / p));
                     perf::count(perf::ProcessCounter::gw_check_base_cells,
-                                gw_->clockState()->schedule->baseCells());
+                                gw_->clockState()->schedule->checkedCells());
                 } else {
                     perf::count(perf::ProcessCounter::gw_check_free);
                 }

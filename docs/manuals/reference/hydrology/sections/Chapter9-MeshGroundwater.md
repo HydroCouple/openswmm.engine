@@ -776,19 +776,39 @@ that accuracy set. `AUTO`, the default, is the surface's `MAX_TIMESTEP`. With
 `MAX_TIMESTEP` 60 s, every cell whose accuracy limit is under 61 s is then held
 at its accuracy floor, although checks usually come far more often than once
 a minute. A smaller margin lets those cells take the period their limit
-allows. It applies to the cells without a node bed; when a surface step is
-longer than the margin, the clock advances waiting cells at their deadlines
-inside that step, with the water delivered up to the previous check. A cell
-that holds a node bed keeps `MAX_TIMESTEP`, and so does every stability
-limit.
+allows. When a surface step is longer than the margin, the clock advances
+waiting cells at their deadlines inside that step, with the water delivered up
+to the previous check. Every stability limit keeps `MAX_TIMESTEP`, and so does
+a node bed's own limit (below).
 
 Stability can select negative rungs, periods below the base, so a stiff cell
 subcycles. Accuracy alone never selects a period below the cell's accuracy
 floor. `GW_BASE_STEP AUTO` is 1 s, or 0.125 s when a node bed exchanges with
-the aquifer. In that case 0.125 s is the base for the cells that hold those
-beds, and every other cell keeps 1 s as its accuracy floor. A node bed
-exchanges at the hydraulic cadence: at a 1 s base the per-window exchange of a
-filling node bed differed from `SHARED` by 7.9 %, and at 0.125 s it matched.
+the aquifer. In that case 0.125 s is the base for the beds, and every cell
+without one keeps 1 s as its accuracy floor. A node bed exchanges at the
+hydraulic cadence: at a 1 s base the per-window exchange of a filling node bed
+differed from `SHARED` by 7.9 %, and at 0.125 s it matched.
+
+**Cells that hold a node bed.** Such a cell has two accuracy limits. Its *bed
+side* is the budget the bed's water is drawn on, the saturated zone's: its floor
+is the base step and it always waits out `MAX_TIMESTEP`. Its *surface side* is
+the rest, the column's intake and evapotranspiration budgets and the head
+rate: its floor is 1 s under `AUTO` and it waits out `GW_CHECK_MARGIN`, as in a
+cell without a bed. The cell takes the finer of the two periods, and it takes
+a longer period only at a deadline on that period's grid. A bed that exchanges
+little therefore leaves its cell the period of its neighbours, and a bed that
+exchanges fast holds its cell at 0.125 s whatever the surface does. The two
+sides are told apart only where the bed's water has a budget of its own: an
+implicit (`SIGMA`) column without layered transport. Any other bed cell has one
+limit and keeps the bed side's rules for all of it.
+
+The surface checks at the shortest period that any cell asks for. A cell on
+the base or on its own accuracy floor asks for that period. A stiff cell, on a
+period below the base, asks for its own floor, and for the base if it holds a
+node bed. Every other cell waits for whatever check comes. So the surface
+checks every 0.125 s while a bed holds its cell at or below the base, every
+1 s while the finest such cell is on a 1 s floor, and at its own step
+otherwise.
 
 **Checks and receipts.** The surface keeps its own ladder; its step includes
 the aquifer's stability bound only under `GW_BINDS_SURFACE_DT YES`. The surface

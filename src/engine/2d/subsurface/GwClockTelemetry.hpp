@@ -52,6 +52,7 @@ struct GwClockTelemetry {
         // number of rungs it wanted to loosen by.
         unsigned char limit = kInitial, part = 0, gap = 0;
         unsigned char receipt = kNone; // the budget that sized the receipt limit
+        unsigned char bed_receipt = kNone; // and the bed side's, where it has its own
         unsigned char wake = kNone;    // the budget that woke the cell early
     };
     struct Attribution {
@@ -82,8 +83,9 @@ struct GwClockTelemetry {
     Count rebuilds = 0;
     double start = std::numeric_limits<double>::infinity(), end = 0;
     Attribution attribution;
-    // Scratch between an owner's accuracy() and the selected() that follows it.
-    unsigned char pending_accuracy = kNone;
+    // Scratch between an owner's accuracy() or bedAccuracy() and the selected()
+    // that follows them.
+    unsigned char pending_accuracy = kNone, pending_bed = kNone;
 
     void reset(int n, bool enabled) {
         *this = {};

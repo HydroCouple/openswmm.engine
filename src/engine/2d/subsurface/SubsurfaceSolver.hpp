@@ -1946,6 +1946,14 @@ private:
     // `largest`, if given, receives the GwClockTelemetry part of the largest
     // term on the side that set the head rate. Diagnostic only.
     double clockAccuracyLimit(int cell, unsigned char* largest = nullptr) const;
+    // True for a node-bed cell whose clock budgets tell the bed's water from surface intake:
+    // an implicit (SIGMA) column without layered transport. Its last budget, the saturated
+    // zone's, is its bed side (GwClock); the column's budgets and the head rate are its
+    // surface side. Every other bed cell keeps one limit under the bed rules.
+    bool clockBedSplit(int cell) const noexcept {
+        return !cell_beds_[cell].empty() && tr_.n_layers == 0 &&
+               state_.closure[cell] == static_cast<int>(GwClosure::SIGMA);
+    }
     std::vector<std::vector<std::size_t>> cell_beds_;
     RuntimeSources runtime_sources_;
     std::vector<GwResolvedBoundary> boundaries_;

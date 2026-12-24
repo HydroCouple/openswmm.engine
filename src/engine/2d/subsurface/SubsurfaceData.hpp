@@ -151,8 +151,8 @@ struct GwOptions {
     static constexpr double kDefaultBaseStep = 1.0; ///< s, AUTO without node exchange
     static constexpr double kNodeBaseStep = 0.125;  ///< s, AUTO with an exchanging node bed
     /// `GW_CHECK_MARGIN`, seconds: how late a check may come after a deadline that the
-    /// accuracy limit set, for cells without a node bed. 0 is AUTO, the surface MAX_TIMESTEP,
-    /// which is also what node-bed cells and the stability limit always use.
+    /// accuracy limit set. 0 is AUTO, the surface MAX_TIMESTEP, which is also what a node
+    /// bed's own limit (SubsurfaceSolver::clockBedSplit) and the stability limit always use.
     double check_margin = 0.0;
     double budget_fraction = 0.5, head_tolerance = 0.05;
     SoilChar soil_char = SoilChar::RUSSO;

@@ -42,6 +42,10 @@ struct GwClockState {
     std::vector<int> cells, faces, dense;
     std::vector<double> link_out;      // gross paid bulk withdrawals awaiting their cell
     std::vector<double> receipt_limit; // next period from delivered directional rates
+    // The same from the saturated zone's budget alone, for the cells whose bed side selects
+    // its own rung (SubsurfaceSolver::clockBedSplit); receipt_limit then leaves that budget out.
+    std::vector<double> bed_limit;
+    std::vector<int> bed_ids; // those cells' clock ids, in order; derived
     std::vector<unsigned char> budget_active;
     // 1 while the budget scan need not look at a cell again: its last look found no spent
     // budget on amounts that were all final, and nothing that look read has changed since.

@@ -19,6 +19,7 @@ void SubsurfaceSolver::prepareClock(double epoch) {
     state.receipts.resize(state_.n_cells);
     state.link_out.assign(state_.n_cells, 0.);
     state.receipt_limit.assign(state_.n_cells, 1e30);
+    state.bed_limit.assign(state_.n_cells, 1e30);
     state.budget_active.assign(state_.n_cells, 0);
     state.scan_idle.assign(state_.n_cells, 0);
     std::vector<double> bounds, accuracy, accuracy_floor, allowance;
@@ -29,10 +30,13 @@ void SubsurfaceSolver::prepareClock(double epoch) {
     // of all cells there and made the clock half as fast as SHARED.
     const bool bed_floor =
         !options_.base_step_set && options_.base_step < GwOptions::kDefaultBaseStep;
-    // GW_CHECK_MARGIN shortens the wait the accuracy limit allows for, for the
-    // cells without a node bed. A bed cell keeps the surface step: on Bellinge
-    // bed heads moved by up to 0.24 m when those cells left the base interval.
-    // For the same reason a bed cell loosens only on the wanted rung's grid.
+    // GW_CHECK_MARGIN shortens the wait the accuracy limit allows for. A bed
+    // keeps the surface step: on Bellinge bed heads moved by up to 0.24 m when
+    // bed cells left the base interval. Where the bed's water has a budget of
+    // its own (clockBedSplit) that holds for the bed side alone, and the cell's
+    // surface side takes the floor and the margin of a cell without a bed: 96%
+    // of Bellinge's bed-cell firings were surface intake held on the bed rules.
+    // A bed cell also loosens only on the wanted rung's grid.
     const double margin = options_.check_margin > 0
                               ? std::min(options_.check_margin, opts_->max_timestep)
                               : opts_->max_timestep;
@@ -42,11 +46,14 @@ void SubsurfaceSolver::prepareClock(double epoch) {
         state.dense[i] = static_cast<int>(bounds.size());
         state.cells.push_back(i);
         bounds.push_back(state_.dt_cell[i]);
+        const bool whole_bed = !cell_beds_[i].empty() && !clockBedSplit(i);
         accuracy.push_back(clockAccuracyLimit(i));
-        accuracy_floor.push_back(bed_floor && cell_beds_[i].empty() ? GwOptions::kDefaultBaseStep
-                                                                    : options_.base_step);
-        allowance.push_back(cell_beds_[i].empty() ? margin : opts_->max_timestep);
+        accuracy_floor.push_back(bed_floor && !whole_bed ? GwOptions::kDefaultBaseStep
+                                                         : options_.base_step);
+        allowance.push_back(whole_bed ? opts_->max_timestep : margin);
         grid_bound.push_back(!cell_beds_[i].empty());
+        if (clockBedSplit(i))
+            state.bed_ids.push_back(state.dense[i]);
     }
     std::vector<GwClock::Face> topology;
     for (int e = 0; e < static_cast<int>(state_.eacc_L.size()); ++e) {
@@ -77,6 +84,11 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
         if (k + 1 == count)
             return in ? GwClockTelemetry::kSaturatedIn : GwClockTelemetry::kSaturatedOut;
         return k == 0 && !in ? GwClockTelemetry::kColumnEt : GwClockTelemetry::kColumnIntake;
+    }
+    // The first entry of a cell's clockBudgets that is its bed side's: the last
+    // one where the bed side selects its own rung, none otherwise.
+    std::size_t bedBudgets(int cell, std::size_t count) const {
+        return gw.clockBedSplit(cell) ? count - 1 : count;
     }
     void faces(std::span<const GwClock::Interval> work) override {
         if (work.empty())
@@ -163,30 +175,36 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
             // Re-size after gathering: future reservations remain physically
             // reserved, but cannot set an observed delivered rate.
             const auto budgets = gw.clockBudgets(cell, through.value_or(-1.));
-            double limit = 1e30;
+            const std::size_t bed = bedBudgets(cell, budgets.size());
+            double limit[2] = {1e30, 1e30}; // surface side (or the whole cell), bed side
             for (std::size_t k = 0; k < budgets.size(); ++k) {
+                double& side = limit[k >= bed];
                 if (rates[j][k].in > 0)
-                    limit = std::min(limit, budgets[k].room_in / rates[j][k].in);
+                    side = std::min(side, budgets[k].room_in / rates[j][k].in);
                 if (rates[j][k].out > 0)
-                    limit = std::min(limit, budgets[k].room_out / rates[j][k].out);
+                    side = std::min(side, budgets[k].room_out / rates[j][k].out);
             }
-            state.receipt_limit[cell] = limit;
+            state.receipt_limit[cell] = limit[0];
+            state.bed_limit[cell] = limit[1];
             state.budget_active[cell] = 0;
             if (gw.clock_telemetry_.active()) {
-                // Which budget that limit came from, by the same comparisons.
-                unsigned char part = GwClockTelemetry::kNone;
-                double smallest = 1e30;
+                // Which budget each limit came from, by the same comparisons.
+                unsigned char part[2] = {GwClockTelemetry::kNone, GwClockTelemetry::kNone};
+                double smallest[2] = {1e30, 1e30};
                 for (std::size_t k = 0; k < budgets.size(); ++k) {
-                    if (rates[j][k].in > 0 && budgets[k].room_in / rates[j][k].in < smallest) {
-                        smallest = budgets[k].room_in / rates[j][k].in;
-                        part = budgetPart(k, budgets.size(), true);
+                    const int s = k >= bed;
+                    if (rates[j][k].in > 0 && budgets[k].room_in / rates[j][k].in < smallest[s]) {
+                        smallest[s] = budgets[k].room_in / rates[j][k].in;
+                        part[s] = budgetPart(k, budgets.size(), true);
                     }
-                    if (rates[j][k].out > 0 && budgets[k].room_out / rates[j][k].out < smallest) {
-                        smallest = budgets[k].room_out / rates[j][k].out;
-                        part = budgetPart(k, budgets.size(), false);
+                    if (rates[j][k].out > 0 &&
+                        budgets[k].room_out / rates[j][k].out < smallest[s]) {
+                        smallest[s] = budgets[k].room_out / rates[j][k].out;
+                        part[s] = budgetPart(k, budgets.size(), false);
                     }
                 }
-                gw.clock_telemetry_.cells[cell].receipt = part;
+                gw.clock_telemetry_.cells[cell].receipt = part[0];
+                gw.clock_telemetry_.cells[cell].bed_receipt = part[1];
             }
         }
         for (int rung : rungs)
@@ -209,15 +227,25 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
             state.receipt_limit[cell] < head ? telemetry.cells[cell].receipt : largest;
         return std::max(gw.options_.base_step, std::min(head, state.receipt_limit[cell]));
     }
-    void selected(int id, GwClock::Limit limit, int rung, int wanted) override {
+    double bedAccuracy(int id) const override {
         const int cell = state.cells[id];
-        gw.clock_telemetry_.selected(cell, limit, wanted - rung, gw.state_.dt_cell[cell]);
+        gw.clock_telemetry_.pending_bed = gw.clock_telemetry_.active()
+                                              ? gw.clock_telemetry_.cells[cell].bed_receipt
+                                              : GwClockTelemetry::kNone;
+        return std::max(gw.options_.base_step, state.bed_limit[cell]);
+    }
+    void selected(int id, GwClock::Limit limit, int rung, int wanted, bool bed_side) override {
+        const int cell = state.cells[id];
+        auto& telemetry = gw.clock_telemetry_;
+        if (bed_side)
+            telemetry.pending_accuracy = telemetry.pending_bed;
+        telemetry.selected(cell, limit, wanted - rung, gw.state_.dt_cell[cell]);
     }
     void early(double end, std::vector<int>& due) override {
-        // A budget wake is an accuracy firing, so each cell is checked at its own
-        // accuracy floor: under GW_BASE_STEP AUTO the node-bed cells at the base
-        // step and the rest at 1 s. Checking every cell at every base-step check
-        // was a third of an independent-clock run's wall time on Bellinge.
+        // A budget wake is an accuracy firing, so each budget is checked at its own
+        // accuracy floor: under GW_BASE_STEP AUTO a node bed's at the base step and
+        // the rest at 1 s. Checking every cell at every base-step check was a third
+        // of an independent-clock run's wall time on Bellinge.
         const auto& groups = state.schedule->cellsByFloorRung();
         const double previous = state.schedule->time();
         const auto crossed = [&](std::size_t rung) {
@@ -238,63 +266,71 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
         const bool may_idle = gw.tr_.n_layers == 0 && !gw.lid_receipts_enabled_ &&
                               !gw.heat_.active() && !(gw.opts_ && gw.opts_->rk2Stages());
         static const bool verify = std::getenv("OPENSWMM_GW_SCAN_VERIFY") != nullptr;
+        // bed_only: look at the cell's bed side alone, between checks of its own floor.
+        const auto look = [&](int id, bool bed_only) {
+            const int cell = state.cells[id];
+            if (scheduled[id] || state.schedule->completed(id) == end)
+                return;
+            const bool idle = state.scan_idle[cell] != 0;
+            if (idle && !verify)
+                return;
+            bool trigger = false;
+            double excess_in = 0, excess_out = 0, ratio = 0;
+            gw.clockBudgets(cell, end, budgets);
+            const std::size_t first = bed_only ? bedBudgets(cell, budgets.size()) : 0;
+            for (std::size_t k = first; k < budgets.size(); ++k) {
+                const auto& b = budgets[k];
+                trigger |= (b.in > 0 && b.in >= b.room_in) || (b.out > 0 && b.out >= b.room_out);
+                excess_in = std::max(excess_in, std::max(0., b.in - b.room_in));
+                excess_out = std::max(excess_out, std::max(0., b.out - b.room_out));
+                for (auto [v, room] : {std::pair{b.in, b.room_in}, std::pair{b.out, b.room_out}})
+                    if (v > room)
+                        ratio = std::max(ratio, room > 0 ? (v - room) / room : 1e30);
+            }
+            if (idle && trigger)
+                throw std::logic_error("GW clock: an idle cell's budget was spent");
+            if (!trigger) {
+                if (bed_only)
+                    return; // only a look at every budget can find the cell idle
+                // Idle from here if no amount this look read can still mature.
+                bool final_amounts =
+                    may_idle && !gw.source_owned_[cell] && gw.source_receipts_[cell].empty();
+                for (const auto& slot : state.receipts[cell])
+                    final_amounts = final_amounts && slot.packets.back().first <= end;
+                state.scan_idle[cell] = final_amounts;
+                return;
+            }
+            due.push_back(state.dense[cell]); // GwClock sorts/deduplicates in O(N log N)
+            state.budget_active[cell] = 1;
+            if (gw.clock_telemetry_.active())
+                for (std::size_t k = budgets.size(); k-- > first;) {
+                    // The first budget in list order that is spent.
+                    const auto& b = budgets[k];
+                    auto& wake = gw.clock_telemetry_.cells[cell].wake;
+                    if (b.out > 0 && b.out >= b.room_out)
+                        wake = budgetPart(k, budgets.size(), false);
+                    if (b.in > 0 && b.in >= b.room_in)
+                        wake = budgetPart(k, budgets.size(), true);
+                }
+            const auto k = gw.state_.closure[cell];
+            state.excess_in[k] = std::max(state.excess_in[k], excess_in);
+            state.excess_out[k] = std::max(state.excess_out[k], excess_out);
+            const int bin = ratio == 0     ? 0
+                            : ratio <= .25 ? 1
+                            : ratio <= .5  ? 2
+                            : ratio <= 1   ? 3
+                                           : 4;
+            ++state.budget_exceedance[k][bin];
+        };
         for (std::size_t rung = 0; rung < groups.size(); ++rung) {
             if (groups[rung].empty() || !crossed(rung))
                 continue;
-            for (int id : groups[rung]) {
-                const int cell = state.cells[id];
-                if (scheduled[id] || state.schedule->completed(id) == end)
-                    continue;
-                const bool idle = state.scan_idle[cell] != 0;
-                if (idle && !verify)
-                    continue;
-                bool trigger = false;
-                double excess_in = 0, excess_out = 0, ratio = 0;
-                gw.clockBudgets(cell, end, budgets);
-                for (const auto& b : budgets) {
-                    trigger |=
-                        (b.in > 0 && b.in >= b.room_in) || (b.out > 0 && b.out >= b.room_out);
-                    excess_in = std::max(excess_in, std::max(0., b.in - b.room_in));
-                    excess_out = std::max(excess_out, std::max(0., b.out - b.room_out));
-                    for (auto [v, room] :
-                         {std::pair{b.in, b.room_in}, std::pair{b.out, b.room_out}})
-                        if (v > room)
-                            ratio = std::max(ratio, room > 0 ? (v - room) / room : 1e30);
-                }
-                if (idle && trigger)
-                    throw std::logic_error("GW clock: an idle cell's budget was spent");
-                if (!trigger) {
-                    // Idle from here if no amount this look read can still mature.
-                    bool final_amounts =
-                        may_idle && !gw.source_owned_[cell] && gw.source_receipts_[cell].empty();
-                    for (const auto& slot : state.receipts[cell])
-                        final_amounts = final_amounts && slot.packets.back().first <= end;
-                    state.scan_idle[cell] = final_amounts;
-                    continue;
-                }
-                due.push_back(state.dense[cell]); // GwClock sorts/deduplicates in O(N log N)
-                state.budget_active[cell] = 1;
-                if (gw.clock_telemetry_.active())
-                    for (std::size_t k = budgets.size(); k-- > 0;) {
-                        // The first budget in list order that is spent.
-                        const auto& b = budgets[k];
-                        auto& wake = gw.clock_telemetry_.cells[cell].wake;
-                        if (b.out > 0 && b.out >= b.room_out)
-                            wake = budgetPart(k, budgets.size(), false);
-                        if (b.in > 0 && b.in >= b.room_in)
-                            wake = budgetPart(k, budgets.size(), true);
-                    }
-                const auto k = gw.state_.closure[cell];
-                state.excess_in[k] = std::max(state.excess_in[k], excess_in);
-                state.excess_out[k] = std::max(state.excess_out[k], excess_out);
-                const int bin = ratio == 0     ? 0
-                                : ratio <= .25 ? 1
-                                : ratio <= .5  ? 2
-                                : ratio <= 1   ? 3
-                                               : 4;
-                ++state.budget_exceedance[k][bin];
-            }
+            for (int id : groups[rung])
+                look(id, false);
         }
+        for (int id : state.bed_ids)
+            if (!crossed(std::size_t(state.schedule->floorRung(id))))
+                look(id, true);
     }
 };
 

@@ -2059,7 +2059,8 @@ TEST(Aquifer2D, ClockAccuracyFloorIsPerCell) {
 namespace {
 struct ClockRecorder final : openswmm::twoD::GwClock::Owner {
     using Interval = openswmm::twoD::GwClock::Interval;
-    std::vector<double> limits; // accuracy limit per cell
+    std::vector<double> limits;     // accuracy limit per cell
+    std::vector<double> bed_limits; // and of its bed side; empty = none
     std::vector<Interval> fired;
     bool wake = false; // fire cell 0 at the next check, due or not
     void faces(std::span<const Interval>) override {}
@@ -2068,6 +2069,9 @@ struct ClockRecorder final : openswmm::twoD::GwClock::Owner {
     }
     double stability(int) const override { return 1e30; }
     double accuracy(int cell) const override { return limits[cell]; }
+    double bedAccuracy(int cell) const override {
+        return bed_limits.empty() ? 1e30 : bed_limits[cell];
+    }
     void early(double, std::vector<int>& landing) override {
         if (wake)
             landing.push_back(0);
@@ -2160,7 +2164,200 @@ TEST(Aquifer2D, ClockLoosensToTheWantedRungAtAnyDeadline) {
                  std::invalid_argument);
 }
 
-TEST(Aquifer2D, CheckMarginLeavesNodeBedCellsTheSurfaceStep) {
+// Water into the saturated zone is the bed side's. It holds the bed cell at the 0.125 s base
+// while the other cell, handed the same water, stays on its 1 s floor. A restart keeps both
+// limits: the restored run goes on bit for bit.
+TEST(Aquifer2D, NodeBedSideSurvivesARestart) {
+    const std::string sections =
+        aquiferSection("", "GW_CLOCK INDEPENDENT\nNODE_ENROLMENT ROWS\n", "J1 1\n") +
+        "[POLLUTANTS]\nDye MG/L 0 0 0 0\n"
+        "[GW_TRANSPORT_OPTIONS]\nTRANSPORT_POLLUTANTS YES\n";
+    auto r = openDeck("bed-side-restart", deck(sections, "INFILTRATION NO\n", 0.));
+    ASSERT_TRUE(r.opened);
+    ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(r.e, 0), SWMM_OK);
+    r.started = true;
+    auto& surface = r.eng->surfaceRouter2D();
+    auto& gw = surface.subsurface();
+    gw.prepareClock();
+    const auto* clock = gw.clockState();
+    ASSERT_TRUE(clock && clock->schedule);
+    int bed = -1, other = -1;
+    for (const auto& b : gw.nodeBeds())
+        bed = b.cell;
+    for (int cell : clock->cells)
+        if (cell != bed)
+            other = cell;
+    ASSERT_GE(bed, 0);
+    ASSERT_GE(other, 0);
+    const auto run = [&](int from, int to) {
+        for (int k = from; k <= to; ++k) {
+            gw.setProducerEnd(.125 * k);
+            for (int cell : {bed, other})
+                gw.bookLinkSeepage(cell, 1e-3 * gw.state().area[cell] * .125);
+            gw.advanceClock(.125 * k, surface.state(), false);
+        }
+    };
+    run(1, 20);
+    EXPECT_EQ(gw.clockRung(bed), 0);
+    EXPECT_EQ(gw.clockRung(other), 3);
+    EXPECT_LT(clock->bed_limit[bed], 1e30);
+    EXPECT_EQ(clock->bed_limit[other], 1e30);
+    const std::string saved = gw.transportRestartState();
+    run(21, 40);
+    const std::string straight = gw.transportRestartState();
+    ASSERT_NE(straight, saved);
+    ASSERT_EQ(gw.restoreTransportRestart(saved, true), "");
+    EXPECT_EQ(gw.transportRestartState(), saved);
+    run(21, 40);
+    EXPECT_EQ(gw.transportRestartState(), straight);
+    finish(r);
+}
+
+// The margin is the wait a cell's surface side allows for, with or without a node bed. A bed
+// cell's bed side keeps the surface step (ClockBedSideSelectsItsOwnRung).
+// A bed cell has two accuracy limits. Its surface side takes the floor and the allowance the
+// cell was given, as a cell without a bed does. Its bed side keeps the base step as its floor
+// and the surface step as its allowance. The cell takes the finer rung, and the producer is
+// asked to check at the finest rung that holds a cell on the base rung or on its own floor. A
+// stiff cell asks for checks at its floor, and at the base step if it holds a bed.
+TEST(Aquifer2D, ClockBedSideSelectsItsOwnRung) {
+    using openswmm::twoD::GwClock;
+    // 0.125 s ladder, 64 s ceiling, 4 s surface step. Every cell's own floor is 1 s (rung 3)
+    // and its own allowance 1 s. Cells 0 and 1 are bed cells, cell 2 is not.
+    const GwClock::Options options{0., .125, 64., 4.};
+    const std::vector<double> bounds(3, 1e30), floors(3, 1.), allowance(3, 1.);
+    const std::vector<char> bed{1, 1, 0};
+    ClockRecorder owner;
+    owner.limits = {.01, .01, .01};
+    GwClock clock(options, bounds, {}, owner.limits, floors, allowance, bed);
+    for (int cell = 0; cell < 3; ++cell)
+        EXPECT_EQ(clock.rung(cell), 3) << cell;
+    // Cells on their 1 s floor are checked every 1 s, with or without bed cells on the mesh.
+    EXPECT_TRUE(clock.needsBaseCheck());
+    EXPECT_EQ(clock.checkedCells(), 3u);
+    EXPECT_EQ(clock.producerStep(), 1.);
+
+    // 10 ms asked by the surface side of cell 0, by the bed side of cell 1, and by a bed
+    // side cell 2 does not have.
+    owner.limits = {.01, 1e30, 1e30};
+    owner.bed_limits = {1e30, .01, .01};
+    clock.check(1., owner, true);
+    EXPECT_EQ(clock.rung(0), 3); // the plain floor
+    EXPECT_EQ(clock.rung(1), 0); // the base step
+    EXPECT_EQ(clock.rung(2), 8); // no bed, no limit: the ceiling less the surface step
+    EXPECT_EQ(clock.producerStep(), .125);
+
+    // 5 s asked by each. The surface side waits out the cell's 1 s allowance (4 s, rung 5),
+    // the bed side the 4 s surface step (1 s, rung 3). Bed cells loosen on the wanted grid.
+    owner.limits = {5., 1e30, 5.};
+    owner.bed_limits = {1e30, 5., 1e30};
+    owner.fired.clear();
+    clock.check(2., owner, true);
+    EXPECT_EQ(owner.fired.size(), 9u); // cell 1 eight times, cell 0 once
+    EXPECT_EQ(clock.rung(0), 3);       // 2 s is not on the 4 s grid
+    EXPECT_EQ(clock.rung(1), 3);
+    EXPECT_EQ(clock.producerStep(), 1.);
+    clock.check(4., owner, true);
+    EXPECT_EQ(clock.rung(0), 5);
+    EXPECT_EQ(clock.rung(1), 3);
+    EXPECT_EQ(clock.producerStep(), 1.); // cell 1 is on its floor
+
+    // With no limit left the bed cell leaves its floor and no check is asked for.
+    owner.bed_limits = {1e30, 1e30, 1e30};
+    clock.check(32., owner, true);
+    EXPECT_EQ(clock.rung(0), 5);
+    EXPECT_EQ(clock.rung(1), 8);
+    EXPECT_EQ(clock.checkedCells(), 0u);
+    EXPECT_FALSE(clock.needsBaseCheck());
+
+    // The count of cells asking for checks is rebuilt on restore.
+    owner.limits = {.01, 1e30, 1e30};
+    clock.check(64., owner, true);
+    ASSERT_EQ(clock.rung(0), 3);
+    openswmm::detail::CompletedSourceArchive saved;
+    clock.checkpoint(saved);
+    GwClock restored(options, bounds, {}, owner.limits, floors, allowance, bed);
+    openswmm::detail::CompletedSourceArchive read(saved.bytes());
+    restored.checkpoint(read);
+    read.finish();
+    EXPECT_EQ(restored.checkedCells(), clock.checkedCells());
+    EXPECT_EQ(restored.producerStep(), clock.producerStep());
+
+    // A record written before the bed side had its own rung holds rungs selected by another
+    // rule. It is refused by its tag, with every option the same.
+    openswmm::detail::CompletedSourceArchive old;
+    std::string old_tag = "Independent groundwater clock v3 loosens at any deadline";
+    double epoch = 0., base = .125, maximum = 64., surface = 4.;
+    old(old_tag, epoch, base, maximum, surface);
+    openswmm::detail::CompletedSourceArchive old_read(old.bytes());
+    EXPECT_THROW(restored.checkpoint(old_read), std::runtime_error);
+
+    // A stiff cell subcycles on a negative rung. Without a bed it is checked at its own 1 s
+    // floor, as it would be on a mesh without beds; with a bed, at the base step.
+    const std::vector<double> none(2, 1e30);
+    const std::vector<double> two_floors(2, 1.), two_allowance(2, 1.);
+    const GwClock plain(options, std::vector<double>{.05, 1e30}, {}, none, two_floors,
+                        two_allowance, std::vector<char>{0, 1});
+    ASSERT_LT(plain.rung(0), 0);
+    EXPECT_TRUE(plain.needsBaseCheck());
+    EXPECT_EQ(plain.producerStep(), 1.);
+    const GwClock under_bed(options, std::vector<double>{1e30, .05}, {}, none, two_floors,
+                            two_allowance, std::vector<char>{0, 1});
+    ASSERT_LT(under_bed.rung(1), 0);
+    EXPECT_EQ(under_bed.producerStep(), .125);
+}
+
+// Two identical cells are handed the same steady surface intake; one holds a node bed that
+// exchanges nothing. The bed cell is updated exactly as often as the other. Held on the bed
+// rules it was updated at every 0.125 s check: on Bellinge 96% of bed-cell updates were that.
+TEST(Aquifer2D, QuietNodeBedDoesNotPaceItsCellsSurfaceIntake) {
+    auto r =
+        openDeck("quiet-bed-intake",
+                 deck(aquiferSection("", "GW_CLOCK INDEPENDENT\nNODE_ENROLMENT ROWS\n", "J1 1\n"),
+                      "INFILTRATION NO\n", 0.));
+    ASSERT_TRUE(r.opened);
+    ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(r.e, 0), SWMM_OK);
+    r.started = true;
+    auto& surface = r.eng->surfaceRouter2D();
+    auto& gw = surface.subsurface();
+    gw.prepareClock();
+    const auto* clock = gw.clockState();
+    ASSERT_TRUE(clock && clock->schedule);
+    int bed = -1, other = -1;
+    for (const auto& b : gw.nodeBeds())
+        bed = b.cell;
+    for (int cell : clock->cells)
+        if (cell != bed)
+            other = cell;
+    ASSERT_GE(bed, 0);
+    ASSERT_GE(other, 0);
+    ASSERT_EQ(gw.state().area[bed], gw.state().area[other]);
+    // 360 mm/h for 64 s, delivered at every 0.125 s check.
+    const double volume = 1e-4 * gw.state().area[bed] * .125;
+    int bed_updates = 0, other_updates = 0;
+    for (int k = 1; k <= 512; ++k) {
+        const double before_bed = gw.cellCompletedTime(bed),
+                     before_other = gw.cellCompletedTime(other);
+        gw.setProducerEnd(.125 * k);
+        gw.bookInfiltrationFromSurface(bed, volume);
+        gw.bookInfiltrationFromSurface(other, volume);
+        gw.advanceClock(.125 * k, surface.state(), false);
+        bed_updates += gw.cellCompletedTime(bed) != before_bed;
+        other_updates += gw.cellCompletedTime(other) != before_other;
+        EXPECT_EQ(gw.cellCompletedTime(bed), gw.cellCompletedTime(other)) << k;
+    }
+    RecordProperty("bed_updates", bed_updates);
+    RecordProperty("other_updates", other_updates);
+    EXPECT_GT(other_updates, 0);
+    EXPECT_LE(other_updates, 64); // never finer than its 1 s floor
+    EXPECT_EQ(bed_updates, other_updates);
+    EXPECT_NEAR(gw.state().hg[bed], gw.state().hg[other], 1e-12);
+    finish(r);
+}
+
+TEST(Aquifer2D, CheckMarginAppliesToEveryCellsSurfaceSide) {
     const std::string independent = "GW_CLOCK INDEPENDENT\nNODE_ENROLMENT ROWS\n";
     for (const char* margin : {"", "GW_CHECK_MARGIN 0.25\n", "GW_CHECK_MARGIN 1e6\n"}) {
         auto r = openDeck("check-margin", deck(aquiferSection("", independent + margin, "J1 1\n")));
@@ -2183,7 +2380,7 @@ TEST(Aquifer2D, CheckMarginLeavesNodeBedCellsTheSurfaceStep) {
         for (int cell : clock->cells) {
             // A margin above the surface step is the surface step.
             const double want =
-                bed[cell] || std::string(margin).find("0.25") == std::string::npos ? surface : .25;
+                std::string(margin).find("0.25") == std::string::npos ? surface : .25;
             EXPECT_EQ(clock->schedule->accuracyAllowance(clock->dense[cell]), want)
                 << margin << " cell " << cell;
             ++(bed[cell] ? beds : others);
@@ -2194,10 +2391,11 @@ TEST(Aquifer2D, CheckMarginLeavesNodeBedCellsTheSurfaceStep) {
     }
 }
 
-TEST(Aquifer2D, AutoBaseStepFloorsOnlyNodeBedCells) {
-    // Under AUTO with an exchanging bed, only the bed's cell may be checked
-    // every 0.125 s for accuracy; the rest keep the 1 s they would get with no
-    // bed. An authored base step and AUTO without beds keep one floor.
+TEST(Aquifer2D, AutoBaseStepFloorsOnlyNodeBedSides) {
+    // Under AUTO with an exchanging bed, only the bed side of the bed's cell may
+    // be checked every 0.125 s for accuracy. Every cell's surface side, the bed
+    // cell's too, keeps the 1 s it would get with no bed. An authored base step
+    // and AUTO without beds keep one floor.
     struct Case {
         const char* tag;
         std::string options, nodes;
@@ -2227,7 +2425,7 @@ TEST(Aquifer2D, AutoBaseStepFloorsOnlyNodeBedCells) {
         int beds = 0, others = 0;
         for (int cell : clock->cells) {
             const int floor = clock->schedule->floorRung(clock->dense[cell]);
-            EXPECT_EQ(floor, bed[cell] ? 0 : c.other) << c.tag << " cell " << cell;
+            EXPECT_EQ(floor, c.other) << c.tag << " cell " << cell;
             ++(bed[cell] ? beds : others);
         }
         EXPECT_EQ(beds, c.nodes.empty() ? 0 : 1) << c.tag;
@@ -2236,10 +2434,12 @@ TEST(Aquifer2D, AutoBaseStepFloorsOnlyNodeBedCells) {
     }
 }
 
-// A budget wake is an accuracy firing, so under AUTO a cell is checked for one at its own floor:
-// the node-bed cell at every 0.125 s check, the rest only at 1 s checks. Checking every cell at
-// every 0.125 s was a third of an independent-clock run's wall time on Bellinge.
-TEST(Aquifer2D, AutoBaseStepChecksBudgetsAtEachCellsOwnFloor) {
+// A budget wake is an accuracy firing, so under AUTO a budget is checked at its own floor:
+// surface intake at 1 s checks, in a node-bed cell as in any other, and only a bed cell's
+// saturated-zone receipts at every 0.125 s check. Checking every cell at every 0.125 s was a
+// third of an independent-clock run's wall time on Bellinge; holding the bed cells there for
+// their surface intake was half of what was left.
+TEST(Aquifer2D, AutoBaseStepChecksBudgetsAtEachSidesOwnFloor) {
     auto r =
         openDeck("floor-auto-bed-budget",
                  deck(aquiferSection("", "GW_CLOCK INDEPENDENT\nNODE_ENROLMENT ROWS\n", "J1 1\n"),
@@ -2261,21 +2461,22 @@ TEST(Aquifer2D, AutoBaseStepChecksBudgetsAtEachCellsOwnFloor) {
             other = cell;
     ASSERT_GE(bed, 0);
     ASSERT_GE(other, 0);
-    ASSERT_EQ(clock->schedule->floorRung(clock->dense[bed]), 0);
+    ASSERT_EQ(clock->schedule->floorRung(clock->dense[bed]), 3);
     ASSERT_EQ(clock->schedule->floorRung(clock->dense[other]), 3);
     ASSERT_GT(gw.clockRung(other), 3); // not due at 1 s on its own
-    ASSERT_GT(gw.clockRung(bed), 0);   // nor the bed cell at 0.125 s
+    ASSERT_GT(gw.clockRung(bed), 3);   // nor the bed cell
     // Each cell is handed far more water than its budget room in the first 0.125 s.
     gw.setProducerEnd(.125);
     gw.bookInfiltrationFromSurface(bed, 1.);
     gw.bookInfiltrationFromSurface(other, 1.);
     gw.advanceClock(.125, surface.state(), false);
-    EXPECT_EQ(gw.cellCompletedTime(bed), .125); // woken at the base-step check
+    EXPECT_EQ(gw.cellCompletedTime(bed), 0.);   // surface intake: not checked until 1 s
     EXPECT_EQ(gw.cellCompletedTime(other), 0.); // not checked until its 1 s floor
     for (int k = 2; k <= 8; ++k) {
         gw.setProducerEnd(.125 * k);
         gw.advanceClock(.125 * k, surface.state(), false);
     }
+    EXPECT_EQ(gw.cellCompletedTime(bed), 1.);
     EXPECT_EQ(gw.cellCompletedTime(other), 1.);
     EXPECT_GE(std::accumulate(clock->budget_firings.begin(), clock->budget_firings.end(), 0ull),
               2ull);
