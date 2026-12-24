@@ -240,9 +240,11 @@ struct Edit {
     std::string pattern, replacement;
 };
 
-/// A model's text with the edits applied in order; each edit must match.
+/// A model's text with the edits applied in order; each edit must match. Line ends become "\n",
+/// which the patterns expect: Git may check a model out with "\r\n" on Windows.
 inline std::string editedModel(const fs::path& model, const std::vector<Edit>& edits) {
     std::string text = readFile(model);
+    text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
     for (const auto& edit : edits) {
         const std::regex pattern(edit.pattern, std::regex::ECMAScript | std::regex::multiline);
         if (!std::regex_search(text, pattern))
