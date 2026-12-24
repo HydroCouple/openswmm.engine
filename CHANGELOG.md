@@ -23,6 +23,11 @@ retroactive.
 
 ## [Unreleased]
 
+- **2D results files are compressed again (#440).** The packaged engine's HDF5 was built without
+  zlib, so `[2D_OPTIONS] OUTPUT_COMPRESSION` did nothing and said nothing: files were stored
+  uncompressed, and a compressed file could not be read (in SWMMVis on Linux too). The vcpkg
+  manifest now asks for zlib. Values are unchanged; files are smaller. `OUTPUT_COMPRESSION 0`
+  writes uncompressed files.
 - **Results change for 2D-coupled models under dynamic wave routing: the `[2D_OPTIONS]
   COUPLING_EQUALIZE` cap, on by default, allows for the flow a junction's pipes carry away.** Below
   the rim the cap treated a manhole as a closed tank and held its exchange with the surface to a

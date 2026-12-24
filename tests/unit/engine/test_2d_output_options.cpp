@@ -824,6 +824,31 @@ TEST(Output2DWriter, DefaultIsFloat32AndDropsDiagnostics) {
     EXPECT_EQ(f.dims("time")[0], 2u);
 }
 
+// Deflate is an optional filter: an HDF5 built without zlib stores the chunk uncompressed and
+// reports no error, so the dataset's filter list alone proves nothing. Each chunk's mask has a
+// bit set for every filter that was skipped.
+TEST(Output2DWriter, CompressedOutputPassesThroughDeflate) {
+    EXPECT_GT(H5Zfilter_avail(H5Z_FILTER_DEFLATE), 0) << "HDF5 was built without zlib";
+    SolverOptions2D o; // default level 4
+    const fs::path p = writeFile("deflate", o, 300.0, 2, 300.0 / 86400.0);
+    H5File f(p);
+    ASSERT_GE(f.id, 0);
+    const hid_t ds = H5Dopen2(f.id, "Mesh2_face_depth", H5P_DEFAULT);
+    ASSERT_GE(ds, 0);
+    const hid_t space = H5Dget_space(ds);
+    hsize_t chunks = 0;
+    EXPECT_GE(H5Dget_num_chunks(ds, space, &chunks), 0);
+    EXPECT_GT(chunks, 0u);
+    for (hsize_t i = 0; i < chunks; ++i) {
+        hsize_t offset[2] = {};
+        unsigned skipped = 0;
+        EXPECT_GE(H5Dget_chunk_info(ds, space, i, offset, &skipped, nullptr, nullptr), 0);
+        EXPECT_EQ(skipped, 0u) << "chunk " << i << " skipped a filter";
+    }
+    H5Sclose(space);
+    H5Dclose(ds);
+}
+
 TEST(Output2DWriter, Float64AllWritesEverythingExactly) {
     SolverOptions2D o;
     o.output_precision = OutputPrecision2D::FLOAT64;
