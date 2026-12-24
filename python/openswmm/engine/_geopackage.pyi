@@ -555,6 +555,33 @@ class DirtyObject(NamedTuple):
     first_at: Optional[str]
 
 
+class PrunedRevision(NamedTuple):
+    """A revision whose model a prune frees; its row stays. From ``History.prune()``."""
+    revision_id: str
+    kind: str
+    message: str
+    created_at: str
+
+
+class PruneRun(NamedTuple):
+    """A run whose revision is not a head or a milestone; from ``History.prune()``."""
+    run_id: str
+    revision_id: Optional[str]
+    created_at: str
+    removed: bool
+
+
+class PruneReport(NamedTuple):
+    """What a prune frees (or, from ``History.prune_check()``, would free)."""
+    snapshots: int
+    revisions: List[PrunedRevision]
+    model_rows: int
+    runs: List[PruneRun]
+    file_bytes: int
+    free_bytes: int
+    compacted_bytes: Optional[int]
+
+
 class Revision(NamedTuple):
     """One revision of the history; from ``History.log()``."""
     revision_id: str
@@ -953,6 +980,16 @@ class History:
 
     def dirty(self) -> List[DirtyObject]:
         """The working copy's objects that differ from its base, from the edit record."""
+        ...
+
+    def prune_check(self, runs_older_than_days: Optional[float] = None,
+                    keep_latest_run: bool = False) -> PruneReport:
+        """What ``prune()`` would free, writing nothing."""
+        ...
+
+    def prune(self, runs_older_than_days: Optional[float] = None, keep_latest_run: bool = False,
+              compact: bool = False) -> PruneReport:
+        """Free the stored models nothing needs; delete runs and compact when asked."""
         ...
 
     def attach(self, kind: str, content: str, author: str, ref: Optional[str] = None,

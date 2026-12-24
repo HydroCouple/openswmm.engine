@@ -33,6 +33,7 @@
 #include "ScenarioHistory.hpp"
 #include "ScenarioMerge.hpp"
 #include "ScenarioPatch.hpp"
+#include "ScenarioPrune.hpp"
 #include "ScenarioProv.hpp"
 #include "ScenarioSeries.hpp"
 #include "ScenarioUpdate.hpp"
@@ -92,6 +93,10 @@ struct DirtyList {
     std::vector<std::string> tables; ///< By row: its tables, comma-separated.
 };
 
+struct PruneList {
+    scn::PruneReport report;
+};
+
 int codeOf(scn::Error e) {
     switch (e) {
     case scn::Error::NotFound:
@@ -110,6 +115,8 @@ int codeOf(scn::Error e) {
         return SWMM_SCN_ERR_CORRUPT;
     case scn::Error::Conflict:
         return SWMM_SCN_ERR_CONFLICT;
+    case scn::Error::Pruned:
+        return SWMM_SCN_ERR_PRUNED;
     }
     return SWMM_SCN_ERR;
 }
@@ -407,6 +414,29 @@ int seriesCall(SWMM_Gpkg g, const char* const* paths, int n, const SWMM_ScnApply
         if (out)
             *out = list.release();
         return code;
+    });
+}
+
+scn::PruneOptions pruneOptions(const SWMM_ScnPruneOptions* opt) {
+    scn::PruneOptions o;
+    if (opt) {
+        o.runs_older_than_days = opt->runs_older_than_days;
+        o.keep_latest_run = opt->keep_latest_run != 0;
+        o.compact = opt->compact != 0;
+    }
+    return o;
+}
+
+int pruneWith(SWMM_Gpkg g, const SWMM_ScnPruneOptions* opt, SWMM_ScnPruneReport* out, bool write) {
+    if (!out)
+        return SWMM_SCN_ERR_INVALID;
+    *out = nullptr;
+    return guarded(g, [&](sqlite3* db) {
+        auto list = std::make_unique<PruneList>();
+        list->report =
+            write ? scn::prune(db, pruneOptions(opt)) : scn::pruneCheck(db, pruneOptions(opt));
+        *out = list.release();
+        return SWMM_SCN_OK;
     });
 }
 
@@ -1332,6 +1362,70 @@ SWMM_ENGINE_API int swmm_scn_dirty_get(SWMM_ScnDirtyList list, int index,
 
 SWMM_ENGINE_API void swmm_scn_dirty_free(SWMM_ScnDirtyList list) {
     delete static_cast<DirtyList*>(list);
+}
+
+SWMM_ENGINE_API int swmm_scn_prune_check(SWMM_Gpkg g, const SWMM_ScnPruneOptions* opt,
+                                         SWMM_ScnPruneReport* out) {
+    return pruneWith(g, opt, out, false);
+}
+
+SWMM_ENGINE_API int swmm_scn_prune(SWMM_Gpkg g, const SWMM_ScnPruneOptions* opt,
+                                   SWMM_ScnPruneReport* out) {
+    return pruneWith(g, opt, out, true);
+}
+
+SWMM_ENGINE_API int swmm_scn_prune_summary(SWMM_ScnPruneReport report, SWMM_ScnPruneSummary* out) {
+    if (!report || !out)
+        return SWMM_SCN_ERR_INVALID;
+    const scn::PruneReport& r = static_cast<PruneList*>(report)->report;
+    out->snapshots = static_cast<int>(r.snapshots.size());
+    out->revisions = static_cast<int>(r.revisions.size());
+    out->model_rows = r.model_rows;
+    out->runs = static_cast<int>(r.runs.size());
+    out->runs_removed = static_cast<int>(std::count_if(
+        r.runs.begin(), r.runs.end(), [](const scn::PruneRun& run) { return run.removed; }));
+    out->file_bytes = r.file_bytes;
+    out->free_bytes = r.free_bytes;
+    out->compacted_bytes = r.compacted_bytes;
+    return SWMM_SCN_OK;
+}
+
+SWMM_ENGINE_API int swmm_scn_prune_revision_count(SWMM_ScnPruneReport report) {
+    return report ? static_cast<int>(static_cast<PruneList*>(report)->report.revisions.size()) : -1;
+}
+
+SWMM_ENGINE_API int swmm_scn_prune_revision_get(SWMM_ScnPruneReport report, int index,
+                                                SWMM_ScnPrunedRevision* out) {
+    if (!out || index < 0 || index >= swmm_scn_prune_revision_count(report))
+        return SWMM_SCN_ERR_INVALID;
+    const scn::PrunedRevision& r =
+        static_cast<PruneList*>(report)->report.revisions[static_cast<std::size_t>(index)];
+    out->revision_id = r.revision_id.c_str();
+    out->kind = r.kind.c_str();
+    out->message = r.message.c_str();
+    out->created_at = r.created_at.c_str();
+    return SWMM_SCN_OK;
+}
+
+SWMM_ENGINE_API int swmm_scn_prune_run_count(SWMM_ScnPruneReport report) {
+    return report ? static_cast<int>(static_cast<PruneList*>(report)->report.runs.size()) : -1;
+}
+
+SWMM_ENGINE_API int swmm_scn_prune_run_get(SWMM_ScnPruneReport report, int index,
+                                           SWMM_ScnPruneRun* out) {
+    if (!out || index < 0 || index >= swmm_scn_prune_run_count(report))
+        return SWMM_SCN_ERR_INVALID;
+    const scn::PruneRun& r =
+        static_cast<PruneList*>(report)->report.runs[static_cast<std::size_t>(index)];
+    out->run_id = r.run_id.c_str();
+    out->revision_id = optional(r.revision_id);
+    out->created_at = r.created_at.c_str();
+    out->removed = r.removed ? 1 : 0;
+    return SWMM_SCN_OK;
+}
+
+SWMM_ENGINE_API void swmm_scn_prune_free(SWMM_ScnPruneReport report) {
+    delete static_cast<PruneList*>(report);
 }
 
 SWMM_ENGINE_API void swmm_scn_update_free(SWMM_ScnUpdateReport report) {

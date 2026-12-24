@@ -2616,6 +2616,7 @@ void exportInp(sqlite3* db, const std::string& ref, const std::string& inp_path)
                                revision);
         if (partition.empty())
             throw HistoryError(Error::Corrupt, "revision " + revision + " has no stored model");
+        requireStored(db, partition);
     }
     const char* file = sqlite3_db_filename(db, "main");
     if (!file || !*file)

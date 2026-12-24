@@ -93,6 +93,7 @@ extern "C" {
 #define SWMM_SCN_ERR_CORRUPT -8         /**< A snapshot no longer has the hash it is named for. */
 #define SWMM_SCN_ERR_CONFLICT -9        /**< A patch's or a merge's conflict has no answer. */
 #define SWMM_SCN_ERR_MODEL -10          /**< The patched model does not load; nothing was kept. */
+#define SWMM_SCN_ERR_PRUNED -11         /**< The revision's model was pruned (swmm_scn_prune). */
 
 #define SWMM_SCN_REFUSE 0  /**< swmm_scn_switch: fail when there are uncommitted changes. */
 #define SWMM_SCN_PARK 1    /**< swmm_scn_switch: keep them as a revision no scenario points at. */
@@ -1529,6 +1530,109 @@ SWMM_ENGINE_API int swmm_scn_export_inp(SWMM_Gpkg g, const char* ref, const char
  *     error code.
  */
 SWMM_ENGINE_API int swmm_scn_export_prov(SWMM_Gpkg g, const char* simulation_id, const char* path);
+
+/* =========================================================================
+ * Prune
+ * ========================================================================= */
+
+/** @brief What swmm_scn_prune() may delete besides unneeded snapshot data. NULL means none. */
+typedef struct SWMM_ScnPruneOptions {
+    double runs_older_than_days; /**< Delete runs at least this many days old (0: any age);
+                                      negative keeps every run. */
+    int keep_latest_run;         /**< Nonzero: keep the newest run of each revision. */
+    int compact;                 /**< Nonzero: VACUUM after the prune (swmm_scn_prune() only). */
+} SWMM_ScnPruneOptions;
+
+/** @brief Opaque report of a prune; free with swmm_scn_prune_free(). */
+typedef void* SWMM_ScnPruneReport;
+
+/** @brief Totals of a prune report. */
+typedef struct SWMM_ScnPruneSummary {
+    int snapshots;             /**< Stored models whose rows are freed. */
+    int revisions;             /**< Revisions whose model goes with them; their rows stay. */
+    long long model_rows;      /**< Model rows freed. */
+    int runs;                  /**< Runs whose revision is not a head or a milestone. */
+    int runs_removed;          /**< Of those, deleted (prune) or to be deleted (check). */
+    long long file_bytes;      /**< File size before the prune. */
+    long long free_bytes;      /**< Free space inside the file: after a prune, now for a check. */
+    long long compacted_bytes; /**< File size after compaction; -1 when not compacted. */
+} SWMM_ScnPruneSummary;
+
+/** @brief A revision whose model a prune frees. Strings are owned by the report. */
+typedef struct SWMM_ScnPrunedRevision {
+    const char* revision_id; /**< The revision. */
+    const char* kind;        /**< edit, merge, rebase, patch, ... */
+    const char* message;     /**< Its message; "" when none. */
+    const char* created_at;  /**< UTC, ISO 8601. */
+} SWMM_ScnPrunedRevision;
+
+/** @brief A run whose revision is not a head or a milestone. Strings are owned by the report. */
+typedef struct SWMM_ScnPruneRun {
+    const char* run_id;      /**< The run's simulation_id. */
+    const char* revision_id; /**< Its revision; NULL when it has none. */
+    const char* created_at;  /**< UTC, ISO 8601. */
+    int removed;             /**< 1 when deleted (prune) or to be deleted (check). */
+} SWMM_ScnPruneRun;
+
+/**
+ * @brief Report what swmm_scn_prune() would free, writing nothing.
+ *
+ * @details A stored model is freed when no protected revision and no kept run uses it. A
+ *          revision is protected when it is a scenario head or a milestone, the working copy's
+ *          base, a revision of a merge in progress, named by an applied patch, moved from or to
+ *          by the latest update batch, carrying an attachment, or the nearest common ancestor of
+ *          two scenario heads or milestones (the fork point a merge or an update reads). Runs are
+ *          deleted only when runs_older_than_days is 0 or more; never a run whose revision is a
+ *          head or a milestone, nor one a kept run started from. The report lists every run
+ *          whose revision is not a head or a milestone, marking the ones that would go.
+ *
+ * @param[in] g Open GeoPackage.
+ * @param[in] opt Options; NULL deletes no run.
+ * @param[out] out The report; free with swmm_scn_prune_free().
+ * @return SWMM_SCN_OK, or a negative error code.
+ */
+SWMM_ENGINE_API int swmm_scn_prune_check(SWMM_Gpkg g, const SWMM_ScnPruneOptions* opt,
+                                         SWMM_ScnPruneReport* out);
+
+/**
+ * @brief Free the stored models nothing needs, delete runs as the options say, and compact when
+ *        asked.
+ *
+ * @details A freed revision keeps its row, message, author, stored changes and place in the log;
+ *          switching to it, exporting it, comparing it with anything but its parent, creating a
+ *          patch from it, and merging or updating from it fail with SWMM_SCN_ERR_PRUNED ("This
+ *          revision's model was pruned on <date>"). A deleted run goes with every row it wrote
+ *          in the file. Freed space stays inside the file until it is compacted; compaction needs
+ *          free disk space about the size of the file and is refused (SWMM_SCN_ERR_INVALID, the
+ *          prune itself kept) when there is less. Pruning twice frees nothing the second time.
+ *
+ * @param[in] g Open GeoPackage.
+ * @param[in] opt Options; NULL deletes no run and does not compact.
+ * @param[out] out What was freed; free with swmm_scn_prune_free().
+ * @return SWMM_SCN_OK, or a negative error code.
+ */
+SWMM_ENGINE_API int swmm_scn_prune(SWMM_Gpkg g, const SWMM_ScnPruneOptions* opt,
+                                   SWMM_ScnPruneReport* out);
+
+/** @brief Read a report's totals; SWMM_SCN_ERR_INVALID for a NULL argument. */
+SWMM_ENGINE_API int swmm_scn_prune_summary(SWMM_ScnPruneReport report, SWMM_ScnPruneSummary* out);
+
+/** @brief Number of revisions whose model is freed; -1 for a NULL report. */
+SWMM_ENGINE_API int swmm_scn_prune_revision_count(SWMM_ScnPruneReport report);
+
+/** @brief Read one freed revision; SWMM_SCN_ERR_INVALID for a bad argument. */
+SWMM_ENGINE_API int swmm_scn_prune_revision_get(SWMM_ScnPruneReport report, int index,
+                                                SWMM_ScnPrunedRevision* out);
+
+/** @brief Number of runs listed; -1 for a NULL report. */
+SWMM_ENGINE_API int swmm_scn_prune_run_count(SWMM_ScnPruneReport report);
+
+/** @brief Read one listed run; SWMM_SCN_ERR_INVALID for a bad argument. */
+SWMM_ENGINE_API int swmm_scn_prune_run_get(SWMM_ScnPruneReport report, int index,
+                                           SWMM_ScnPruneRun* out);
+
+/** @brief Free a report from swmm_scn_prune_check() or swmm_scn_prune(); NULL is ignored. */
+SWMM_ENGINE_API void swmm_scn_prune_free(SWMM_ScnPruneReport report);
 
 #ifdef __cplusplus
 }

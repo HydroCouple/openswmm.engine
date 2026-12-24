@@ -40,6 +40,7 @@
 
 #include <sqlite3.h>
 
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -66,6 +67,7 @@ enum class Error {
     Invalid,       ///< An argument is missing or malformed.
     Corrupt,       ///< A snapshot no longer has the hash it is named for.
     Conflict,      ///< A merge has a conflict without an answer, or a combined model not written.
+    Pruned,        ///< The revision's model was pruned (phase 4, E24); its row stays.
 };
 
 /// A refused or failed history operation.
@@ -141,8 +143,39 @@ struct CommitResult {
  * @param[in] from Partition to copy.
  * @param[in] to Partition to copy into; it should hold no model rows.
  * @return Rows copied.
+ * @throws HistoryError Pruned when @p from is a snapshot whose model was pruned.
  */
 long long copyPartition(sqlite3* db, const std::string& from, const std::string& to);
+
+/**
+ * @brief Copy one model table's rows of a partition into another, in stored order.
+ * @param[in] db Open database, inside the caller's transaction.
+ * @param[in] table The model table.
+ * @param[in] from Partition whose rows are copied; a snapshot's shared table is read from the
+ *     snapshot that holds it.
+ * @param[in] to Partition to copy into.
+ * @return Rows copied.
+ */
+long long copyTable(sqlite3* db, const std::string& table, const std::string& from,
+                    const std::string& to);
+
+/**
+ * @brief The tables a model table's rows need in their own partition: its foreign-key parents,
+ *        and for the input files and their references each other (a reference's registry source
+ *        reads the file it names in the same partition).
+ * @param[in] db Open database.
+ * @param[in] table The model table.
+ * @return The tables it needs.
+ */
+std::set<std::string> neededBy(sqlite3* db, const std::string& table);
+
+/**
+ * @brief Refuse a snapshot whose model rows were freed by prune (phase 4, E24).
+ * @param[in] db Open database.
+ * @param[in] snapshot_id A snapshot, or any other partition (never refused).
+ * @throws HistoryError Pruned, "This revision's model was pruned on <date>".
+ */
+void requireStored(sqlite3* db, const std::string& snapshot_id);
 
 /**
  * @brief Delete every model row of one partition.
@@ -199,6 +232,8 @@ CommitResult commit(sqlite3* db, const std::string& message, const Actor& who,
 
 /**
  * @brief Store one partition as a content-addressed snapshot, inside the caller's transaction.
+ * @details A model whose snapshot was pruned is stored again, and the snapshot is no longer
+ *          pruned.
  * @param[in,out] db Open writable database, in a transaction with deferred foreign keys.
  * @param[in] partition Partition to store.
  * @param[in] objects Its object hashes.

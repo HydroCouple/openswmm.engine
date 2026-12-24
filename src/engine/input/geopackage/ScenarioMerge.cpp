@@ -60,7 +60,10 @@ void bindOptional(sqlite3_stmt* s, int i, const std::string& value) {
 }
 
 std::string snapshotOf(sqlite3* db, const std::string& revision) {
-    return scalar(db, "SELECT snapshot_id FROM prov_revisions WHERE revision_id = ?1", revision);
+    const std::string snapshot =
+        scalar(db, "SELECT snapshot_id FROM prov_revisions WHERE revision_id = ?1", revision);
+    requireStored(db, snapshot);
+    return snapshot;
 }
 
 /// A revision as a person names it: a scenario whose head it is, else its short ID.

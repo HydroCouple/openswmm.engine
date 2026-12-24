@@ -69,6 +69,8 @@ void print_scenario_usage() {
     std::printf("  openswmm scenario merge  <project.gpkg> --from REF [--check]\n");
     std::printf("                           [--answers FILE.csv] [--prefer ours|theirs]\n");
     std::printf("                           [-m MESSAGE] [--author NAME]\n");
+    std::printf("  openswmm scenario prune  <project.gpkg> [--yes] [--runs-older-than DAYS]\n");
+    std::printf("                           [--keep-latest-run] [--compact]\n");
     std::printf("  openswmm diff            <project.gpkg> [FROM [TO]]\n");
     std::printf("  openswmm patch create    <project.gpkg> -o FILE [--from REF] [--to REF]\n");
     std::printf("                           [--kinds KIND,...] [--ids ID,...] [--title TEXT]\n");
@@ -127,7 +129,15 @@ void print_scenario_usage() {
     std::printf("  --answers reads them from a CSV file, one `seq,ours`, `seq,theirs` or\n");
     std::printf("  `seq,value,VALUE` a line, by the seq --check lists; --prefer answers the\n");
     std::printf("  rest one way. --check writes nothing and exits 1 when a conflict would have\n");
-    std::printf("  no answer.\n\n");
+    std::printf("  no answer.\n");
+    std::printf("  `scenario prune` lists the stored models nothing needs: those of revisions\n");
+    std::printf("  that are not a scenario head, a milestone, the base, the fork point of two\n");
+    std::printf("  of them, an applied patch's or the latest update's, and carry no attachment.\n");
+    std::printf("  --yes frees them: the revisions keep their place in the log, and switching\n");
+    std::printf("  to one is refused. Runs go only with --runs-older-than DAYS (0: any age),\n");
+    std::printf("  never one on a head or a milestone; --keep-latest-run keeps the newest of\n");
+    std::printf("  each revision. --compact (with --yes) then shrinks the file, which needs\n");
+    std::printf("  free disk space about its size.\n\n");
 }
 
 #ifndef OPENSWMM_HAS_GEOPACKAGE
@@ -801,6 +811,61 @@ int follow(SWMM_Gpkg g, const Args& a) {
     return 0;
 }
 
+/// Bytes as megabytes, one decimal.
+std::string megabytes(long long bytes) {
+    char text[32];
+    std::snprintf(text, sizeof text, "%.1f MB", static_cast<double>(bytes) / (1 << 20));
+    return text;
+}
+
+/// `openswmm scenario prune`: list what a prune frees; with --yes, free it.
+int prune(SWMM_Gpkg g, const Args& a) {
+    SWMM_ScnPruneOptions o{-1.0, 0, 0};
+    if (const auto* days = a.get("--runs-older-than")) {
+        char* end = nullptr;
+        o.runs_older_than_days = std::strtod(days->c_str(), &end);
+        if (end == days->c_str() || *end || o.runs_older_than_days < 0) {
+            std::fprintf(stderr, "Error: --runs-older-than needs a number of days, 0 or more.\n");
+            return 2;
+        }
+    }
+    o.keep_latest_run = a.get("--keep-latest-run") ? 1 : 0;
+    o.compact = a.get("--compact") ? 1 : 0;
+    const bool yes = a.get("--yes") != nullptr;
+    SWMM_ScnPruneReport r = nullptr;
+    if ((yes ? swmm_scn_prune(g, &o, &r) : swmm_scn_prune_check(g, &o, &r)) != SWMM_SCN_OK)
+        return fail(g, "prune");
+    SWMM_ScnPruneSummary s{};
+    swmm_scn_prune_summary(r, &s);
+    std::printf("%s %d stored model%s: %d revision%s, %lld model rows.\n",
+                yes ? "Freed" : "Can free", s.snapshots, s.snapshots == 1 ? "" : "s", s.revisions,
+                s.revisions == 1 ? "" : "s", s.model_rows);
+    for (int i = 0; i < swmm_scn_prune_revision_count(r); ++i) {
+        SWMM_ScnPrunedRevision v{};
+        swmm_scn_prune_revision_get(r, i, &v);
+        std::printf("  %.12s  %s  %-8s  %s\n", v.revision_id, v.created_at, v.kind, v.message);
+    }
+    if (s.runs > 0) {
+        std::printf("Runs off a head or a milestone: %d, %d %s.\n", s.runs, s.runs_removed,
+                    yes ? "deleted" : "to delete");
+        for (int i = 0; i < swmm_scn_prune_run_count(r); ++i) {
+            SWMM_ScnPruneRun run{};
+            swmm_scn_prune_run_get(r, i, &run);
+            std::printf("  %s  %s  revision %.12s%s\n", run.run_id, run.created_at,
+                        run.revision_id ? run.revision_id : "(none)",
+                        run.removed ? (yes ? "  deleted" : "  to delete") : "");
+        }
+    }
+    std::printf("File: %s; free inside it: %s.\n", megabytes(s.file_bytes).c_str(),
+                megabytes(s.free_bytes).c_str());
+    if (s.compacted_bytes >= 0)
+        std::printf("Compacted to %s.\n", megabytes(s.compacted_bytes).c_str());
+    if (!yes && (s.snapshots > 0 || s.runs_removed > 0))
+        std::printf("Nothing was written; --yes frees it.\n");
+    swmm_scn_prune_free(r);
+    return 0;
+}
+
 /// `openswmm scenario merge`: combine REF into the working copy and commit a merge revision.
 /// The merge is checked first and started only when every conflict has an answer, so a refusal
 /// and --check write nothing.
@@ -1202,6 +1267,12 @@ int run_scenario_cli(int argc, char* argv[]) {
          {"--all", "--check", "--children"}},
         {"scenario", "follow", 1, 1, {"--source"}, {"--off"}},
         {"scenario",
+         "prune",
+         0,
+         0,
+         {"--runs-older-than"},
+         {"--yes", "--keep-latest-run", "--compact"}},
+        {"scenario",
          "merge",
          0,
          0,
@@ -1230,6 +1301,7 @@ int run_scenario_cli(int argc, char* argv[]) {
         (a.get("--park") && a.get("--discard")) || (verb == "update" && !updateArgsOk(a)) ||
         (verb == "merge" && !mergeArgsOk(a)) ||
         (verb == "follow" && (a.get("--source") != nullptr) == (a.get("--off") != nullptr)) ||
+        (verb == "prune" && a.get("--compact") && !a.get("--yes")) ||
         ((verb == "export" || (verb == "create" && word == "patch")) && !a.get("-o"))) {
         std::fprintf(stderr, "Error: bad arguments for '%s'. Usage:\n",
                      (word == "scenario" ? verb : word + (verb.empty() ? "" : " " + verb)).c_str());
@@ -1278,6 +1350,8 @@ int run_scenario_cli(int argc, char* argv[]) {
         rc = merge(g, a);
     else if (verb == "follow")
         rc = follow(g, a);
+    else if (verb == "prune")
+        rc = prune(g, a);
     else {
         const int n = swmm_scn_adopt_history(g);
         if (n < 0)

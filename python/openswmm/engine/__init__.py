@@ -297,6 +297,7 @@ try:
         HistoryStatus, HistoryRef, HistoryChange, DirtyObject, Revision, JournalEntry, PatchInfo,
         PatchChange, PatchReport, SeriesPatch, SeriesReport, MergeConflict, MergeResult,
         UpdateChange, UpdateScenario, UpdateResult, ControlAction, RunEvent, Attachment,
+        PrunedRevision, PruneRun, PruneReport,
     )
     HAS_GEOPACKAGE = True
 except ModuleNotFoundError as error:
@@ -461,7 +462,7 @@ if HAS_GEOPACKAGE:
                 "PatchInfo", "PatchChange", "PatchReport", "SeriesPatch", "SeriesReport",
                 "MergeConflict", "MergeResult",
                 "UpdateChange", "UpdateScenario", "UpdateResult", "ControlAction", "RunEvent",
-                "Attachment"]
+                "Attachment", "PrunedRevision", "PruneRun", "PruneReport"]
 
 from ._process_components import KnownProcessComponent as KnownProcessComponent
 from ._process_components import ComponentLibrary as ComponentLibrary

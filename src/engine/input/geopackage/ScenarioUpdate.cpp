@@ -75,7 +75,10 @@ std::string headOf(sqlite3* db, const std::string& scenario) {
 }
 
 std::string snapshotOf(sqlite3* db, const std::string& revision) {
-    return scalar(db, "SELECT snapshot_id FROM prov_revisions WHERE revision_id = ?1", revision);
+    const std::string snapshot =
+        scalar(db, "SELECT snapshot_id FROM prov_revisions WHERE revision_id = ?1", revision);
+    requireStored(db, snapshot);
+    return snapshot;
 }
 
 std::string modelHashOf(sqlite3* db, const std::string& revision) {
@@ -603,6 +606,17 @@ private:
 
 } // namespace
 
+std::string latestUpdateBatch(sqlite3* db) {
+    int n = 0;
+    std::string batch;
+    for (const auto& [k, b] : updateBatches(db))
+        if (k > n && !undone(db, b)) {
+            n = k;
+            batch = b;
+        }
+    return batch;
+}
+
 UpdateReport updateFrom(sqlite3* db, const std::string& source_ref,
                         const std::vector<std::string>& targets, const UpdateOptions& options) {
     enable(db);
@@ -691,12 +705,7 @@ std::string undoUpdate(sqlite3* db, const std::string& batch_id) {
     exec(db, "PRAGMA defer_foreign_keys = ON");
     std::string batch;
     if (batch_id.empty()) {
-        int n = 0;
-        for (const auto& [k, b] : updateBatches(db))
-            if (k > n && !undone(db, b)) {
-                n = k;
-                batch = b;
-            }
+        batch = latestUpdateBatch(db);
         if (batch.empty())
             throw HistoryError(Error::NotFound, "there is no update to undo");
     } else {

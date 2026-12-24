@@ -879,6 +879,8 @@ Patch createPatch(sqlite3* db, const std::string& from_ref, const std::string& t
     };
     const RevisionInfo older = revision(from);
     const RevisionInfo newer = to.empty() ? RevisionInfo{} : revision(to);
+    requireStored(db, older.snapshot_id);
+    requireStored(db, newer.snapshot_id);
     const std::string from_part = older.snapshot_id;
     const std::string to_part = to.empty() ? std::string(kWorkingCopy) : newer.snapshot_id;
 

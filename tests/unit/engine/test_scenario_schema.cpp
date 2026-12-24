@@ -138,8 +138,8 @@ TEST(ScenarioSchema, NamesItsGeoPackageVersion) {
 // Every provenance table has the plan's columns, types and keys, plus the hash_version the
 // owner added to prov_snapshots (2026-12-18), the merge tables kept in the file (owner
 // decision Q3-1, 2026-12-20), the tables a snapshot shares (owner decision Q3-5, 2026-12-21),
-// the attachments of revisions (owner decision Q3-6, 2026-12-21) and the live edit record
-// (phase 4, E22).
+// the attachments of revisions (owner decision Q3-6, 2026-12-21), the live edit record
+// (phase 4, E22) and the time prune freed a snapshot (phase 4, E24).
 TEST(ScenarioSchema, TablesMatchThePlan) {
     const fs::path file = freshFolder("tables") / "model.gpkg";
     createFile(file);
@@ -148,7 +148,7 @@ TEST(ScenarioSchema, TablesMatchThePlan) {
         {"prov_snapshots",
          {"snapshot_id:TEXT:0:1", "model_hash:TEXT:1:0", "schema_version:TEXT:1:0",
           "hash_version:INTEGER:1:0", "engine_version:TEXT:1:0", "object_count:INTEGER:1:0",
-          "created_at:TEXT:1:0"}},
+          "created_at:TEXT:1:0", "pruned_at:TEXT:0:0"}},
         {"prov_object_hashes",
          {"snapshot_id:TEXT:1:1", "object_kind:TEXT:1:2", "object_id:TEXT:1:3",
           "geom_hash:TEXT:0:0", "attr_hash:TEXT:1:0"}},
@@ -253,9 +253,9 @@ TEST(ScenarioSchema, ChecksAndKeysHold) {
     const fs::path file = freshFolder("checks") / "model.gpkg";
     createFile(file);
     Db db(file);
-    exec(db.get(), "INSERT INTO prov_snapshots VALUES ('m:aa','aa','1.3.0',1,'6.0.0',0,'t')");
-    EXPECT_TRUE(refused(db.get(),
-                        "INSERT INTO prov_snapshots VALUES ('m:bb','aa','1.3.0',1,'6.0.0',0,'t')"))
+    exec(db.get(), "INSERT INTO prov_snapshots VALUES ('m:aa','aa','1.3.0',1,'6.0.0',0,'t',NULL)");
+    EXPECT_TRUE(refused(
+        db.get(), "INSERT INTO prov_snapshots VALUES ('m:bb','aa','1.3.0',1,'6.0.0',0,'t',NULL)"))
         << "model_hash is unique";
     // Every revision kind of the plan, and no other.
     int n = 0;
@@ -301,7 +301,7 @@ TEST(ScenarioSchema, ChecksAndKeysHold) {
                                   "('r1','r0',9,'node','J1','replaced')"));
 
     // Object hashes go with their snapshot.
-    exec(db.get(), "INSERT INTO prov_snapshots VALUES ('m:cc','cc','1.3.0',1,'6.0.0',1,'t')");
+    exec(db.get(), "INSERT INTO prov_snapshots VALUES ('m:cc','cc','1.3.0',1,'6.0.0',1,'t',NULL)");
     exec(db.get(), "INSERT INTO prov_object_hashes VALUES ('m:cc','node','J1',NULL,'h')");
     exec(db.get(), "DELETE FROM prov_snapshots WHERE snapshot_id='m:cc'");
     EXPECT_EQ(db.scalar("SELECT count(*) FROM prov_object_hashes"), "0");

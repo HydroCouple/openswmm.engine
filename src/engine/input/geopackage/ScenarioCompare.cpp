@@ -945,7 +945,10 @@ std::vector<Change> compare(sqlite3* db, const std::string& from_ref, const std:
     auto snapshotOf = [&](const std::string& revision) {
         auto s = prepare(db, "SELECT snapshot_id FROM prov_revisions WHERE revision_id = ?1");
         bind_text(s.get(), 1, revision);
-        return sqlite3_step(s.get()) == SQLITE_ROW ? textOf(s.get(), 0) : std::string();
+        const std::string snapshot =
+            sqlite3_step(s.get()) == SQLITE_ROW ? textOf(s.get(), 0) : std::string();
+        requireStored(db, snapshot);
+        return snapshot;
     };
     if (to_ref.empty())
         return comparePartitions(db, snapshotOf(from), kWorkingCopy, journalRenames(db));

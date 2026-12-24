@@ -853,6 +853,36 @@ class TestDirty(HistoryCase):
         self.assertEqual(history.dirty(), [])
 
 
+class TestPrune(HistoryCase):
+
+    def test_an_old_revision_is_freed_and_then_refused(self):
+        path = self.project()
+        gpkg, history = self.open(path)
+        history.commit("Imported", author="Ada Modeler")
+        self.edit(gpkg, path, self.ALLOW_PONDING)
+        gpkg, history = self.open(path)
+        history.commit("Ponding", author="Ada Modeler")
+        [first] = [r for r in history.log() if r.message == "Imported"]
+
+        check = history.prune_check()
+        self.assertEqual(check.snapshots, 1)
+        self.assertEqual([r.revision_id for r in check.revisions], [first.revision_id])
+        self.assertGreater(check.model_rows, 0)
+        self.assertEqual(check.runs, [])
+        self.assertIsNone(check.compacted_bytes)
+        with self.assertRaises(ValueError):
+            history.prune_check(runs_older_than_days=-1)
+
+        done = history.prune()
+        self.assertEqual([r.message for r in done.revisions], ["Imported"])
+        with self.assertRaises(HistoryError) as caught:
+            history.switch(first.revision_id)
+        self.assertEqual(caught.exception.reason, "pruned")
+        self.assertIn("was pruned on", str(caught.exception))
+        self.assertEqual([r.message for r in history.log()], ["Ponding", "Imported"])
+        self.assertEqual(history.prune(compact=True).snapshots, 0)
+
+
 class TestProvenance(HistoryCase):
 
     def test_head_document(self):

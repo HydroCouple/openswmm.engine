@@ -302,6 +302,17 @@ void create_provenance_schema(sqlite3* db) {
         if (!has)
             exec(db, "ALTER TABLE prov_refs ADD COLUMN follows TEXT");
     }
+    // Snapshots: when prune freed the model rows (phase 4, E24); NULL while they are stored. An
+    // older engine that switches to a pruned revision fails its hash check and writes nothing.
+    {
+        bool has = false;
+        auto columns = prepare(db, "PRAGMA table_info(prov_snapshots)");
+        while (sqlite3_step(columns.get()) == SQLITE_ROW)
+            has |= column_text(columns.get(), 1) == "pruned_at";
+        columns.reset();
+        if (!has)
+            exec(db, "ALTER TABLE prov_snapshots ADD COLUMN pruned_at TEXT");
+    }
     // The head: the base revision prov_dirty lists changes from, and a print of the tables and
     // triggers it was cleared with (phase 4, E22); NULL until it is first cleared. An older
     // engine moves the head without them, which stops the record being trusted.

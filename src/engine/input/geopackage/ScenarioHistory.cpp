@@ -117,7 +117,8 @@ std::string copyColumns(sqlite3* db, const std::string& table) {
     return columns;
 }
 
-/// Copy one model table's rows of a partition into another, in stored order.
+} // namespace
+
 long long copyTable(sqlite3* db, const std::string& table, const std::string& from,
                     const std::string& to) {
     const std::string columns = copyColumns(db, table);
@@ -129,6 +130,8 @@ long long copyTable(sqlite3* db, const std::string& table, const std::string& fr
     checked_model_step(db, copy.get());
     return sqlite3_changes(db);
 }
+
+namespace {
 
 bool hasRows(sqlite3* db, const std::string& table, const std::string& partition) {
     return !scalar(db, "SELECT 1 FROM \"" + table + "\" WHERE simulation_id = ?1 LIMIT 1",
@@ -184,9 +187,8 @@ bool sameRows(sqlite3* db, const std::string& table, const std::string& a, const
     }
 }
 
-/// The tables a table's rows need in their own partition: its foreign-key parents, and for the
-/// input files and their references each other (a reference's registry source reads the file
-/// it names in the same partition).
+} // namespace
+
 std::set<std::string> neededBy(sqlite3* db, const std::string& table) {
     std::set<std::string> out;
     auto keys = prepare(db, "SELECT DISTINCT \"table\" FROM pragma_foreign_key_list(?1)");
@@ -199,6 +201,8 @@ std::set<std::string> neededBy(sqlite3* db, const std::string& table) {
         out.insert("external_input_refs");
     return out;
 }
+
+namespace {
 
 /// The model tables of @p partition that a new snapshot can share, each with the snapshot that
 /// holds its rows: those whose rows equal the base snapshot's, less every table that a table the
@@ -234,12 +238,29 @@ std::map<std::string, std::string> shareable(sqlite3* db, const std::string& par
 
 /// Copy every model row of one partition into another, in stored order.
 long long copyPartition(sqlite3* db, const std::string& from, const std::string& to) {
+    requireStored(db, from);
     long long rows = 0;
     const auto tables = existingTables(db);
     for (const auto& table : modelTables())
         if (tables.count(table))
             rows += copyTable(db, table, from, to);
     return rows;
+}
+
+void requireStored(sqlite3* db, const std::string& snapshot_id) {
+    // A file no engine with prune has opened has no pruned_at column: nothing in it is pruned.
+    sqlite3_stmt* raw = nullptr;
+    if (sqlite3_prepare_v2(db, "SELECT pruned_at FROM prov_snapshots WHERE snapshot_id = ?1", -1,
+                           &raw, nullptr) != SQLITE_OK) {
+        sqlite3_finalize(raw);
+        return;
+    }
+    gpkg::StmtPtr s(raw);
+    bind_text(s.get(), 1, snapshot_id);
+    if (sqlite3_step(s.get()) != SQLITE_ROW || sqlite3_column_type(s.get(), 0) == SQLITE_NULL)
+        return;
+    throw HistoryError(Error::Pruned,
+                       "This revision's model was pruned on " + textOf(s.get(), 0).substr(0, 10));
 }
 
 /// Delete every model row of one partition.
@@ -370,13 +391,11 @@ std::string insertRevision(sqlite3* db, const CommitResult& snapshot, const std:
             bind_text(parent.get(), 3, parents[i]);
             checked_model_step(db, parent.get());
             // What the revision changed, for the history list and the map overlay.
+            const std::string parent_snapshot = scalar(
+                db, "SELECT snapshot_id FROM prov_revisions WHERE revision_id = ?1", parents[i]);
+            requireStored(db, parent_snapshot);
             storeChanges(db, id, parents[i],
-                         comparePartitions(db,
-                                           scalar(db,
-                                                  "SELECT snapshot_id FROM prov_revisions WHERE "
-                                                  "revision_id = ?1",
-                                                  parents[i]),
-                                           snapshot.snapshot_id, renames));
+                         comparePartitions(db, parent_snapshot, snapshot.snapshot_id, renames));
         }
     }
     return id;
@@ -534,10 +553,20 @@ CommitResult storeSnapshot(sqlite3* db, const std::string& partition, const Obje
     CommitResult result;
     result.model_hash = modelHash(objects);
     result.snapshot_id = "m:" + result.model_hash;
-    if (!scalar(db, "SELECT 1 FROM prov_snapshots WHERE snapshot_id = ?1", result.snapshot_id)
-             .empty()) {
-        result.snapshot_reused = true;
-        return result;
+    const bool exists =
+        !scalar(db, "SELECT 1 FROM prov_snapshots WHERE snapshot_id = ?1", result.snapshot_id)
+             .empty();
+    bool pruned = false;
+    if (exists) {
+        try {
+            requireStored(db, result.snapshot_id);
+        } catch (const HistoryError&) {
+            pruned = true;
+        }
+        if (!pruned) {
+            result.snapshot_reused = true;
+            return result;
+        }
     }
     ensureSimulationRow(db, result.snapshot_id, "snapshot", result.model_hash);
     // The tables whose rows equal those of the head's base snapshot are shared with the snapshot
@@ -554,17 +583,30 @@ CommitResult storeSnapshot(sqlite3* db, const std::string& partition, const Obje
         if (!shared.count(table))
             result.rows += copyTable(db, table, partition, result.snapshot_id);
 
-    auto snapshot = prepare(db, "INSERT INTO prov_snapshots (snapshot_id, model_hash, "
-                                "schema_version, hash_version, engine_version, object_count, "
-                                "created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)");
-    bind_text(snapshot.get(), 1, result.snapshot_id);
-    bind_text(snapshot.get(), 2, result.model_hash);
-    bind_text(snapshot.get(), 3, gpkg::kSchemaVersion);
-    gpkg::bind_int(snapshot.get(), 4, gpkg::kHashVersion);
-    bind_text(snapshot.get(), 5, OPENSWMM_VERSION_FULL);
-    gpkg::bind_int(snapshot.get(), 6, static_cast<int>(objects.size()));
-    bind_text(snapshot.get(), 7, nowUtc(db));
-    checked_model_step(db, snapshot.get());
+    if (pruned) {
+        // The model a pruned snapshot named, stored again under the same row.
+        auto again = prepare(db, "UPDATE prov_snapshots SET pruned_at = NULL, schema_version = ?2, "
+                                 "hash_version = ?3, engine_version = ?4, object_count = ?5 "
+                                 "WHERE snapshot_id = ?1");
+        bind_text(again.get(), 1, result.snapshot_id);
+        bind_text(again.get(), 2, gpkg::kSchemaVersion);
+        gpkg::bind_int(again.get(), 3, gpkg::kHashVersion);
+        bind_text(again.get(), 4, OPENSWMM_VERSION_FULL);
+        gpkg::bind_int(again.get(), 5, static_cast<int>(objects.size()));
+        checked_model_step(db, again.get());
+    } else {
+        auto snapshot = prepare(db, "INSERT INTO prov_snapshots (snapshot_id, model_hash, "
+                                    "schema_version, hash_version, engine_version, object_count, "
+                                    "created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)");
+        bind_text(snapshot.get(), 1, result.snapshot_id);
+        bind_text(snapshot.get(), 2, result.model_hash);
+        bind_text(snapshot.get(), 3, gpkg::kSchemaVersion);
+        gpkg::bind_int(snapshot.get(), 4, gpkg::kHashVersion);
+        bind_text(snapshot.get(), 5, OPENSWMM_VERSION_FULL);
+        gpkg::bind_int(snapshot.get(), 6, static_cast<int>(objects.size()));
+        bind_text(snapshot.get(), 7, nowUtc(db));
+        checked_model_step(db, snapshot.get());
+    }
 
     auto object = prepare(db, "INSERT INTO prov_object_hashes (snapshot_id, object_kind, "
                               "object_id, geom_hash, attr_hash) VALUES (?1, ?2, ?3, ?4, ?5)");
@@ -1012,6 +1054,7 @@ std::string switchTo(sqlite3* db, const std::string& ref, OnDirty on_dirty, cons
     gpkg::Transaction transaction(db);
     exec(db, "PRAGMA defer_foreign_keys=ON");
     const RevisionInfo target = readRevision(db, resolve(db, ref));
+    requireStored(db, target.snapshot_id);
     const Head head = readHead(db);
 
     const bool scenario =

@@ -183,6 +183,14 @@ UpdateReport updateFrom(sqlite3* db, const std::string& source_ref,
 std::string undoUpdate(sqlite3* db, const std::string& batch_id);
 
 /**
+ * @brief The update or follow undoUpdate() takes back when no batch is named: the newest one not
+ *        undone.
+ * @param[in] db Open database with the provenance tables.
+ * @return Its batch ID; empty when there is none.
+ */
+std::string latestUpdateBatch(sqlite3* db);
+
+/**
  * @brief Make @p scenario follow @p source (Follow Baseline), or follow none.
  *
  * @details Only the setting, prov_refs.follows, is written: the follow runs when @p source gets

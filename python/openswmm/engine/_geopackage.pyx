@@ -1192,12 +1192,47 @@ cdef extern from "openswmm_scenario.h":
     void swmm_scn_attachments_free(SWMM_ScnAttachments attachments)
     int swmm_scn_export_inp(SWMM_Gpkg g, const char* ref, const char* inp_path) nogil
     int swmm_scn_export_prov(SWMM_Gpkg g, const char* simulation_id, const char* path) nogil
+    ctypedef struct SWMM_ScnPruneOptions:
+        double runs_older_than_days
+        int keep_latest_run
+        int compact
+    ctypedef void* SWMM_ScnPruneReport
+    ctypedef struct SWMM_ScnPruneSummary:
+        int snapshots
+        int revisions
+        long long model_rows
+        int runs
+        int runs_removed
+        long long file_bytes
+        long long free_bytes
+        long long compacted_bytes
+    ctypedef struct SWMM_ScnPrunedRevision:
+        const char* revision_id
+        const char* kind
+        const char* message
+        const char* created_at
+    ctypedef struct SWMM_ScnPruneRun:
+        const char* run_id
+        const char* revision_id
+        const char* created_at
+        int removed
+    int swmm_scn_prune_check(SWMM_Gpkg g, const SWMM_ScnPruneOptions* opt,
+                             SWMM_ScnPruneReport* out) nogil
+    int swmm_scn_prune(SWMM_Gpkg g, const SWMM_ScnPruneOptions* opt,
+                       SWMM_ScnPruneReport* out) nogil
+    int swmm_scn_prune_summary(SWMM_ScnPruneReport report, SWMM_ScnPruneSummary* out)
+    int swmm_scn_prune_revision_count(SWMM_ScnPruneReport report)
+    int swmm_scn_prune_revision_get(SWMM_ScnPruneReport report, int index,
+                                    SWMM_ScnPrunedRevision* out)
+    int swmm_scn_prune_run_count(SWMM_ScnPruneReport report)
+    int swmm_scn_prune_run_get(SWMM_ScnPruneReport report, int index, SWMM_ScnPruneRun* out)
+    void swmm_scn_prune_free(SWMM_ScnPruneReport report)
 
 
 # Return codes of openswmm_scenario.h, by name.
 _SCN_REASONS = {-1: "error", -2: "not_found", -3: "ambiguous", -4: "dirty",
                 -5: "no_working_copy", -6: "exists", -7: "invalid", -8: "corrupt",
-                -9: "conflict", -10: "model"}
+                -9: "conflict", -10: "model", -11: "pruned"}
 _ON_DIRTY = {"refuse": 0, "park": 1, "discard": 2}
 _APPLY_MODES = {"strict": 0, "interactive": 1, "three_way": 2, "force": 3}
 _CHOICES = {"keep": 0, "take": 1}
@@ -1218,7 +1253,8 @@ class HistoryError(GeoPackageError):
         C{exists} (a scenario or milestone of that name), C{invalid} (an
         argument), C{corrupt} (a snapshot lost its hash), C{conflict} (a
         patch's or a merge's conflict has no answer), C{model} (a patched or
-        combined model does not load) or C{error}.
+        combined model does not load), C{pruned} (the revision's model was
+        pruned) or C{error}.
     """
 
     def __init__(self, reason, message):
@@ -1290,6 +1326,33 @@ class DirtyObject(NamedTuple):
     renamed_from: Optional[str]
     tables: list
     first_at: Optional[str]
+
+
+class PrunedRevision(NamedTuple):
+    """A revision whose model a prune frees; its row stays. From :meth:`History.prune`."""
+    revision_id: str
+    kind: str
+    message: str
+    created_at: str
+
+
+class PruneRun(NamedTuple):
+    """A run whose revision is not a head or a milestone; from :meth:`History.prune`."""
+    run_id: str
+    revision_id: Optional[str]
+    created_at: str
+    removed: bool
+
+
+class PruneReport(NamedTuple):
+    """What a prune frees (or, from :meth:`History.prune_check`, would free)."""
+    snapshots: int
+    revisions: list
+    model_rows: int
+    runs: list
+    file_bytes: int
+    free_bytes: int
+    compacted_bytes: Optional[int]
 
 
 class Revision(NamedTuple):
@@ -2555,6 +2618,77 @@ cdef class History:
         finally:
             swmm_scn_dirty_free(dirty)
         return out
+
+    def prune_check(self, runs_older_than_days=None, bint keep_latest_run=False):
+        """What :meth:`prune` would free, writing nothing.
+
+        @param runs_older_than_days: Delete runs at least this many days old (0: any age);
+            C{None} deletes none. Never a run whose revision is a scenario head or a milestone,
+            nor one a kept run started from.
+        @param keep_latest_run: Keep the newest run of each revision.
+        @return: A L{PruneReport}; its C{runs} lists every run whose revision is not a head or
+            a milestone, C{removed} marking the ones that would go.
+        @rtype: PruneReport
+        """
+        return self._prune(False, runs_older_than_days, keep_latest_run, False)
+
+    def prune(self, runs_older_than_days=None, bint keep_latest_run=False, bint compact=False):
+        """Free the stored models nothing needs, delete runs when asked, and compact when asked.
+
+        A model is freed when no protected revision and no kept run uses it. A revision is
+        protected when it is a scenario head or a milestone, the working copy's base, a revision
+        of a merge in progress, named by an applied patch, moved from or to by the latest update,
+        carrying an attachment, or the fork point of two scenario heads or milestones. A freed
+        revision keeps its row, message and place in the log; switching to it, exporting it and
+        comparing it with anything but its parent raise L{HistoryError} C{pruned}.
+
+        @param runs_older_than_days: As for L{prune_check}.
+        @param keep_latest_run: As for L{prune_check}.
+        @param compact: VACUUM afterwards; it needs free disk space about the size of the file
+            and raises L{HistoryError} C{invalid} when there is less (the prune is kept).
+        @return: What was freed.
+        @rtype: PruneReport
+        """
+        return self._prune(True, runs_older_than_days, keep_latest_run, compact)
+
+    def _prune(self, bint write, runs_older_than_days, bint keep_latest_run, bint compact):
+        cdef SWMM_ScnPruneOptions o
+        o.runs_older_than_days = -1.0 if runs_older_than_days is None else float(runs_older_than_days)
+        if runs_older_than_days is not None and o.runs_older_than_days < 0:
+            raise ValueError("runs_older_than_days must be 0 or more, or None")
+        o.keep_latest_run = 1 if keep_latest_run else 0
+        o.compact = 1 if compact else 0
+        cdef SWMM_ScnPruneReport report = NULL
+        cdef SWMM_ScnPruneSummary s
+        cdef SWMM_ScnPrunedRevision v
+        cdef SWMM_ScnPruneRun r
+        cdef SWMM_Gpkg g = self._gpkg._h()
+        cdef int rc
+        with nogil:
+            if write:
+                rc = swmm_scn_prune(g, &o, &report)
+            else:
+                rc = swmm_scn_prune_check(g, &o, &report)
+        self._check(rc, "Pruning failed" if write else "Checking the prune failed")
+        try:
+            swmm_scn_prune_summary(report, &s)
+            revisions = []
+            for i in range(swmm_scn_prune_revision_count(report)):
+                swmm_scn_prune_revision_get(report, i, &v)
+                revisions.append(PrunedRevision(revision_id=_dec(v.revision_id),
+                                                kind=_dec(v.kind), message=_dec(v.message),
+                                                created_at=_dec(v.created_at)))
+            runs = []
+            for i in range(swmm_scn_prune_run_count(report)):
+                swmm_scn_prune_run_get(report, i, &r)
+                runs.append(PruneRun(run_id=_dec(r.run_id), revision_id=_dec(r.revision_id),
+                                     created_at=_dec(r.created_at), removed=bool(r.removed)))
+            return PruneReport(snapshots=s.snapshots, revisions=revisions,
+                               model_rows=s.model_rows, runs=runs, file_bytes=s.file_bytes,
+                               free_bytes=s.free_bytes,
+                               compacted_bytes=None if s.compacted_bytes < 0 else s.compacted_bytes)
+        finally:
+            swmm_scn_prune_free(report)
 
     def attach(self, str kind, str content, str author, ref=None, agent_session=None,
                app=None):
