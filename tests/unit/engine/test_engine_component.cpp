@@ -1987,7 +1987,10 @@ BED_HEAT_MODEL GROUND_COLUMN
 HEAT_SURFACE_EXCHANGE NO
 HEAT_RADIATIVE_EXCHANGE NO
 RECONSTRUCTION_ORDER )"
-      << order << (order == 2 ? "\nORDER2_TIME_SCHEME RK2" : "") << R"(
+      // Order 2 is the refusal case below. It is the engine's guard on two-stage groundwater
+      // away from FULL_SWE, so the momentum equation is stated: the default is FULL_SWE.
+      << order << (order == 2 ? "\nORDER2_TIME_SCHEME RK2\nMOMENTUM_EQUATION LOCAL_INERTIAL" : "")
+      << R"(
 [2D_VERTICES]
 0 0 0
 2 0 0
