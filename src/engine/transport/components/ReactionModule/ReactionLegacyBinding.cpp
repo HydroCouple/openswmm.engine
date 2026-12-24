@@ -100,6 +100,8 @@ void ensureMsxState(SimulationContext& ctx) {
     if (rx.msx_node_conc.size() != want_nodes) {
         rx.msx_node_conc.assign(want_nodes, 0.0);
         rx.msx_link_conc.assign(want_links, 0.0);
+        rx.msx_link_react_loss.clear();
+        rx.link_pollutant_react_loss.clear();
         for (std::size_t e = 0; e < static_cast<std::size_t>(ctx.n_nodes()); ++e)
             for (std::size_t s = 0; s < ns; ++s)
                 rx.msx_node_conc[e * ns + s] = rx.init_global[s];
@@ -485,9 +487,17 @@ void reactLegacyLinks(SimulationContext& ctx, double dt) {
     if (!legacyReactionsActive(ctx) || dt <= 0.0)
         return;
     ensureMsxState(ctx);
+    auto& decayed = ctx.reactions.link_pollutant_react_loss;
+    decayed = ctx.links.conc;
     decayPollutantsExact(ctx, dt, ctx.links.conc, ctx.n_links(), ctx.links.volume, nullptr);
-    reactElements(ctx, dt, /*tank=*/false, ctx.reactions.msx_link_conc, ctx.links.conc,
-                  ctx.n_links(), "link");
+    for (std::size_t i = 0; i < decayed.size(); ++i)
+        decayed[i] -= ctx.links.conc[i];
+    auto& conc = ctx.reactions.msx_link_conc;
+    auto& loss = ctx.reactions.msx_link_react_loss;
+    loss = conc;
+    reactElements(ctx, dt, /*tank=*/false, conc, ctx.links.conc, ctx.n_links(), "link");
+    for (std::size_t i = 0; i < loss.size(); ++i)
+        loss[i] -= conc[i];
 }
 
 /**

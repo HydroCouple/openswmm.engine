@@ -83,13 +83,13 @@ inline void reactionModel(CompletedSourceArchive& a, const SimulationContext& c)
  *     participate; authored laws/config remain unchanged.
  */
 inline void reactionState(CompletedSourceArchive& a, ReactionData& r) {
-    uint32_t version = 4;
+    uint32_t version = 5;
     a(version);
-    if (version != 4)
+    if (version != 5)
         throw std::runtime_error("Unsupported reaction checkpoint version.");
     a(r.booster_mass);
     a(r.warned_react_failure, r.warned_negative_clamp, r.msx_node_conc, r.msx_link_conc,
-      r.msx_ext_mass_in, r.msx_coupling_queue);
+      r.msx_link_react_loss, r.link_pollutant_react_loss, r.msx_ext_mass_in, r.msx_coupling_queue);
     a(r.lid.node_mass, r.lid.node_outlet, r.lid.node_mobile_old, r.lid.group_offsets, r.lid.mass,
       r.lid.old_water, r.lid.surface_conc, r.lid.drain_conc, r.lid.surface_export,
       r.lid.surface_carry, r.lid.subcatchments);
@@ -128,6 +128,8 @@ inline void validateReactionState(const ReactionData& r, const SimulationContext
     };
     row(r.msx_node_conc, nn * ns);
     row(r.msx_link_conc, nl * ns);
+    row(r.msx_link_react_loss, nl * ns, true);
+    row(r.link_pollutant_react_loss, nl * std::size_t(c.n_pollutants()), true);
     row(r.msx_ext_mass_in, nn * ns, true);
     row(r.msx_coupling_queue, nn * ns, true);
     if (r.lid_controls.empty()) {

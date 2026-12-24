@@ -1126,6 +1126,8 @@ void restoreSpeciesBlock(const HotStartFile& hs, SimulationContext& ctx,
             // the restored columns below.
             rx.msx_node_conc.assign(nn * unm, 0.0);
             rx.msx_link_conc.assign(nl * unm, 0.0);
+            rx.msx_link_react_loss.clear();
+            rx.link_pollutant_react_loss.clear();
             for (std::size_t e = 0; e < nn; ++e)
                 for (std::size_t m = 0; m < unm; ++m)
                     rx.msx_node_conc[e * unm + m] =

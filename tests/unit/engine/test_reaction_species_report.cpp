@@ -367,6 +367,24 @@ TEST_P(SedimentPrototypeReport, SuspendedPlusAttachedClosesFromTheReport) {
     }
 }
 
+// A link hands on the value its mixing gave up water at, not the one its reaction left. With
+// the reacted value, a species that reacts fast lost or gained the reaction's change times
+// q dt / V every step: 1.7 % for the coarse solids of this deck, -1.8 % for the attached target.
+TEST(SedimentHeteroaggregationReport, FastReactingSpeciesCloseUnderLegacyRouting) {
+    const fs::path source(SEDIMENT_EXAMPLES_DIR);
+    fs::create_directories(kOutDir);
+    std::ofstream(kOutDir / "sediment_heteroaggregation.rxn")
+        << readText(source / "sediment_heteroaggregation.rxn");
+    Deck r("heteroaggregation_LEGACY", readText(source / "sediment_heteroaggregation.inp"));
+    const Table water = table(r.rpt, kWater);
+    for (const char* name : {"C_bg1", "C_bg2", "C_bg3", "P_free", "P_het1", "P_het2"}) {
+        SCOPED_TRACE(name);
+        const auto& c = water.at(name);
+        EXPECT_GT(std::fabs(c["Mass Reacted"]), 0.1);
+        EXPECT_LT(std::fabs(c["Continuity Error (%)"]), 0.5);
+    }
+}
+
 // A session restored in mid-run reports the totals of the whole run.
 TEST_P(SedimentPrototypeReport, TotalsSurviveASessionRestore) {
     const std::string solver = GetParam();

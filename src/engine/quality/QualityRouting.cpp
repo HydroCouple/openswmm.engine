@@ -1530,6 +1530,10 @@ void QualitySolver::addIfaceLoads(SimulationContext& ctx, double dt) {
 void QualitySolver::accumulateLinkLoads(SimulationContext& ctx, double dt) {
     int np = n_pollutants_;
     auto& links = ctx.links;
+    // Under a reactions component the link decay runs after the mixing, so the value the
+    // mixing gave up water at is the stored one before that decay (routeLegacyMsx, step 2).
+    const auto& decayed = ctx.reactions.link_pollutant_react_loss;
+    const bool pre_decay = !decayed.empty() && decayed.size() == links.conc_old.size();
 
     // Batch over all links — inner loop over pollutants is vectorisable
     for (int j = 0; j < ctx.n_links(); ++j) {
@@ -1553,6 +1557,8 @@ void QualitySolver::accumulateLinkLoads(SimulationContext& ctx, double dt) {
             auto np_idx = ud * static_cast<size_t>(np) + static_cast<size_t>(p);
 
             double c_link = (lp < links.conc_old.size()) ? links.conc_old[lp] : 0.0;
+            if (pre_decay)
+                c_link += decayed[lp];
             if (linkTakesUpstreamValue(ctx, j)) {
                 const int source = links.flow[uj] >= 0 ? links.node1[uj] : links.node2[uj];
                 if (lidnode::active(ctx, source) || lidnode::active(ctx, downstream)) {

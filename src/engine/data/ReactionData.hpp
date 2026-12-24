@@ -295,6 +295,13 @@ struct ReactionData {
     // warning and its once-per-run flag are gone with the limitation.
     std::vector<double> msx_node_conc;
     std::vector<double> msx_link_conc;
+    /// [link * n_species + m]: what the last link reaction step removed from the
+    /// concentration (negative where it produced). routeLegacyMsx hands downstream the
+    /// link's value before that reaction, the one its mixing formula gave up water at.
+    std::vector<double> msx_link_react_loss;
+    /// [link * n_pollutants + p]: the same for a pollutant's decay, which under a reactions
+    /// component runs after the link mixing (reactLegacyLinks). Read by accumulateLinkLoads.
+    std::vector<double> link_pollutant_react_loss;
 
     // ---- U2 (2026-09-07): external MSX loads at the node seam ------------
     // [node * n_species + m], a mass RATE in the species' internal unit

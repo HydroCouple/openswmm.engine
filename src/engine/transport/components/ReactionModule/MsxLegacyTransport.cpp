@@ -180,7 +180,12 @@ void routeLegacyMsx(SimulationContext& ctx, double dt) {
               sc.link_old.begin());
 
     // ---- 2. Mass accumulation (accumulateLinkLoads mirror, RATE
-    //         convention q·c_old into the downstream node). ----------------
+    //         convention q·c_old into the downstream node). The link's
+    //         mixing below gives up water at its mixed value, so that is
+    //         the value handed on: the stored one before the link reaction
+    //         that followed. Handing on the reacted value left a gap of
+    //         the reaction's change times q·dt/V every step. ---------------
+    const bool pre_reaction = rx.msx_link_react_loss.size() == rx.msx_link_conc.size();
     std::fill(sc.mass_in.begin(), sc.mass_in.end(), 0.0);
     for (int j = 0; j < nl; ++j) {
         const auto uj = static_cast<std::size_t>(j);
@@ -195,6 +200,9 @@ void routeLegacyMsx(SimulationContext& ctx, double dt) {
         for (std::size_t s = 0; s < uns; ++s)
             if (!rx.species_is_wall[s]) {
                 double concentration = sc.link_old[uj * uns + s];
+                if (pre_reaction)
+                    concentration =
+                        std::max(concentration + rx.msx_link_react_loss[uj * uns + s], 0.0);
                 if (quality::linkTakesUpstreamValue(ctx, j) &&
                     (lidnode::active(ctx, source) || lidnode::active(ctx, dn)))
                     concentration =
