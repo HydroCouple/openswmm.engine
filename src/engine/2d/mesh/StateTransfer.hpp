@@ -74,6 +74,8 @@ TransferReport transferRunState(const RefinementForest& forest, const RunMesh& f
  * @brief transferRunState() given the cell maps between `from` and `to` (a RunMeshDelta's, or
  * runCellMaps()), so the unchanged cells are copied in runs straight from the maps and only the
  * changed cells are grouped by forest node. The form without the maps computes them first.
+ * @param[in] forest, from, s_from, m_from, to, opts As in the form without the maps.
+ * @param[out] s_to, m_to As in the form without the maps.
  * @param[in] old_of_new Per cell of `to`: its cell in `from`, -1 when added.
  * @param[in] new_of_old Per cell of `from`: its cell in `to`, -1 when removed.
  * @throws std::invalid_argument as the form without the maps, or when a map does not fit.

@@ -1926,8 +1926,8 @@ private:
     /// The edge table the fresh marcher adopts at an adapt, updated from the previous marcher's
     /// through the cell maps; the previous table becomes the next adapt's buffer.
     InertialEdges amr_spare_edges_;
-    bool amr_adopt_edges_ = false;        ///< amr_spare_edges_ is for the mesh attachSolver() sees
-    double amr_gage_to_si_ = 1.0;         ///< the gage-coordinate factor interp_ was built with
+    bool amr_adopt_edges_ = false; ///< amr_spare_edges_ is for the mesh attachSolver() sees
+    double amr_gage_to_si_ = 1.0;  ///< the gage-coordinate factor interp_ was built with
     /// A5' D4: the held infiltration rate per authored cell (the run cells hold its area-weighted
     /// sum), and per run cell the applied depth of the routing step being booked.
     std::vector<double> amr_infil_rate_, amr_applied_run_;
