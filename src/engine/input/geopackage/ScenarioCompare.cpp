@@ -528,6 +528,32 @@ ChangeCounts countChanges(const ObjectHashes& from, const ObjectHashes& to) {
     return counts;
 }
 
+std::vector<Change> objectChanges(const ObjectHashes& from, const ObjectHashes& to,
+                                  const std::vector<Rename>& renames) {
+    const Delta delta = classify(from, to, renames);
+    std::map<Key, Change> out;
+    auto mark = [&](const Key& key, const char* change) {
+        Change& c = out[key];
+        c.kind = key.first, c.id = key.second, c.change = change;
+        return &c;
+    };
+    for (const auto& key : delta.removed)
+        mark(key, "removed");
+    for (const auto& key : delta.added)
+        mark(key, "added");
+    for (const auto& key : delta.moved)
+        mark(key, "moved");
+    for (const auto& key : delta.modified)
+        mark(key, "modified");
+    for (const auto& [key, old_id] : delta.renamed)
+        mark(key, "renamed")->renamed_from = old_id;
+    std::vector<Change> changes;
+    changes.reserve(out.size());
+    for (auto& [key, c] : out)
+        changes.push_back(std::move(c));
+    return changes;
+}
+
 std::vector<Change> comparePartitions(sqlite3* db, const std::string& from_id,
                                       const std::string& to_id,
                                       const std::vector<Rename>& renames) {

@@ -269,7 +269,9 @@ SWMM_ENGINE_API int swmm_scn_adopt_history(SWMM_Gpkg g);
 /**
  * @brief Report the current scenario, the base revision and the uncommitted changes.
  *
- * Hashes the working copy, which is a read-only scan of the saved model.
+ * Hashes the working copy, which is a read-only scan of the saved model. On a file whose edit
+ * record can be trusted (see swmm_scn_dirty()) only the objects it lists are hashed, and none
+ * when it lists none; every field is as a full hash would give it.
  *
  * @param[in] g Open GeoPackage.
  * @param[out] out Filled on success.
@@ -1362,6 +1364,60 @@ SWMM_ENGINE_API int swmm_scn_set_follow(SWMM_Gpkg g, const char* scenario, const
  * @return SWMM_SCN_OK, or SWMM_SCN_ERR_INVALID for a NULL argument.
  */
 SWMM_ENGINE_API int swmm_scn_follow_report(SWMM_Gpkg g, SWMM_ScnUpdateReport* out);
+
+/* =========================================================================
+ * Live edit record
+ * ========================================================================= */
+
+/** @brief Opaque list of the working copy's changed objects; free with swmm_scn_dirty_free(). */
+typedef void* SWMM_ScnDirtyList;
+
+/** @brief One object of the working copy that differs from its base. Strings are owned by the
+ *  list. */
+typedef struct SWMM_ScnDirtyObject {
+    const char* object_kind;  /**< node, link, subcatchment, curve, option, rule, section, ... */
+    const char* object_id;    /**< Object ID; the new one for a rename. */
+    const char* change;       /**< added, removed, renamed, modified, or moved (geometry only). */
+    const char* renamed_from; /**< Old ID of a renamed object; NULL otherwise. */
+    const char* tables;       /**< Tables the record saw change, comma-separated; NULL when the
+                                   whole model was hashed. */
+    const char* first_at;     /**< UTC time (ISO 8601) of the first recorded change; NULL when
+                                   the whole model was hashed. */
+} SWMM_ScnDirtyObject;
+
+/**
+ * @brief List the working copy's objects that differ from its base.
+ *
+ * @details On a file with history, triggers on the model tables record each working-copy row
+ *          that changes, whoever writes it: the engine, QGIS, GDAL or `sqlite3`. Commit,
+ *          switch, adopt and the open scenario's move clear the record. The objects it lists
+ *          are hashed and compared with the base, so an object changed and changed back is not
+ *          listed, and the list holds the objects swmm_scn_compare(g, NULL, NULL) reports. When
+ *          the record cannot be trusted (a head moved by an older engine, a model table whose
+ *          columns changed, a missing trigger), the whole working copy is hashed. Before the
+ *          first commit every object is added.
+ *
+ * @param[in] g Open GeoPackage.
+ * @param[out] out The objects, by kind and ID; free with swmm_scn_dirty_free(). Empty without
+ *     a working copy.
+ * @return SWMM_SCN_OK, or a negative error code.
+ */
+SWMM_ENGINE_API int swmm_scn_dirty(SWMM_Gpkg g, SWMM_ScnDirtyList* out);
+
+/** @brief Number of objects; -1 for a NULL list. */
+SWMM_ENGINE_API int swmm_scn_dirty_count(SWMM_ScnDirtyList list);
+
+/**
+ * @brief Read one object.
+ * @param[in] list List from swmm_scn_dirty().
+ * @param[in] index 0 to count - 1.
+ * @param[out] out Filled on success.
+ * @return SWMM_SCN_OK, or SWMM_SCN_ERR_INVALID.
+ */
+SWMM_ENGINE_API int swmm_scn_dirty_get(SWMM_ScnDirtyList list, int index, SWMM_ScnDirtyObject* out);
+
+/** @brief Free a list from swmm_scn_dirty(); NULL is ignored. */
+SWMM_ENGINE_API void swmm_scn_dirty_free(SWMM_ScnDirtyList list);
 
 /* =========================================================================
  * Attachments

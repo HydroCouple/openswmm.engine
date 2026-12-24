@@ -16,6 +16,7 @@
 #include "GpkgUtils.hpp"
 #include "GpkgGeometry.hpp"
 #include "PartitionSync.hpp"
+#include "ScenarioDirty.hpp"
 #include "ScenarioHistory.hpp"
 #include <version.h>
 
@@ -3392,14 +3393,24 @@ void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& s
     // A partition that holds a model is written beside it and brought in line row by row, so
     // a row that stays keeps its fid: GIS clients know features by it (plan: Engine integration,
     // item 5). A partition that holds none is written directly.
+    // Rows written to another partition are no edit of the working copy: the edit record's
+    // triggers are left out of them (ScenarioDirty.hpp).
     if (simulation_id != kSavePartition && holds_model(db, simulation_id)) {
+        auto triggers = scn::pauseDirtyTriggers(db);
         write_partition(db, ctx, kSavePartition, srs_id, folder, inputs);
         ensure_simulation_row(db, simulation_id);
+        scn::resumeDirtyTriggers(db, triggers);
         scn::syncPartition(db, kSavePartition, simulation_id);
+        triggers = scn::pauseDirtyTriggers(db);
         scn::clearPartition(db, kSavePartition);
         auto staging = prepare(db, "DELETE FROM simulations WHERE simulation_id = ?");
         bind_text(staging.get(), 1, kSavePartition);
         checked_model_step(db, staging.get());
+        scn::resumeDirtyTriggers(db, triggers);
+    } else if (simulation_id != scn::kWorkingCopy) {
+        const auto triggers = scn::pauseDirtyTriggers(db);
+        write_partition(db, ctx, simulation_id, srs_id, folder, inputs);
+        scn::resumeDirtyTriggers(db, triggers);
     } else {
         write_partition(db, ctx, simulation_id, srs_id, folder, inputs);
     }

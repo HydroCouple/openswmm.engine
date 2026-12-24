@@ -43,6 +43,7 @@
 #include <sqlite3.h>
 
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -58,17 +59,37 @@ struct ObjectHash {
 /// (kind, id) to hashes, in leaf order.
 using ObjectHashes = std::map<std::pair<std::string, std::string>, ObjectHash>;
 
+/// The objects to hash when not every one is: some by key, and every object of some kinds.
+struct HashFilter {
+    std::set<std::pair<std::string, std::string>> keys; ///< Objects by (kind, id).
+    std::set<std::string> kinds;                        ///< Kinds whose every object is hashed.
+
+    /// True when the filter takes the object.
+    bool wants(const std::pair<std::string, std::string>& key) const {
+        return kinds.count(key.first) || keys.count(key);
+    }
+    /// True when the filter may take an object of the kind.
+    bool wantsKind(const std::string& kind) const {
+        const auto it = keys.lower_bound({kind, std::string()});
+        return kinds.count(kind) || (it != keys.end() && it->first == kind);
+    }
+    /// True when it takes nothing.
+    bool empty() const { return keys.empty() && kinds.empty(); }
+};
+
 /**
  * @brief Hash every object of one partition (a read-only scan).
  * @param[in] db Open database.
  * @param[in] simulation_id Partition: `default`, a snapshot or a run.
  * @param[in] mesh_geometry Also hash the geom copies of the 2D mesh tables, which are derived
  *     from the vertex and cell rows and are left out by default.
+ * @param[in] only The objects to hash; nullptr for every one. A table whose kind the filter
+ *     never takes is not read.
  * @return Hashes by (kind, id).
  * @throws gpkg::GpkgError when a query fails.
  */
 ObjectHashes hashPartition(sqlite3* db, const std::string& simulation_id,
-                           bool mesh_geometry = false);
+                           bool mesh_geometry = false, const HashFilter* only = nullptr);
 
 /**
  * @brief Merkle root over the sorted object leaves.

@@ -26,6 +26,7 @@
 
 #include "ProvenanceSchema.hpp"
 #include "GpkgUtils.hpp"
+#include "ScenarioDirty.hpp"
 
 namespace openswmm::gpkg {
 
@@ -207,6 +208,18 @@ CREATE TABLE IF NOT EXISTS prov_attachments (
   actor       TEXT NOT NULL,
   PRIMARY KEY (revision_id, kind)
 ) WITHOUT ROWID;
+
+-- The live edit record (phase 4, E22): the working-copy objects whose rows changed since the
+-- record was cleared, written by triggers on the model tables (ScenarioDirty.hpp). A hint for
+-- status; the hashes are the truth. object_id '*' stands for every object of the kind.
+CREATE TABLE IF NOT EXISTS prov_dirty (
+  object_kind TEXT NOT NULL,
+  object_id   TEXT NOT NULL,
+  table_name  TEXT NOT NULL,
+  change      TEXT NOT NULL CHECK (change IN ('insert','update','delete')),
+  first_at    TEXT NOT NULL,
+  PRIMARY KEY (object_kind, object_id, table_name)
+) WITHOUT ROWID;
 )SQL";
 
 /// Register the engine's two extensions on the provenance tables (the prov_ tables, which the
@@ -241,6 +254,12 @@ static void register_extensions(sqlite3* db) {
 
 void create_provenance_schema(sqlite3* db) {
     exec(db, GPKG_EXTENSIONS_DDL);
+    bool had_record = false;
+    {
+        auto record = prepare(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND "
+                                  "name = 'prov_dirty'");
+        had_record = sqlite3_step(record.get()) == SQLITE_ROW;
+    }
     exec(db, PROVENANCE_DDL);
 
     // Runs: additive columns. A NULL model_snapshot means the run holds its own model copy,
@@ -282,6 +301,30 @@ void create_provenance_schema(sqlite3* db) {
         columns.reset();
         if (!has)
             exec(db, "ALTER TABLE prov_refs ADD COLUMN follows TEXT");
+    }
+    // The head: the base revision prov_dirty lists changes from, and a print of the tables and
+    // triggers it was cleared with (phase 4, E22); NULL until it is first cleared. An older
+    // engine moves the head without them, which stops the record being trusted.
+    for (const char* column : {"dirty_base", "dirty_schema"}) {
+        bool has = false;
+        auto columns = prepare(db, "PRAGMA table_info(prov_head)");
+        while (sqlite3_step(columns.get()) == SQLITE_ROW)
+            has |= column_text(columns.get(), 1) == column;
+        columns.reset();
+        if (!has)
+            exec(db, std::string("ALTER TABLE prov_head ADD COLUMN ") + column + " TEXT");
+    }
+    // A record made again here holds none of the edits made while it was missing.
+    if (!had_record)
+        exec(db, "UPDATE prov_head SET dirty_base = NULL WHERE id = 1");
+    // The record's triggers, on a file with history only: a model that is never committed
+    // pays nothing on its saves. The first commit or adopt adds them.
+    {
+        auto history = prepare(db, "SELECT 1 FROM prov_revisions LIMIT 1");
+        const bool has_history = sqlite3_step(history.get()) == SQLITE_ROW;
+        history.reset();
+        if (has_history)
+            scn::createDirtyTriggers(db);
     }
 
     register_extensions(db);

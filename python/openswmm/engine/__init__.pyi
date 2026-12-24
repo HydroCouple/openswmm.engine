@@ -163,6 +163,7 @@ from ._geopackage import apply_patch_to_inp as apply_patch_to_inp
 from ._geopackage import HistoryStatus as HistoryStatus
 from ._geopackage import HistoryRef as HistoryRef
 from ._geopackage import HistoryChange as HistoryChange
+from ._geopackage import DirtyObject as DirtyObject
 from ._geopackage import Revision as Revision
 from ._geopackage import PatchInfo as PatchInfo
 from ._geopackage import PatchChange as PatchChange

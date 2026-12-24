@@ -1163,6 +1163,18 @@ cdef extern from "openswmm_scenario.h":
     void swmm_scn_update_free(SWMM_ScnUpdateReport report)
     int swmm_scn_set_follow(SWMM_Gpkg g, const char* scenario, const char* source) nogil
     int swmm_scn_follow_report(SWMM_Gpkg g, SWMM_ScnUpdateReport* out)
+    ctypedef void* SWMM_ScnDirtyList
+    ctypedef struct SWMM_ScnDirtyObject:
+        const char* object_kind
+        const char* object_id
+        const char* change
+        const char* renamed_from
+        const char* tables
+        const char* first_at
+    int swmm_scn_dirty(SWMM_Gpkg g, SWMM_ScnDirtyList* out) nogil
+    int swmm_scn_dirty_count(SWMM_ScnDirtyList dirty)
+    int swmm_scn_dirty_get(SWMM_ScnDirtyList dirty, int index, SWMM_ScnDirtyObject* out)
+    void swmm_scn_dirty_free(SWMM_ScnDirtyList dirty)
     ctypedef void* SWMM_ScnAttachments
     ctypedef struct SWMM_ScnAttachment:
         const char* revision_id
@@ -1268,6 +1280,16 @@ class HistoryChange(NamedTuple):
     renamed_from: Optional[str]
     extent: Optional[tuple]
     display_units: bool
+
+
+class DirtyObject(NamedTuple):
+    """One object of the working copy that differs from its base; from :meth:`History.dirty`."""
+    object_kind: str
+    object_id: str
+    change: str
+    renamed_from: Optional[str]
+    tables: list
+    first_at: Optional[str]
 
 
 class Revision(NamedTuple):
@@ -2494,6 +2516,45 @@ cdef class History:
             return _update_result(report)
         finally:
             swmm_scn_update_free(report)
+
+    def dirty(self) -> list:
+        """The working copy's objects that differ from its base.
+
+        On a project with history, triggers record each working-copy row that
+        changes, whoever writes it: SWMMVis, QGIS or a script. The objects they
+        name are hashed and compared with the base, so the list holds the
+        objects L{compare} reports for the working copy, and an object changed
+        and changed back is not in it. When the record cannot be trusted (a
+        head moved by an older engine, a model table whose columns changed),
+        the whole working copy is hashed.
+
+        @return: One L{DirtyObject} per object, by kind and ID: C{object_kind},
+            C{object_id}, C{change} (C{added}, C{removed}, C{renamed},
+            C{modified}, or C{moved} when only the geometry changed),
+            C{renamed_from}, C{tables} (the tables the record saw change; empty
+            when the whole model was hashed) and C{first_at} (UTC, or C{None}).
+        @rtype: list
+        """
+        cdef SWMM_ScnDirtyList dirty = NULL
+        cdef SWMM_ScnDirtyObject o
+        cdef SWMM_Gpkg g = self._gpkg._h()
+        cdef int rc
+        with nogil:
+            rc = swmm_scn_dirty(g, &dirty)
+        self._check(rc, "Listing the working copy's changes failed")
+        out = []
+        try:
+            for i in range(swmm_scn_dirty_count(dirty)):
+                swmm_scn_dirty_get(dirty, i, &o)
+                tables = _dec(o.tables)
+                out.append(DirtyObject(object_kind=_dec(o.object_kind),
+                                       object_id=_dec(o.object_id), change=_dec(o.change),
+                                       renamed_from=_dec(o.renamed_from),
+                                       tables=tables.split(",") if tables else [],
+                                       first_at=_dec(o.first_at)))
+        finally:
+            swmm_scn_dirty_free(dirty)
+        return out
 
     def attach(self, str kind, str content, str author, ref=None, agent_session=None,
                app=None):

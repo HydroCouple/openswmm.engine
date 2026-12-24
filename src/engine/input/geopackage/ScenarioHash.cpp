@@ -40,7 +40,8 @@ struct Parts {
 
 } // namespace
 
-ObjectHashes hashPartition(sqlite3* db, const std::string& simulation, bool mesh_geometry) {
+ObjectHashes hashPartition(sqlite3* db, const std::string& simulation, bool mesh_geometry,
+                           const HashFilter* only) {
     registerFunctions(db);
     const auto tables = existingTables(db);
     std::map<std::pair<std::string, std::string>, Parts> parts;
@@ -50,6 +51,10 @@ ObjectHashes hashPartition(sqlite3* db, const std::string& simulation, bool mesh
         // Two specs may read one table: keep their digests apart.
         const std::string part = std::string(spec.table) + "#" + std::to_string(spec_index++);
         if (!tables.count(spec.table))
+            continue;
+        // A table of one kind the filter never takes is not read.
+        if (only && isLiteral(spec.kind_expr) &&
+            !only->wantsKind(std::string(spec.kind_expr + 1, std::strlen(spec.kind_expr) - 2)))
             continue;
         const TableQuery q = tableQuery(db, spec);
         std::string sql = "SELECT " + q.select_list + (q.has_geom ? ", geom" : "") + " FROM " +
@@ -87,6 +92,8 @@ ObjectHashes hashPartition(sqlite3* db, const std::string& simulation, bool mesh
         };
         while (sqlite3_step(s.get()) == SQLITE_ROW) {
             std::pair<std::string, std::string> key{textOf(s.get(), 0), textOf(s.get(), 1)};
+            if (only && !only->wants(key))
+                continue;
             if (!open || key != current) {
                 flush();
                 current = std::move(key);
@@ -112,10 +119,11 @@ ObjectHashes hashPartition(sqlite3* db, const std::string& simulation, bool mesh
     }
 
     for (const auto& table : textTables()) {
-        if (!tables.count(table))
+        if (!tables.count(table) || (only && !only->wantsKind("section")))
             continue;
         for (const auto& [section, body] : readTextTable(db, table, simulation))
-            parts[{"section", section}].attr[table] = sha256Hex(body);
+            if (!only || only->wants({"section", section}))
+                parts[{"section", section}].attr[table] = sha256Hex(body);
     }
 
     ObjectHashes out;

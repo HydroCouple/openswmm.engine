@@ -28,6 +28,7 @@
 #include "ProvenanceSchema.hpp"
 #include "ScenarioCompare.hpp"
 #include "ScenarioDetail.hpp"
+#include "ScenarioDirty.hpp"
 #include "ScenarioMerge.hpp"
 #include "ScenarioProv.hpp"
 #include "ScenarioRegistry.hpp"
@@ -501,14 +502,31 @@ Status status(sqlite3* db) {
     out.base_revision_id = head.base_revision_id;
     out.base_model_hash = head.base_model_hash;
     out.has_working_copy = hasWorkingCopy(db);
-    if (out.has_working_copy) {
-        const ObjectHashes objects = hashPartition(db, kWorkingCopy);
-        out.model_hash = modelHash(objects);
-        out.objects = static_cast<int>(objects.size());
-        out.dirty = out.model_hash != out.base_model_hash;
-        if (out.dirty && !head.base_model_hash.empty())
-            out.changes = countChanges(storedHashes(db, "m:" + head.base_model_hash), objects);
+    if (!out.has_working_copy)
+        return out;
+    // A trusted edit record names every object that may differ from the base: those are hashed
+    // again and the rest are the base's (phase 4, E22). Nothing recorded is the base itself.
+    const std::optional<DirtyRecord> record = trustedRecord(db);
+    out.recorded = record.has_value();
+    if (record && record->filter.empty()) {
+        out.model_hash = head.base_model_hash;
+        auto count = prepare(db, "SELECT object_count FROM prov_snapshots WHERE snapshot_id = ?1");
+        bind_text(count.get(), 1, "m:" + head.base_model_hash);
+        if (sqlite3_step(count.get()) == SQLITE_ROW)
+            out.objects = sqlite3_column_int(count.get(), 0);
+        return out;
     }
+    ObjectHashes base;
+    if (record)
+        base = storedHashes(db, "m:" + head.base_model_hash);
+    const ObjectHashes objects =
+        record ? recordedHashes(db, *record, base) : hashPartition(db, kWorkingCopy);
+    out.model_hash = modelHash(objects);
+    out.objects = static_cast<int>(objects.size());
+    out.dirty = out.model_hash != out.base_model_hash;
+    if (out.dirty && !head.base_model_hash.empty())
+        out.changes =
+            countChanges(record ? base : storedHashes(db, "m:" + head.base_model_hash), objects);
     return out;
 }
 
@@ -618,6 +636,7 @@ CommitResult commit(sqlite3* db, const std::string& message, const Actor& who,
         result.revision_id = writeRevision(db, result, kind, message, who, true);
     }
     result.created = true;
+    clearDirty(db);
     transaction.commit();
     return result;
 }
@@ -891,6 +910,7 @@ int adoptHistory(sqlite3* db) {
         adopt(run, "Imported the model of run " + run, at, true);
     // The saved model is the state the project is in now.
     adopt(kWorkingCopy, "Imported the saved model", {}, false);
+    clearDirty(db);
     transaction.commit();
     return made;
 }
@@ -967,10 +987,14 @@ void moveScenario(sqlite3* db, const std::string& name, const std::string& to,
     // head.
     if (readHead(db).scenario != name)
         return;
+    // The working copy is replaced and its record cleared: the triggers are left out of it.
+    const auto triggers = pauseDirtyTriggers(db);
     clearPartition(db, kWorkingCopy);
     ensureSimulationRow(db, kWorkingCopy, "model", {});
     copyPartition(db, target.snapshot_id, kWorkingCopy);
+    resumeDirtyTriggers(db, triggers);
     writeHead(db, {name, to, target.model_hash});
+    clearDirty(db);
 }
 
 void tag(sqlite3* db, const std::string& name, const std::string& ref, const std::string& note) {
@@ -1029,9 +1053,12 @@ std::string switchTo(sqlite3* db, const std::string& ref, OnDirty on_dirty, cons
         bind_text(journal.get(), 1, parked);
     checked_model_step(db, journal.get());
 
+    // The working copy is replaced and its record cleared: the triggers are left out of it.
+    const auto triggers = pauseDirtyTriggers(db);
     clearPartition(db, kWorkingCopy);
     ensureSimulationRow(db, kWorkingCopy, "model", {});
     copyPartition(db, target.snapshot_id, kWorkingCopy);
+    resumeDirtyTriggers(db, triggers);
     // A snapshot that was edited in place no longer is the model its revision names.
     if (modelHash(hashPartition(db, kWorkingCopy)) != target.model_hash)
         throw HistoryError(Error::Corrupt, "snapshot " + target.snapshot_id +
@@ -1039,6 +1066,7 @@ std::string switchTo(sqlite3* db, const std::string& ref, OnDirty on_dirty, cons
     // The working copy a merge was combining into is gone.
     endMerge(db);
     writeHead(db, {scenario ? ref : std::string(), target.revision_id, target.model_hash});
+    clearDirty(db);
     transaction.commit();
     return parked;
 }

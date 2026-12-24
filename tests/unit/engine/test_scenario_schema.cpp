@@ -116,8 +116,8 @@ TEST(ScenarioSchema, CreatingItTwiceChangesNothing) {
     std::ofstream(file.parent_path() / "first.txt") << first;
     std::ofstream(file.parent_path() / "second.txt") << second;
     EXPECT_EQ(first, second);
-    EXPECT_EQ(db.scalar("SELECT count(*) FROM gpkg_extensions"), "15")
-        << "the provenance extension on 14 tables, and the schema version";
+    EXPECT_EQ(db.scalar("SELECT count(*) FROM gpkg_extensions"), "16")
+        << "the provenance extension on 15 tables, and the schema version";
 }
 
 // The file names its GeoPackage version, as GeoPackage 1.2 and later require; a file that
@@ -137,8 +137,9 @@ TEST(ScenarioSchema, NamesItsGeoPackageVersion) {
 
 // Every provenance table has the plan's columns, types and keys, plus the hash_version the
 // owner added to prov_snapshots (2026-12-18), the merge tables kept in the file (owner
-// decision Q3-1, 2026-12-20), the tables a snapshot shares (owner decision Q3-5, 2026-12-21) and
-// the attachments of revisions (owner decision Q3-6, 2026-12-21).
+// decision Q3-1, 2026-12-20), the tables a snapshot shares (owner decision Q3-5, 2026-12-21),
+// the attachments of revisions (owner decision Q3-6, 2026-12-21) and the live edit record
+// (phase 4, E22).
 TEST(ScenarioSchema, TablesMatchThePlan) {
     const fs::path file = freshFolder("tables") / "model.gpkg";
     createFile(file);
@@ -166,7 +167,9 @@ TEST(ScenarioSchema, TablesMatchThePlan) {
           "follows:TEXT:0:0"}},
         {"prov_head",
          {"id:INTEGER:0:1", "scenario:TEXT:0:0", "base_revision_id:TEXT:0:0",
-          "base_model_hash:TEXT:0:0"}},
+          "base_model_hash:TEXT:0:0",
+          // Phase 4 (E22): what the edit record lists changes from, and its schema print.
+          "dirty_base:TEXT:0:0", "dirty_schema:TEXT:0:0"}},
         {"prov_changes",
          {"revision_id:TEXT:1:1", "parent_id:TEXT:1:2", "seq:INTEGER:1:3", "object_kind:TEXT:1:0",
           "object_id:TEXT:1:0", "change:TEXT:1:0", "table_name:TEXT:0:0", "column_name:TEXT:0:0",
@@ -196,7 +199,11 @@ TEST(ScenarioSchema, TablesMatchThePlan) {
           "value:TEXT:0:0"}},
         {"prov_attachments",
          {"revision_id:TEXT:1:1", "kind:TEXT:1:2", "content:TEXT:1:0", "created_at:TEXT:1:0",
-          "actor:TEXT:1:0"}}};
+          "actor:TEXT:1:0"}},
+        // Phase 4 (E22): the live edit record.
+        {"prov_dirty",
+         {"object_kind:TEXT:1:1", "object_id:TEXT:1:2", "table_name:TEXT:1:3", "change:TEXT:1:0",
+          "first_at:TEXT:1:0"}}};
     std::set<std::string> found;
     for (const auto& table : tablesOf(db.get()))
         if (table.rfind("prov_", 0) == 0)
@@ -272,9 +279,17 @@ TEST(ScenarioSchema, ChecksAndKeysHold) {
     EXPECT_TRUE(
         refused(db.get(), "INSERT INTO prov_refs VALUES ('x','branch','r0',NULL,'t','t',NULL)"));
 
-    exec(db.get(), "INSERT INTO prov_head VALUES (1,'scenario','r0','aa')");
-    EXPECT_TRUE(refused(db.get(), "INSERT INTO prov_head VALUES (2,NULL,NULL,NULL)"))
+    exec(db.get(), "INSERT INTO prov_head VALUES (1,'scenario','r0','aa',NULL,NULL)");
+    EXPECT_TRUE(refused(db.get(), "INSERT INTO prov_head VALUES (2,NULL,NULL,NULL,NULL,NULL)"))
         << "prov_head holds one row";
+
+    exec(db.get(), "INSERT INTO prov_dirty VALUES ('node','J1','nodes','update','t')");
+    EXPECT_TRUE(
+        refused(db.get(), "INSERT INTO prov_dirty VALUES ('node','J1','nodes','insert','t')"))
+        << "one row per object and table";
+    EXPECT_TRUE(
+        refused(db.get(), "INSERT INTO prov_dirty VALUES ('node','J2','nodes','moved','t')"))
+        << "a change is an insert, an update or a delete";
 
     n = 0;
     for (const char* change : {"added", "removed", "modified", "moved", "renamed"})

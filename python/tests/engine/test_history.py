@@ -829,6 +829,30 @@ class TestFollow(HistoryCase):
             self.assertEqual(caught.exception.reason, reason, scenario)
 
 
+class TestDirty(HistoryCase):
+
+    def test_an_edit_made_outside_the_engine_is_listed(self):
+        path = self.project()
+        gpkg, history = self.open(path)
+        before = history.dirty()
+        self.assertEqual(len(before), history.status().objects)
+        self.assertEqual({o.change for o in before}, {"added"})
+        history.commit("Imported", author="Ada Modeler")
+        self.assertEqual(history.dirty(), [])
+
+        self.edit(gpkg, path, self.ALLOW_PONDING)
+        gpkg, history = self.open(path)
+        [edited] = history.dirty()
+        self.assertEqual((edited.object_kind, edited.object_id, edited.change,
+                          edited.renamed_from, edited.tables),
+                         ("option", "ALLOW_PONDING", "modified", None, ["options"]))
+        self.assertRegex(edited.first_at, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual({(c.object_kind, c.object_id) for c in history.compare()},
+                         {("option", "ALLOW_PONDING")})
+        history.commit("Ponding", author="Ada Modeler")
+        self.assertEqual(history.dirty(), [])
+
+
 class TestProvenance(HistoryCase):
 
     def test_head_document(self):

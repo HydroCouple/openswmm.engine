@@ -2035,7 +2035,7 @@ if(OPENSWMM_WITH_GEOPACKAGE)
     # GeoPackage objects for its schema calls and for SQLite, which it uses on a file only
     # while no engine handle has that file open.
     foreach(scenario_test schema hash history compare capi patch_format patch_apply prov merge update
-                          shared_tables patch_series patch_match follow)
+                          shared_tables patch_series patch_match follow dirty)
         add_gtest_unit(test_engine_scenario_${scenario_test} test_scenario_${scenario_test}.cpp)
         target_link_libraries(test_engine_scenario_${scenario_test} PRIVATE openswmm_geopackage)
     endforeach()

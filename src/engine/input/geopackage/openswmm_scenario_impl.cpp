@@ -29,6 +29,7 @@
 #include "GpkgHandle.hpp"
 #include "ScenarioApply.hpp"
 #include "ScenarioCompare.hpp"
+#include "ScenarioDirty.hpp"
 #include "ScenarioHistory.hpp"
 #include "ScenarioMerge.hpp"
 #include "ScenarioPatch.hpp"
@@ -84,6 +85,11 @@ struct SeriesList {
 };
 struct AttachmentList {
     std::vector<scn::Attachment> rows;
+};
+/// The working copy's changed objects, with each one's tables joined for the caller.
+struct DirtyList {
+    std::vector<scn::DirtyObject> rows;
+    std::vector<std::string> tables; ///< By row: its tables, comma-separated.
 };
 
 int codeOf(scn::Error e) {
@@ -1284,6 +1290,48 @@ SWMM_ENGINE_API int swmm_scn_follow_report(SWMM_Gpkg g, SWMM_ScnUpdateReport* ou
     const GpkgHandle* h = as_handle(g);
     *out = new UpdateList{h->follow ? *h->follow : scn::UpdateReport{}};
     return SWMM_SCN_OK;
+}
+
+SWMM_ENGINE_API int swmm_scn_dirty(SWMM_Gpkg g, SWMM_ScnDirtyList* out) {
+    if (!out)
+        return SWMM_SCN_ERR_INVALID;
+    *out = nullptr;
+    return guarded(g, [&](sqlite3* db) {
+        scn::enable(db);
+        auto list = std::make_unique<DirtyList>();
+        list->rows = scn::dirtyObjects(db);
+        for (const auto& o : list->rows) {
+            std::string joined;
+            for (const auto& table : o.tables)
+                joined += (joined.empty() ? "" : ",") + table;
+            list->tables.push_back(std::move(joined));
+        }
+        *out = list.release();
+        return SWMM_SCN_OK;
+    });
+}
+
+SWMM_ENGINE_API int swmm_scn_dirty_count(SWMM_ScnDirtyList list) {
+    return list ? static_cast<int>(static_cast<DirtyList*>(list)->rows.size()) : -1;
+}
+
+SWMM_ENGINE_API int swmm_scn_dirty_get(SWMM_ScnDirtyList list, int index,
+                                       SWMM_ScnDirtyObject* out) {
+    if (!list || !out || index < 0 || index >= swmm_scn_dirty_count(list))
+        return SWMM_SCN_ERR_INVALID;
+    const auto* l = static_cast<DirtyList*>(list);
+    const scn::DirtyObject& o = l->rows[static_cast<std::size_t>(index)];
+    out->object_kind = o.kind.c_str();
+    out->object_id = o.id.c_str();
+    out->change = o.change.c_str();
+    out->renamed_from = optional(o.renamed_from);
+    out->tables = optional(l->tables[static_cast<std::size_t>(index)]);
+    out->first_at = optional(o.first_at);
+    return SWMM_SCN_OK;
+}
+
+SWMM_ENGINE_API void swmm_scn_dirty_free(SWMM_ScnDirtyList list) {
+    delete static_cast<DirtyList*>(list);
 }
 
 SWMM_ENGINE_API void swmm_scn_update_free(SWMM_ScnUpdateReport report) {

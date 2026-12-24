@@ -93,6 +93,17 @@ struct ChangeCounts {
 ChangeCounts countChanges(const ObjectHashes& from, const ObjectHashes& to);
 
 /**
+ * @brief One whole-object change for each object that differs, from the hashes alone.
+ * @param[in] from Object hashes of the older state.
+ * @param[in] to Object hashes of the newer state.
+ * @param[in] renames Renames the caller knows of, as for comparePartitions().
+ * @return By key: added, removed, renamed (with renamed_from), modified, or moved when only the
+ *     geometry changed. A renamed object is listed under its new ID.
+ */
+std::vector<Change> objectChanges(const ObjectHashes& from, const ObjectHashes& to,
+                                  const std::vector<Rename>& renames);
+
+/**
  * @brief Compare two partitions of one file.
  * @param[in] db Open database; a TEMP table is used for the modified objects.
  * @param[in] from_partition simulation_id of the older state.

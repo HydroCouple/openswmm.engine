@@ -52,8 +52,10 @@ inline constexpr int kHashVersion = 1;
  *          model_snapshot, model_hash, author, agent_session and app to an older simulations
  *          table, registers the `openswmm_provenance` extension on each prov_ table and sets
  *          `openswmm_schema_version` to kSchemaVersion on prov_snapshots, all with scope
- *          write-only, in place of the whole-file rows earlier builds wrote. A second call
- *          changes nothing. Called by create_schema(), after the simulations table exists.
+ *          write-only, in place of the whole-file rows earlier builds wrote. On a file with a
+ *          revision it also creates the edit record's missing triggers (ScenarioDirty.hpp). A
+ *          second call changes nothing. Called by create_schema(), after the model tables
+ *          exist.
  *
  * @param[in,out] db Open writable database.
  * @throws GpkgError on failure.

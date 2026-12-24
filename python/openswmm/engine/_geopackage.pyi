@@ -545,6 +545,16 @@ class HistoryChange(NamedTuple):
     display_units: bool
 
 
+class DirtyObject(NamedTuple):
+    """One object of the working copy that differs from its base; from ``History.dirty()``."""
+    object_kind: str
+    object_id: str
+    change: str
+    renamed_from: Optional[str]
+    tables: List[str]
+    first_at: Optional[str]
+
+
 class Revision(NamedTuple):
     """One revision of the history; from ``History.log()``."""
     revision_id: str
@@ -939,6 +949,10 @@ class History:
 
     def follow_report(self) -> UpdateResult:
         """What the follow of the last commit, revert, patch apply or update did."""
+        ...
+
+    def dirty(self) -> List[DirtyObject]:
+        """The working copy's objects that differ from its base, from the edit record."""
         ...
 
     def attach(self, kind: str, content: str, author: str, ref: Optional[str] = None,
