@@ -820,7 +820,7 @@ std::string megabytes(long long bytes) {
 
 /// `openswmm scenario prune`: list what a prune frees; with --yes, free it.
 int prune(SWMM_Gpkg g, const Args& a) {
-    SWMM_ScnPruneOptions o{-1.0, 0, 0};
+    SWMM_ScnPruneOptions o{-1.0, 0, 0, 0};
     if (const auto* days = a.get("--runs-older-than")) {
         char* end = nullptr;
         o.runs_older_than_days = std::strtod(days->c_str(), &end);

@@ -569,6 +569,7 @@ class PruneRun(NamedTuple):
     revision_id: Optional[str]
     created_at: str
     removed: bool
+    bytes: int = ...
 
 
 class PruneReport(NamedTuple):
@@ -580,6 +581,8 @@ class PruneReport(NamedTuple):
     file_bytes: int
     free_bytes: int
     compacted_bytes: Optional[int]
+    model_bytes: int = ...
+    kept: Optional[Dict[str, int]] = ...
 
 
 class Revision(NamedTuple):
@@ -998,7 +1001,7 @@ class History:
         ...
 
     def prune(self, runs_older_than_days: Optional[float] = None, keep_latest_run: bool = False,
-              compact: bool = False) -> PruneReport:
+              compact: bool = False, keep_models: bool = False) -> PruneReport:
         """Free the stored models nothing needs; delete runs and compact when asked."""
         ...
 

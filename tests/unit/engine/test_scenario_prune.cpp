@@ -45,6 +45,7 @@
 #include <openswmm/engine/openswmm_geopackage.h>
 #include <openswmm/engine/openswmm_scenario.h>
 
+#include <numeric>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -349,6 +350,94 @@ TEST(ScenarioPrune, ACheckWritesNothingAndCompactionShrinksTheFile) {
     EXPECT_LT(fs::file_size(h.gpkg), size_before);
 }
 
+/// The kept counts, in PruneKept's order.
+std::vector<int> counts(const scn::PruneKept& k) {
+    return {k.heads,       k.milestones, k.runs,  k.patches, k.update,
+            k.attachments, k.merge,      k.forks, k.shared,  k.pruned};
+}
+
+// Every revision is counted once: freed, or kept under its first reason. After a prune the freed
+// ones count as pruned.
+TEST(ScenarioPrune, KeptRevisionsAreCountedOnceUnderTheirFirstReason) {
+    const History h = branched("kept");
+    Db db(h.gpkg);
+    auto total = [](const scn::PruneReport& r) {
+        const std::vector<int> n = counts(r.kept);
+        return std::accumulate(n.begin(), n.end(), static_cast<int>(r.revisions.size()));
+    };
+    const scn::PruneReport plain = scn::pruneCheck(db.get(), {});
+    EXPECT_EQ(counts(plain.kept), (std::vector<int>{2, 0, 0, 0, 0, 0, 0, 1, 0, 0}))
+        << "two heads and their fork point";
+    EXPECT_EQ(total(plain), 5);
+
+    addRun(db.get(), "run_r2", h.r2, "2020-01-01T00:00:00Z");
+    addRun(db.get(), "run_r4", h.r4, "2020-01-01T00:00:00Z");
+    exec(db.get(), "INSERT INTO prov_refs (name, kind, revision_id, created_at, updated_at) VALUES "
+                   "('Issued', 'milestone', '" +
+                       h.r3 + "', '2020-01-01T00:00:00Z', '2020-01-01T00:00:00Z')");
+    const scn::PruneReport kept = scn::pruneCheck(db.get(), {});
+    EXPECT_EQ(counts(kept.kept), (std::vector<int>{2, 1, 1, 0, 0, 0, 0, 0, 0, 0}))
+        << "the fork point is a milestone first; a head's run adds nothing";
+    EXPECT_EQ(total(kept), 5);
+
+    scn::PruneOptions runs_only;
+    runs_only.runs_older_than_days = 0;
+    runs_only.keep_models = true;
+    const scn::PruneReport models_kept = scn::prune(db.get(), runs_only);
+    EXPECT_TRUE(models_kept.snapshots.empty());
+    EXPECT_EQ(models_kept.model_bytes, 0);
+    EXPECT_EQ(db.scalar("SELECT count(*) FROM simulations WHERE simulation_id = 'run_r2'"), "0");
+    EXPECT_EQ(db.scalar("SELECT count(*) FROM prov_snapshots WHERE pruned_at IS NOT NULL"), "0");
+
+    scn::prune(db.get(), {});
+    const scn::PruneReport after = scn::pruneCheck(db.get(), {});
+    EXPECT_EQ(counts(after.kept), (std::vector<int>{2, 1, 0, 0, 0, 0, 0, 0, 0, 2}));
+    EXPECT_EQ(total(after), 5);
+}
+
+// The sizes a check gives are close to what the file loses: a run's rows first, then the models
+// of old revisions. A table handed to a revision that stays is not counted.
+TEST(ScenarioPrune, SizesAreCloseToWhatTheFileLoses) {
+    const fs::path gpkg = start("sizes");
+    Db db(gpkg);
+    auto fileBytes = [&] {
+        exec(db.get(), "VACUUM");
+        return std::stod(db.scalar("PRAGMA page_count")) * std::stod(db.scalar("PRAGMA page_size"));
+    };
+    const std::string r1 = db.scalar("SELECT base_revision_id FROM prov_head");
+    addRun(db.get(), "run_old", r1, "2020-01-01T00:00:00Z");
+    exec(db.get(), "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < "
+                   "40000) INSERT INTO result_timeseries (simulation_id, object_type, object_id, "
+                   "variable_id, elapsed_time, value) SELECT 'run_old', 'node', 'J' || (i % 7), "
+                   "i % 5, 40000.0 + i / 288.0, i * 0.37 FROM n");
+    // Every revision holds its own time series, and shares the other tables with the first.
+    for (int k = 0; k < 4; ++k) {
+        exec(db.get(), "DELETE FROM input_timeseries WHERE simulation_id = 'default' AND "
+                       "series_id = 'LONG'");
+        exec(db.get(), "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < "
+                       "8000) INSERT INTO input_timeseries (simulation_id, series_id, timestamp, "
+                       "value, ordinal, is_relative) SELECT 'default', 'LONG', (i / 4) || ':' || "
+                       "(i % 4 * 15), i * " +
+                           std::to_string(k + 1) + ".5, i, 1 FROM n");
+        commitOf(db.get(), "Series " + std::to_string(k));
+    }
+
+    const double before = fileBytes();
+    scn::PruneOptions runs_only;
+    runs_only.runs_older_than_days = 0;
+    runs_only.keep_models = true;
+    const scn::PruneReport runs = scn::prune(db.get(), runs_only);
+    ASSERT_EQ(runs.runs.size(), 1u);
+    const double between = fileBytes();
+    EXPECT_NEAR(static_cast<double>(runs.runs[0].bytes), before - between,
+                0.2 * (before - between));
+
+    const scn::PruneReport models = scn::prune(db.get(), {});
+    EXPECT_EQ(models.revisions.size(), 4u);
+    const double after = fileBytes();
+    EXPECT_NEAR(static_cast<double>(models.model_bytes), between - after, 0.2 * (between - after));
+}
+
 // The C calls report the prune, refuse NULL arguments, and a switch to a pruned revision fails
 // with SWMM_SCN_ERR_PRUNED.
 TEST(ScenarioPrune, TheCApiReportsAndRefuses) {
@@ -372,6 +461,12 @@ TEST(ScenarioPrune, TheCApiReportsAndRefuses) {
     EXPECT_EQ(swmm_scn_prune_revision_get(report, 2, &first), SWMM_SCN_ERR_INVALID);
     EXPECT_EQ(swmm_scn_prune_run_count(report), 0);
     EXPECT_EQ(swmm_scn_prune_summary(nullptr, &summary), SWMM_SCN_ERR_INVALID);
+    EXPECT_GT(summary.model_bytes, 0);
+    SWMM_ScnPruneKept kept{};
+    ASSERT_EQ(swmm_scn_prune_kept(report, &kept), SWMM_SCN_OK);
+    EXPECT_EQ(kept.heads, 2);
+    EXPECT_EQ(kept.forks, 1);
+    EXPECT_EQ(swmm_scn_prune_kept(nullptr, &kept), SWMM_SCN_ERR_INVALID);
     swmm_scn_prune_free(report);
     swmm_scn_prune_free(nullptr);
 

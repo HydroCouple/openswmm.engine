@@ -1204,6 +1204,7 @@ cdef extern from "openswmm_scenario.h":
         double runs_older_than_days
         int keep_latest_run
         int compact
+        int keep_models
     ctypedef void* SWMM_ScnPruneReport
     ctypedef struct SWMM_ScnPruneSummary:
         int snapshots
@@ -1214,6 +1215,7 @@ cdef extern from "openswmm_scenario.h":
         long long file_bytes
         long long free_bytes
         long long compacted_bytes
+        long long model_bytes
     ctypedef struct SWMM_ScnPrunedRevision:
         const char* revision_id
         const char* kind
@@ -1224,6 +1226,19 @@ cdef extern from "openswmm_scenario.h":
         const char* revision_id
         const char* created_at
         int removed
+        long long bytes
+    ctypedef struct SWMM_ScnPruneKept:
+        int heads
+        int milestones
+        int runs
+        int patches
+        int update
+        int attachments
+        int merge
+        int forks
+        int shared
+        int pruned
+    int swmm_scn_prune_kept(SWMM_ScnPruneReport report, SWMM_ScnPruneKept* out)
     int swmm_scn_prune_check(SWMM_Gpkg g, const SWMM_ScnPruneOptions* opt,
                              SWMM_ScnPruneReport* out) nogil
     int swmm_scn_prune(SWMM_Gpkg g, const SWMM_ScnPruneOptions* opt,
@@ -1350,6 +1365,7 @@ class PruneRun(NamedTuple):
     revision_id: Optional[str]
     created_at: str
     removed: bool
+    bytes: int = 0  # about how much of the file its rows take
 
 
 class PruneReport(NamedTuple):
@@ -1361,6 +1377,8 @@ class PruneReport(NamedTuple):
     file_bytes: int
     free_bytes: int
     compacted_bytes: Optional[int]
+    model_bytes: int = 0  # about how much of the file the freed model rows take
+    kept: Optional[dict] = None  # why the other revisions keep their model: reason to count
 
 
 class Revision(NamedTuple):
@@ -2647,12 +2665,17 @@ cdef class History:
             nor one a kept run started from.
         @param keep_latest_run: Keep the newest run of each revision.
         @return: A L{PruneReport}; its C{runs} lists every run whose revision is not a head or
-            a milestone, C{removed} marking the ones that would go.
+            a milestone, C{removed} marking the ones that would go. Its C{kept} counts the
+            revisions that keep their model, each once under its first reason: C{heads},
+            C{milestones}, C{runs}, C{patches}, C{update}, C{attachments}, C{merge}, C{forks},
+            C{shared} (the same model as a kept one) and C{pruned} (freed by an earlier prune).
+            Byte counts of models and runs are estimates.
         @rtype: PruneReport
         """
-        return self._prune(False, runs_older_than_days, keep_latest_run, False)
+        return self._prune(False, runs_older_than_days, keep_latest_run, False, False)
 
-    def prune(self, runs_older_than_days=None, bint keep_latest_run=False, bint compact=False):
+    def prune(self, runs_older_than_days=None, bint keep_latest_run=False, bint compact=False,
+              bint keep_models=False):
         """Free the stored models nothing needs, delete runs when asked, and compact when asked.
 
         A model is freed when no protected revision and no kept run uses it. A revision is
@@ -2666,22 +2689,26 @@ cdef class History:
         @param keep_latest_run: As for L{prune_check}.
         @param compact: VACUUM afterwards; it needs free disk space about the size of the file
             and raises L{HistoryError} C{invalid} when there is less (the prune is kept).
+        @param keep_models: Free no stored model: only delete runs or compact.
         @return: What was freed.
         @rtype: PruneReport
         """
-        return self._prune(True, runs_older_than_days, keep_latest_run, compact)
+        return self._prune(True, runs_older_than_days, keep_latest_run, compact, keep_models)
 
-    def _prune(self, bint write, runs_older_than_days, bint keep_latest_run, bint compact):
+    def _prune(self, bint write, runs_older_than_days, bint keep_latest_run, bint compact,
+               bint keep_models):
         cdef SWMM_ScnPruneOptions o
         o.runs_older_than_days = -1.0 if runs_older_than_days is None else float(runs_older_than_days)
         if runs_older_than_days is not None and o.runs_older_than_days < 0:
             raise ValueError("runs_older_than_days must be 0 or more, or None")
         o.keep_latest_run = 1 if keep_latest_run else 0
         o.compact = 1 if compact else 0
+        o.keep_models = 1 if keep_models else 0
         cdef SWMM_ScnPruneReport report = NULL
         cdef SWMM_ScnPruneSummary s
         cdef SWMM_ScnPrunedRevision v
         cdef SWMM_ScnPruneRun r
+        cdef SWMM_ScnPruneKept k
         cdef SWMM_Gpkg g = self._gpkg._h()
         cdef int rc
         with nogil:
@@ -2692,6 +2719,7 @@ cdef class History:
         self._check(rc, "Pruning failed" if write else "Checking the prune failed")
         try:
             swmm_scn_prune_summary(report, &s)
+            swmm_scn_prune_kept(report, &k)
             revisions = []
             for i in range(swmm_scn_prune_revision_count(report)):
                 swmm_scn_prune_revision_get(report, i, &v)
@@ -2702,11 +2730,17 @@ cdef class History:
             for i in range(swmm_scn_prune_run_count(report)):
                 swmm_scn_prune_run_get(report, i, &r)
                 runs.append(PruneRun(run_id=_dec(r.run_id), revision_id=_dec(r.revision_id),
-                                     created_at=_dec(r.created_at), removed=bool(r.removed)))
+                                     created_at=_dec(r.created_at), removed=bool(r.removed),
+                                     bytes=r.bytes))
             return PruneReport(snapshots=s.snapshots, revisions=revisions,
                                model_rows=s.model_rows, runs=runs, file_bytes=s.file_bytes,
                                free_bytes=s.free_bytes,
-                               compacted_bytes=None if s.compacted_bytes < 0 else s.compacted_bytes)
+                               compacted_bytes=None if s.compacted_bytes < 0 else s.compacted_bytes,
+                               model_bytes=s.model_bytes,
+                               kept=dict(heads=k.heads, milestones=k.milestones, runs=k.runs,
+                                         patches=k.patches, update=k.update,
+                                         attachments=k.attachments, merge=k.merge, forks=k.forks,
+                                         shared=k.shared, pruned=k.pruned))
         finally:
             swmm_scn_prune_free(report)
 

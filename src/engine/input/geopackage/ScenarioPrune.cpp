@@ -39,6 +39,7 @@
 #include <map>
 #include <set>
 #include <system_error>
+#include <utility>
 
 namespace openswmm::scn {
 
@@ -86,7 +87,112 @@ long long pragma(sqlite3* db, const char* name) {
 struct Plan {
     std::vector<std::string> free; ///< Snapshots to free, oldest first.
     std::vector<PruneRun> runs;    ///< Runs not on a head or a milestone.
+    PruneKept kept;                ///< Why the other revisions keep their model.
 };
+
+/// The tables freed snapshots hold for snapshots that stay: (holder, table) -> the ones that
+/// share it, oldest first.
+using Handed = std::map<std::pair<std::string, std::string>, std::vector<std::string>>;
+
+Handed handedOver(sqlite3* db, const std::vector<std::string>& free) {
+    const std::set<std::string> freed(free.begin(), free.end());
+    Handed groups;
+    auto s = prepare(db, "SELECT t.held_by, t.table_name, t.snapshot_id FROM "
+                         "prov_snapshot_tables t JOIN prov_snapshots s USING (snapshot_id) "
+                         "ORDER BY s.created_at, t.snapshot_id");
+    while (sqlite3_step(s.get()) == SQLITE_ROW) {
+        const std::string holder = textOf(s.get(), 0), sharer = textOf(s.get(), 2);
+        if (freed.count(holder) && !freed.count(sharer))
+            groups[{holder, textOf(s.get(), 1)}].push_back(sharer);
+    }
+    return groups;
+}
+
+/// About how many bytes of the file each partition's rows take, by table. SQLite does not say,
+/// so the used part of the file is shared out by the rows' content and their index entries.
+struct Sizes {
+    std::map<std::string, std::map<std::string, double>> parts; ///< partition -> table -> weight.
+    double bytes_per_weight = 0.0;
+
+    long long of(const std::string& partition, const std::set<std::string>& except = {}) const {
+        double weight = 0.0;
+        if (const auto it = parts.find(partition); it != parts.end())
+            for (const auto& [table, w] : it->second)
+                if (!except.count(table))
+                    weight += w;
+        return static_cast<long long>(weight * bytes_per_weight);
+    }
+};
+
+/// SQL for the bytes a row of a table takes, in the table and in its indexes.
+std::string rowWeight(sqlite3* db, const std::string& table) {
+    const bool without_rowid =
+        !scalar(db,
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1 AND "
+                "upper(sql) LIKE '%WITHOUT ROWID%'",
+                table)
+             .empty();
+    std::map<std::string, int> copies; // column -> how often it is stored
+    int entries = 1;
+    for (const auto& c : column(db, "SELECT name FROM pragma_table_info(?1)", table))
+        copies[c] = 1;
+    // A table without rowids is its primary key's index.
+    for (const auto& index : column(db,
+                                    std::string("SELECT name FROM pragma_index_list(?1)") +
+                                        (without_rowid ? " WHERE origin <> 'pk'" : ""),
+                                    table)) {
+        ++entries;
+        for (const auto& c : column(db, "SELECT name FROM pragma_index_info(?1)", index))
+            ++copies[c];
+    }
+    std::string sql = std::to_string(8 * entries);
+    for (const auto& [name, n] : copies)
+        sql += " + " + std::to_string(n) + " * (CASE typeof(\"" + name +
+               "\") WHEN 'null' THEN 1 WHEN 'integer' THEN 4 WHEN 'real' THEN 9 ELSE "
+               "1 + length(CAST(\"" +
+               name + "\" AS BLOB)) END)";
+    return sql;
+}
+
+Sizes measure(sqlite3* db) {
+    // A partition's rows are alike, so a few stand for the rest.
+    constexpr const char* kSample = " LIMIT 200)";
+    Sizes sizes;
+    double total = 0.0;
+    for (const auto& table : column(db, "SELECT name FROM sqlite_master WHERE type = 'table' AND "
+                                        "sql NOT LIKE 'CREATE VIRTUAL%'")) {
+        const std::string from = " FROM \"" + table + "\"";
+        const std::string mean =
+            "SELECT avg(w) FROM (SELECT " + rowWeight(db, table) + " AS w" + from;
+        const char* key = hasColumn(db, table, "simulation_id") ? "simulation_id"
+                          : table == "prov_object_hashes"       ? "snapshot_id"
+                                                                : nullptr;
+        if (!key) {
+            auto s = prepare(db, "SELECT (SELECT count(*)" + from + ") * (" + mean + kSample + ")");
+            if (sqlite3_step(s.get()) == SQLITE_ROW)
+                total += sqlite3_column_double(s.get(), 0);
+            continue;
+        }
+        auto width = prepare(db, mean + " WHERE " + key + " = ?1" + kSample);
+        auto s = prepare(db, std::string("SELECT ") + key + ", count(*)" + from + " GROUP BY 1");
+        while (sqlite3_step(s.get()) == SQLITE_ROW) {
+            const std::string partition = textOf(s.get(), 0);
+            bind_text(width.get(), 1, partition);
+            const double w = sqlite3_step(width.get()) == SQLITE_ROW
+                                 ? sqlite3_column_double(width.get(), 0) *
+                                       static_cast<double>(sqlite3_column_int64(s.get(), 1))
+                                 : 0.0;
+            sqlite3_reset(width.get());
+            sizes.parts[partition][table] += w;
+            total += w;
+        }
+    }
+    const long long used =
+        (pragma(db, "page_count") - pragma(db, "freelist_count")) * pragma(db, "page_size");
+    if (total > 0.0)
+        sizes.bytes_per_weight = static_cast<double>(used) / total;
+    return sizes;
+}
 
 Plan makePlan(sqlite3* db, const PruneOptions& options) {
     Plan plan;
@@ -97,28 +203,39 @@ Plan makePlan(sqlite3* db, const PruneOptions& options) {
     const std::vector<std::string> refs =
         column(db, "SELECT DISTINCT revision_id FROM prov_refs ORDER BY revision_id");
     const std::set<std::string> heads(refs.begin(), refs.end());
-    std::set<std::string> revisions = heads;
-    for (const auto& r : column(db, "SELECT base_revision_id FROM prov_head WHERE id = 1"))
-        revisions.insert(r);
-    for (const char* sql :
-         {"SELECT ours_revision FROM prov_merge", "SELECT theirs_revision FROM prov_merge",
-          "SELECT ancestor_revision FROM prov_merge",
-          "SELECT revision_id FROM prov_applied_patches",
-          "SELECT revision_id FROM prov_attachments"})
-        for (const auto& r : column(db, sql))
-            revisions.insert(r);
+    // Each with the count it adds to; a revision keeps its first (PruneKept's order).
+    std::vector<std::pair<int PruneKept::*, std::vector<std::string>>> reasons;
+    reasons.emplace_back(&PruneKept::heads,
+                         column(db, "SELECT revision_id FROM prov_refs WHERE kind = 'scenario' "
+                                    "UNION SELECT base_revision_id FROM prov_head WHERE id = 1"));
+    reasons.emplace_back(&PruneKept::milestones,
+                         column(db, "SELECT revision_id FROM prov_refs WHERE kind = 'milestone'"));
+    reasons.emplace_back(&PruneKept::runs, std::vector<std::string>()); // filled in below
+    const std::size_t of_runs = reasons.size() - 1;
+    reasons.emplace_back(&PruneKept::patches,
+                         column(db, "SELECT revision_id FROM prov_applied_patches"));
     // So Undo update still works: the latest batch's moves, both ends.
+    std::vector<std::string> update;
     if (const std::string batch = latestUpdateBatch(db); !batch.empty())
         for (const char* end : {"from_revision", "to_revision"})
             for (const auto& r : column(
                      db, std::string("SELECT ") + end + " FROM prov_ref_moves WHERE batch_id = ?1",
                      batch))
-                revisions.insert(r);
+                update.push_back(r);
+    reasons.emplace_back(&PruneKept::update, std::move(update));
+    reasons.emplace_back(&PruneKept::attachments,
+                         column(db, "SELECT revision_id FROM prov_attachments"));
+    reasons.emplace_back(&PruneKept::merge,
+                         column(db, "SELECT ours_revision FROM prov_merge UNION SELECT "
+                                    "theirs_revision FROM prov_merge UNION SELECT "
+                                    "ancestor_revision FROM prov_merge"));
     // The fork points a merge or an update of two refs reads (owner, S6-a).
+    std::vector<std::string> forks;
     for (std::size_t i = 0; i < refs.size(); ++i)
         for (std::size_t j = i + 1; j < refs.size(); ++j)
             if (const std::string base = mergeBase(db, refs[i], refs[j]); !base.empty())
-                revisions.insert(base);
+                forks.push_back(base);
+    reasons.emplace_back(&PruneKept::forks, std::move(forks));
 
     // The runs: kept unless asked for and old enough; never one on a head or a milestone.
     struct Run {
@@ -173,27 +290,43 @@ Plan makePlan(sqlite3* db, const PruneOptions& options) {
 
     // The snapshots the protected revisions and the kept runs use.
     std::set<std::string> keep;
-    for (const auto& r : revisions)
-        for (const auto& s :
-             column(db, "SELECT snapshot_id FROM prov_revisions WHERE revision_id = ?1", r))
-            keep.insert(s);
     for (const auto& r : runs) {
         if (r.run.removed)
             continue;
         if (!r.snapshot.empty())
             keep.insert(r.snapshot);
         if (!r.run.revision_id.empty())
-            for (const auto& s :
-                 column(db, "SELECT snapshot_id FROM prov_revisions WHERE revision_id = ?1",
-                        r.run.revision_id))
-                keep.insert(s);
+            reasons[of_runs].second.push_back(r.run.revision_id);
     }
+    std::map<std::string, int PruneKept::*> reason_of; // by revision: its first reason
+    for (const auto& [reason, revisions] : reasons)
+        for (const auto& r : revisions)
+            if (reason_of.emplace(r, reason).second)
+                for (const auto& s :
+                     column(db, "SELECT snapshot_id FROM prov_revisions WHERE revision_id = ?1", r))
+                    keep.insert(s);
     const bool prunable = hasColumn(db, "prov_snapshots", "pruned_at");
     for (const auto& s : column(db, std::string("SELECT snapshot_id FROM prov_snapshots") +
                                         (prunable ? " WHERE pruned_at IS NULL" : "") +
                                         " ORDER BY created_at, snapshot_id"))
         if (!keep.count(s))
             plan.free.push_back(s);
+    {
+        auto s = prepare(db, std::string("SELECT r.revision_id, r.snapshot_id, ") +
+                                 (prunable ? "s.pruned_at IS NOT NULL" : "0") +
+                                 " FROM prov_revisions r JOIN prov_snapshots s USING "
+                                 "(snapshot_id)");
+        while (sqlite3_step(s.get()) == SQLITE_ROW) {
+            if (sqlite3_column_int(s.get(), 2) != 0)
+                ++plan.kept.pruned;
+            else if (const auto it = reason_of.find(textOf(s.get(), 0)); it != reason_of.end())
+                ++(plan.kept.*(it->second));
+            else if (keep.count(textOf(s.get(), 1)))
+                ++plan.kept.shared;
+        }
+    }
+    if (options.keep_models)
+        plan.free.clear();
     for (const auto& r : runs)
         if (!r.on_head)
             plan.runs.push_back(r.run);
@@ -205,8 +338,20 @@ PruneReport reportOf(sqlite3* db, const Plan& plan) {
     PruneReport report;
     report.snapshots = plan.free;
     report.runs = plan.runs;
+    report.kept = plan.kept;
     report.file_bytes = pragma(db, "page_count") * pragma(db, "page_size");
     report.free_bytes = pragma(db, "freelist_count") * pragma(db, "page_size");
+    if (!plan.free.empty() || !plan.runs.empty()) {
+        const Sizes sizes = measure(db);
+        for (auto& run : report.runs)
+            run.bytes = sizes.of(run.run_id);
+        // A table handed to a snapshot that stays is not freed.
+        std::map<std::string, std::set<std::string>> stays;
+        for (const auto& group : handedOver(db, plan.free))
+            stays[group.first.first].insert(group.first.second);
+        for (const auto& snapshot : plan.free)
+            report.model_bytes += sizes.of(snapshot, stays[snapshot]);
+    }
     const auto tables = existingTables(db);
     for (const auto& snapshot : plan.free) {
         auto s = prepare(db, "SELECT revision_id, kind, coalesce(message, ''), created_at FROM "
@@ -249,21 +394,8 @@ void deleteRun(sqlite3* db, const std::string& run) {
 /// then holds it; the others share it from there. Then copy to each new holder the tables its
 /// rows need beside them (foreign-key parents) that it shared from elsewhere.
 void handOff(sqlite3* db, const std::vector<std::string>& free) {
-    const std::set<std::string> freed(free.begin(), free.end());
-    // (holder, table) -> the snapshots that stay and share it, oldest first.
-    std::map<std::pair<std::string, std::string>, std::vector<std::string>> groups;
-    {
-        auto s = prepare(db, "SELECT t.held_by, t.table_name, t.snapshot_id FROM "
-                             "prov_snapshot_tables t JOIN prov_snapshots s USING (snapshot_id) "
-                             "ORDER BY s.created_at, t.snapshot_id");
-        while (sqlite3_step(s.get()) == SQLITE_ROW) {
-            const std::string holder = textOf(s.get(), 0), sharer = textOf(s.get(), 2);
-            if (freed.count(holder) && !freed.count(sharer))
-                groups[{holder, textOf(s.get(), 1)}].push_back(sharer);
-        }
-    }
     std::vector<std::pair<std::string, std::string>> held; // (new holder, table)
-    for (const auto& [key, sharers] : groups) {
+    for (const auto& [key, sharers] : handedOver(db, free)) {
         const auto& [holder, table] = key;
         const std::string& to = sharers.front();
         copyTable(db, table, holder, to);

@@ -1581,6 +1581,7 @@ typedef struct SWMM_ScnPruneOptions {
                                       negative keeps every run. */
     int keep_latest_run;         /**< Nonzero: keep the newest run of each revision. */
     int compact;                 /**< Nonzero: VACUUM after the prune (swmm_scn_prune() only). */
+    int keep_models;             /**< Nonzero: free no stored model. */
 } SWMM_ScnPruneOptions;
 
 /** @brief Opaque report of a prune; free with swmm_scn_prune_free(). */
@@ -1596,6 +1597,7 @@ typedef struct SWMM_ScnPruneSummary {
     long long file_bytes;      /**< File size before the prune. */
     long long free_bytes;      /**< Free space inside the file: after a prune, now for a check. */
     long long compacted_bytes; /**< File size after compaction; -1 when not compacted. */
+    long long model_bytes;     /**< About how much of the file the freed model rows take. */
 } SWMM_ScnPruneSummary;
 
 /** @brief A revision whose model a prune frees. Strings are owned by the report. */
@@ -1612,7 +1614,24 @@ typedef struct SWMM_ScnPruneRun {
     const char* revision_id; /**< Its revision; NULL when it has none. */
     const char* created_at;  /**< UTC, ISO 8601. */
     int removed;             /**< 1 when deleted (prune) or to be deleted (check). */
+    long long bytes;         /**< About how much of the file its rows take. */
 } SWMM_ScnPruneRun;
+
+/** @brief Why revisions keep their model. Each revision is counted once, under its first reason
+ *         in this order; these counts and the freed revisions add up to every revision of the
+ *         project (with keep_models: the revisions that would be freed are in none of them). */
+typedef struct SWMM_ScnPruneKept {
+    int heads;       /**< Scenario heads and the working copy's base. */
+    int milestones;  /**< Milestones. */
+    int runs;        /**< Revisions of kept runs. */
+    int patches;     /**< Revisions applied patches made. */
+    int update;      /**< Where the latest update batch moved scenarios from and to. */
+    int attachments; /**< Revisions carrying an attachment. */
+    int merge;       /**< Revisions of the merge in progress. */
+    int forks;       /**< Fork points of two scenarios or milestones. */
+    int shared;      /**< Revisions with the same model as a kept revision or run. */
+    int pruned;      /**< Revisions whose model an earlier prune freed. */
+} SWMM_ScnPruneKept;
 
 /**
  * @brief Report what swmm_scn_prune() would free, writing nothing.
@@ -1624,7 +1643,9 @@ typedef struct SWMM_ScnPruneRun {
  *          two scenario heads or milestones (the fork point a merge or an update reads). Runs are
  *          deleted only when runs_older_than_days is 0 or more; never a run whose revision is a
  *          head or a milestone, nor one a kept run started from. The report lists every run
- *          whose revision is not a head or a milestone, marking the ones that would go.
+ *          whose revision is not a head or a milestone, marking the ones that would go. The byte counts of the freed models
+ *          and of each run are estimates: the used part of the file, shared out by the rows'
+ *          content.
  *
  * @param[in] g Open GeoPackage.
  * @param[in] opt Options; NULL deletes no run.
@@ -1656,6 +1677,10 @@ SWMM_ENGINE_API int swmm_scn_prune(SWMM_Gpkg g, const SWMM_ScnPruneOptions* opt,
 
 /** @brief Read a report's totals; SWMM_SCN_ERR_INVALID for a NULL argument. */
 SWMM_ENGINE_API int swmm_scn_prune_summary(SWMM_ScnPruneReport report, SWMM_ScnPruneSummary* out);
+
+/** @brief Read why the other revisions keep their model; SWMM_SCN_ERR_INVALID for a NULL
+ *         argument. */
+SWMM_ENGINE_API int swmm_scn_prune_kept(SWMM_ScnPruneReport report, SWMM_ScnPruneKept* out);
 
 /** @brief Number of revisions whose model is freed; -1 for a NULL report. */
 SWMM_ENGINE_API int swmm_scn_prune_revision_count(SWMM_ScnPruneReport report);

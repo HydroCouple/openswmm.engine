@@ -423,6 +423,7 @@ scn::PruneOptions pruneOptions(const SWMM_ScnPruneOptions* opt) {
         o.runs_older_than_days = opt->runs_older_than_days;
         o.keep_latest_run = opt->keep_latest_run != 0;
         o.compact = opt->compact != 0;
+        o.keep_models = opt->keep_models != 0;
     }
     return o;
 }
@@ -1414,6 +1415,16 @@ SWMM_ENGINE_API int swmm_scn_prune_summary(SWMM_ScnPruneReport report, SWMM_ScnP
     out->file_bytes = r.file_bytes;
     out->free_bytes = r.free_bytes;
     out->compacted_bytes = r.compacted_bytes;
+    out->model_bytes = r.model_bytes;
+    return SWMM_SCN_OK;
+}
+
+SWMM_ENGINE_API int swmm_scn_prune_kept(SWMM_ScnPruneReport report, SWMM_ScnPruneKept* out) {
+    if (!report || !out)
+        return SWMM_SCN_ERR_INVALID;
+    const scn::PruneKept& k = static_cast<PruneList*>(report)->report.kept;
+    *out = {k.heads,       k.milestones, k.runs,  k.patches, k.update,
+            k.attachments, k.merge,      k.forks, k.shared,  k.pruned};
     return SWMM_SCN_OK;
 }
 
@@ -1448,6 +1459,7 @@ SWMM_ENGINE_API int swmm_scn_prune_run_get(SWMM_ScnPruneReport report, int index
     out->revision_id = optional(r.revision_id);
     out->created_at = r.created_at.c_str();
     out->removed = r.removed ? 1 : 0;
+    out->bytes = r.bytes;
     return SWMM_SCN_OK;
 }
 

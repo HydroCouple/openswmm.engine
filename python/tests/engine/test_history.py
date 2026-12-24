@@ -889,9 +889,12 @@ class TestPrune(HistoryCase):
         self.assertGreater(check.model_rows, 0)
         self.assertEqual(check.runs, [])
         self.assertIsNone(check.compacted_bytes)
+        self.assertGreater(check.model_bytes, 0)
+        self.assertEqual({k: n for k, n in check.kept.items() if n}, {"heads": 1})
         with self.assertRaises(ValueError):
             history.prune_check(runs_older_than_days=-1)
 
+        self.assertEqual(history.prune(keep_models=True).snapshots, 0)
         done = history.prune()
         self.assertEqual([r.message for r in done.revisions], ["Imported"])
         with self.assertRaises(HistoryError) as caught:

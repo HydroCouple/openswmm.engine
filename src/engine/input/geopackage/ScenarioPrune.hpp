@@ -38,6 +38,10 @@
  *          beside them (a foreign-key parent) is copied to it when it shared that table from
  *          elsewhere.
  *
+ *          Sizes are estimates: SQLite does not say how many bytes a set of rows takes, so the
+ *          used part of the file is shared out by the rows' content and their index entries,
+ *          measured on a sample of each partition's rows.
+ *
  * @author    Caleb Buahin <caleb.buahin@gmail.com>
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
  * @license   Apache-2.0
@@ -58,6 +62,7 @@ struct PruneOptions {
     double runs_older_than_days = -1.0; ///< Delete runs at least this old; negative keeps all.
     bool keep_latest_run = false;       ///< Keep the newest run of each revision.
     bool compact = false;               ///< VACUUM after the prune; prune() only.
+    bool keep_models = false;           ///< Free no snapshot data.
 };
 
 /// A revision whose model a prune frees.
@@ -74,6 +79,22 @@ struct PruneRun {
     std::string revision_id; ///< Its revision; empty when it has none.
     std::string created_at;  ///< UTC time it was made.
     bool removed = false;    ///< Deleted (prune) or to be deleted (check) under the options.
+    long long bytes = 0;     ///< About how much of the file its rows take.
+};
+
+/// Why revisions keep their model. Each revision is counted once, under its first reason in this
+/// order; the counts and the freed revisions add up to every revision of the project.
+struct PruneKept {
+    int heads = 0;       ///< Scenario heads and the working copy's base.
+    int milestones = 0;  ///< Milestones.
+    int runs = 0;        ///< Revisions of kept runs.
+    int patches = 0;     ///< Revisions applied patches made.
+    int update = 0;      ///< Where the latest update batch moved scenarios from and to.
+    int attachments = 0; ///< Revisions carrying an attachment.
+    int merge = 0;       ///< Revisions of the merge in progress.
+    int forks = 0;       ///< Fork points of two scenarios or milestones.
+    int shared = 0;      ///< Revisions with the same model as a kept revision or run.
+    int pruned = 0;      ///< Revisions whose model an earlier prune freed.
 };
 
 /// What a prune frees or would free.
@@ -81,6 +102,8 @@ struct PruneReport {
     std::vector<std::string> snapshots;    ///< Snapshots whose model rows are freed.
     std::vector<PrunedRevision> revisions; ///< Revisions whose model goes with them.
     long long model_rows = 0;              ///< Model rows freed.
+    long long model_bytes = 0;             ///< About how much of the file those rows take.
+    PruneKept kept;                        ///< Why the other revisions keep their model.
     std::vector<PruneRun> runs;            ///< Runs not on a head or a milestone.
     long long file_bytes = 0;              ///< File size before the prune.
     long long free_bytes = 0;              ///< Free space inside the file, after a prune.
