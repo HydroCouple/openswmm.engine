@@ -936,6 +936,7 @@ struct Writer {
 struct BlockMatch {
     double distance = -1; ///< From the patch's location to the target object's; -1 unmeasured.
     std::string conflict; ///< Why the block is one conflict: candidates to choose from.
+    std::vector<MatchCandidate> candidates; ///< An ambiguous match's, for the report.
 };
 
 /// A patch checked against the working copy.
@@ -1094,6 +1095,7 @@ void classifyObject(Plan& p, int bi) {
                 insertObject(*tp, kind, id, *object);
             };
         }
+        it.candidates = p.matches[bi].candidates;
         push(std::move(it), "conflict", p.matches[bi].conflict, std::move(w));
         finish();
         return;
@@ -1673,6 +1675,8 @@ void matchByLocation(Plan& p) {
                 "ambiguous match by location: " + listed(c) +
                 (rivals.empty() ? std::string()
                                 : "; the patch's " + kind + " " + rivals + " is as near");
+            for (const auto& [d, target] : c)
+                p.matches[bi].candidates.push_back({kind, b.id, target, d});
         }
     };
 
@@ -1706,16 +1710,17 @@ void matchByLocation(Plan& p) {
     choose("node", wanted);
 
     // A link's end node: by ID or the map (or a node block's match), else the one target node
-    // within the tolerance of the link's vertex; several there are listed in @p unsure. A patch
-    // node no block names, found by a vertex, is matched too, so that references to it follow.
+    // within the tolerance of the link's vertex, kept in @p near; several there are listed in
+    // @p unsure (the first end that has several). A patch node no block names, found by a
+    // vertex, is matched too, so that references to it follow.
     auto endNode = [&](const std::string& patch_node, const std::vector<Point>& line, bool first,
-                       std::string& unsure) -> std::string {
+                       std::string& unsure, Candidates& near) -> std::string {
         if (!patch_node.empty())
             if (const std::string id = t.mapped("node", patch_node); nodes.count(id))
                 return id;
         if (line.empty() || added_nodes.count(patch_node))
             return {};
-        const Candidates near = nearNodes(first ? line.front() : line.back(), {});
+        near = nearNodes(first ? line.front() : line.back(), {});
         if (near.size() > 1 && unsure.empty())
             unsure = std::string("the link's ") + (first ? "first" : "last") +
                      " vertex lies near " + listed(near);
@@ -1733,17 +1738,31 @@ void matchByLocation(Plan& p) {
         return std::max(distance(line.front(), *a->second), distance(line.back(), *z->second));
     };
 
+    // The target nodes an end may be: the one found, else those near its vertex.
+    auto endSet = [](const std::string& found, const Candidates& near) {
+        std::set<std::string> out;
+        if (!found.empty())
+            out.insert(found);
+        else
+            for (const auto& candidate : near)
+                out.insert(candidate.second);
+        return out;
+    };
+
     // Links: the ID and the map first, then the free target link that joins the end nodes.
     std::set<std::string> taken_links;
     std::map<std::size_t, std::pair<std::string, std::string>> ends;
+    std::map<std::size_t, std::pair<std::set<std::string>, std::set<std::string>>> unsure_ends;
     for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
         const PatchBlock& b = blocks[bi];
         if (b.kind != "link")
             continue;
         std::string unsure;
-        const std::string from =
-            endNode(blockField(b, "links", "from_node"), where[bi], true, unsure);
-        const std::string to = endNode(blockField(b, "links", "to_node"), where[bi], false, unsure);
+        Candidates near_from, near_to;
+        const std::string from_node = blockField(b, "links", "from_node");
+        const std::string to_node = blockField(b, "links", "to_node");
+        const std::string from = endNode(from_node, where[bi], true, unsure, near_from);
+        const std::string to = endNode(to_node, where[bi], false, unsure, near_to);
         const std::string id = t.mapped("link", b.id);
         if (const auto have = links.find(id); have != links.end()) {
             taken_links.insert(id);
@@ -1755,11 +1774,32 @@ void matchByLocation(Plan& p) {
         if (b.change == "rename" && links.count(t.mapped("link", b.new_id)))
             continue;
         // An end the location cannot decide is a conflict; an added link's too, as its
-        // reference to that node could not follow.
-        if (!unsure.empty())
+        // reference to that node could not follow. An added link's candidates are the nodes
+        // near that end, which a map entry for the node it names picks; another link's are
+        // the target links joining its ends' candidates, below.
+        if (!unsure.empty()) {
             p.matches[bi].conflict = "ambiguous match by location: " + unsure;
-        else if (b.change != "add" && !from.empty() && !to.empty())
+            if (b.change == "add") {
+                const bool first = near_from.size() > 1;
+                const std::string& named = first ? from_node : to_node;
+                if (!named.empty())
+                    for (const auto& [d, target] : first ? near_from : near_to)
+                        p.matches[bi].candidates.push_back({"node", named, target, d});
+            } else {
+                unsure_ends[bi] = {endSet(from, near_from), endSet(to, near_to)};
+            }
+        } else if (b.change != "add" && !from.empty() && !to.empty())
             ends[bi] = {from, to};
+    }
+    for (const auto& [bi, sets] : unsure_ends) {
+        Candidates c;
+        for (const auto& [id, link] : links)
+            if (!taken_links.count(id) && sets.first.count(link.first) &&
+                sets.second.count(link.second))
+                c.emplace_back(std::max(0.0, endsDistance(where[bi], link.first, link.second)), id);
+        std::sort(c.begin(), c.end());
+        for (const auto& [d, target] : c)
+            p.matches[bi].candidates.push_back({"link", blocks[bi].id, target, d});
     }
     std::map<std::size_t, Candidates> wanted_links;
     for (const auto& [bi, end] : ends) {

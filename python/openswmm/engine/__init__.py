@@ -296,7 +296,7 @@ try:
         GeoPackage, History, HistoryError, apply_patch_to_inp, inspect_patch,
         HistoryStatus, HistoryRef, HistoryChange, DirtyObject, Revision, JournalEntry, PatchInfo,
         PatchChange, PatchReport, SeriesPatch, SeriesReport, MergeConflict, MergeResult,
-        UpdateChange, UpdateScenario, UpdateResult, ControlAction, RunEvent, Attachment,
+        MatchCandidate, UpdateChange, UpdateScenario, UpdateResult, ControlAction, RunEvent, Attachment,
         PrunedRevision, PruneRun, PruneReport,
     )
     HAS_GEOPACKAGE = True
@@ -460,7 +460,7 @@ if HAS_GEOPACKAGE:
                 "HistoryStatus", "HistoryRef", "HistoryChange", "DirtyObject", "Revision",
                 "JournalEntry",
                 "PatchInfo", "PatchChange", "PatchReport", "SeriesPatch", "SeriesReport",
-                "MergeConflict", "MergeResult",
+                "MergeConflict", "MergeResult", "MatchCandidate",
                 "UpdateChange", "UpdateScenario", "UpdateResult", "ControlAction", "RunEvent",
                 "Attachment", "PrunedRevision", "PruneRun", "PruneReport"]
 

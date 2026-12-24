@@ -862,6 +862,46 @@ SWMM_ENGINE_API int swmm_scn_apply_match(SWMM_ScnApplyReport report, int index,
                                          const char** matched_by, double* distance);
 
 /**
+ * @brief One candidate of an ambiguous match by location, with the ID map entry that picks it.
+ *        Strings are owned by the report.
+ */
+typedef struct SWMM_ScnMatchCandidate {
+    const char* kind;      /**< The entry's kind: "node" or "link". */
+    const char* source;    /**< The entry's source: the ID the patch gives the node or link. */
+    const char* target_id; /**< The model's node or link. */
+    double distance;       /**< From the patch's location, in the model's CRS units. */
+} SWMM_ScnMatchCandidate;
+
+/**
+ * @brief Number of candidates of a change that is an ambiguous match by location.
+ *
+ * @details A node with several free model nodes within the tolerance, a link with several model
+ *          links joining its end nodes, or a link whose end vertex lies within the tolerance of
+ *          several model nodes is a conflict whose reason names them. This lists the choices as
+ *          ID map entries. The engine never picks one: a "kind,source,target" line in the ID
+ *          map (SWMM_ScnApplyOptions::id_map_path) does, on the next check or apply. For a link
+ *          whose end vertex is undecided, a link the patch adds lists the model nodes near that
+ *          end (an entry for the end node the patch names), and another link lists the model
+ *          links that join its ends' candidates (an entry for the link), which may be none.
+ * @param[in] report Report from a check or an apply.
+ * @param[in] index 0 to swmm_scn_apply_count() - 1.
+ * @return The number of candidates, nearest first; 0 for any other change; -1 for a NULL report
+ *     or an index out of range.
+ */
+SWMM_ENGINE_API int swmm_scn_apply_candidate_count(SWMM_ScnApplyReport report, int index);
+
+/**
+ * @brief Read one candidate of an ambiguous match by location.
+ * @param[in] report Report from a check or an apply.
+ * @param[in] index 0 to swmm_scn_apply_count() - 1.
+ * @param[in] candidate 0 to swmm_scn_apply_candidate_count() - 1.
+ * @param[out] out Filled on success.
+ * @return SWMM_SCN_OK, or SWMM_SCN_ERR_INVALID for a bad report, index or output.
+ */
+SWMM_ENGINE_API int swmm_scn_apply_candidate(SWMM_ScnApplyReport report, int index, int candidate,
+                                             SWMM_ScnMatchCandidate* out);
+
+/**
  * @brief One message of a report.
  * @param[in] report Report from a check or an apply.
  * @param[in] which 0 for a warning, 1 for a model error, 2 for a model warning.

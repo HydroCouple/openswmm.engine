@@ -986,6 +986,11 @@ cdef extern from "openswmm_scenario.h":
         double min_y
         double max_x
         double max_y
+    ctypedef struct SWMM_ScnMatchCandidate:
+        const char* kind
+        const char* source
+        const char* target_id
+        double distance
     ctypedef void* SWMM_ScnSeriesReport
     ctypedef struct SWMM_ScnSeriesPatch:
         int index
@@ -1126,6 +1131,9 @@ cdef extern from "openswmm_scenario.h":
     int swmm_scn_apply_get(SWMM_ScnApplyReport report, int index, SWMM_ScnApplyChange* out)
     int swmm_scn_apply_match(SWMM_ScnApplyReport report, int index, const char** matched_by,
                              double* distance)
+    int swmm_scn_apply_candidate_count(SWMM_ScnApplyReport report, int index)
+    int swmm_scn_apply_candidate(SWMM_ScnApplyReport report, int index, int candidate,
+                                 SWMM_ScnMatchCandidate* out)
     const char* swmm_scn_apply_message(SWMM_ScnApplyReport report, int which, int index)
     void swmm_scn_apply_free(SWMM_ScnApplyReport report)
     int swmm_scn_patch_create_series(SWMM_Gpkg g, const char* from_ref, const char* to_ref,
@@ -1423,6 +1431,15 @@ class PatchInfo(NamedTuple):
     replaced: int
 
 
+class MatchCandidate(NamedTuple):
+    """One candidate of an ambiguous match by location, as the ID map entry that picks it; in
+    :attr:`PatchChange.candidates`."""
+    kind: str
+    source: str
+    target_id: str
+    distance: float
+
+
 class PatchChange(NamedTuple):
     """One change of a patch checked or applied against a model; in :attr:`PatchReport.changes`."""
     block: int
@@ -1443,6 +1460,7 @@ class PatchChange(NamedTuple):
     extent: Optional[tuple]
     matched_by: Optional[str]
     match_distance: Optional[float]
+    candidates: tuple = ()
 
 
 class PatchReport(NamedTuple):
@@ -2150,8 +2168,10 @@ cdef class History:
             C{column_name}, C{key}, C{expected}, C{target}, C{patch},
             C{status}, C{reason}, C{action}, C{written}, C{extent},
             C{matched_by} (C{"id"}, C{"map"}, C{"location"}, or C{None} for an
-            object the project lacks) and C{match_distance} (from the patch's
-            location, when matching measured it; else C{None})).
+            object the project lacks), C{match_distance} (from the patch's
+            location, when matching measured it; else C{None}) and
+            C{candidates} (an ambiguous match's L{MatchCandidate}s, nearest
+            first: the C{kind,source,target} ID map entries that pick them)).
         @rtype: dict
         @raise HistoryError: As L{check_patch}; reason C{dirty} when asked to
             commit a working copy with uncommitted changes. A refused apply
@@ -2806,6 +2826,7 @@ def apply_patch_to_inp(str inp_in, str path, inp_out=None, mode="strict", revers
 cdef object _apply_report(SWMM_ScnApplyReport report):
     cdef SWMM_ScnApplySummary s
     cdef SWMM_ScnApplyChange c
+    cdef SWMM_ScnMatchCandidate m
     cdef const char* by
     cdef double distance
     swmm_scn_apply_summary(report, &s)
@@ -2824,6 +2845,11 @@ cdef object _apply_report(SWMM_ScnApplyReport report):
         by = NULL
         distance = -1
         swmm_scn_apply_match(report, i, &by, &distance)
+        candidates = []
+        for k in range(max(swmm_scn_apply_candidate_count(report, i), 0)):
+            swmm_scn_apply_candidate(report, i, k, &m)
+            candidates.append(MatchCandidate(_dec(m.kind), _dec(m.source), _dec(m.target_id),
+                                             m.distance))
         changes.append({
             "block": c.block, "object_kind": _dec(c.object_kind), "object_id": _dec(c.object_id),
             "target_id": _dec(c.target_id), "change": _dec(c.change),
@@ -2832,7 +2858,8 @@ cdef object _apply_report(SWMM_ScnApplyReport report):
             "patch": _dec(c.patch), "status": _dec(c.status), "reason": _dec(c.reason),
             "action": _dec(c.action), "written": _dec(c.written),
             "extent": (c.min_x, c.min_y, c.max_x, c.max_y) if c.has_extent else None,
-            "matched_by": _dec(by), "match_distance": distance if distance >= 0 else None})
+            "matched_by": _dec(by), "match_distance": distance if distance >= 0 else None,
+            "candidates": tuple(candidates)})
     out["changes"] = [PatchChange(**change) for change in changes]
     return PatchReport(**out)
 

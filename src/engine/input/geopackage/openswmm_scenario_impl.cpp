@@ -1061,6 +1061,33 @@ SWMM_ENGINE_API int swmm_scn_apply_match(SWMM_ScnApplyReport report, int index,
     return SWMM_SCN_OK;
 }
 
+SWMM_ENGINE_API int swmm_scn_apply_candidate_count(SWMM_ScnApplyReport report, int index) {
+    if (!report || index < 0)
+        return -1;
+    const auto& items = static_cast<const ApplyList*>(report)->report.items;
+    if (static_cast<std::size_t>(index) >= items.size())
+        return -1;
+    return static_cast<int>(items[static_cast<std::size_t>(index)].candidates.size());
+}
+
+SWMM_ENGINE_API int swmm_scn_apply_candidate(SWMM_ScnApplyReport report, int index, int candidate,
+                                             SWMM_ScnMatchCandidate* out) {
+    if (!report || !out || index < 0 || candidate < 0)
+        return SWMM_SCN_ERR_INVALID;
+    const auto& items = static_cast<const ApplyList*>(report)->report.items;
+    if (static_cast<std::size_t>(index) >= items.size())
+        return SWMM_SCN_ERR_INVALID;
+    const auto& list = items[static_cast<std::size_t>(index)].candidates;
+    if (static_cast<std::size_t>(candidate) >= list.size())
+        return SWMM_SCN_ERR_INVALID;
+    const scn::MatchCandidate& c = list[static_cast<std::size_t>(candidate)];
+    out->kind = c.kind.c_str();
+    out->source = c.source.c_str();
+    out->target_id = c.target_id.c_str();
+    out->distance = c.distance;
+    return SWMM_SCN_OK;
+}
+
 SWMM_ENGINE_API const char* swmm_scn_apply_message(SWMM_ScnApplyReport report, int which,
                                                    int index) {
     if (!report || index < 0)

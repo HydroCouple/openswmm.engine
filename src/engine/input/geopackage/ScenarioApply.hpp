@@ -115,6 +115,15 @@ struct ApplyOptions {
     std::string write_map_path;
 };
 
+/// A node or link that matching by location found but could not choose: one of an ambiguous
+/// match's candidates, with the ID map entry that picks it.
+struct MatchCandidate {
+    std::string kind;      ///< The entry's kind: node or link.
+    std::string source;    ///< The entry's source: the ID the patch gives the node or link.
+    std::string target_id; ///< The target's node or link.
+    double distance = 0;   ///< From the patch's location, in the target's CRS units.
+};
+
 /// One change of the patch against the target.
 struct ApplyItem {
     int block = 0;           ///< The patch block (one object) it belongs to.
@@ -142,6 +151,10 @@ struct ApplyItem {
                                 ///< when the target has no such object.
     double match_distance = -1; ///< From the patch's location to the target object's, when
                                 ///< matching by location measured it; else -1.
+    /// An ambiguous match's candidates, nearest first; empty for any other change. A link the
+    /// patch adds lists the nodes near its undecided end (picked through the end node it
+    /// names); another link lists the target links that join its ends' candidates.
+    std::vector<MatchCandidate> candidates;
 };
 
 /// What a check or an apply found and did.

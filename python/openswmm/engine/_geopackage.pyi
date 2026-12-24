@@ -650,6 +650,15 @@ class PatchInfo(NamedTuple):
     replaced: int
 
 
+class MatchCandidate(NamedTuple):
+    """One candidate of an ambiguous match by location, as the ID map entry that picks it; in
+    ``PatchChange.candidates``."""
+    kind: str
+    source: str
+    target_id: str
+    distance: float
+
+
 class PatchChange(NamedTuple):
     """One change of a patch checked or applied against a model; in ``PatchReport.changes``."""
     block: int
@@ -670,6 +679,7 @@ class PatchChange(NamedTuple):
     extent: Optional[Tuple[float, float, float, float]]
     matched_by: Optional[str]
     match_distance: Optional[float]
+    candidates: Tuple[MatchCandidate, ...] = ()
 
 
 class PatchReport(NamedTuple):

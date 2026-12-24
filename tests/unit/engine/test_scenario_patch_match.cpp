@@ -20,8 +20,10 @@
  *            node and link is renamed and moved a little takes a patch made on the original,
  *            the ID map a check writes reproduces its plan, and the cases matching cannot
  *            decide (two candidates, an ID match far from the patch's location, an add next to
- *            a node, another CRS) are conflicts, warnings or refusals, never guesses. Patches
- *            without `# at` lines, and matching left off, apply by ID as before.
+ *            a node, another CRS) are conflicts, warnings or refusals, never guesses. An
+ *            ambiguous match lists its candidates as the ID map entries that pick them, and such
+ *            an entry is followed. Patches without `# at` lines, and matching left off, apply by
+ *            ID as before.
  *
  * @details The tests apply through the C API, so that the engine's SQLite opens the file, and
  *          read or edit the file with this program's SQLite only while no handle has it open.
@@ -136,6 +138,9 @@ fs::path renamePatch(const fs::path& path, const std::vector<std::array<std::str
 struct Change {
     std::string kind, id, target_id, change, column, status, reason, matched_by;
     double distance = -1;
+    /// An ambiguous match's candidates, as "kind,source,target" ID map lines, and distances.
+    std::vector<std::string> candidates;
+    std::vector<double> candidate_distances;
 };
 
 /// A check's or an apply's report, copied out, with the return code and the handle's error.
@@ -194,9 +199,24 @@ Report copied(int rc, SWMM_ScnApplyReport r) {
         const char* by = nullptr;
         double distance = 0;
         EXPECT_EQ(swmm_scn_apply_match(r, i, &by, &distance), SWMM_SCN_OK);
-        out.changes.push_back({str(c.object_kind), str(c.object_id), str(c.target_id),
-                               str(c.change), str(c.column_name), str(c.status), str(c.reason),
-                               str(by), distance});
+        Change change{str(c.object_kind),
+                      str(c.object_id),
+                      str(c.target_id),
+                      str(c.change),
+                      str(c.column_name),
+                      str(c.status),
+                      str(c.reason),
+                      str(by),
+                      distance};
+        const int n = swmm_scn_apply_candidate_count(r, i);
+        EXPECT_GE(n, 0);
+        for (int k = 0; k < n; ++k) {
+            SWMM_ScnMatchCandidate m;
+            EXPECT_EQ(swmm_scn_apply_candidate(r, i, k, &m), SWMM_SCN_OK);
+            change.candidates.push_back(str(m.kind) + "," + str(m.source) + "," + str(m.target_id));
+            change.candidate_distances.push_back(m.distance);
+        }
+        out.changes.push_back(std::move(change));
     }
     swmm_scn_apply_free(r);
     return out;
@@ -527,10 +547,65 @@ TEST(ScenarioPatchMatch, AmbiguousNodesConflict) {
                              "MH-J1 ("),
               std::string::npos)
         << c1.reason;
+    // The same candidates, nearest first, as the ID map lines that pick them. C1's patch block
+    // names no end node, so its candidates are the model links joining nodes near its ends.
+    const std::vector<std::string> picks = {"node,J1,MH-J1", "node,J1,MH-J1B"};
+    EXPECT_EQ(j1.candidates, picks);
+    ASSERT_EQ(j1.candidate_distances.size(), 2u);
+    EXPECT_LE(j1.candidate_distances[0], j1.candidate_distances[1]);
+    EXPECT_LE(j1.candidate_distances[1], 2.0);
+    EXPECT_EQ(c1.candidates, (std::vector<std::string>{"link,C1,CN-C1", "link,C1,CN-C1B"}));
+    for (const Change& other : c.changes)
+        if (other.status != "conflict")
+            EXPECT_TRUE(other.candidates.empty()) << other.kind << " " << other.id;
     const Report a = apply(target, patch, within(2.0));
     EXPECT_EQ(a.rc, SWMM_SCN_ERR_CONFLICT);
     EXPECT_EQ(a.refused, "conflict");
     EXPECT_EQ(hashOf(target), before) << "nothing is written";
+
+    // A candidate's line in the ID map picks it: the farther one as well as the nearer.
+    const fs::path far = dir / "pick_far.csv";
+    std::ofstream(far, std::ios::binary) << "kind,source,target\n" + picks[1] + "\n";
+    SWMM_ScnApplyOptions o = within(2.0);
+    const std::string far_path = far.string();
+    o.id_map_path = far_path.c_str();
+    const Report farther = check(target, patch, o);
+    ASSERT_EQ(farther.rc, SWMM_SCN_OK) << farther.error;
+    EXPECT_EQ(farther.at("node", "J1", "invert_elev").target_id, "MH-J1B");
+    EXPECT_EQ(farther.at("node", "J1", "invert_elev").matched_by, "map");
+    const fs::path near = dir / "pick_near.csv";
+    std::ofstream(near, std::ios::binary)
+        << "kind,source,target\n" + picks[0] + "\n" + c1.candidates[0] + "\n";
+    const std::string near_path = near.string();
+    o.id_map_path = near_path.c_str();
+    const Report picked = apply(target, patch, o);
+    ASSERT_EQ(picked.rc, SWMM_SCN_OK) << picked.error << firstOf(picked.model_errors);
+    EXPECT_EQ(picked.conflicts, 0);
+    EXPECT_EQ(picked.at("node", "J1", "invert_elev").target_id, "MH-J1");
+    EXPECT_EQ(picked.at("link", "C1", "roughness").target_id, "CN-C1");
+    {
+        Db db(target);
+        EXPECT_EQ(db.scalar("SELECT invert_elev FROM nodes WHERE simulation_id = 'default' AND "
+                            "node_id = 'MH-J1'"),
+                  "4972.5");
+    }
+
+    // A link the patch adds from J1 (C99; Example 1 has C1 to C11): its candidates are the
+    // nodes near J1, picked through J1.
+    const std::vector<Edit> extra = {
+        {R"(^(C1 +J1 .*)$)",
+         "$01\nC99              J1               J5               185.00     0.05       0          0          0          0"},
+        {R"(^(C1 +TRAPEZOIDAL .*)$)",
+         "$01\nC99              TRAPEZOIDAL  3                5          5          5          1"},
+    };
+    const fs::path added =
+        patchOf(dir / "add_source.gpkg", kExample1, {},
+                [&](const fs::path& gpkg) { reimportEdited(gpkg, kExample1, extra); });
+    const fs::path fresh = renamedModel(dir / "add_target.gpkg", kExample1, twin);
+    const Report c3 = check(fresh, added, within(2.0));
+    ASSERT_EQ(c3.rc, SWMM_SCN_OK) << c3.error;
+    EXPECT_EQ(c3.at("link", "C99").status, "conflict");
+    EXPECT_EQ(c3.at("link", "C99").candidates, picks);
 
     // Two patch nodes near the model's J1.
     const fs::path pair =
@@ -544,6 +619,8 @@ TEST(ScenarioPatchMatch, AmbiguousNodesConflict) {
         EXPECT_EQ(c2.at("node", id).status, "conflict") << id;
     EXPECT_NE(c2.at("node", "J1").reason.find("the patch's node J1B is as near"), std::string::npos)
         << c2.at("node", "J1").reason;
+    EXPECT_EQ(c2.at("node", "J1").candidates, std::vector<std::string>{"node,J1,MH-J1"});
+    EXPECT_EQ(c2.at("node", "J1B").candidates, std::vector<std::string>{"node,J1B,MH-J1"});
 }
 
 // An ID match farther from the patch's location than the tolerance is a warning, not a
@@ -597,6 +674,7 @@ TEST(ScenarioPatchMatch, LinksMatchThroughTheirEnds) {
     EXPECT_NE(both.reason.find("ambiguous match by location: CN-C1 ("), std::string::npos)
         << both.reason;
     EXPECT_NE(both.reason.find("CN-C1B ("), std::string::npos) << both.reason;
+    EXPECT_EQ(both.candidates, (std::vector<std::string>{"link,C1,CN-C1", "link,C1,CN-C1B"}));
 }
 
 // A node added within the tolerance of a model node may be that node: a conflict, which force
@@ -619,6 +697,7 @@ TEST(ScenarioPatchMatch, AddNextToANodeConflicts) {
     const Change& j3 = c.at("node", "J3");
     EXPECT_EQ(j3.status, "conflict");
     EXPECT_EQ(j3.reason, "the node may already exist as J2 (0.5 away)");
+    EXPECT_TRUE(j3.candidates.empty()) << "keep or take decides an add, not a map entry";
     EXPECT_EQ(c.at("link", "C3").status, "clean");
     EXPECT_EQ(apply(target, patch, within(2.0)).rc, SWMM_SCN_ERR_CONFLICT);
 
@@ -739,4 +818,33 @@ TEST(ScenarioPatchMatch, BadOptionsAreRefused) {
     swmm_scn_series_free(r);
     swmm_gpkg_close(g);
     EXPECT_FALSE(fs::exists(map));
+}
+
+// The candidate calls refuse a missing report, an index out of range and a missing output.
+TEST(ScenarioPatchMatch, CandidateCallsRefuseBadArguments) {
+    SWMM_ScnMatchCandidate m;
+    EXPECT_EQ(swmm_scn_apply_candidate_count(nullptr, 0), -1);
+    EXPECT_EQ(swmm_scn_apply_candidate(nullptr, 0, 0, &m), SWMM_SCN_ERR_INVALID);
+
+    const fs::path dir = freshDir(kOut / "candidate_arguments");
+    const fs::path patch = patchOf(dir / "source.gpkg", kBase, {},
+                                   bySql({"UPDATE nodes SET invert_elev = 9.5 WHERE "
+                                          "simulation_id = 'default' AND node_id = 'J1'"}));
+    const fs::path target = saved(dir / "target.gpkg", kBase);
+    SWMM_Gpkg g = swmm_gpkg_open(target.string().c_str());
+    ASSERT_NE(g, nullptr);
+    const SWMM_ScnApplyOptions o = within(2.0);
+    SWMM_ScnApplyReport r = nullptr;
+    ASSERT_EQ(swmm_scn_patch_check(g, patch.string().c_str(), &o, &r), SWMM_SCN_OK);
+    const int n = swmm_scn_apply_count(r);
+    ASSERT_GT(n, 0);
+    EXPECT_EQ(swmm_scn_apply_candidate_count(r, 0), 0) << "a clean change has none";
+    EXPECT_EQ(swmm_scn_apply_candidate_count(r, -1), -1);
+    EXPECT_EQ(swmm_scn_apply_candidate_count(r, n), -1);
+    EXPECT_EQ(swmm_scn_apply_candidate(r, 0, 0, &m), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_apply_candidate(r, 0, -1, &m), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_apply_candidate(r, n, 0, &m), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_apply_candidate(r, 0, 0, nullptr), SWMM_SCN_ERR_INVALID);
+    swmm_scn_apply_free(r);
+    swmm_gpkg_close(g);
 }

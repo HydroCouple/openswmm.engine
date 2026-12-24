@@ -482,6 +482,25 @@ class TestPatches(HistoryCase):
         self.assertEqual(caught.exception.reason, "invalid")
         self.assertIn("match tolerance", str(caught.exception))
 
+        # A second node where MH-1 lies: the match is ambiguous, and each candidate comes as
+        # the ID map entry that picks it.
+        gpkg.close()
+        con = sqlite3.connect(target)
+        try:
+            columns = [row[1] for row in con.execute("PRAGMA table_info(nodes)") if not row[5]]
+            values = ", ".join("'MH-2'" if c == "node_id" else c for c in columns)
+            con.execute(f"INSERT INTO nodes ({', '.join(columns)}) SELECT {values} FROM nodes "
+                        "WHERE simulation_id = 'default' AND node_id = 'MH-1'")
+            con.commit()
+        finally:
+            con.close()
+        gpkg, history = self.open(target)
+        change = history.check_patch(patch, match_tolerance=1.0).changes[0]
+        self.assertEqual(change.status, "conflict")
+        self.assertEqual([(c.kind, c.source, c.target_id, c.distance) for c in change.candidates],
+                         [("node", node, "MH-1", 0.0), ("node", node, "MH-2", 0.0)])
+        self.assertEqual(history.check_patch(patch).changes[0].candidates, ())
+
     def test_apply_to_inp(self):
         patch = self.ponding_patch()
         inp = os.path.join(artifact_dir(self), "site_drainage.inp")
