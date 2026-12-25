@@ -23,6 +23,30 @@ retroactive.
 
 ## [Unreleased]
 
+- **A GeoPackage project keeps its own history: revisions, scenarios and milestones.** A revision is
+  a stored copy of the model with a message and an author; a scenario is a named line of revisions,
+  and a milestone a name that stays on one revision. A run made from the project records the revision
+  it used. Two revisions can be compared object by object, a revision undone, one scenario merged
+  into another, and scenarios updated from their baseline or set to follow it; a conflict is
+  reported, never settled on its own. Clean up removes stored models and runs that are no longer
+  needed and keeps every revision's row. From the command line: `openswmm scenario`, `openswmm diff`
+  and `openswmm patch`; in C: `openswmm_scenario.h`; in Python: `History`. `.inp` files keep no
+  history, and results do not change.
+- **Changes travel between projects as patch files.** `openswmm patch create` writes the changes
+  between two revisions as a text file, or as a series with one file per revision. `openswmm patch
+  apply` checks every change against the target first and writes nothing while a conflict has no
+  answer; a series is applied whole or not at all. A single patch also applies to an `.inp` file, and
+  the original is kept as `<name>.inp.orig`.
+- **Export a project as one self-contained GeoPackage (#439).** `swmm_scn_export_project()` and
+  Python's `History.export_project()` write a copy with the input files the project stores, with or
+  without its history and runs. A file that was missing when the model was saved is reported, since
+  no copy can carry it.
+- **Results change for a model read from a GeoPackage with a pump that starts OFF (#437).** The pump
+  ran ON, with no message, while the same model ran it OFF from an `.inp`. It now starts OFF from
+  both, and also after `swmm_link_set_pump_init_state()`. A `[PUMPS]` line with no status still runs
+  ON, as in SWMM 5, and is now saved to a GeoPackage as ON; it was saved as OFF. **Check GeoPackages
+  saved earlier from such a line:** they hold OFF, so that pump now starts OFF until its initial
+  status is set to ON.
 - **2D results files are compressed again (#440).** The packaged engine's HDF5 was built without
   zlib, so `[2D_OPTIONS] OUTPUT_COMPRESSION` did nothing and said nothing: files were stored
   uncompressed, and a compressed file could not be read (in SWMMVis on Linux too). The vcpkg
