@@ -12,7 +12,6 @@ authors:
   - family-names: Buahin
     given-names: Caleb
     orcid: "https://orcid.org/0000-0002-9859-2264"
-  - name: HydroCouple Developers
 version: "6.0.0-alpha.4"
 license: Apache-2.0
 repository-code: "https://github.com/HydroCouple/openswmm.engine"
