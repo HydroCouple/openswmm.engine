@@ -137,6 +137,9 @@ jobs:
             cmake_osx_arch: ""
 
     runs-on: ${{ matrix.os }}
+    # The macOS signing secrets live in the `release` environment, so only the macOS builds of a
+    # tag or a manual run can read them, never a pull request. Empty = no environment.
+    environment: ${{ startsWith(matrix.alias, 'macOS') && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && 'release' || '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -384,6 +387,45 @@ jobs:
 
       - name: Build and package
         run: cmake --build build-${{ matrix.vcpkg_triplet }} --target package --config Release
+
+      # Signs and notarizes the zip when the `release` environment holds the secrets. Before the
+      # checks below, so they test the files that ship.
+      - name: Sign and notarize the macOS archive
+        if: runner.os == 'macOS'
+        timeout-minutes: 60
+        shell: bash
+        env:
+          CERT_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_CERT_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_CERT_PASSWORD }}
+          NOTARY_KEY_BASE64: ${{ secrets.MACOS_NOTARY_KEY_P8_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+        run: |
+          if [ -z "$CERT_BASE64" ]; then
+            if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+              echo "::warning::No Developer ID certificate: this release's macOS archive will not be signed or notarized."
+            fi
+            exit 0
+          fi
+          cert="$RUNNER_TEMP/devid.p12"
+          keychain="$RUNNER_TEMP/devid.keychain-db"
+          keychain_password=$(openssl rand -base64 32)
+          trap 'rm -f "$cert"; security delete-keychain "$keychain" 2>/dev/null || true' EXIT
+          echo "$CERT_BASE64" | base64 --decode > "$cert"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$cert" -P "$CERT_PASSWORD" -T /usr/bin/codesign -f pkcs12 -k "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
+          CODESIGN_IDENTITY=$(security find-identity -v -p codesigning "$keychain" \
+            | sed -n 's/.*"\(Developer ID Application: .*\)".*/\1/p' | head -1)
+          if [ -z "$CODESIGN_IDENTITY" ]; then
+            echo "::error::The certificate holds no valid Developer ID Application identity"
+            exit 1
+          fi
+          export CODESIGN_IDENTITY
+          bash scripts/sign_macos_archive.sh build-${{ matrix.vcpkg_triplet }}/*.zip
 
       # Gate: fail if the Kokkos GPU plugin did not build (silent Kokkos-default
       # regression); this catches a plugin that configured but failed to
