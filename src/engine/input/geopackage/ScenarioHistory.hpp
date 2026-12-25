@@ -435,6 +435,25 @@ void createScenario(sqlite3* db, const std::string& name, const std::string& fro
                     const std::string& description = {});
 
 /**
+ * @brief Give a scenario another name: the working copy, its recorded moves and the scenarios
+ *        that follow it take the new one.
+ * @param[in,out] db Open writable database.
+ * @param[in] name The scenario; not kFirstScenario, a name commits, updates and follows use.
+ * @param[in] new_name Its new name.
+ * @throws HistoryError Exists, NotFound, Invalid.
+ */
+void renameScenario(sqlite3* db, const std::string& name, const std::string& new_name);
+
+/**
+ * @brief Remove a scenario's name and its recorded moves. Its revisions and runs stay, and the
+ *        scenarios that follow it follow none.
+ * @param[in,out] db Open writable database.
+ * @param[in] name The scenario; neither kFirstScenario nor the open one.
+ * @throws HistoryError NotFound, Invalid.
+ */
+void deleteScenario(sqlite3* db, const std::string& name);
+
+/**
  * @brief Put a milestone on a revision.
  * @param[in,out] db Open writable database.
  * @param[in] name New milestone name.

@@ -1002,6 +1002,66 @@ void createScenario(sqlite3* db, const std::string& name, const std::string& fro
     transaction.commit();
 }
 
+namespace {
+
+/// Refuse a name that is no scenario, and the first scenario's: commits, updates and follows
+/// look for that one.
+void requireOwnName(sqlite3* db, const std::string& name) {
+    const std::string kind = scalar(db, "SELECT kind FROM prov_refs WHERE name = ?1", name);
+    if (kind.empty())
+        throw HistoryError(Error::NotFound, "no scenario '" + name + "'");
+    if (kind != "scenario")
+        throw HistoryError(Error::Invalid, "'" + name + "' is a milestone, not a scenario");
+    if (name == kFirstScenario)
+        throw HistoryError(Error::Invalid, name + " is the scenario that others are updated from: "
+                                                  "it cannot be renamed or deleted");
+}
+
+/// Run @p sql with @p first as ?1 and, when it has one, @p second as ?2.
+void write(sqlite3* db, const char* sql, const std::string& first, const std::string& second = {}) {
+    auto s = prepare(db, sql);
+    bind_text(s.get(), 1, first);
+    if (sqlite3_bind_parameter_count(s.get()) >= 2)
+        bind_text(s.get(), 2, second);
+    checked_model_step(db, s.get());
+}
+
+} // namespace
+
+void renameScenario(sqlite3* db, const std::string& name, const std::string& new_name) {
+    requireName(new_name);
+    enable(db);
+    gpkg::Transaction transaction(db);
+    // The head and the moves refer to the name.
+    exec(db, "PRAGMA defer_foreign_keys = ON");
+    requireOwnName(db, name);
+    if (!scalar(db, "SELECT 1 FROM prov_refs WHERE name = ?1", new_name).empty())
+        throw HistoryError(Error::Exists,
+                           "a scenario or milestone named '" + new_name + "' exists");
+    write(db, "UPDATE prov_refs SET name = ?2 WHERE name = ?1", name, new_name);
+    write(db, "UPDATE prov_refs SET follows = ?2 WHERE follows = ?1", name, new_name);
+    write(db, "UPDATE prov_ref_moves SET name = ?2 WHERE name = ?1", name, new_name);
+    Head head = readHead(db);
+    if (head.scenario == name) {
+        head.scenario = new_name;
+        writeHead(db, head);
+    }
+    transaction.commit();
+}
+
+void deleteScenario(sqlite3* db, const std::string& name) {
+    enable(db);
+    gpkg::Transaction transaction(db);
+    requireOwnName(db, name);
+    if (readHead(db).scenario == name)
+        throw HistoryError(Error::Invalid,
+                           "'" + name + "' is open: switch to another scenario before deleting it");
+    write(db, "UPDATE prov_refs SET follows = NULL WHERE follows = ?1", name);
+    write(db, "DELETE FROM prov_ref_moves WHERE name = ?1", name);
+    write(db, "DELETE FROM prov_refs WHERE name = ?1", name);
+    transaction.commit();
+}
+
 std::string writeRevisionOf(sqlite3* db, const CommitResult& snapshot, const std::string& kind,
                             const std::string& message, const Actor& who,
                             const std::vector<std::string>& parents,

@@ -1083,6 +1083,8 @@ cdef extern from "openswmm_scenario.h":
                         const SWMM_ScnActor* who, char* revision_id, int bufsz) nogil
     int swmm_scn_create(SWMM_Gpkg g, const char* name, const char* from_ref,
                         const char* description) nogil
+    int swmm_scn_rename(SWMM_Gpkg g, const char* name, const char* new_name) nogil
+    int swmm_scn_delete(SWMM_Gpkg g, const char* name) nogil
     int swmm_scn_tag(SWMM_Gpkg g, const char* name, const char* ref, const char* note) nogil
     int swmm_scn_refs(SWMM_Gpkg g, SWMM_ScnRefs* out) nogil
     int swmm_scn_refs_count(SWMM_ScnRefs refs)
@@ -1830,6 +1832,31 @@ cdef class History:
         with nogil:
             rc = swmm_scn_create(g, c_name, c_from, c_desc)
         self._check(rc, f"Creating scenario {name} failed")
+
+    def rename(self, str name, str new_name):
+        """Give a scenario another name.
+
+        The working copy, the scenarios that follow it and the updates that
+        moved it take the new name.
+
+        @param name: The scenario; not C{"Baseline"}.
+        @param new_name: Its new name.
+        """
+        cdef bytes b_name = _enc(name), b_new = _enc(new_name)
+        self._check(swmm_scn_rename(self._gpkg._h(), _ptr(b_name), _ptr(b_new)),
+                    f"Renaming scenario {name} failed")
+
+    def delete(self, str name):
+        """Delete a scenario: its name, not its revisions or runs.
+
+        L{create} from its last revision (see L{refs}) brings it back.
+        Scenarios that follow it follow none.
+
+        @param name: The scenario; neither C{"Baseline"} nor the open one.
+        """
+        cdef bytes b_name = _enc(name)
+        self._check(swmm_scn_delete(self._gpkg._h(), _ptr(b_name)),
+                    f"Deleting scenario {name} failed")
 
     def tag(self, str name, ref=None, note=None):
         """Name a revision with a milestone that never moves.

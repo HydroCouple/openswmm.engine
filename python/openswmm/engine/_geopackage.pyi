@@ -868,6 +868,14 @@ class History:
         """Start a scenario."""
         ...
 
+    def rename(self, name: str, new_name: str) -> None:
+        """Give a scenario another name; what follows it and the updates that moved it take it."""
+        ...
+
+    def delete(self, name: str) -> None:
+        """Delete a scenario: its name, not its revisions or runs."""
+        ...
+
     def tag(self, name: str, ref: Optional[str] = None, note: Optional[str] = None) -> None:
         """Name a revision with a milestone that never moves."""
         ...

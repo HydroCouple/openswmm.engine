@@ -379,6 +379,37 @@ SWMM_ENGINE_API int swmm_scn_create(SWMM_Gpkg g, const char* name, const char* f
                                     const char* description);
 
 /**
+ * @brief Give a scenario another name.
+ *
+ * @details The working copy, the scenarios that follow it and the updates that moved it take the
+ *          new name, so swmm_scn_update_undo() still works. Revisions do not change.
+ *
+ * @param[in] g Open GeoPackage.
+ * @param[in] name The scenario.
+ * @param[in] new_name Its new name.
+ * @return SWMM_SCN_OK; SWMM_SCN_ERR_NOT_FOUND for a name that is no scenario or milestone;
+ *     SWMM_SCN_ERR_EXISTS when the new name is in use; SWMM_SCN_ERR_INVALID for a milestone, an
+ *     empty new name, or "Baseline", which commits, updates and follows look for; or another
+ *     negative error code.
+ */
+SWMM_ENGINE_API int swmm_scn_rename(SWMM_Gpkg g, const char* name, const char* new_name);
+
+/**
+ * @brief Delete a scenario: its name, not its revisions or runs.
+ *
+ * @details swmm_scn_create() from its last revision, which swmm_scn_refs() gives, brings it back
+ *          until swmm_scn_prune() frees that revision's model. Scenarios that follow it follow
+ *          none, and undoing an older update leaves it out.
+ *
+ * @param[in] g Open GeoPackage.
+ * @param[in] name The scenario.
+ * @return SWMM_SCN_OK; SWMM_SCN_ERR_NOT_FOUND for a name that is no scenario or milestone;
+ *     SWMM_SCN_ERR_INVALID for a milestone, the open scenario, or "Baseline"; or another negative
+ *     error code.
+ */
+SWMM_ENGINE_API int swmm_scn_delete(SWMM_Gpkg g, const char* name);
+
+/**
  * @brief Put a milestone on a revision.
  *
  * @param[in] g Open GeoPackage.

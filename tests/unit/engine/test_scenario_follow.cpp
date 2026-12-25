@@ -20,7 +20,8 @@
  *            moves two and reports the third, undone together; a revert, an update and a patch
  *            apply start a follow too; a follower of a follower moves after it; the open
  *            follower with uncommitted changes commits first; turning follow off stops it; and
- *            what swmm_scn_set_follow() refuses.
+ *            what swmm_scn_set_follow() refuses. Renaming and deleting a scenario are here too:
+ *            both have to keep the followers and the updates right.
  *
  * @details A follow runs inside the C call that gave the followed scenario its new head, so
  *          heads move through the C API here, and each call's follow report is read on the
@@ -246,6 +247,21 @@ std::vector<std::string> follows(const fs::path& gpkg) {
         return rc;
     });
     return out;
+}
+
+Called renamed(const fs::path& gpkg, const char* name, const char* new_name) {
+    return call(gpkg, [&](SWMM_Gpkg g) { return swmm_scn_rename(g, name, new_name); });
+}
+
+Called deleted(const fs::path& gpkg, const char* name) {
+    return call(gpkg, [&](SWMM_Gpkg g) { return swmm_scn_delete(g, name); });
+}
+
+/// The open scenario, and what the file's foreign keys refuse (nothing).
+std::string openScenario(const fs::path& gpkg) {
+    Db db(gpkg);
+    EXPECT_TRUE(rows(db.get(), "PRAGMA foreign_key_check").empty());
+    return db.scalar("SELECT COALESCE(scenario, '') FROM prov_head");
 }
 
 int undone(const fs::path& gpkg, const char* batch, std::string* error = nullptr) {
@@ -509,4 +525,112 @@ TEST(ScenarioFollow, SetFollowRefusesWhatCannotFollow) {
         EXPECT_EQ(swmm_scn_follow_report(g, nullptr), SWMM_SCN_ERR_INVALID);
         return SWMM_SCN_OK;
     });
+}
+
+// A renamed scenario stays open, keeps its uncommitted changes, its followers and what it
+// follows, and an update from before the rename is still undone.
+TEST(ScenarioNames, ARenameKeepsTheWorkingCopyTheFollowersAndTheUndo) {
+    const fs::path dir = freshDir(kOut / "rename");
+    const fs::path gpkg = dir / "project.gpkg";
+    const std::string r1 = start(gpkg);
+    const std::string a1 = branch(gpkg, "Alt A", r1, {kWider});
+    branch(gpkg, "Alt A2", a1, {});
+    ASSERT_EQ(setFollow(gpkg, "Alt A", "Baseline"), SWMM_SCN_OK);
+    ASSERT_EQ(setFollow(gpkg, "Alt A2", "Alt A"), SWMM_SCN_OK);
+    switchTo(gpkg, "Baseline");
+    reimportEdited(gpkg, kBase, {kLonger});
+    ASSERT_EQ(commit(gpkg, "Lengthen C1").follow.batch, "follow:1");
+    const std::string a2 = headOf(gpkg, "Alt A");
+    ASSERT_NE(a2, a1);
+
+    switchTo(gpkg, "Alt A");
+    reimportEdited(gpkg, kBase, {kWider, kDeeperJ1});
+    Called r = renamed(gpkg, "Alt A", "Wide S1");
+    ASSERT_EQ(r.rc, SWMM_SCN_OK) << r.error;
+    EXPECT_EQ(openScenario(gpkg), "Wide S1");
+    EXPECT_EQ(headOf(gpkg, "Wide S1"), a2);
+    EXPECT_EQ(headOf(gpkg, "Alt A"), "");
+    EXPECT_EQ(follows(gpkg),
+              (std::vector<std::string>{"Alt A2 Wide S1", "Baseline -", "Wide S1 Baseline"}));
+    const Called c = commit(gpkg, "Deepen J1");
+    ASSERT_EQ(c.rc, SWMM_SCN_OK) << c.error;
+    EXPECT_EQ(shapeOf(gpkg, headOf(gpkg, "Wide S1")), "edit Ben Reviewer - " + a2);
+    EXPECT_EQ(c.follow.order(), std::vector<std::string>{"Alt A2"});
+
+    // Its next follow is undone under the new name, and the older one is known by it too.
+    ASSERT_EQ(undone(gpkg, "follow:2"), SWMM_SCN_OK);
+    {
+        Db db(gpkg);
+        EXPECT_EQ(rows(db.get(), "SELECT name FROM prov_ref_moves WHERE batch_id = 'follow:1' "
+                                 "ORDER BY name"),
+                  (std::vector<std::string>{"Alt A2", "Wide S1"}));
+    }
+    EXPECT_EQ(openScenario(gpkg), "Wide S1");
+}
+
+// Deleting a scenario leaves its revisions: a new scenario from its last one brings it back. Its
+// followers follow none, and an update that moved it is undone for the others.
+TEST(ScenarioNames, ADeletedScenarioLeavesItsRevisionsAndCanComeBack) {
+    const fs::path dir = freshDir(kOut / "delete");
+    const fs::path gpkg = dir / "project.gpkg";
+    const std::string r1 = start(gpkg);
+    const std::string a1 = branch(gpkg, "Alt A", r1, {kWider});
+    const std::string b1 = branch(gpkg, "Alt B", r1, {kDeeperJ1});
+    branch(gpkg, "Alt A2", a1, {});
+    ASSERT_EQ(setFollow(gpkg, "Alt A", "Baseline"), SWMM_SCN_OK);
+    ASSERT_EQ(setFollow(gpkg, "Alt B", "Baseline"), SWMM_SCN_OK);
+    switchTo(gpkg, "Baseline");
+    reimportEdited(gpkg, kBase, {kLonger});
+    ASSERT_EQ(commit(gpkg, "Lengthen C1").follow.batch, "follow:1");
+    const std::string a2 = headOf(gpkg, "Alt A");
+    ASSERT_NE(a2, a1);
+    ASSERT_EQ(setFollow(gpkg, "Alt A2", "Alt A"), SWMM_SCN_OK);
+
+    const Called d = deleted(gpkg, "Alt A");
+    ASSERT_EQ(d.rc, SWMM_SCN_OK) << d.error;
+    EXPECT_EQ(openScenario(gpkg), "Baseline");
+    EXPECT_EQ(follows(gpkg),
+              (std::vector<std::string>{"Alt A2 -", "Alt B Baseline", "Baseline -"}));
+    ASSERT_EQ(undone(gpkg, "follow:1"), SWMM_SCN_OK);
+    EXPECT_EQ(headOf(gpkg, "Alt B"), b1);
+
+    {
+        Db db(gpkg);
+        scn::createScenario(db.get(), "Alt A", a2);
+    }
+    switchTo(gpkg, "Alt A");
+    EXPECT_EQ(headOf(gpkg, "Alt A"), a2);
+    EXPECT_DOUBLE_EQ(widthAt(gpkg, a2), 450.0);
+}
+
+// Baseline keeps its name, the open scenario is not deleted, and a refusal changes nothing.
+TEST(ScenarioNames, RefusedRenamesAndDeletesChangeNothing) {
+    const fs::path dir = freshDir(kOut / "names_refused");
+    const fs::path gpkg = dir / "project.gpkg";
+    const std::string r1 = start(gpkg);
+    branch(gpkg, "Alt A", r1, {});
+    branch(gpkg, "Alt B", r1, {}); // open
+    {
+        Db db(gpkg);
+        scn::tag(db.get(), "Submitted", r1, "");
+    }
+    const std::vector<std::string> before = follows(gpkg);
+    EXPECT_EQ(renamed(gpkg, "Baseline", "Existing").rc, SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(renamed(gpkg, "Submitted", "Permit").rc, SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(renamed(gpkg, "Alt Z", "Alt Y").rc, SWMM_SCN_ERR_NOT_FOUND);
+    EXPECT_EQ(renamed(gpkg, "Alt A", "Alt B").rc, SWMM_SCN_ERR_EXISTS);
+    EXPECT_EQ(renamed(gpkg, "Alt A", "Submitted").rc, SWMM_SCN_ERR_EXISTS);
+    for (const char* blank : {"", "  ", static_cast<const char*>(nullptr)})
+        EXPECT_EQ(renamed(gpkg, "Alt A", blank).rc, SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(deleted(gpkg, "Baseline").rc, SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(deleted(gpkg, "Submitted").rc, SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(deleted(gpkg, "Alt Z").rc, SWMM_SCN_ERR_NOT_FOUND);
+    EXPECT_EQ(deleted(gpkg, nullptr).rc, SWMM_SCN_ERR_NOT_FOUND);
+    const Called open = deleted(gpkg, "Alt B");
+    EXPECT_EQ(open.rc, SWMM_SCN_ERR_INVALID);
+    EXPECT_NE(open.error.find("switch to another scenario"), std::string::npos) << open.error;
+    EXPECT_EQ(swmm_scn_rename(nullptr, "Alt A", "Alt C"), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_delete(nullptr, "Alt A"), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(follows(gpkg), before);
+    EXPECT_EQ(openScenario(gpkg), "Alt B");
 }

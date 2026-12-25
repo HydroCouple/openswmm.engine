@@ -55,6 +55,8 @@ void print_scenario_usage() {
     std::printf("  openswmm scenario revert <project.gpkg> REF [-m MESSAGE] [--author NAME]\n");
     std::printf("  openswmm scenario create <project.gpkg> NAME [--from REF]\n");
     std::printf("                           [--description TEXT]\n");
+    std::printf("  openswmm scenario rename <project.gpkg> SCENARIO NEW-NAME\n");
+    std::printf("  openswmm scenario delete <project.gpkg> SCENARIO\n");
     std::printf("  openswmm scenario switch <project.gpkg> REF [--park | --discard]\n");
     std::printf("  openswmm scenario tag    <project.gpkg> NAME [REF] [--note TEXT]\n");
     std::printf("  openswmm scenario list   <project.gpkg>\n");
@@ -309,6 +311,37 @@ int create(SWMM_Gpkg g, const Args& a) {
                         description ? description->c_str() : nullptr) != SWMM_SCN_OK)
         return fail(g, "create");
     std::printf("Created scenario %s.\n", a.positional[0].c_str());
+    return 0;
+}
+
+int renameScenario(SWMM_Gpkg g, const Args& a) {
+    const char* name = a.positional[0].c_str();
+    const char* new_name = a.positional[1].c_str();
+    if (swmm_scn_rename(g, name, new_name) != SWMM_SCN_OK)
+        return fail(g, "rename");
+    std::printf("Renamed scenario %s to %s.\n", name, new_name);
+    return 0;
+}
+
+int deleteScenario(SWMM_Gpkg g, const Args& a, const std::string& project) {
+    const std::string& name = a.positional[0];
+    // Its last revision, which brings it back.
+    std::string last;
+    SWMM_ScnRefs refs = nullptr;
+    if (swmm_scn_refs(g, &refs) != SWMM_SCN_OK)
+        return fail(g, "delete");
+    for (int i = 0; i < swmm_scn_refs_count(refs); ++i) {
+        SWMM_ScnRef r;
+        swmm_scn_refs_get(refs, i, &r);
+        if (name == r.name)
+            last = shortId(r.revision_id);
+    }
+    swmm_scn_refs_free(refs);
+    if (swmm_scn_delete(g, name.c_str()) != SWMM_SCN_OK)
+        return fail(g, "delete");
+    std::printf("Deleted scenario %s. Its revisions and runs stay; `openswmm scenario create %s "
+                "\"%s\" --from %s` brings it back.\n",
+                name.c_str(), project.c_str(), name.c_str(), last.c_str());
     return 0;
 }
 
@@ -1260,6 +1293,8 @@ int run_scenario_cli(int argc, char* argv[]) {
         {"scenario", "commit", 0, 0, {"-m", "--author"}, {}},
         {"scenario", "revert", 1, 1, {"-m", "--author"}, {}},
         {"scenario", "create", 1, 1, {"--from", "--description"}, {}},
+        {"scenario", "rename", 2, 2, {}, {}},
+        {"scenario", "delete", 1, 1, {}, {}},
         {"scenario", "switch", 1, 1, {}, {"--park", "--discard"}},
         {"scenario", "tag", 1, 2, {"--note"}, {}},
         {"scenario", "list", 0, 0, {}, {}},
@@ -1341,6 +1376,10 @@ int run_scenario_cli(int argc, char* argv[]) {
         rc = revert(g, a);
     else if (verb == "create")
         rc = create(g, a);
+    else if (verb == "rename")
+        rc = renameScenario(g, a);
+    else if (verb == "delete")
+        rc = deleteScenario(g, a, project);
     else if (verb == "switch")
         rc = switchTo(g, a);
     else if (verb == "tag")

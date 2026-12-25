@@ -847,6 +847,28 @@ class TestFollow(HistoryCase):
                 history.set_follow(scenario, source)
             self.assertEqual(caught.exception.reason, reason, scenario)
 
+    def test_a_scenario_is_renamed_and_deleted(self):
+        _, history = self.open(self.project())
+        history.commit("Imported", author="Ada Modeler")
+        history.create("Alt")
+        history.create("Alt B")
+        history.set_follow("Alt B", "Alt")
+        history.switch("Alt")
+        history.rename("Alt", "Bigger trunk")
+        self.assertEqual(history.status().scenario, "Bigger trunk")
+        self.assertEqual({ref.name: ref.follows for ref in history.refs()},
+                         {"Alt B": "Bigger trunk", "Baseline": None, "Bigger trunk": None})
+        for call, reason in ((lambda: history.delete("Bigger trunk"), "invalid"),
+                             (lambda: history.delete("Alt"), "not_found"),
+                             (lambda: history.rename("Bigger trunk", "Alt B"), "exists")):
+            with self.assertRaises(HistoryError) as caught:
+                call()
+            self.assertEqual(caught.exception.reason, reason)
+        history.switch("Baseline")
+        history.delete("Bigger trunk")
+        self.assertEqual({ref.name: ref.follows for ref in history.refs()},
+                         {"Alt B": None, "Baseline": None})
+
 
 class TestDirty(HistoryCase):
 

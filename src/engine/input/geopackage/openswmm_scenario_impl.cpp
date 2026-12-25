@@ -551,6 +551,20 @@ SWMM_ENGINE_API int swmm_scn_create(SWMM_Gpkg g, const char* name, const char* f
     });
 }
 
+SWMM_ENGINE_API int swmm_scn_rename(SWMM_Gpkg g, const char* name, const char* new_name) {
+    return guarded(g, [&](sqlite3* db) {
+        scn::renameScenario(db, text(name), text(new_name));
+        return SWMM_SCN_OK;
+    });
+}
+
+SWMM_ENGINE_API int swmm_scn_delete(SWMM_Gpkg g, const char* name) {
+    return guarded(g, [&](sqlite3* db) {
+        scn::deleteScenario(db, text(name));
+        return SWMM_SCN_OK;
+    });
+}
+
 SWMM_ENGINE_API int swmm_scn_tag(SWMM_Gpkg g, const char* name, const char* ref, const char* note) {
     return guarded(g, [&](sqlite3* db) {
         scn::tag(db, text(name), text(ref), text(note));

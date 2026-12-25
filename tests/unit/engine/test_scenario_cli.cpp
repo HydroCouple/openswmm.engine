@@ -121,7 +121,7 @@ TEST(ScenarioCli, HelpListsTheVerbs) {
     const Result r = cli("--help");
     EXPECT_EQ(r.code, 0);
     for (const char* verb : {"status", "commit", "revert", "create", "switch", "tag", "list", "log",
-                             "adopt", "export", "update", "merge", "follow"})
+                             "adopt", "export", "update", "merge", "follow", "rename", "delete"})
         EXPECT_NE(r.output.find(std::string("openswmm scenario ") + verb), std::string::npos)
             << verb;
     for (const char* line :
@@ -674,6 +674,39 @@ TEST(ScenarioCli, Follow) {
     r = cli("scenario follow " + p + " 'Alt C' --source Nowhere");
     EXPECT_EQ(r.code, 1) << r.output;
     EXPECT_NE(r.output.find("Error: follow: no scenario 'Nowhere'"), std::string::npos) << r.output;
+}
+
+// A deleted scenario's line gives the command that brings it back, and that command works.
+TEST(ScenarioCli, RenameAndDelete) {
+    const fs::path dir = freshDir("rename_delete");
+    const fs::path gpkg = dir / "project.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(fs::path("provenance") / "base.inp", gpkg, false), "");
+    const std::string p = q(gpkg);
+    ASSERT_EQ(cli("scenario commit " + p + " -m Base").code, 0);
+    ASSERT_EQ(cli("scenario create " + p + " 'Alt C'").code, 0);
+
+    Result r = cli("scenario rename " + p + " 'Alt C' 'Wide S1'");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_EQ(r.output, "Renamed scenario Alt C to Wide S1.\n");
+    EXPECT_NE(cli("scenario list " + p).output.find("  Wide S1\n"), std::string::npos);
+
+    r = cli("scenario delete " + p + " 'Wide S1'");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_EQ(cli("scenario list " + p).output.find("Wide S1"), std::string::npos);
+    const std::string back = "scenario create " + gpkg.string() + " \"Wide S1\" --from ";
+    const size_t at = r.output.find("`openswmm " + back);
+    ASSERT_NE(at, std::string::npos) << r.output;
+    ASSERT_EQ(cli("scenario create " + p + " \"Wide S1\" --from " +
+                  r.output.substr(at + back.size() + 10, 12))
+                  .code,
+              0);
+    EXPECT_NE(cli("scenario list " + p).output.find("  Wide S1\n"), std::string::npos);
+
+    r = cli("scenario delete " + p + " Baseline");
+    EXPECT_EQ(r.code, 1);
+    EXPECT_NE(r.output.find("Error: delete: Baseline is"), std::string::npos) << r.output;
+    EXPECT_EQ(cli("scenario rename " + p + " 'Wide S1'").code, 2);
+    EXPECT_EQ(cli("scenario delete " + p).code, 2);
 }
 
 // `scenario merge` (E23): Baseline's roughness fix merges into Alt C cleanly and conflicts with
