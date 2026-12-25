@@ -98,7 +98,7 @@ The full license text is available in [LICENSE](./LICENSE), and required attribu
 - **It is generated, not edited.** At each release, the release manager regenerates its lists with the recognition bot (`python -m recognition authors`, in [HydroCouple/community-recognition](https://github.com/HydroCouple/community-recognition)). Please don't add yourself to it in your pull request: your merged pull request puts you there.
 - **People are listed by GitHub username.** A contributor is the author or a co-author of a merged pull request that is part of the release. No email addresses are recorded.
 - **Co-authors are credited through their commits.** If you adapt someone else's patch, or commit work another person did, end the commit message with a `Co-authored-by: Name <address>` line for them, using an address linked to their GitHub account (their `users.noreply.github.com` address keeps their personal address private). Like any contributor, they need a signed CLA.
-- **Roles** (Lead developer, Maintainers) come from [ROSTER.md](./ROSTER.md). [authors.toml](./authors.toml) records credit for earlier work merged under someone else's commit or outside a pull request.
+- **Roles** (Technical Leader and Director, Chief Scientist, Maintainers) come from [ROSTER.md](./ROSTER.md). [authors.toml](./authors.toml) records credit for earlier work merged under someone else's commit or outside a pull request.
 - **No one is removed** from AUTHORS.md on leaving the project or a role.
 - **Missing or wrong?** Open an issue, or contact the Technical Manager.
 
