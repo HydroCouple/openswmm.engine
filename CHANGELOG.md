@@ -99,6 +99,8 @@ retroactive.
 - **On Windows the command-line tool's build folder holds zlib's DLL.** HDF5 loads it, but the copy
   step did not know its name, so `openswmm.exe` could not start from the build folder and the unit
   tests that run it hung until the job's time limit. The packages already carried the DLL.
+- **On Linux the engine library no longer exports HDF5's functions.** A program with its own HDF5,
+  such as SWMMVis, could have its calls answered by the engine's copy. macOS already hid them.
 - **Windows test builds no longer fail on a DLL that another test is copying.** Test programs
   that share an output directory each copied the same runtime DLLs into it after linking, in
   place. vcpkg's `z-applocal`, which runs on that directory after every link, stopped the

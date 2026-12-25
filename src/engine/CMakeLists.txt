@@ -407,8 +407,9 @@ if(APPLE)
     target_link_options(openswmm_engine PRIVATE
         "LINKER:-unexported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/macos_unexported_symbols.txt")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    # zlib only: HDF5's symbols are still exported on Linux.
-    target_link_options(openswmm_engine PRIVATE "LINKER:--exclude-libs,libz.a")
+    # The colon separates archives. HDF5's Debug build adds _debug to its name.
+    target_link_options(openswmm_engine PRIVATE
+        "LINKER:--exclude-libs,libz.a:libhdf5.a:libhdf5_debug.a")
 endif()
 
 # ---- Install ----
