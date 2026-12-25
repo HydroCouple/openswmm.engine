@@ -24,6 +24,7 @@ Many fixes in this release change results. Rerun a model before comparing it wit
 - **Second-order runs** use `ORDER2_TIME_SCHEME HANCOCK` unless the model names another scheme.
 - **Exchange with the pipes.** `COUPLING_EQUALIZE`, on by default, now caps every junction's exchange and allows for the flow its pipes carry away.
 - **Manholes, grates and curb inlets with a surcharge depth** stay sealed until the head lifts the lid.
+- **Groundwater columns fed by a manhole or other node.** With `CLOSURE SIGMA`, inflow through the node's bed is no longer limited by the room in the top soil layer. In a 12-hour Bellinge storm, about 3% more net water entered the aquifer.
 
 **Models that ran before and now stop**
 
