@@ -250,6 +250,9 @@ uses the 2-D-specific enums:
      - Rainfall on every triangle.
    * - ``force_rainfall_bulk(values, cells=None, *, mode, persist)``
      - One rate per triangle, or per listed triangle, in one call.
+   * - ``force_wind_bulk(u10, v10, cells=None, *, mode, persist)``
+     - 10 m wind per cell, or per listed cell, in one call. Needs
+       ``[2D_OPTIONS] WIND_STRESS YES``.
    * - ``force_evap(idx, value, *, mode, persist)``
      - Evaporation on one triangle.
    * - ``force_evap_uniform(value, *, mode, persist)``

@@ -3,7 +3,7 @@
 Steady wind setup in a closed, flat-bottomed rectangular basin, compared with the exact
 hydrostatic balance g·H·dH/dx = k. It checks the `[2D_OPTIONS] WIND_STRESS` momentum
 source of the 2D surface marcher under `FULL_SWE` (orders 1 and 2) and `LOCAL_INERTIAL`.
-Theory: Hydraulics Reference Chapter 9, §9.2.5 (equations) and §9.10.2 (this case).
+Theory: Hydraulics Reference Chapter 9, §9.2.5 (equations) and §9.10.3 (this case).
 
 See [definition.md](definition.md) for the setup and the exact solution.
 

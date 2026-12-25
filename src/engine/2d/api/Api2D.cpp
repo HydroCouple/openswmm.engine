@@ -873,40 +873,19 @@ int swmm_2d_get_rainfall_bulk(SWMM_Engine engine, double* rainfall) {
     return SWMM_OK;
 }
 
-int swmm_2d_set_wind_bulk(SWMM_Engine engine, const double* u10, const double* v10, int count) {
-    GET_ENGINE(engine);
-    CHECK_2D_ACTIVE(eng);
-    auto& s = router2d.state();
-    if (s.wind_kx.empty()) // WIND_STRESS off: no stress arrays to drive
-        return SWMM_ERR_BADPARAM;
-    if (!u10 && !v10) {
-        s.wind_u10_override.clear();
-        s.wind_v10_override.clear();
-        return SWMM_OK;
-    }
-    if (!u10 || !v10 || count != static_cast<int>(s.wind_kx.size()))
-        return SWMM_ERR_BADPARAM;
-    for (int i = 0; i < count; ++i)
-        if (!std::isfinite(u10[i]) || !std::isfinite(v10[i]))
-            return SWMM_ERR_BADPARAM;
-    s.wind_u10_override.assign(u10, u10 + count);
-    s.wind_v10_override.assign(v10, v10 + count);
-    return SWMM_OK;
-}
-
 int swmm_2d_get_wind_stress_bulk(SWMM_Engine engine, double* kx, double* ky) {
     GET_ENGINE(engine);
     CHECK_2D_ACTIVE(eng);
     if (!kx || !ky)
         return SWMM_ERR_BADPARAM;
-    const auto& s = router2d.state();
     const auto n = static_cast<std::size_t>(router2d.mesh().n_triangles());
-    if (s.wind_kx.size() == n) {
-        std::memcpy(kx, s.wind_kx.data(), n * sizeof(double));
-        std::memcpy(ky, s.wind_ky.data(), n * sizeof(double));
-    } else {
-        std::fill(kx, kx + n, 0.0);
-        std::fill(ky, ky + n, 0.0);
+    // The run state, not the published one: under AMR DYNAMIC only the run mesh carries the stress.
+    // It is uniform there, as per-cell wind is refused, so its first cell speaks for every cell.
+    const auto& s = router2d.runState();
+    const bool on = !s.wind_kx.empty(), uniform = router2d.amrDynamic();
+    for (std::size_t i = 0; i < n; ++i) {
+        kx[i] = on ? s.wind_kx[uniform ? 0 : i] : 0.0;
+        ky[i] = on ? s.wind_ky[uniform ? 0 : i] : 0.0;
     }
     return SWMM_OK;
 }
@@ -1541,6 +1520,44 @@ int swmm_2d_force_rainfall_bulk(SWMM_Engine engine, const int* idx, const double
     return SWMM_OK;
 }
 
+int swmm_2d_force_wind_bulk(SWMM_Engine engine, const int* idx, const double* u10,
+                            const double* v10, int count, int mode, int persist) {
+    GET_ENGINE(engine);
+    CHECK_2D_FORCING(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
+    const int nt = router2d.mesh().n_triangles();
+    if (!router2d.options().wind_stress || count < 0 || (count > 0 && (!u10 || !v10)) ||
+        (!idx && count != nt) || mode < SWMM_FORCING_NONE || mode > SWMM_FORCING_ADD ||
+        (persist != SWMM_FORCING_RESET && persist != SWMM_FORCING_PERSIST))
+        return SWMM_ERR_BADPARAM;
+    // Every entry is checked before any is stored: a refused call changes nothing.
+    for (int k = 0; k < count; ++k) {
+        if (idx && (idx[k] < 0 || idx[k] >= nt))
+            return SWMM_ERR_BADINDEX;
+        if (!std::isfinite(u10[k]) || !std::isfinite(v10[k]))
+            return SWMM_ERR_BADPARAM;
+    }
+    if (count == 0)
+        return SWMM_OK;
+    if (eng->livePassiveExchange() && eng->livePassiveExchange()->preflightsHistory())
+        return SWMM_ERR_LIFECYCLE;
+    router2d.prepareOneShotForcing(eng->context());
+
+    auto& s = const_cast<openswmm::twoD::SurfaceStateData&>(router2d.state());
+    for (int k = 0; k < count; ++k) {
+        const auto i = static_cast<std::size_t>(idx ? idx[k] : k);
+        s.wind_forced.set(i, static_cast<int8_t>(mode));
+        s.wind_force_u.set(i, u10[k]);
+        s.wind_force_v.set(i, v10[k]);
+        s.wind_persist.set(i, static_cast<int8_t>(persist));
+    }
+    s.forcing_dirty = true;
+    s.forcing_step_sync = true;
+    s.forcing_ever_set = true;
+    return SWMM_OK;
+}
+
 int swmm_2d_force_evap(SWMM_Engine engine, int idx, double value, int mode, int persist) {
     GET_ENGINE(engine);
     CHECK_2D_FORCING(eng);
@@ -1637,6 +1654,10 @@ int swmm_2d_force_clear_all(SWMM_Engine engine) {
         s.coupling_forced.set(i, 0);
         s.coupling_force_val.set(i, 0.0);
         s.coupling_persist.set(i, 0);
+        s.wind_forced.set(i, 0);
+        s.wind_force_u.set(i, 0.0);
+        s.wind_force_v.set(i, 0.0);
+        s.wind_persist.set(i, 0);
     }
     s.forcing_dirty = true;
     s.forcing_step_sync = true;

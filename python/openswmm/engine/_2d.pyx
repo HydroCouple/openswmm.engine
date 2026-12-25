@@ -1286,43 +1286,6 @@ cdef class Surface2D:
         _check(err)
         return vx, vy
 
-    def set_wind(self, u10=None, v10=None) -> None:
-        """Set a per-cell 10 m wind in place of the WIND_STRESS series.
-
-        Requires ``[2D_OPTIONS] WIND_STRESS YES``. The drag law (WIND_DRAG) is
-        applied cell by cell and the stress is held until the next call.
-        Call with no arguments (both None) to return to the series.
-        Hydraulics Reference Chapter 9, section 9.2.5.
-
-        @param u10: Wind toward mesh +x per cell, m/s, shape C{(n_cells,)}.
-        @param v10: Wind toward mesh +y per cell, m/s, shape C{(n_cells,)}.
-        @raise ValueError: If only one array is given or a length is wrong.
-        @raise EngineError: If WIND_STRESS is off or a value is not finite.
-        """
-        cdef void* eng = self._h()
-        cdef int err
-        cdef int n = self.n_cells
-        cdef np.ndarray[double, ndim=1] au
-        cdef np.ndarray[double, ndim=1] av
-        if u10 is None and v10 is None:
-            with self._owner._operation(<uintptr_t>eng):
-                err = swmm_2d_set_wind_bulk(eng, NULL, NULL, 0)
-            _check(err)
-            return
-        if u10 is None or v10 is None:
-            raise ValueError("set_wind needs both u10 and v10, or neither")
-        au = np.ascontiguousarray(u10, dtype=np.float64).reshape(-1)
-        av = np.ascontiguousarray(v10, dtype=np.float64).reshape(-1)
-        if au.shape[0] != n or av.shape[0] != n:
-            raise ValueError(
-                f"set_wind expects one value per cell: got {au.shape[0]} and "
-                f"{av.shape[0]}, mesh has {n}")
-        with self._owner._operation(<uintptr_t>eng):
-            with nogil:
-                err = swmm_2d_set_wind_bulk(eng, <const double*>au.data,
-                                            <const double*>av.data, n)
-        _check(err)
-
     def get_wind_stress(self):
         """Return the per-cell kinematic wind stress (kx, ky), m²/s².
 
@@ -1863,6 +1826,66 @@ cdef class Surface2D:
         with self._owner._operation(<uintptr_t>eng):
             with nogil:
                 err = swmm_2d_force_rainfall_bulk(eng, idx, p, n, m, hold)
+        _check(err)
+
+    def force_wind_bulk(self, u10, v10, cells=None, *,
+                        mode=SurfaceForcingMode.OVERRIDE,
+                        persist=ForcingPersist.RESET):
+        """Force the 10 m wind on every cell, or on a list of them, in one call.
+
+        The wind counterpart of L{force_rainfall_bulk}, for gridded, station
+        or storm-model wind. The drag law (WIND_DRAG) is applied per cell from
+        the resulting wind. Requires ``[2D_OPTIONS] WIND_STRESS YES``; its
+        series may be unset, and the wind is then calm wherever it is not
+        forced. Hydraulics Reference Chapter 9, section 9.2.5.
+
+        @param u10: Winds toward mesh +x (m/s): one per cell, or one per entry
+            of C{cells}.
+        @type u10: collections.abc.Sequence or np.ndarray
+        @param v10: Winds toward mesh +y (m/s), the same length.
+        @type v10: collections.abc.Sequence or np.ndarray
+        @param cells: Cell indices, or C{None} for every cell in index order.
+            Cells not listed keep their forcing.
+        @type cells: collections.abc.Sequence or np.ndarray or None
+        @param mode: C{OVERRIDE} replaces the series wind, C{ADD} adds to it
+            as a vector and C{NONE} returns to it.
+        @type mode: L{SurfaceForcingMode}
+        @param persist: C{PERSIST} to hold until cleared; C{RESET} for a
+            single step.
+        @type persist: L{ForcingPersist}
+        @raise ValueError: If C{u10} or C{v10} has the wrong length.
+        @raise EngineError: If the C API rejects the forcing; nothing has
+            changed then.
+        """
+        cdef np.ndarray[double, ndim=1] u = np.ascontiguousarray(
+            u10, dtype=np.float64).reshape(-1)
+        cdef np.ndarray[double, ndim=1] v = np.ascontiguousarray(
+            v10, dtype=np.float64).reshape(-1)
+        cdef np.ndarray[np.int32_t, ndim=1] c
+        cdef const int* idx = NULL
+        cdef int n = <int>u.shape[0]
+        cdef int expected
+        if cells is None:
+            expected = self.n_cells
+        else:
+            c = np.ascontiguousarray(cells, dtype=np.int32).reshape(-1)
+            expected = <int>c.shape[0]
+            idx = <const int*>c.data
+        if n != expected or v.shape[0] != expected:
+            raise ValueError(
+                f"force_wind_bulk expects {expected} values each, got {n} "
+                f"and {v.shape[0]}")
+        if n == 0:
+            return
+        cdef void* eng = self._h()
+        cdef const double* pu = <const double*>u.data
+        cdef const double* pv = <const double*>v.data
+        cdef int m = int(mode)
+        cdef int hold = int(persist)
+        cdef int err
+        with self._owner._operation(<uintptr_t>eng):
+            with nogil:
+                err = swmm_2d_force_wind_bulk(eng, idx, pu, pv, n, m, hold)
         _check(err)
 
     def force_evap(self, int idx, double value, *,

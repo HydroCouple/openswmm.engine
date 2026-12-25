@@ -1270,26 +1270,7 @@ SWMM_ENGINE_API int swmm_2d_get_coupling_fluxes_bulk(SWMM_Engine engine, double*
 SWMM_ENGINE_API int swmm_2d_get_rainfall_bulk(SWMM_Engine engine, double* rainfall);
 
 /**
- * @brief Set a per-cell 10 m wind that replaces the [2D_OPTIONS] WIND_* series.
- *  @ingroup engine_2d
- *
- * @details The drag law (WIND_DRAG) is applied per cell from the local speed, and the
- * stress is held over each step until the next call. Passing NULL for both arrays reverts
- * to the [2D_OPTIONS] series. See Chapter 9, section 9.2.5.
- * @param[in] engine Borrowed live engine handle. Serialize calls with stepping.
- * @param[in] u10 Wind toward mesh +x per cell, m/s (cell_count doubles), or NULL.
- * @param[in] v10 Wind toward mesh +y per cell, m/s (cell_count doubles), or NULL.
- * @param[in] count Must equal the triangle count (ignored when both arrays are NULL).
- * @note Requires an active surface router with WIND_STRESS YES.
- * @return SWMM_OK on success; SWMM_ERR_BADHANDLE for a null engine; SWMM_ERR_BADPARAM when
- * WIND_STRESS is off, only one array is NULL, count does not match, or a value is not
- * finite; SWMM_ERR_LIFECYCLE before initialization.
- */
-SWMM_ENGINE_API int swmm_2d_set_wind_bulk(SWMM_Engine engine, const double* u10, const double* v10,
-                                          int count);
-
-/**
- * @brief Bulk get the kinematic wind stress τ/ρw applied to every triangle, m²/s², mesh x/y
+ * @brief Bulk get the kinematic wind stress tau/rho_w applied to every triangle, m2/s2, mesh x/y
  *  frame, after the drag law and before the depth ramp.
  *  @ingroup engine_2d
  *
@@ -1960,6 +1941,37 @@ SWMM_ENGINE_API int swmm_2d_force_rainfall_uniform(SWMM_Engine engine, double va
 SWMM_ENGINE_API int swmm_2d_force_rainfall_bulk(SWMM_Engine engine, const int* idx,
                                                 const double* values, int count, int mode,
                                                 int persist);
+
+/**
+ * @brief Force the 10 m wind on many cells in one call: every cell, or a list of them.
+ *
+ * The wind counterpart of ::swmm_2d_force_rainfall_bulk, for gridded, station or storm-model wind.
+ * The drag law (WIND_DRAG) is applied per cell from the resulting wind. Hydraulics Reference
+ * Chapter 9, section 9.2.5.
+ *  @ingroup engine_2d
+ *
+ * @param[in] engine Borrowed live engine handle; all caller storage remains caller-owned.
+ * Serialize calls with stepping and other engine edits.
+ * @param[in] idx count zero-based cell indices, or NULL for every cell in index order. Cells not
+ * listed keep their forcing. A repeated index takes its last value.
+ * @param[in] u10 count finite winds toward mesh +x, m/s.
+ * @param[in] v10 count finite winds toward mesh +y, m/s.
+ * @param[in] count Number of values; must equal the cell count when @p idx is NULL. A list of zero
+ * cells is accepted and changes nothing.
+ * @param[in] mode SWMM_FORCING_NONE to return to the [2D_OPTIONS] WIND_* series,
+ * SWMM_FORCING_OVERRIDE to replace it, or SWMM_FORCING_ADD to add to it as a vector.
+ * @param[in] persist SWMM_FORCING_RESET for one routing window or SWMM_FORCING_PERSIST until
+ * cleared.
+ * @note Requires an active surface router with WIND_STRESS YES; the WIND_* series may be unset,
+ * and the wind is then calm wherever it is not forced. A refused call changes nothing.
+ * ::swmm_2d_force_clear_all clears the wind too.
+ * @return SWMM_OK; SWMM_ERR_BADHANDLE; SWMM_ERR_BADINDEX for a cell index out of range;
+ * SWMM_ERR_BADPARAM when WIND_STRESS is off or for a null or non-finite value, a wrong count or an
+ * unknown mode or persist; SWMM_ERR_LIFECYCLE before initialization and under [2D_OPTIONS]
+ * AMR DYNAMIC.
+ */
+SWMM_ENGINE_API int swmm_2d_force_wind_bulk(SWMM_Engine engine, const int* idx, const double* u10,
+                                            const double* v10, int count, int mode, int persist);
 
 /* =========================================================================
  * Rainfall by region tag — `[2D_RAINFALL]`

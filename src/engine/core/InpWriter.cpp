@@ -1346,8 +1346,10 @@ static bool write2DSections(FILE* f, const SimulationContext& ctx, const std::st
     // saved model reopens with the same wind.
     if (o.wind_stress) {
         std::fprintf(f, "%-22s %s\n", "WIND_STRESS", "YES");
-        std::fprintf(f, "%-22s %s\n", "WIND_SPEED_SERIES", o.wind_speed_series.c_str());
-        std::fprintf(f, "%-22s %s\n", "WIND_DIRECTION_SERIES", o.wind_direction_series.c_str());
+        if (!o.wind_speed_series.empty())
+            std::fprintf(f, "%-22s %s\n", "WIND_SPEED_SERIES", o.wind_speed_series.c_str());
+        if (!o.wind_direction_series.empty())
+            std::fprintf(f, "%-22s %s\n", "WIND_DIRECTION_SERIES", o.wind_direction_series.c_str());
         std::fprintf(f, "%-22s %s\n", "WIND_SPEED_UNITS", o.wind_speed_units.c_str());
         std::fprintf(f, "%-22s %s\n", "WIND_DRAG",
                      o.wind_drag == twoD::WindDrag2D::CONSTANT ? "CONSTANT" : "WU1982");

@@ -976,6 +976,9 @@ TEST(AmrDynamic, RuntimeEditsAreRefused) {
     ASSERT_EQ(swmm_engine_step(e, &elapsed), SWMM_OK);
     EXPECT_EQ(swmm_2d_force_rainfall(e, 0, 1e-5, 1, 0), SWMM_ERR_LIFECYCLE);
     EXPECT_EQ(swmm_2d_force_rainfall_uniform(e, 1e-5, 1, 0), SWMM_ERR_LIFECYCLE);
+    const int cell = 0;
+    const double wind = 5.0;
+    EXPECT_EQ(swmm_2d_force_wind_bulk(e, &cell, &wind, &wind, 1, 1, 0), SWMM_ERR_LIFECYCLE);
     EXPECT_NE(swmm_2d_set_edge_bc_head(e, 0, 0, 3.0), SWMM_OK);    // WRONG_STATE while running
     EXPECT_NE(swmm_2d_set_triangle_mannings(e, 0, 0.05), SWMM_OK); // or LIFECYCLE under DYNAMIC
     EXPECT_NE(swmm_2d_set_runtime_boundary(e, 0, 0, 1, 3.0, nullptr, 0), SWMM_OK);
@@ -986,6 +989,35 @@ TEST(AmrDynamic, RuntimeEditsAreRefused) {
     double depth = -1.0;
     EXPECT_EQ(swmm_2d_get_depth(e, n - 1, &depth), SWMM_OK);
     EXPECT_GE(depth, 0.0);
+    swmm_engine_end(e);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+}
+
+// The uniform series wind reads back on every authored cell, whatever the run mesh holds.
+TEST(AmrDynamic, WindStressReadsBackOnTheAuthoredMesh) {
+    Deck dyn = deck(Momentum2D::FULL_SWE, CellClosure2D::FLAT,
+                    "AMR DYNAMIC\nWIND_STRESS YES\nWIND_SPEED_SERIES WSPD\n"
+                    "WIND_DIRECTION_SERIES WDIR\nWIND_DRAG CONSTANT\nWIND_CD 0.001\n",
+                    "00:01:00");
+    dyn.text += "\n[TIMESERIES]\nWSPD 0:00 10\nWSPD 24:00 10\nWDIR 0:00 270\nWDIR 24:00 270\n";
+    fs::create_directories(kDir);
+    const auto inp = kDir / "wind_readback.inp";
+    std::ofstream(inp) << dyn.text;
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(e, inp.string().c_str(), "", "", nullptr), SWMM_OK)
+        << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK) << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_start(e, 0), SWMM_OK) << swmm_get_last_error_msg(e);
+    double elapsed = 0.0;
+    while (elapsed < 2.0 / 1440.0) // the surface advances in batches of 1 s routing steps
+        ASSERT_EQ(swmm_engine_step(e, &elapsed), SWMM_OK);
+    std::vector<double> kx(dyn.n_cells), ky(dyn.n_cells);
+    ASSERT_EQ(swmm_2d_get_wind_stress_bulk(e, kx.data(), ky.data()), SWMM_OK);
+    for (int i = 0; i < dyn.n_cells; ++i) {
+        ASSERT_NEAR(kx[i], 1.225 / 1025.0 * 0.001 * 100.0, 1e-15) << i;
+        ASSERT_NEAR(ky[i], 0.0, 1e-15) << i;
+    }
     swmm_engine_end(e);
     swmm_engine_close(e);
     swmm_engine_destroy(e);

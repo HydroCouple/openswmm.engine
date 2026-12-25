@@ -2104,9 +2104,10 @@ void ExplicitInertialSolver::fireFacesInertial(const std::vector<int>& faces, do
         // non-orthogonal triangles (spurious cross-wind tilt and circulation).
         // Per-cell stress: the face takes the average of its two cells.
         if (wind_on_)
-            adv -= windRamp(hf, c.dry, opts_->wind_min_depth) * ed.inv_dx_normal[e] * 0.5 *
-                   ((state_->wind_kx[a] + state_->wind_kx[b]) * (mesh_->tri_cx[b] - mesh_->tri_cx[a]) +
-                    (state_->wind_ky[a] + state_->wind_ky[b]) * (mesh_->tri_cy[b] - mesh_->tri_cy[a]));
+            adv -=
+                windRamp(hf, c.dry, opts_->wind_min_depth) * ed.inv_dx_normal[e] * 0.5 *
+                ((state_->wind_kx[a] + state_->wind_kx[b]) * (mesh_->tri_cx[b] - mesh_->tri_cx[a]) +
+                 (state_->wind_ky[a] + state_->wind_ky[b]) * (mesh_->tri_cy[b] - mesh_->tri_cy[a]));
         // CPU shortcut: the positive friction denominator cannot change an
         // exactly zero momentum numerator. Preserve its sign as well.
         double qn1 = qhat - dt_f * (inertial::kGravity * hf * slope + adv);

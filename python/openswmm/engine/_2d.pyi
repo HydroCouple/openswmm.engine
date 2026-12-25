@@ -559,20 +559,6 @@ class Surface2D:
         """
         ...
 
-    def set_wind(self, u10: npt.ArrayLike | None = None,
-                 v10: npt.ArrayLike | None = None) -> None:
-        """Set a per-cell 10 m wind (m/s, toward mesh +x and +y) in place of
-        the WIND_STRESS series; with no arguments, return to the series.
-
-        Requires ``[2D_OPTIONS] WIND_STRESS YES``. The drag law is applied per
-        cell and the stress is held until the next call. Hydraulics Reference
-        Chapter 9, section 9.2.5.
-
-        @raise ValueError: If only one array is given or a length is wrong.
-        @raise EngineError: If WIND_STRESS is off or a value is not finite.
-        """
-        ...
-
     def get_wind_stress(self) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
         """Per-cell kinematic wind stress (kx, ky) in m²/s², mesh x/y frame,
         after the drag law and before the depth ramp, from the last routed
@@ -894,6 +880,21 @@ class Surface2D:
     ) -> None:
         """Force rainfall (m/s) on every triangle, or on the listed C{cells},
         in one call. A refused call changes nothing.
+        """
+        ...
+
+    def force_wind_bulk(
+        self,
+        u10: npt.ArrayLike,
+        v10: npt.ArrayLike,
+        cells: npt.ArrayLike | None = ...,
+        *,
+        mode: SurfaceForcingMode = ...,
+        persist: ForcingPersist = ...,
+    ) -> None:
+        """Force the 10 m wind (m/s, toward mesh +x and +y) on every cell, or
+        on the listed C{cells}, in one call. Needs ``WIND_STRESS YES``. A
+        refused call changes nothing.
         """
         ...
 

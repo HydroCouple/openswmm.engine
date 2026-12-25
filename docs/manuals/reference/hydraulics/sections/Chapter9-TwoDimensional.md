@@ -490,12 +490,15 @@ are usually hourly and the coupling step is the 1D routing step, so the
 hold costs nothing measurable.
 
 **Uniform or per cell.** From the series, \f$\mathbf{k}\f$ is the same in
-every cell. A program can instead hand the engine a 10 m wind per cell
-through `swmm_2d_set_wind_bulk(engine, u10, v10, count)` (m/s, toward
-mesh \f$+x\f$ and \f$+y\f$); the drag law is then applied cell by cell,
-and the values are held until the next call. Passing `NULL` for both
-arrays returns to the series. `swmm_2d_get_wind_stress_bulk` reads back
-the per-cell \f$\mathbf{k}\f$ before the ramp.
+every cell. A program can instead force a 10 m wind (m/s, toward mesh
+\f$+x\f$ and \f$+y\f$) on every cell, or on a list of cells, through
+`swmm_2d_force_wind_bulk`, which works like `swmm_2d_force_rainfall_bulk`:
+the forced wind replaces the series wind or is added to it as a vector,
+for one routing window or until it is cleared, and the drag law is applied
+cell by cell. Both series may be left unset; the wind is then calm wherever
+it is not forced. `AMR DYNAMIC` refuses the call, as it does every per-cell
+forcing. `swmm_2d_get_wind_stress_bulk` reads back the per-cell
+\f$\mathbf{k}\f$ before the ramp.
 
 **Where the source enters.** Under `FULL_SWE` the cell momentum update
 adds \f$r(h)\,\mathbf{k}_i\,\Delta t_c\f$ after the face fluxes and before
@@ -512,8 +515,8 @@ the source, so the backend factory serves the CPU marcher whenever
 | Key | Values and units | Default |
 | --- | --- | --- |
 | `WIND_STRESS` | `YES`, `NO` | `NO` |
-| `WIND_SPEED_SERIES` | `[TIMESERIES]` name; 10 m wind speed in `WIND_SPEED_UNITS` | Unset; required when on |
-| `WIND_DIRECTION_SERIES` | `[TIMESERIES]` name; FROM bearing, degrees clockwise from grid north | Unset; required when on |
+| `WIND_SPEED_SERIES` | `[TIMESERIES]` name; 10 m wind speed in `WIND_SPEED_UNITS` | Unset; name both series or neither |
+| `WIND_DIRECTION_SERIES` | `[TIMESERIES]` name; FROM bearing, degrees clockwise from grid north | Unset; name both series or neither |
 | `WIND_SPEED_UNITS` | `MPS`, `KNOTS`, `MPH`, `FPS`, `KPH` | `MPS` |
 | `WIND_DRAG` | `WU1982`, `CONSTANT` | `WU1982` |
 | `WIND_CD` | Finite nonnegative dimensionless value; `CONSTANT` only | 0.0013 |
@@ -529,10 +532,9 @@ written by the input and GeoPackage writers only when the stress is on,
 are reached through the generic extended-option API, take no part in a
 units change (the speed series keeps its own units), and are part of the
 checkpoint options profile, so restoring a checkpoint under different
-wind settings is refused. A per-cell wind set through the API is not
-stored in a checkpoint; set it again after a restore. The assumptions behind (9-46)–(9-50) are listed
-in §9.12; §9.10.3 checks the balance against the exact closed-basin
-setup.
+wind settings is refused. Forced wind is saved in a checkpoint as forced
+rainfall is. The assumptions behind (9-46)–(9-50) are listed in §9.12; §9.10.3
+checks the balance against the exact closed-basin setup.
 
 ## 9.3 The computational mesh
 
@@ -3593,7 +3595,7 @@ behaviour it once configured is now described.
   the `[2D_OPTIONS]` series one wind acts on the whole mesh: right for a
   bay or lake under synoptic weather, wrong for a hurricane, whose wind
   field varies over a few kilometres (a per-cell field can be supplied
-  through `swmm_2d_set_wind_bulk`). The series must be a 10 m,
+  through `swmm_2d_force_wind_bulk`). The series must be a 10 m,
   neutral-stability, over-water wind; land and shoreline anemometers read
   low over open water and must be adjusted before use, and no sheltering
   or fetch limit is applied near shore. The stress accelerates the whole

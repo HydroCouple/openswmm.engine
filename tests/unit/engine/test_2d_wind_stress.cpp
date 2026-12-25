@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-// Wind stress on the 2D surface ([2D_OPTIONS] WIND_STRESS). See Hydraulics Reference Chapter 9, §9.2.5 and §9.10.2.
+// Wind stress on the 2D surface ([2D_OPTIONS] WIND_STRESS). See Hydraulics Reference Chapter 9, §9.2.5 and §9.10.3.
 #include <gtest/gtest.h>
 #include "2d/solver/ExplicitInertialSolver.hpp"
 #include "2d/solver/SurfaceSolverFactory.hpp"
 #include "2d/mesh/MeshBuilder.hpp"
 #include "2d/input/SectionHandlers2D.hpp"
 #include "2d/data/SurfaceStateData.hpp"
+#include "2d/heat/MeshCheckpointState.hpp"
+#include "core/CompletedSourceArchive.hpp"
 #include "openswmm/engine/openswmm_model.h"
 #include "openswmm/engine/openswmm_engine.h"
 #include "openswmm/engine/openswmm_2d.h"
@@ -442,32 +444,160 @@ TEST(WindStress, DirectionInterpolatesOnTheShortestArc) {
     finish(e);
 }
 
-// swmm_2d_set_wind_bulk replaces the series cell by cell (drag law applied per cell from
-// the local speed); NULL for both reverts to the series.
-TEST(WindStress, SetWindBulkOverridesTheSeries) {
-    auto e = openAndStep(writeDeck("bulk", windDeck(10, 270)), 0.1);
-    int n = 0;
-    swmm_2d_cell_count(e, &n);
-    const auto rho = 1.225 / 1025.0;
-    std::vector<double> u(n, 0.0), v(n);
-    for (int i = 0; i < n; ++i)
-        v[i] = i % 2 ? 5.0 : 20.0; // checkerboard speeds: Wu Cd differs per cell
-    EXPECT_EQ(swmm_2d_set_wind_bulk(e, u.data(), v.data(), n - 1), SWMM_ERR_BADPARAM);
-    EXPECT_EQ(swmm_2d_set_wind_bulk(e, u.data(), nullptr, n), SWMM_ERR_BADPARAM);
-    ASSERT_EQ(swmm_2d_set_wind_bulk(e, u.data(), v.data(), n), SWMM_OK);
+// swmm_2d_force_wind_bulk follows swmm_2d_force_rainfall_bulk. Every wind here is checked against
+// the drag law applied by hand.
+namespace {
+struct Wind {
+    double u = 0, v = 0;
+};
+/// Steps @p e once and checks the stress of every cell against the wind @p want gives it.
+template <class F> void expectWind(SWMM_Engine e, F want) {
     double elapsed = 0;
     ASSERT_EQ(swmm_engine_step(e, &elapsed), SWMM_OK);
+    int n = 0;
+    swmm_2d_cell_count(e, &n);
     std::vector<double> kx(n), ky(n);
     ASSERT_EQ(swmm_2d_get_wind_stress_bulk(e, kx.data(), ky.data()), SWMM_OK);
     for (int i = 0; i < n; ++i) {
-        const double w = v[i], cd = std::min((0.8 + 0.065 * w) * 1e-3, 2.5e-3);
-        EXPECT_NEAR(ky[i], rho * cd * w * w, 1e-12) << i;
-        EXPECT_EQ(kx[i], 0.0);
+        const Wind w = want(i);
+        const double s = std::hypot(w.u, w.v);
+        const double k = 1.225 / 1025.0 * std::min((0.8 + 0.065 * s) * 1e-3, 2.5e-3) * s;
+        ASSERT_NEAR(kx[i], k * w.u, 1e-12) << i;
+        ASSERT_NEAR(ky[i], k * w.v, 1e-12) << i;
     }
-    ASSERT_EQ(swmm_2d_set_wind_bulk(e, nullptr, nullptr, 0), SWMM_OK);
-    ASSERT_EQ(swmm_engine_step(e, &elapsed), SWMM_OK);
-    const auto [mx, my] = meanStress(e);
-    EXPECT_NEAR(mx, rho * (0.8 + 0.065 * 10) * 1e-3 * 100.0, 1e-12);
-    EXPECT_NEAR(my, 0.0, 1e-12);
+}
+constexpr Wind kSeries{10.0, 0.0}; // windDeck(10, 270): a westerly blows toward +x
+} // namespace
+
+TEST(WindStress, ForceWindBulkOverridesAddsAndReturnsToTheSeries) {
+    auto e = openAndStep(writeDeck("bulk", windDeck(10, 270)), 0.1);
+    int n = 0;
+    swmm_2d_cell_count(e, &n);
+    std::vector<double> u(n, 0.0), v(n);
+    for (int i = 0; i < n; ++i)
+        v[i] = i % 2 ? 5.0 : 20.0; // the drag coefficient differs from cell to cell
+    ASSERT_EQ(swmm_2d_force_wind_bulk(e, nullptr, u.data(), v.data(), n, SWMM_FORCING_OVERRIDE,
+                                      SWMM_FORCING_PERSIST),
+              SWMM_OK);
+    expectWind(e, [&](int i) { return Wind{0.0, v[i]}; });
+    expectWind(e, [&](int i) { return Wind{0.0, v[i]}; }); // PERSIST holds
+
+    // A list changes only its own cells; ADD is a vector sum with the series wind.
+    const int some[] = {3, 7};
+    const double du[] = {2.0, -4.0}, dv[] = {1.0, 3.0};
+    ASSERT_EQ(swmm_2d_force_wind_bulk(e, some, du, dv, 2, SWMM_FORCING_ADD, SWMM_FORCING_PERSIST),
+              SWMM_OK);
+    expectWind(e, [&](int i) {
+        return i == 3 ? Wind{12.0, 1.0} : i == 7 ? Wind{6.0, 3.0} : Wind{0.0, v[i]};
+    });
+
+    // NONE returns the listed cells to the series; clear_all returns the rest.
+    ASSERT_EQ(swmm_2d_force_wind_bulk(e, some, du, dv, 2, SWMM_FORCING_NONE, SWMM_FORCING_PERSIST),
+              SWMM_OK);
+    expectWind(e, [&](int i) { return i == 3 || i == 7 ? kSeries : Wind{0.0, v[i]}; });
+    ASSERT_EQ(swmm_2d_force_clear_all(e), SWMM_OK);
+    expectWind(e, [](int) { return kSeries; });
     finish(e);
+}
+
+TEST(WindStress, ForceWindBulkResetLastsOneWindow) {
+    auto e = openAndStep(writeDeck("bulk_reset", windDeck(10, 270)), 0.1);
+    const int cell = 5;
+    const double u = -8.0, v = 6.0;
+    ASSERT_EQ(
+        swmm_2d_force_wind_bulk(e, &cell, &u, &v, 1, SWMM_FORCING_OVERRIDE, SWMM_FORCING_RESET),
+        SWMM_OK);
+    expectWind(e, [](int i) { return i == 5 ? Wind{-8.0, 6.0} : kSeries; });
+    expectWind(e, [](int) { return kSeries; });
+    finish(e);
+}
+
+TEST(WindStress, RefusedForceWindBulkChangesNothing) {
+    auto e = openAndStep(writeDeck("bulk_refused", windDeck(10, 270)), 0.1);
+    int n = 0;
+    swmm_2d_cell_count(e, &n);
+    std::vector<double> u(n, 30.0), v(n, 30.0);
+    const auto force = [&](const int* idx, const double* a, const double* b, int count,
+                           int mode = SWMM_FORCING_OVERRIDE, int persist = SWMM_FORCING_PERSIST) {
+        return swmm_2d_force_wind_bulk(e, idx, a, b, count, mode, persist);
+    };
+    const int bad_last[] = {0, n}, two[] = {0, 1};
+    const double nan_last[] = {30.0, std::nan("")};
+    EXPECT_EQ(force(nullptr, u.data(), v.data(), n - 1), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(force(nullptr, u.data(), nullptr, n), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(force(two, u.data(), v.data(), -1), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(force(bad_last, u.data(), v.data(), 2), SWMM_ERR_BADINDEX);
+    EXPECT_EQ(force(two, u.data(), nan_last, 2), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(force(two, u.data(), v.data(), 2, 3), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(force(two, u.data(), v.data(), 2, SWMM_FORCING_OVERRIDE, 2), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(force(two, nullptr, nullptr, 0), SWMM_OK);
+    expectWind(e, [](int) { return kSeries; });
+    finish(e);
+
+    std::string off = windDeck(10, 270);
+    off.replace(off.find("WIND_STRESS YES"), 15, "WIND_STRESS NO ");
+    e = openAndStep(writeDeck("bulk_off", off), 0.1);
+    EXPECT_EQ(force(nullptr, u.data(), v.data(), n), SWMM_ERR_BADPARAM);
+    finish(e);
+}
+
+// A program can be the only source of wind: with neither series named the wind is calm until it is
+// forced, and both writers save a model that opens again. One series alone is an error.
+TEST(WindStress, ProgramCanBeTheOnlyWind) {
+    std::string deck = windDeck(10, 270);
+    const auto drop = [](std::string s, const std::string& row) {
+        return s.erase(s.find(row), row.size());
+    };
+    const std::string no_speed = drop(deck, "WIND_SPEED_SERIES WSPD\n");
+    std::vector<double> h, cx, cy;
+    EXPECT_NE(runDeck(writeDeck("one_series", no_speed), h, cx, cy).find("WIND_SPEED_SERIES"),
+              std::string::npos);
+
+    const auto inp = writeDeck("no_series", drop(no_speed, "WIND_DIRECTION_SERIES WDIR\n"));
+    auto e = openAndStep(inp, 0.1);
+    expectWind(e, [](int) { return Wind{}; });
+    int n = 0;
+    swmm_2d_cell_count(e, &n);
+    const std::vector<double> u(n, 3.0), v(n, -4.0);
+    ASSERT_EQ(swmm_2d_force_wind_bulk(e, nullptr, u.data(), v.data(), n, SWMM_FORCING_ADD,
+                                      SWMM_FORCING_PERSIST),
+              SWMM_OK);
+    expectWind(e, [](int) { return Wind{3.0, -4.0}; });
+    finish(e);
+
+    const auto saved = (kWindDir / "_wind_no_series_saved.inp").string();
+    e = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(e, inp.c_str(), "", "", nullptr), SWMM_OK);
+    ASSERT_EQ(swmm_model_write(e, saved.c_str()), SWMM_OK) << swmm_get_last_error_msg(e);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+    finish(openAndStep(saved, 0.1));
+}
+
+// The checkpointed surface state carries a forced wind; without WIND_STRESS its layout is the one
+// it had before the option existed.
+TEST(WindStress, CheckpointStateCarriesTheForcedWind) {
+    const auto m = basin(4, 100.0, 0.03);
+    SurfaceStateData saved, restored, off;
+    for (auto* s : {&saved, &restored, &off})
+        fill(*s, m, 1.0);
+    for (auto* v : {&off.wind_kx, &off.wind_ky})
+        v->clear();
+    saved.wind_forced.set(3, 2);
+    saved.wind_persist.set(3, 1);
+    saved.wind_force_u.set(3, 12.5);
+    saved.wind_force_v.set(3, -4.0);
+    openswmm::detail::CompletedSourceArchive out, plain;
+    checkpoint::meshState(out, saved);
+    checkpoint::meshState(plain, off);
+    const std::size_t n = std::size_t(m.n_cells());
+    EXPECT_EQ(out.bytes().size() - plain.bytes().size(), 4 * sizeof(uint64_t) + n * 18);
+    openswmm::detail::CompletedSourceArchive in(out.bytes());
+    checkpoint::meshState(in, restored);
+    in.finish();
+    EXPECT_EQ(restored.wind_forced[3], 2);
+    EXPECT_EQ(restored.wind_persist[3], 1);
+    EXPECT_EQ(restored.wind_force_u[3], 12.5);
+    EXPECT_EQ(restored.wind_force_v[3], -4.0);
+    EXPECT_EQ(restored.wind_forced[4], 0);
 }

@@ -29,13 +29,14 @@ retroactive.
   Hancock predictor) and to the LOCAL_INERTIAL face momentum, with Wu (1982) drag capped at
   `WIND_CD_MAX` or a constant `WIND_CD`, and a depth ramp to `WIND_MIN_DEPTH`. The LOCAL_INERTIAL
   source is projected on the centroid chord like the surface slope, so a planar setup balances it on
-  any mesh. The stress is stored per cell: `swmm_2d_set_wind_bulk` sets a per-cell wind in place of
-  the series and `swmm_2d_get_wind_stress_bulk` reads the stress back. The wind series are left
-  alone by a units change, and the keys join the checkpoint options profile. CPU marcher only;
+  any mesh. A program can force the wind on all cells or a list of them with
+  `swmm_2d_force_wind_bulk`, which takes the modes and persistence of
+  `swmm_2d_force_rainfall_bulk` and needs no series; `swmm_2d_get_wind_stress_bulk` reads the stress
+  back. The wind series are left alone by a units change, and the keys join the checkpoint options profile. CPU marcher only;
   DIFFUSIVE_WAVE is refused. Closed-basin setup (benchmark
   `tests/benchmarks/manufactured/2d-wind-setup-closed-basin`) matches the exact profile within
   0.2 %; models without the key are bit-identical. Equations, assumptions and limits: Hydraulics
-  Reference Chapter 9, §9.2.5, §9.5.3, §9.10.2 and §9.12.
+  Reference Chapter 9, §9.2.5, §9.5.3, §9.10.3 and §9.12.
 - **`FV_ORDER 2` is carried across plain junctions.** The finite-volume reconstruction stopped at
   every ordinary junction, so the cells on both sides of it were first order. It now crosses a
   junction that joins two conduits of one section at one bed level, as it always crossed a virtual

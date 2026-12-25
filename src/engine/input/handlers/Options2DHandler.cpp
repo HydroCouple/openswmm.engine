@@ -32,6 +32,7 @@
 #include "../../2d/data/Report2DVars.hpp"
 #include "../../core/ErrorCodes.hpp"
 #include "../../core/NodeCoupling2D.hpp"
+#include "../../core/UnitConversion.hpp"
 
 #include <cmath>
 #include <span>
@@ -138,7 +139,7 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
         } kUnits[] = {{"MPS", 1.0},
                       {"KNOTS", 1852.0 / 3600.0},
                       {"MPH", 0.44704},
-                      {"FPS", 0.3048},
+                      {"FPS", ucf::FT_TO_M},
                       {"KPH", 1.0 / 3.6}};
         for (const auto& u : kUnits)
             if (iequals(val, u.name)) {
