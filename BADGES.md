@@ -50,6 +50,7 @@ In the tables below, **How it's found** says whether the bot detects the badge o
 | 🚇 | <a id="trenchless"></a>**Trenchless** | Improving the internals without changing the public API | Detected: a merged PR a reviewer labelled `refactor` | `trenchless` |
 | ⛰️ | <a id="peak-flow"></a>**Peak Flow** | The contribution recognised as the most consequential of a release cycle, one per cycle | Proposed by the Executive Director | `peakFlow` |
 | 🗓️ | <a id="base-flow"></a>**Base Flow** | Merged contributions in two consecutive `x.y.0` release cycles | Detected | `baseFlow` |
+| 🏛️ | <a id="master-plan"></a>**Master Plan** | Setting the architecture of openswmm.engine: its structure, its interfaces and its direction *(master plan: the drainage plan for a whole watershed)* | Proposed by a maintainer | `masterPlan` |
 | 🌱 | <a id="green-infrastructure"></a>**Green Infrastructure** | Substantial work on the LID/GI modules | Detected: a merged PR a reviewer labelled `lid-gi` | `greenInfrastructure` |
 
 ### Verification & testing

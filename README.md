@@ -106,6 +106,10 @@ Platform presets also provide `-debug` and `-tests-release` variants. See [CMake
 - [Reference manuals](https://hydrocouple.org/openswmm.engine): process formulations, numerical methods and API reference.
 - [Release notes](docs/releases/RELEASE_NOTES_6.0.0-alpha.4.md) and [roadmap](ROADMAP.md): release history and development direction.
 
+## Project origins
+
+Caleb Buahin ([@cbuahin](https://github.com/cbuahin)) developed the architecture and the numerical and computational foundations of OpenSWMM Engine 6. Corinne Wiesner-Friedman ([@corinne-wf-home](https://github.com/corinne-wf-home)) is the Chief Scientist. The engine builds on the EPA Storm Water Management Model, and [AUTHORS.md](AUTHORS.md) credits everyone whose work is part of it.
+
 ## Contributing
 
 Contributions are welcome — bug reports, fixes, new features, docs, tests, and benchmarks.
