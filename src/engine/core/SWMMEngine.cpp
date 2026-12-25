@@ -335,6 +335,87 @@ SWMMEngine::~SWMMEngine() {
 }
 
 // ============================================================================
+// Selected result and report writers
+// ============================================================================
+
+bool SWMMEngine::addSelectedWriter(bool report, const std::string& id, std::string target,
+                                   const std::string& inp_path) {
+    auto* info = plugins_.find_component(id);
+    if (!info || (report ? !info->has_report() : !info->has_output()))
+        return false;
+    std::string extension;
+    for (const auto& filter : info->file_filters()) {
+        if (filter.role != (report ? PluginRole::REPORT_WRITE : PluginRole::OUTPUT_WRITE))
+            continue;
+        if (!filter.patterns.empty()) {
+            extension = filter.patterns.front();
+            if (extension.starts_with("*"))
+                extension.erase(0, 1);
+            break;
+        }
+    }
+    auto input = io::utf8_path(inp_path);
+    if (target.empty()) {
+        auto dest = input;
+        dest.replace_extension(extension);
+        target = io::path_utf8(dest);
+    } else if (io::utf8_path(target).is_relative())
+        target = io::path_utf8(input.parent_path() / io::utf8_path(target));
+    // A native deck must never be overwritten by a plugin selected for results.
+    if (io::utf8_path(target).lexically_normal() == input.lexically_normal() &&
+        input.extension() != extension)
+        return false;
+    if (report) {
+        auto* writer = info->create_report_plugin();
+        if (!writer)
+            return false;
+        plugins_.add_report_plugin(writer, {target}, info);
+    } else {
+        auto* writer = info->create_output_plugin();
+        if (!writer)
+            return false;
+        plugins_.add_output_plugin(writer, {target}, info);
+    }
+    selected_writer_[report ? 1 : 0] = true;
+    return true;
+}
+
+int SWMMEngine::setRunWriters(const char* output_writer, const char* report_writer,
+                              const char* path) noexcept {
+    if ((ctx_.state != EngineState::OPENED && ctx_.state != EngineState::INITIALIZED) ||
+        metadata_only_)
+        return SWMM_ERR_LIFECYCLE;
+    // A refusal leaves the engine as it was, so the run can go on without these writers; the
+    // reason is still read through swmm_get_last_error_msg().
+    const auto refuse = [this](const std::string& why) {
+        ctx_.error_message = why;
+        return SWMM_ERR_PLUGIN;
+    };
+    try {
+        const std::string target = path ? path : "";
+        const char* ids[2] = {output_writer, report_writer};
+        for (int role = 0; role < 2; ++role) {
+            if (!ids[role] || !ids[role][0])
+                continue;
+            auto* info = plugins_.find_component(ids[role]);
+            if (!info || (role == 1 ? !info->has_report() : !info->has_output()))
+                return refuse(std::string(ids[role]) + " is not a " +
+                              (role == 1 ? "report" : "results") + " writer");
+        }
+        for (int role = 0; role < 2; ++role) {
+            // A role the model, or an earlier call, gave a writer keeps it.
+            if (!ids[role] || !ids[role][0] || selected_writer_[role])
+                continue;
+            if (!addSelectedWriter(role == 1, ids[role], target, ctx_.inp_file_path))
+                return refuse("The selected output/report writer or destination is unavailable");
+        }
+        return SWMM_OK;
+    } catch (const std::exception& e) {
+        return refuse(e.what());
+    }
+}
+
+// ============================================================================
 // open()
 // ============================================================================
 
@@ -353,6 +434,7 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
 #endif
     ctx_.reset();
     ctx_.run_id = newRunId();
+    selected_writer_[0] = selected_writer_[1] = false;
     metadata_only_ = metadata_only;
 #ifdef OPENSWMM_HAS_2D
     // Router-owned mesh/options/rows outlive ctx_.reset(). Replace the whole
@@ -962,49 +1044,13 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
         const auto id = ioOption(report ? "IO_REPORT_WRITER" : "IO_OUTPUT_WRITER");
         if (id.empty() || id == "BUILTIN")
             return true;
-        auto* info = plugins_.find_component(id);
-        if (!info || (report ? !info->has_report() : !info->has_output()))
-            return false;
-        std::string extension;
-        for (const auto& filter : info->file_filters()) {
-            if (filter.role != (report ? PluginRole::REPORT_WRITE : PluginRole::OUTPUT_WRITE))
-                continue;
-            if (!filter.patterns.empty()) {
-                extension = filter.patterns.front();
-                if (extension.starts_with("*"))
-                    extension.erase(0, 1);
-                break;
-            }
-        }
         std::string target = ioOption(report ? "IO_REPORT_PATH" : "IO_OUTPUT_PATH");
         if (single) {
             target = ioOption("IO_OUTPUT_PATH");
             if (target.empty())
                 target = ioOption("IO_REPORT_PATH");
         }
-        auto input = io::utf8_path(inp_path ? inp_path : "");
-        if (target.empty()) {
-            auto dest = input;
-            dest.replace_extension(extension);
-            target = io::path_utf8(dest);
-        } else if (io::utf8_path(target).is_relative())
-            target = io::path_utf8(input.parent_path() / io::utf8_path(target));
-        // A native deck must never be overwritten by a plugin selected for results.
-        if (io::utf8_path(target).lexically_normal() == input.lexically_normal() &&
-            input.extension() != extension)
-            return false;
-        if (report) {
-            auto* writer = info->create_report_plugin();
-            if (!writer)
-                return false;
-            plugins_.add_report_plugin(writer, {target}, info);
-        } else {
-            auto* writer = info->create_output_plugin();
-            if (!writer)
-                return false;
-            plugins_.add_output_plugin(writer, {target}, info);
-        }
-        return true;
+        return addSelectedWriter(report, id, target, inp_path ? inp_path : "");
     };
     if (!selectedWriter(false) || !selectedWriter(true)) {
         set_error(SWMM_ERR_PLUGIN,
@@ -2675,6 +2721,8 @@ int SWMMEngine::advanceTo(double seconds, double* actual) noexcept {
 }
 
 int SWMMEngine::step(double* elapsed_time) noexcept {
+    if (cancel_requested_.exchange(false, std::memory_order_relaxed))
+        return SWMM_ERR_CANCELLED;
     if (split_ && split_->material_pair && split_->material_pair->transporting)
         return SWMM_ERR_LIFECYCLE;
 #ifdef OPENSWMM_HAS_2D
@@ -4131,8 +4179,8 @@ void SWMMEngine::stepRunoff(double dt_routing) {
             // cadence, on the runoff calendar (dry days, sweep season).
             if (surface_router_.surfaceQuality().active()) {
                 surface_router_.ensureHostSurface(twoD::ISurfaceSolver::kHostAll);
-                surface_router_.surfaceQuality().step(
-                    ctx_, surface_router_.mesh(), surface_router_.state(), dt_runoff,
+                surface_router_.stepSurfaceQuality(
+                    ctx_, dt_runoff,
                     datetime::addSeconds(ctx_.options.start_date, old_runoff_time_), is_raining);
                 // Plan R1.1: the washoff wrote the cell rows and consumed (zeroed) the runoff
                 // volumes on the host; a device backend takes both at the next advance.
@@ -5767,8 +5815,12 @@ void SWMMEngine::stepRouting(double dt_routing) {
     //      (|NewRoutingTime - NewRuleTime| < 1).
     const bool rule_time_reached =
         ctx_.options.rule_step <= 0.0 || std::fabs(ctx_.elapsed_ms - new_rule_time_ms_) < 1.0;
-    controls_.evaluate(ctx_, routing_date, dt_routing, rule_time_reached);
+    {
+        perf::ProcessTimer t_controls(perf::ProcessPhase::step_controls);
+        controls_.evaluate(ctx_, routing_date, dt_routing, rule_time_reached);
+    }
     // Apply setting transitions: move setting toward target_setting
+    perf::ProcessTimer t_settings(perf::ProcessPhase::step_settings);
     for (int j = 0; j < ctx_.n_links(); ++j) {
         auto uj = static_cast<std::size_t>(j);
         double target = ctx_.links.target_setting[uj];
@@ -5807,13 +5859,17 @@ void SWMMEngine::stepRouting(double dt_routing) {
             }
         }
     }
+    t_settings.stop();
 
     // B2. Compute all inflow sources into decomposed arrays, then assemble.
     //     Each source writes to its own per-node buffer; assembleLateralInflows()
     //     sums them all into nodes.lat_flow[] for the routing solver.
     ctx_.nodes.clearInflowSources();
 
-    inflow_.computeAll(ctx_, routing_date, dt_routing);
+    {
+        perf::ProcessTimer t_inflows(perf::ProcessPhase::step_inflows);
+        inflow_.computeAll(ctx_, routing_date, dt_routing);
+    }
     // BW-MSX: this step's species washoff joins the external species loads
     // (msx_ext_mass_in, re-zeroed by computeAll) that the ARD engine, the
     // legacy MSX dispatch and LARD consume later in the step.
@@ -5840,6 +5896,7 @@ void SWMMEngine::stepRouting(double dt_routing) {
         if (rdii_iface_file_.isOpen() && !rdii_iface_file_.isWriting()) {
             rdii_iface_file_.applyFlows(ctx_, routing_date);
         } else {
+            perf::ProcessTimer t_rdii(perf::ProcessPhase::step_rdii);
             rdii_.applyRdiiInflows(ctx_, routing_secs);
         }
     }
@@ -5926,8 +5983,15 @@ void SWMMEngine::stepRouting(double dt_routing) {
     const auto& nc_idx = hydstruct_.nonConduitIndices();
     auto& dw = router_.dwSolver();
     std::exception_ptr split_error;
-    auto non_conduit_fn = [this, &nc_idx, &dw, &split_error](SimulationContext& ctx, double dt,
-                                                             int step) {
+    // With no LID cells and no Richards column on any storage node, lidnode::active is false
+    // for every node and lidnode::exchangePorts returns the flow it is given, so the callback
+    // skips those calls. Read once per step: the cells are built at initialization.
+    const auto& lid_states = ctx_.node_subtypes.storages.lid_state;
+    const bool any_lid_node = std::any_of(lid_states.begin(), lid_states.end(), [](const auto& s) {
+        return !s.cells.empty() || s.richards;
+    });
+    auto non_conduit_fn = [this, &nc_idx, &dw, &split_error, any_lid_node](SimulationContext& ctx,
+                                                                           double dt, int step) {
         if (split_error)
             return;
         auto& links = ctx.links;
@@ -5964,7 +6028,8 @@ void SWMMEngine::stepRouting(double dt_routing) {
                 // Surface ponding can be perched above an unsaturated profile.
                 // Each ordinary structure sees the head at its own layer port.
                 const int a = links.node1[uj], b = links.node2[uj];
-                if (a >= 0 && b >= 0 && (lidnode::active(ctx, a) || lidnode::active(ctx, b))) {
+                if (any_lid_node && a >= 0 && b >= 0 &&
+                    (lidnode::active(ctx, a) || lidnode::active(ctx, b))) {
                     const double da = ctx.nodes.depth[a], db = ctx.nodes.depth[b];
                     const double ha = ctx.nodes.head[a], hb = ctx.nodes.head[b];
                     const double va = ctx.nodes.old_volume[a], vb = ctx.nodes.old_volume[b];
@@ -6009,7 +6074,8 @@ void SWMMEngine::stepRouting(double dt_routing) {
                 links.dqdh[uj] = 0.0;
 
             const double before_port = links.flow[uj];
-            links.flow[uj] = lidnode::exchangePorts(ctx, j, before_port, dt);
+            if (any_lid_node)
+                links.flow[uj] = lidnode::exchangePorts(ctx, j, before_port, dt);
             if (before_port != 0.0 && links.flow[uj] != before_port)
                 links.dqdh[uj] *= links.flow[uj] / before_port;
 
@@ -9082,6 +9148,7 @@ void SWMMEngine::fillSurfaceSnapshot(SimulationSnapshot& snap) const noexcept {
         snap.surface_cell_nv = msh.cell_nv;
     else
         snap.surface_cell_nv.clear();
+    snap.surface_level = surface_router_.amrPublishedLevel();
     snap.surface_depth = st.depth;
     snap.surface_head = st.head;
     // Report-time blend (the 2D analogue of the 1D old/new interpolation):
@@ -11877,7 +11944,27 @@ void SWMMEngine::initHydraulics() noexcept {
                            surface_router_.checkpoint_owned_initialization_};
         if (split_ && split_->spatial_sources)
             surface_router_.checkpoint_owned_initialization_ = true;
+        {
+            // #386: a run that keeps engine checkpoints runs the mesh as authored, so AMR
+            // DYNAMIC stands down before the router attaches it: a checkpoint session, a hot
+            // start or [RESTART] source that carries the checkpoint, and what start() records
+            // with one (wants_native_hotstart, read here before the groundwater solver exists).
+            const auto& o = surface_router_.options();
+            const auto& aquifer = surface_router_.aquiferConfig();
+            const bool gw = o.groundwater < 0 ? !aquifer.empty() : o.groundwater > 0;
+            const bool date_native = ctx_.options.heat_transport ||
+                                     !ctx_.frozen_ground.rows.empty() ||
+                                     (gw && aquifer.options.independent_clock);
+            surface_router_.amr_checkpointed_ =
+                checkpoint_session_initializing_ || !pending_hotstart_checkpoint_.empty() ||
+                (!ctx_.restart.record_file.empty() &&
+                 (ctx_.restart.record_continuation || date_native)) ||
+                (date_native && !ctx_.files.hotstart_saves.empty());
+        }
         surface_router_.initialize(ctx_);
+        // Under AMR DYNAMIC the router's mesh() is the authored mesh from here on, while the run
+        // mesh changes size at each adapt: the report, the writers and the API read the former.
+        ctx_.twod_io.mesh = &surface_router_.mesh();
         // Runoff mapped to cells ([2D_SUBCATCHMENT_CELL_MAP]) has no other destination.
         if (!surface_router_.mesh().subcatch_cells.empty()) {
             if (!surface_router_.isActive() || ctx_.options.ignore_2d)

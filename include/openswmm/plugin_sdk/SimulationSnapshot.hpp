@@ -502,6 +502,11 @@ struct SimulationSnapshot {
     // list. Codes: 1 sealed, 2 blown out, 3 closing. Empty (null) without sealed lids.
     std::vector<double> coupling_lid_state;
     const std::vector<std::string>* coupling_lid_node_names = nullptr;
+    // Appended for plugin-ABI compatibility: AMR DYNAMIC. Per authored face, the level of the
+    // run cell that holds it in the [2D_REFINEMENT] tree (0 = a base triangle; the authored
+    // level is the deepest); a green half of a coarse leaf is -(level + 1). Empty when AMR is
+    // OFF, so the output plugin writes Mesh2_face_level only for a dynamic run.
+    std::vector<int8_t> surface_level;
 };
 
 } /* namespace openswmm */

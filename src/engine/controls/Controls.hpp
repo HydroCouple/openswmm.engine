@@ -50,6 +50,7 @@
 #include <vector>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include "../core/StringCase.hpp"
 #include "../math/MathExpr.hpp"
 
@@ -255,9 +256,9 @@ public:
      * this method does not modify its hydraulic state.
      * @return Newly appended rule count, zero for blank input, or -1 with lastParseError().
      * Clears the prior diagnostic first. Completed rules/variables/expressions/PID
-     * states appended before rejection remain; failure does not rebuild caches, so
-     * clear/reparse before evaluation after a rejected append. Successful nonempty
-     * input reindexes all actions and rebuilds caches. Extra tokens and otherwise
+     * states appended before rejection remain, so clear/reparse to discard them. Actions
+     * are indexed as their rule is appended; the next evaluate() rebuilds the premise
+     * caches once for every rule appended since the last. Extra tokens and otherwise
      * unhandled lines can be ignored; this is not full structural model validation.
      * @param line_errors When given, a line that fails is recorded there and parsing goes on with
      * the next line, as legacy's input pass does (E3.3, benchmarks issue #7); the return value is
@@ -313,7 +314,8 @@ public:
     /**
      * @brief Pre-sorted premise index for batch evaluation.
      *
-     * @details Built at init() time. Groups all premises by their LHS
+     * @details Built at init() time, or by the first evaluate() after
+     *          parsing. Groups all premises by their LHS
      *          condition variable type into contiguous SoA arrays. At
      *          evaluation time, each variable-type group is processed
      *          in a single vectorisable pass:
@@ -394,7 +396,12 @@ private:
 
     std::vector<uint8_t> premise_results_; ///< Flat per-(rule,premise) cache
     std::vector<int> rule_premise_offset_; ///< Size rules.size()+1; cumulative offsets
-    int total_premises_ = 0;               ///< Sum of premises across all rules
+    std::vector<uint8_t> premise_is_or_;   ///< Flat per-(rule,premise): 1 when joined by OR
+    /// (rule, premise) pairs evaluated by the scalar path (expression LHS or variable RHS),
+    /// in rule then premise order. Rebuilt by buildPremiseSoA().
+    std::vector<std::pair<int, int>> scalar_premises_;
+    int total_premises_ = 0;           ///< Sum of premises across all rules
+    bool premise_index_stale_ = false; ///< Rules were appended since buildPremiseSoA()
 
     // Per-rule premise result tracking (for combining AND/OR)
     std::vector<bool> rule_results_; ///< [rule_idx] → current result
@@ -429,6 +436,10 @@ private:
     /// is PREPENDED only when every node is in use. Holds the index into
     /// pending_actions_ of each slot's action, -1 when empty.
     std::vector<int> action_slots_;
+    /// applyPendingActions scratch: each link's arrival order among this call's actions
+    /// (-1 between calls), and the winning pending-action index per arrival.
+    std::vector<int> link_arrival_;
+    std::vector<int> slot_winners_;
 
     /** @brief Read one premise attribute in control-rule units.
      * @param ctx Compatible initialized context with aligned arrays and a valid [0,5]

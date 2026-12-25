@@ -1014,8 +1014,12 @@ substeps (default 1, a fresh census every substep), and an accepted
 step's size seeds the next step's cache.
 
 Time integration defaults to forward Euler
-(`FV_TIME_INTEGRATION EULER`), because overall accuracy is capped by the
-spatial reconstruction and by the friction splitting. `RK2` selects
+(`FV_TIME_INTEGRATION EULER`) at first order, because overall accuracy is capped by the
+spatial reconstruction and by the friction splitting. With `FV_ORDER 2` it defaults to
+`RK2`: forward Euler amplifies the smooth waves that a second-order reconstruction no
+longer damps, and where friction is low they grow. A lake at rest over a submerged bump
+drifted by 6 % of its depth under Euler and settled under `RK2`. An `EULER` named in the
+model is kept. `RK2` selects
 Heun's strong-stability-preserving two-stage method, applied to the
 *whole* operator: two forward steps at the same \f$\Delta t\f$, averaged.
 Averaging the operator rather than splitting it keeps the semi-implicit
@@ -1172,15 +1176,18 @@ diagram)*
 - The **bed** is taken from its exact per-cell gradient rather than a limited
   one. Depth at a face is then the difference of two separately
   reconstructed quantities, which is what keeps them consistent.
-- A cell **without a three-cell stencil** — the end cell of a chain (an
-  ordinary junction ends a chain; only a virtual junction is crossed), an
+- The reconstruction is carried **across a pass-through junction** (§8.6.1)
+  whose two conduits share a section and meet at one bed level: each end cell
+  takes the other as its neighbor, and each node face presents the far cell's
+  state at that cell's own end. Such a junction is then the interior face it
+  stands for, as a virtual junction is. A junction with an offset, a change of
+  section, a third conduit, a structure, or a head of its own is not crossed.
+- A cell **without a three-cell stencil** — a cell at a junction that is not
+  crossed, at an outfall, a storage unit or a wall, an
   inactive cell, or a cell with a dry neighbor — is first order outright:
   centred face states and no centred bed source. Keeping such a cell on the
   second-order path with zeroed slopes gave it bed-extrapolated face depths
-  under a flat surface and a flat velocity, a scheme of neither order; at one
-  cell per conduit every cell is a chain end, and `FV_ORDER 2` then read a
-  larger error than `FV_ORDER 1` on a steady transcritical bump while the
-  choice of `FV_LIMITER` changed nothing.
+  under a flat surface and a flat velocity, a scheme of neither order.
 
 Because the two ends of a cell then see different reconstructed depths,
 the hydrostatic flux difference no longer cancels at rest by itself. A
@@ -2050,7 +2057,7 @@ file.
 | `FV_ORDER` | 1 | 1 or 2. Second order is MUSCL on \f$(\eta, v)\f$ with the guard of §8.5.6. |
 | `FV_LIMITER` | `MINMOD` | `MINMOD`, `VANLEER` or `SUPERBEE`, with `FV_ORDER 2`. |
 | `FV_SCALAR_SCHEME` | `MUSCL` | `UPWIND`, `MUSCL` or `QUICKEST_ULTIMATE`. |
-| `FV_TIME_INTEGRATION` | `EULER` | `EULER` or `RK2` (Heun, SSP). `RK2` disables local time stepping. |
+| `FV_TIME_INTEGRATION` | `EULER`; `RK2` with `FV_ORDER 2` | `EULER` or `RK2` (Heun, SSP). `RK2` disables local time stepping. |
 | `FV_SLOT_CELERITY` | 100 ft/s (30.48 m/s) | Pressurized wave celerity in project length units per second (absent or 0 selects the default, the same physical speed in either unit system); sets the slot width via (8-5) and doubles as the TPA acoustic celerity \f$a\f$ under `FV_PRESSURE_CLOSURE TPA` (§8.4.5) — the same physical dial either way. Slot storage share scales as 1/c²; values below the cap-implied celerity (≈ 22.5·√D ft/s for a circular pipe) are inert — WARNING 108 reports the override. Slot storage is itemized by the §8.7.1 diagnostics. With `FV_PRESSURIZED_IMPLICIT YES` the celerity leaves the time-step law entirely (§8.4.4) and becomes a pure accuracy dial. |
 | `FV_PRESSURE_CLOSURE` | `SLOT` | **Experimental** — `SLOT` or `TPA`. `TPA` selects the two-component pressure approach of §8.4.5: sub-atmospheric full-pipe flow behind a per-cell air-pathway regime flag. `SLOT` (the default) is bit-identical to the closure of §8.4.1–§8.4.2. Pair with `REPORT_SIGNED_HEADS YES` to see sub-atmospheric heads in the `.out` file. |
 | `FV_PRESSURIZED_IMPLICIT` | `NO` | **Experimental** — subject to slot program R2b; surfaced in the GUI as an experimental checkbox. Integrate the slot's acoustic pair implicitly on the pressurized subset (§8.4.4): full-bore head loss becomes slot-width invariant and pressurized reaches run at the advective time-step bound. CPU solver only; local time stepping stands down while the solve engages; a run that never pressurizes is bit-identical either way. Composes with `FV_PRESSURE_CLOSURE TPA` under the rules of §8.4.5. |

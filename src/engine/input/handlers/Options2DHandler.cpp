@@ -366,6 +366,13 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
             opts.lts_window_align = 0;
         else
             return "Unknown LTS_WINDOW_ALIGN: " + val + " (expected NO|YES)";
+    } else if (iequals(key, "FLUX_PRECISION")) {
+        if (iequals(val, "DOUBLE"))
+            opts.flux_precision = 0;
+        else if (iequals(val, "SINGLE"))
+            opts.flux_precision = 1;
+        else
+            return "Unknown FLUX_PRECISION: " + val + " (expected DOUBLE|SINGLE)";
     } else if (iequals(key, "AMR")) {
         if (iequals(val, "OFF"))
             opts.amr = 0;
@@ -378,6 +385,26 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
         if (!ok || !std::isfinite(x) || x < 0.0)
             return optionError(ERR_NUMBER, val, "AMR_TERRAIN_TOL (expected meters >= 0)");
         opts.amr_terrain_tol = x;
+    } else if (iequals(key, "AMR_TERRAIN_RATIO")) {
+        const double x = tryParseDouble(val, ok);
+        if (!ok || !std::isfinite(x) || x < 0.0)
+            return optionError(ERR_NUMBER, val, "AMR_TERRAIN_RATIO (expected >= 0)");
+        opts.amr_terrain_ratio = x;
+    } else if (iequals(key, "AMR_SURFACE_TOL")) {
+        const double x = tryParseDouble(val, ok);
+        if (!ok || !std::isfinite(x) || x < 0.0)
+            return optionError(ERR_NUMBER, val, "AMR_SURFACE_TOL (expected meters >= 0)");
+        opts.amr_surface_tol = x;
+    } else if (iequals(key, "AMR_INTERVAL")) {
+        const int k = tryParseInt(val, ok);
+        if (!ok || k < 1)
+            return optionError(ERR_NUMBER, val, "AMR_INTERVAL (expected an integer >= 1)");
+        opts.amr_interval = k;
+    } else if (iequals(key, "AMR_MIN_LEVEL")) {
+        const int k = tryParseInt(val, ok);
+        if (!ok || k < 0)
+            return optionError(ERR_NUMBER, val, "AMR_MIN_LEVEL (expected an integer >= 0)");
+        opts.amr_min_level = k;
     } else if (iequals(key, "THETA")) {
         const double th = tryParseDouble(val, ok);
         if (!ok || !std::isfinite(th) || th <= 0.0 || th > 1.0)
@@ -786,11 +813,16 @@ std::span<const char* const> current2DOptionKeys() {
         "SMAGORINSKY_CS",
         "EDDY_VISCOSITY_BACKGROUND",
         "MIXING_LENGTH_COEFFICIENT",
+        "FLUX_PRECISION",
         "RECONSTRUCTION_ORDER",
         "ORDER2_TIME_SCHEME",
         "LTS_WINDOW_ALIGN",
         "AMR",
         "AMR_TERRAIN_TOL",
+        "AMR_TERRAIN_RATIO",
+        "AMR_SURFACE_TOL",
+        "AMR_INTERVAL",
+        "AMR_MIN_LEVEL",
         "FRONT_REBUILD",
         "LAZY_SOURCE_LANDING",
         "INFIL_MEMORY",

@@ -61,7 +61,44 @@
   "xsect.hyd_radius": "read",
   "xsect.hyd_radius_from_area": "read",
   "xsect.section_factor": "read",
-  "xsect.width": "read"
+  "xsect.width": "read",
+  "coupling.for_provider": "read",
+  "link.xsect.geometry": "read",
+  "infrastructure.transects.stations": "read",
+  "reactions.coefficients.get_index": "read",
+  "reactions.species.get_index": "read",
+  "reactions.terms.get_index": "read",
+  "groundwater2d.boundary_flow": "read",
+  "groundwater2d.boundary_receipt": "read",
+  "groundwater2d.source_receipt": "read",
+  "groundwater2d.authored_boundary_receipt": "read",
+  "surface2d.boundary_flow": "read",
+  "surface2d.boundary_receipt": "read",
+  "surface2d.source_receipt": "read",
+  "surface2d.species_ledger": "read",
+  "infrastructure.lids.node_base_area": "read",
+  "save_schedule.legacy_omits": "read",
+  "passive_exchange.attempt": "read",
+  "passive_exchange.leg": "read",
+  "passive_exchange.pool": "read",
+  "passive_exchange.receipt": "read",
+  "passive_exchange.row": "read",
+  "refinement_forest.closure": "read",
+  "refinement_forest.leaves": "read",
+  "refinement_forest.node": "read",
+  "refinement_forest.rows": "read",
+  "refinement_forest.section": "read",
+  "refinement_forest.terrain_error": "read",
+  "refinement_forest.vertices": "read",
+  "xsect.from_transect": "read",
+  "xsect.from_curve": "read",
+  "xsect.from_street": "read",
+  "xsect.from_boundary": "read",
+  "xsect.from_link": "read",
+  "builder.to_solver": "write",
+  "heat.snapshot": "write",
+  "particle_tracker.available": "read",
+  "particle_tracker.locate": "read"
  },
  "element_names": {
   "nodes": "node",
@@ -190,6 +227,24 @@
      "y",
      "z",
      "triangles"
+    ]
+   }
+  },
+  "particle_tracker": {
+   "class": "ParticleTracker",
+   "construct": {
+    "via": "new",
+    "args": [
+     "results_path"
+    ]
+   }
+  },
+  "particle_trace": {
+   "class": "ParticleTrace",
+   "construct": {
+    "via": "new",
+    "args": [
+     "path"
     ]
    }
   }

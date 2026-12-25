@@ -1487,6 +1487,7 @@ struct ConfigurationSnapshot {
     openswmm::HeatConfigData heat;
     decltype(std::declval<EngineContext>().process_component_specs) components;
     decltype(std::declval<EngineContext>().ard_config) ard; ///< ARD transport settings and rows
+    decltype(std::declval<EngineContext>().rainfall_2d) rainfall_2d; ///< [2D_RAINFALL] rows
     std::array<std::array<double, 12>, 4> monthly_adjustments{};
     double shortwave_now = 0.0, cloud_now = 0.0;
     Thermal2DAuthoring thermal_2d;
@@ -1506,8 +1507,8 @@ struct ConfigurationSnapshot {
         : owner(engine), options(ctx.options), climate(ctx.climate_state),
           snow(ctx.snowpacks.config), meteorology(ctx.snowpacks.meteorology), heat(ctx.heat_config),
           components(ctx.process_component_specs), ard(ctx.ard_config),
-          shortwave_now(ctx.heat_state.shortwave_now), cloud_now(ctx.heat_state.cloud_now),
-          thermal_2d(ctx) {
+          rainfall_2d(ctx.rainfall_2d), shortwave_now(ctx.heat_state.shortwave_now),
+          cloud_now(ctx.heat_state.cloud_now), thermal_2d(ctx) {
         const double* source[] = {ctx.adjust_temp, ctx.adjust_evap, ctx.adjust_rain,
                                   ctx.adjust_hydcon};
         for (int row = 0; row < 4; ++row)
@@ -1602,7 +1603,9 @@ SWMM_ENGINE_API int swmm_config_snapshot_restore(SWMM_Engine engine, SWMM_Config
             auto heat = source.heat;
             auto components = source.components;
             auto ard = source.ard;
+            auto rainfall_2d = source.rainfall_2d;
             auto thermal2d = source.thermal_2d;
+            ctx.rainfall_2d = std::move(rainfall_2d);
             ctx.options = std::move(options);
             ctx.climate_state = std::move(climate);
             ctx.snowpacks.config = std::move(snow);

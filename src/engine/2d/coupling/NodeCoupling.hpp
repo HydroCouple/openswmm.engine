@@ -64,6 +64,11 @@ struct CouplingPoint {
     double area;        ///< Effective exchange area (m²)
     bool is_outfall;    ///< True if the SWMM node is an outfall
     bool has_flap_gate; ///< True if outfall has a flap gate
+    /// Outfall with no incident hydraulic link (fed by subcatchments, inflows or the API
+    /// alone): one-way delivery. Its net inflow discharges onto its cells; the surface is
+    /// not its tailwater and cannot drain into it. Derived from the links at resolve time,
+    /// so it is not part of the checkpoint identity.
+    bool discharge_only = false;
     /// True when the input authored an explicit AREA token for this point;
     /// false = defaulted. COUPLING_AREA AUTO (clamp(1.25 × largest connected
     /// conduit area, 0.05, 2.0) m²) replaces the area of every junction point

@@ -384,6 +384,65 @@ TEST(SweReconstruction, SlopingLakeRemainsStillOnIrregularRotatedTin) {
     }
 }
 
+// The depth follows the limited surface less the cell's bed slope (#388). Over a curved bed on a
+// triangle mesh, each face's reconstructed bed (surface less depth at its midpoint) is then the
+// mean of the face's two vertex elevations, the same from both sides, wherever the surface is
+// limited or not. A depth fitted and limited on its own gave a bed step at every face and clipped
+// the smooth depth maximum this bowl has near its middle.
+TEST(SweReconstruction, FaceBedsAgreeOverACurvedBed) {
+    for (double angle : {0., 64. * std::acos(-1.) / 180}) {
+        auto m = irregular(angle);
+        for (int v = 0; v < m.n_vertices(); ++v) {
+            const double x = std::cos(angle) * m.vx[v] + std::sin(angle) * m.vy[v] - 3.6,
+                         y = -std::sin(angle) * m.vx[v] + std::cos(angle) * m.vy[v] - 4.3;
+            m.vz[v] = .02 * (x * x + y * y);
+        }
+        buildMeshTopology(m);
+        SurfaceStateData state;
+        state.resize(m.n_cells(), m.n_vertices());
+        for (int i = 0; i < m.n_cells(); ++i) {
+            state.head[i] = 2 + .05 * m.tri_cx[i] - .04 * m.tri_cy[i];
+            state.depth[i] = state.head[i] - m.tri_cz[i];
+            state.volume[i] = m.tri_area[i] * state.depth[i];
+        }
+        SolverOptions2D opts;
+        opts.momentum = Momentum2D::FULL_SWE;
+        opts.reconstruction_order = 2;
+        opts.lts_tiers = 1;
+        opts.num_threads = 1;
+        ExplicitInertialSolver solver;
+        solver.initialize(m, state, opts);
+        ExplicitInertialSolverTestAccess::gradients(solver);
+        int faces = 0, limited = 0, corners = 0;
+        for (int i = 0; i < m.n_cells(); ++i) {
+            // A corner cell with one neighbor has no fit and stays first order.
+            int neighbours = 0;
+            for (int e = 0; e < 3; ++e)
+                neighbours += m.cell_neighbour(i, e) >= 0;
+            if (neighbours < 2) {
+                ++corners;
+                continue;
+            }
+            const auto g = ExplicitInertialSolverTestAccess::gradient(solver, i);
+            limited += std::hypot(g[0] - .05, g[1] + .04) > 1e-9;
+            for (int e = 0; e < 3; ++e) {
+                int a, b;
+                m.cell_edge_vertices(i, e, a, b);
+                const double ax = .5 * (m.vx[a] + m.vx[b]) - m.tri_cx[i];
+                const double ay = .5 * (m.vy[a] + m.vy[b]) - m.tri_cy[i];
+                const double eta = state.head[i] + g[0] * ax + g[1] * ay;
+                const double h = state.depth[i] + g[2] * ax + g[3] * ay;
+                EXPECT_NEAR(eta - h, .5 * (m.vz[a] + m.vz[b]), 1e-12)
+                    << "cell=" << i << " edge=" << e;
+                ++faces;
+            }
+        }
+        EXPECT_EQ(corners, 2);
+        EXPECT_EQ(faces, 3 * (m.n_cells() - corners));
+        EXPECT_GT(limited, 0); // the claim covers limited surfaces too
+    }
+}
+
 // Under RK2 the wall trace is the stage-begin reconstruction. (HANCOCK advances it half a step;
 // the lake-at-rest strips with walls in test_2d_lake_at_rest_order2 cover that trace.)
 TEST(SweReconstruction, WallPressureUsesReconstructedBeginningState) {

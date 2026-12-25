@@ -197,16 +197,22 @@ std::string parseAquiferOptionsLine(const std::vector<std::string>& tokens, GwOp
         opts.base_step_set = false;
         return {};
     }
-    if (iequals(k, "GW_BASE_STEP") || iequals(k, "GW_MAX_STEP")) {
+    if (iequals(k, "GW_CHECK_MARGIN") && iequals(v, "AUTO")) {
+        opts.check_margin = 0;
+        return {};
+    }
+    if (iequals(k, "GW_BASE_STEP") || iequals(k, "GW_MAX_STEP") || iequals(k, "GW_CHECK_MARGIN")) {
         double seconds = 0;
         if (!num(v, seconds) || seconds <= 0)
             return input::token_error(ERR_NUMBER, v,
                                       "[2D_AQUIFER_OPTIONS] " + k + " (" +
-                                          (iequals(k, "GW_BASE_STEP") ? "AUTO or " : "") +
+                                          (iequals(k, "GW_MAX_STEP") ? "" : "AUTO or ") +
                                           "a finite positive duration in seconds)");
         if (iequals(k, "GW_BASE_STEP")) {
             opts.base_step = seconds;
             opts.base_step_set = true;
+        } else if (iequals(k, "GW_CHECK_MARGIN")) {
+            opts.check_margin = seconds;
         } else {
             opts.max_step = seconds;
         }
@@ -2073,6 +2079,8 @@ void writeSubsurfaceSections(const SubsurfaceConfig& cfg,
             kv("GW_BASE_STEP", clock_seconds(cfg.options.base_step));
         if (cfg.options.max_step != d.max_step)
             kv("GW_MAX_STEP", clock_seconds(cfg.options.max_step));
+        if (cfg.options.check_margin > 0)
+            kv("GW_CHECK_MARGIN", clock_seconds(cfg.options.check_margin));
         if (cfg.options.budget_fraction != d.budget_fraction)
             kv("GW_BUDGET_FRACTION", clock_seconds(cfg.options.budget_fraction));
         if (cfg.options.head_tolerance != d.head_tolerance)

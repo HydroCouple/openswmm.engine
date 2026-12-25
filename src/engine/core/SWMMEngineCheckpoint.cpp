@@ -2406,6 +2406,13 @@ SWMMEngine::continuationModel(double record_time,
         a(lc.pavement);
     else
         a.sequence(lc.pavement, [&](auto& p) { a(p[0], p[1], p[2], p[3], p[4], p[5]); });
+    // Keep the model identity of older checkpoints when there is no [2D_RAINFALL] row.
+    if (!ctx_.rainfall_2d.empty()) {
+        std::string profile = "2D rainfall by region v1";
+        a(profile);
+        for (auto row : ctx_.rainfall_2d)
+            a(row.tag, row.gage, row.factor);
+    }
     // Keep the model identity of older checkpoints when no rain barrel is covered.
     if (std::any_of(lc.storage.begin(), lc.storage.end(),
                     [](const auto& s) { return s[4] != 0.0; }))
@@ -2716,6 +2723,8 @@ std::string SWMMEngine::enableCheckpointingImpl(
 #ifdef OPENSWMM_HAS_2D
         require(!live_passive_exchange_ || !stage,
                 "Live checkpoint cannot also attach a source stage.");
+        require(!surface_router_.amrDynamic(),
+                "Checkpoints are not available while AMR DYNAMIC coarsens the 2D mesh.");
 #endif
         require(
             !split_,

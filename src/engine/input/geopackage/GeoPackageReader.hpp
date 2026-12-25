@@ -68,10 +68,13 @@ XsectShape parse_xsect_shape(const std::string& s);
  * @param scratch_dir    Directory for materialised scratch files
  *                       (sibling of the source `.gpkg`). Pass empty to
  *                       skip Part D hydration.
+ * @param resources_dir  Folder the model's stored input files are restored
+ *                       into; empty for `<gpkg>.resources`, the working
+ *                       copy's.
  * @returns 0 on success, non-zero on error.
  */
 int read_model(sqlite3* db, SimulationContext& ctx, const std::string& simulation_id,
-               const std::string& scratch_dir = "");
+               const std::string& scratch_dir = "", const std::string& resources_dir = "");
 
 /**
  * @brief Convenience: open a GeoPackage file and read a model.

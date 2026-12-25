@@ -39,7 +39,12 @@
 #ifndef OPENSWMM_ENGINE_2D_I_SURFACE_SOLVER_HPP
 #define OPENSWMM_ENGINE_2D_I_SURFACE_SOLVER_HPP
 
+#include <functional>
 #include <vector>
+
+namespace openswmm {
+struct InfiltrationHistory;
+}
 
 namespace openswmm::twoD {
 
@@ -203,7 +208,9 @@ public:
         kHostMass = 1u << 16,   ///< transport.cell_mass, n_species rows of n_cells
         kHostRunoff = 1u << 17, ///< transport.cell_runoff_vol, where the model sizes it
         kHostTransport = kHostMass | kHostRunoff,
-        kHostAll = kLedgerAll | kHostSurface | kHostTransport
+        /// state.infil_rate, once the backend refreshes the infiltration (refreshInfiltration).
+        kHostInfilRate = 1u << 18,
+        kHostAll = kLedgerAll | kHostSurface | kHostTransport | kHostInfilRate
     };
 
     /// The router's ledgers a backend may hold on the device (bindLedgers). The router owns the
@@ -219,6 +226,8 @@ public:
         std::vector<double>* subcatch_recharge = nullptr;
         /// Cell -> subcatchment, -1 for none.
         const std::vector<int>* cell_subcatch = nullptr;
+        /// Rainfall volume per cell (m³), cumulative; booked by a fold that asks for rainfall.
+        std::vector<double>* rain_cumulative = nullptr;
     };
 
     /// One mass-balance fold (plan S3). The backend adds its pending applied ledgers into the bound
@@ -229,6 +238,25 @@ public:
         double* block_partials = nullptr; ///< 4 doubles per block; the backend writes slots 1 and 2
         int nblocks = 0;                  ///< (cells + kLedgerBlock - 1) / kLedgerBlock
         bool infiltration = false;        ///< the router books infiltration this run
+        double dt = 0.0;                  ///< the accepted batch span (s)
+        /// Also book the held rainfall over dt: slot 0 of every block (m³/s) and the bound
+        /// rain_cumulative. The router asks only when the cell's rate is the whole of its rain.
+        bool rainfall = false;
+    };
+
+    /// One refresh of the held infiltration rates (refreshInfiltration).
+    struct InfiltrationRefresh {
+        /// Copies the kernels' parameters and histories out of the router's bank. The backend
+        /// calls it once, at the refresh that takes them over.
+        std::function<void(InfiltrationHistory&)> export_history;
+        /// The depths the host has offered since its last refresh, at the hand-over; else null.
+        const std::vector<double>* offered_since = nullptr;
+        double dt = 0.0;             ///< the interval the new offer advances the histories by (s)
+        double commit_span = 0.0;    ///< span accounted since the last refresh; 0 commits nothing
+        bool applied_memory = false; ///< INFIL_MEMORY APPLIED
+        double infil_factor = 1.0;   ///< pattern factors of this instant
+        double recovery_factor = 1.0;
+        double feet_per_metre = 0.0, metres_per_foot = 0.0; ///< the bank's own conversions
     };
 
     /**
@@ -248,6 +276,19 @@ public:
      */
     virtual bool foldLedgers(const LedgerFold& fold) {
         (void)fold;
+        return false;
+    }
+
+    /**
+     * @brief Commit and refresh the held infiltration rates where the backend keeps the depths.
+     * @return false when the backend leaves infiltration to the host; the router then runs
+     * Infil2D::commitApplied and updateRates. The answer is the same for the whole run.
+     * @note The same kernels in the same order per cell as those two calls. From the first refresh
+     * that returns true the backend owns the histories, the rates (state.infil_rate is pulled with
+     * kHostInfilRate) and the offered depths, which its foldLedgers accumulates.
+     */
+    virtual bool refreshInfiltration(const InfiltrationRefresh& refresh) {
+        (void)refresh;
         return false;
     }
 

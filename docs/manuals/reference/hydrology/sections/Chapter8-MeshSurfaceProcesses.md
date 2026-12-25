@@ -78,6 +78,12 @@ and the number of cells that received inverse-distance weights. The
 environment variable `OPENSWMM_2D_RAINFALL_MODE` (`natural`, `nearest`,
 `system`, `none`) overrides the deck key at initialisation.
 
+A `[2D_RAINFALL]` row (`TAG GAGE [FACTOR]`) takes precedence over every mode
+for the cells carrying its tag: they receive that gage's intensity times the
+factor, with no interpolation. The other cells keep the mode's value, so
+`NONE` with rows rains on the tagged regions only. See
+@ref engine_manual_sect_2D_RAINFALL "[2D_RAINFALL]".
+
 ### 8.2.2 The weights
 
 Gage positions do not change during a run, so the interpolation is split into
@@ -309,15 +315,15 @@ that do not spell one by `[2D_OPTIONS] INFIL_DESTINATION`:
 |---|---|
 | `LOST` (default) | Leaves the modelled system; booked as the 2D surface ledger's infiltration loss |
 | `SUBCATCH_AQUIFER` | Recharges the legacy per-subcatchment aquifer of @ref hydrology_ref_ch5_groundwater "Chapter 5" that contains the cell |
-| `AQUIFER_2D` | Recharges the two-zone mesh aquifer of Chapter 9 |
 
 The writer emits `DEST` only for rows that spelled it, so a deck round-trips
 unchanged.
 
-**`AQUIFER_2D`** is legal exactly when a `[2D_AQUIFER]` section resolved.
-Without one it is refused with a message naming the section to add, rather
-than read as `LOST`: silently draining a model the author believed was
-recharging is the worse failure.
+**There is no destination for the mesh aquifer.** The value `AQUIFER_2D`,
+which routed a row's water to the Chapter 9 aquifer, has been refused since
+2026-10-05, on a row and in `INFIL_DESTINATION` alike: cells under a
+`[2D_AQUIFER]` now belong to the aquifer, which computes their intake itself
+(below), so a surface row on them has nothing left to decide.
 
 **`SUBCATCH_AQUIFER`** resolves each routed cell to the subcatchment whose
 `[Polygons]` contain its centroid (ray-crossing test in map units); the first
@@ -333,16 +339,23 @@ not yet drained remainder is the "in flight" row. Because a subcatchment's
 aquifer has one owner, the destination is refused alongside the registered
 `org.hydrocouple.openswmm.integrated2d` component or a `[2D_AQUIFER]`.
 
-**The aquifer owns infiltration.** With a `[2D_AQUIFER]` present, *every*
-infiltrating cell's water is booked to the cell's aquifer column — in the
-active tier and in the lazy tier alike — whatever its `DEST` token says.
-`LOST` then reads as `AQUIFER_2D`. That is what a user means by putting an
-aquifer under the mesh, and it keeps the water to one owner. The 2D surface
-ledger still prints the volume as "Infiltration Loss", since it left the
-surface; the same volume appears as "Infiltration Inflow" in the aquifer's own
-block (Chapter 9 §9.10).
+**The aquifer owns the cells it covers.** A cell that a `[2D_AQUIFER]` row
+covers takes no infiltration row: the aquifer publishes the cell's intake
+capacity from its own unsaturated column at every infiltration refresh
+(Chapter 9 §9.4, and §9.7 for what the column rejects), and the water the
+surface delivers is booked to that column, in the active tier and in the lazy
+tier alike. The `*` and tag rows of `[2D_INFILTRATION_DEFAULTS]` skip such
+cells, and the run reports how many cells each row applied to and how many it
+skipped; a `[2D_INFILTRATION]` row naming a method for one is refused. The
+rows, and their `DEST`, still govern the cells no aquifer row covers. That is
+what a user means by putting an aquifer under the mesh, and it keeps the water
+to one owner. `[2D_OPTIONS] INFILTRATION NO` takes the ownership away with
+everything else: no cell infiltrates and the aquifer receives no recharge,
+which the run reports as a warning. The 2D surface ledger still prints the
+volume as "Infiltration Loss", since it left the surface; the same volume
+appears as "Infiltration Inflow" in the aquifer's own block (Chapter 9 §9.10).
 
-<!-- source: src/engine/2d/infil/Infil2D.hpp:80-95 (Infil2DDest and the aquifer-owns note), :127-131 (dest_explicit), :207-217 (setAquifer2DAvailable); src/engine/2d/infil/Infil2D.cpp:76-87 (AQUIFER_2D refusal); src/engine/2d/SurfaceRouter2D.cpp:1017-1021 (availability), :1022-1128 (SUBCATCH_AQUIFER: one-owner refusals :1040-1071, point-in-polygon :1073-1126), :2085-2093 (per-subcatchment accumulation from the applied depth), :2143-2155 (delivered vs in flight); src/engine/2d/SurfaceRouter2D.hpp:292-313 (subcatchRecharge, drainSubcatchRecharge); src/engine/core/SWMMEngine.cpp:3814-3845 (delivery at the runoff step); src/engine/2d/solver/ExplicitInertialSolver.cpp:555-563 (lazy tier booking), :1347-1357 (active tier booking); src/engine/2d/data/SolverOptions2D.hpp:295-300 -->
+<!-- source: src/engine/2d/infil/Infil2D.hpp:80-95 (Infil2DDest and the aquifer-owns note), :127-131 (dest_explicit), :207-217 (setAquifer2DAvailable); src/engine/2d/infil/Infil2D.cpp:89-97 (AQUIFER_2D refusal), :275-319 (rows skip aquifer-owned cells), :367-373 (cell override refused), :385-390 (aquifer owner); src/engine/2d/SurfaceRouter2D.cpp:1736-1752 (ownership from coverage; INFIL_DESTINATION AQUIFER_2D refused), :1873-1880 (INFILTRATION NO warning); src/engine/2d/subsurface/SubsurfaceSolver.cpp (publishInfiltration, sourceInfiltrationCapacity); src/engine/2d/SurfaceRouter2D.cpp:1017-1021 (availability), :1022-1128 (SUBCATCH_AQUIFER: one-owner refusals :1040-1071, point-in-polygon :1073-1126), :2085-2093 (per-subcatchment accumulation from the applied depth), :2143-2155 (delivered vs in flight); src/engine/2d/SurfaceRouter2D.hpp:292-313 (subcatchRecharge, drainSubcatchRecharge); src/engine/core/SWMMEngine.cpp:3814-3845 (delivery at the runoff step); src/engine/2d/solver/ExplicitInertialSolver.cpp:555-563 (lazy tier booking), :1347-1357 (active tier booking); src/engine/2d/data/SolverOptions2D.hpp:295-300 -->
 
 ## 8.5 Evaporation on the mesh
 
@@ -446,7 +459,7 @@ on drying cells. The C API's `*_get_cum_bulk` reports the former.
 | Infiltration | `CONSTANT` | Fixed rate, stored as a degenerate Horton state | \status{Implemented} |
 | Destination | `LOST` | Exit from the modelled system | \status{Implemented} |
 | Destination | `SUBCATCH_AQUIFER` | Delivered to the containing subcatchment's Chapter 5 aquifer at the runoff step | \status{Implemented} |
-| Destination | `AQUIFER_2D` | Delivered to the Chapter 9 mesh aquifer; owns all infiltration when present | \status{Implemented} |
+| Destination | `AQUIFER_2D` | Refused since 2026-10-05; cells under a `[2D_AQUIFER]` belong to the aquifer, which computes their intake (§8.4) | \status{Retired} |
 | Destination | Exfiltration (negative rate) from the ground to the mesh | Not a destination; the sink floors at zero. Return flow arrives through the Chapter 9 aquifer instead | \status{Retired} |
 | Evaporation | `YES` | Forcing only | \status{Implemented} |
 | Evaporation | `CLIMATE` | Project `[EVAPORATION]` rate on unforced cells | \status{Implemented} |
@@ -470,7 +483,8 @@ on drying cells. The C API's `*_get_cum_bulk` reports the former.
 The design record is `plans/TWO_ZONE_GROUNDWATER_EXPLICIT_LTS_PLAN_2026-08-15.md`
 §5.5 (decisions D-I1 to D-I6). Two of its statements are superseded and this
 chapter follows the code: D-I4's "`LOST` is the only destination accepted" was
-amended when `SUBCATCH_AQUIFER` and `AQUIFER_2D` landed (§8.4), and the
+amended when `SUBCATCH_AQUIFER` and `AQUIFER_2D` landed (§8.4; `AQUIFER_2D`
+has since been retired), and the
 sequential sink ordering is realised as the summed, floored update (8-6).
 
 <!-- source: src/engine/2d/SurfaceRouter2D.hpp:245-253, :266-270; src/engine/2d/SurfaceRouter2D.cpp:202 (initialize), :1300 (coAdvanceStep), :1932 (updateRainfall), :2053 (accumulateMassBalance); src/engine/2d/infil/Infil2D.hpp:21-24, :40-41 -->

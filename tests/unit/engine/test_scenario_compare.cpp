@@ -326,6 +326,38 @@ TEST(ScenarioCompare, ListsAndText) {
     expectGolden(gpkg, "lists_text");
 }
 
+// A removed rule is listed as removed; rules put in another order change only the rules' order
+// object. With ListsAndText's added and edited rules, every rule change compare sees.
+TEST(ScenarioCompare, RulesRemovedAndReordered) {
+    const auto has = [](const std::vector<scn::Change>& changes, const std::string& id,
+                        const std::string& change) {
+        for (const auto& c : changes)
+            if (c.kind == "rule" && c.id == id && c.change == change)
+                return true;
+        return false;
+    };
+    {
+        const fs::path gpkg = project("rule_removed");
+        reimport(gpkg, {{R"(RULE PUMP_OFF\n[^\[]*)", ""}});
+        Db db(gpkg);
+        const auto changes = scn::compare(db.get(), "", "");
+        EXPECT_TRUE(has(changes, "PUMP_OFF", "removed")) << toJson(changes);
+        EXPECT_TRUE(has(changes, "#order", "modified")) << toJson(changes);
+        EXPECT_EQ(changes.size(), 2u) << toJson(changes);
+    }
+    {
+        const fs::path gpkg = project("rules_reordered");
+        reimport(gpkg, {{R"(RULE PUMP_ON\n[^\[]*)",
+                         "RULE PUMP_OFF\nIF NODE ST1 DEPTH < 1\nTHEN PUMP P1 STATUS = OFF\n"
+                         "PRIORITY 1\n\nRULE PUMP_ON\nIF NODE ST1 DEPTH > 4\n"
+                         "THEN PUMP P1 STATUS = ON\nPRIORITY 1\n\n"}});
+        Db db(gpkg);
+        const auto changes = scn::compare(db.get(), "", "");
+        EXPECT_TRUE(has(changes, "#order", "modified")) << toJson(changes);
+        EXPECT_EQ(changes.size(), 1u) << "no rule's text changed: " << toJson(changes);
+    }
+}
+
 // A mesh edit lists row counts and the extent of the changed vertices; moved vertices or other
 // cell corners mean the mesh was built again.
 TEST(ScenarioCompare, MeshEdits) {

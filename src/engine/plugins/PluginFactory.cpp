@@ -560,6 +560,9 @@ int PluginFactory::prepare_all(SimulationContext& ctx) {
         const int rc = p->prepare(ctx);
         if (rc != 0)
             last_err = rc;
+        // An output that keeps control actions with the run gets them for this run (the first).
+        else if (!ctx.control_sink)
+            ctx.control_sink = dynamic_cast<ControlRecordSink*>(p);
     }
     for (auto* p : report_plugins_) {
         if (p->state() != PluginState::VALIDATED)
@@ -601,6 +604,9 @@ int PluginFactory::update_all(const SimulationSnapshot& snapshot) {
 // ============================================================================
 
 int PluginFactory::finalize_all(SimulationContext& ctx) {
+    // Nothing more is recorded once the outputs close.
+    ctx.control_sink = nullptr;
+    ctx.control_kept.clear();
     int last_err = 0;
     for (auto* p : output_plugins_) {
         const int rc = p->finalize(ctx);

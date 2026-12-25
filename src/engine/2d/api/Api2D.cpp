@@ -69,6 +69,10 @@ int inactive2DError(openswmm::SWMMEngine& eng) {
     if (!router2d.isActive())                                                                      \
     return inactive2DError(*eng)
 
+// Forcing guard: the setters write host arrays only, so they pull nothing. Going through
+// CHECK_2D_ACTIVE cost a device round trip per cell (#411).
+#define CHECK_2D_FORCING(eng) CHECK_2D_COUNTERS(eng)
+
 // Mesh-data edit/query guard: requires a parsed mesh but NOT an initialized
 // solver, so these operations work in the OPENED state the GUI keeps the
 // engine in. Solver-state readers keep using CHECK_2D_ACTIVE.
@@ -221,6 +225,8 @@ int swmm_2d_vertex_get_xyz_bulk(SWMM_Engine engine, double* x, double* y, double
 int swmm_2d_set_vertex_z(SWMM_Engine engine, int idx, double z) {
     GET_ENGINE(engine);
     CHECK_2D_MESH(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     CHECK_VERT_IDX(idx, router2d);
 
     auto& m = router2d.mesh();
@@ -232,6 +238,8 @@ int swmm_2d_set_vertex_z(SWMM_Engine engine, int idx, double z) {
 int swmm_2d_set_vertex_z_bulk(SWMM_Engine engine, const double* z, int count) {
     GET_ENGINE(engine);
     CHECK_2D_MESH(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     if (!z)
         return SWMM_ERR_BADPARAM;
 
@@ -358,6 +366,8 @@ int swmm_2d_triangle_get_centroid(SWMM_Engine engine, int idx, double* cx, doubl
 int swmm_2d_set_triangle_mannings(SWMM_Engine engine, int idx, double n) {
     GET_ENGINE(engine);
     CHECK_2D_MESH(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     CHECK_TRI_IDX(idx, router2d);
     if (!(n > 0.0))
         return SWMM_ERR_BADPARAM;
@@ -380,6 +390,8 @@ int swmm_2d_triangle_get_init_depth(SWMM_Engine engine, int idx, double* d) {
 int swmm_2d_set_triangle_init_depth(SWMM_Engine engine, int idx, double d) {
     GET_ENGINE(engine);
     CHECK_2D_MESH(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     CHECK_TRI_IDX(idx, router2d);
     if (!(d >= 0.0))
         return SWMM_ERR_BADPARAM;
@@ -402,6 +414,8 @@ int swmm_2d_triangle_get_init_hgl(SWMM_Engine engine, int idx, double* hgl) {
 int swmm_2d_set_triangle_init_hgl(SWMM_Engine engine, int idx, double hgl) {
     GET_ENGINE(engine);
     CHECK_2D_MESH(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     CHECK_TRI_IDX(idx, router2d);
     if (std::isinf(hgl))
         return SWMM_ERR_BADPARAM;
@@ -425,6 +439,8 @@ int swmm_2d_triangle_get_init_velocity(SWMM_Engine engine, int idx, double* u, d
 int swmm_2d_set_triangle_init_velocity(SWMM_Engine engine, int idx, double u, double v) {
     GET_ENGINE(engine);
     CHECK_2D_MESH(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     CHECK_TRI_IDX(idx, router2d);
     if (!std::isfinite(u) || !std::isfinite(v))
         return SWMM_ERR_BADPARAM;
@@ -582,6 +598,8 @@ int swmm_2d_triangle_get_coupled_node(SWMM_Engine engine, int tri_idx, int* node
 int swmm_2d_set_vertex_coupled_node(SWMM_Engine engine, int vertex_idx, const char* node_name) {
     GET_ENGINE(engine);
     CHECK_2D_MESH(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     CHECK_VERT_IDX(vertex_idx, router2d);
 
     auto& m = router2d.mesh();
@@ -697,6 +715,8 @@ int swmm_2d_get_vertex_coupling_cd(SWMM_Engine engine, int vertex_idx, double* c
 int swmm_2d_set_vertex_coupling_cd(SWMM_Engine engine, int vertex_idx, double cd) {
     GET_ENGINE(engine);
     CHECK_2D_MESH(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     CHECK_VERT_IDX(vertex_idx, router2d);
     if (!(cd > 0.0))
         return SWMM_ERR_BADPARAM;
@@ -720,6 +740,8 @@ int swmm_2d_get_vertex_coupling_area(SWMM_Engine engine, int vertex_idx, double*
 int swmm_2d_set_vertex_coupling_area(SWMM_Engine engine, int vertex_idx, double area) {
     GET_ENGINE(engine);
     CHECK_2D_MESH(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     CHECK_VERT_IDX(vertex_idx, router2d);
     if (!(area > 0.0))
         return SWMM_ERR_BADPARAM;
@@ -785,6 +807,18 @@ int swmm_2d_get_rainfall_weights(SWMM_Engine engine, int idx, int* method, int* 
     if (!method || !count || capacity < 0 || (capacity > 0 && (!gage_indices || !weights)))
         return SWMM_ERR_BADPARAM;
 
+    const auto& tagged = router2d.tagRain();
+    const auto at = std::lower_bound(tagged.cell.begin(), tagged.cell.end(), idx);
+    if (at != tagged.cell.end() && *at == idx) {
+        const auto k = static_cast<std::size_t>(at - tagged.cell.begin());
+        *method = 3;
+        *count = 1;
+        if (capacity > 0) {
+            gage_indices[0] = tagged.gage[k];
+            weights[0] = tagged.factor[k];
+        }
+        return SWMM_OK;
+    }
     const auto mode = router2d.options().rainfall_mode;
     const auto& interp = router2d.rainfallInterpolator();
     if ((mode != openswmm::twoD::RainfallMode::NATURAL_NEIGHBOUR &&
@@ -1056,6 +1090,8 @@ int swmm_2d_get_edge_conveyance(SWMM_Engine engine, int tri, int edge, double* c
 int swmm_2d_set_edge_conveyance(SWMM_Engine engine, int tri, int edge, double conveyance) {
     GET_ENGINE(engine);
     CHECK_2D_MESH(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     CHECK_TRI_IDX(tri, router2d);
     CHECK_EDGE_IDX(tri, edge, router2d);
     if (!(conveyance >= 0.0 && conveyance <= 1.0))
@@ -1411,7 +1447,9 @@ static bool forcingOwned(const openswmm::twoD::SurfaceRouter2D& router, int chan
 
 int swmm_2d_force_rainfall(SWMM_Engine engine, int idx, double value, int mode, int persist) {
     GET_ENGINE(engine);
-    CHECK_2D_ACTIVE(eng);
+    CHECK_2D_FORCING(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     CHECK_TRI_IDX(idx, router2d);
     if (!std::isfinite(value) || mode < SWMM_FORCING_NONE || mode > SWMM_FORCING_ADD ||
         (persist != SWMM_FORCING_RESET && persist != SWMM_FORCING_PERSIST))
@@ -1434,7 +1472,9 @@ int swmm_2d_force_rainfall(SWMM_Engine engine, int idx, double value, int mode, 
 
 int swmm_2d_force_rainfall_uniform(SWMM_Engine engine, double value, int mode, int persist) {
     GET_ENGINE(engine);
-    CHECK_2D_ACTIVE(eng);
+    CHECK_2D_FORCING(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     if (!std::isfinite(value) || mode < SWMM_FORCING_NONE || mode > SWMM_FORCING_ADD ||
         (persist != SWMM_FORCING_RESET && persist != SWMM_FORCING_PERSIST))
         return SWMM_ERR_BADPARAM;
@@ -1457,9 +1497,55 @@ int swmm_2d_force_rainfall_uniform(SWMM_Engine engine, double value, int mode, i
     return SWMM_OK;
 }
 
+int swmm_2d_force_rainfall_bulk(SWMM_Engine engine, const int* idx, const double* values, int count,
+                                int mode, int persist) {
+    GET_ENGINE(engine);
+    CHECK_2D_FORCING(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
+    const int nt = router2d.mesh().n_triangles();
+    if (count < 0 || (count > 0 && !values) || (!idx && count != nt) || mode < SWMM_FORCING_NONE ||
+        mode > SWMM_FORCING_ADD ||
+        (persist != SWMM_FORCING_RESET && persist != SWMM_FORCING_PERSIST))
+        return SWMM_ERR_BADPARAM;
+    // Every entry is checked before any is stored: a refused call changes nothing.
+    for (int k = 0; k < count; ++k) {
+        if (idx && (idx[k] < 0 || idx[k] >= nt))
+            return SWMM_ERR_BADINDEX;
+        if (!std::isfinite(values[k]))
+            return SWMM_ERR_BADPARAM;
+    }
+    if (count == 0)
+        return SWMM_OK;
+    if (!router2d.state().runtime_forcings.rows.empty()) {
+        if (!idx && forcingOwned(router2d, 1, -1))
+            return SWMM_ERR_BADPARAM;
+        for (int k = 0; idx && k < count; ++k)
+            if (forcingOwned(router2d, 1, idx[k]))
+                return SWMM_ERR_BADPARAM;
+    }
+    if (eng->livePassiveExchange() && eng->livePassiveExchange()->preflightsHistory())
+        return SWMM_ERR_LIFECYCLE;
+    router2d.prepareOneShotForcing(eng->context());
+
+    auto& s = const_cast<openswmm::twoD::SurfaceStateData&>(router2d.state());
+    for (int k = 0; k < count; ++k) {
+        const auto i = static_cast<std::size_t>(idx ? idx[k] : k);
+        s.rainfall_forced.set(i, static_cast<int8_t>(mode));
+        s.rainfall_force_val.set(i, values[k]);
+        s.rainfall_persist.set(i, static_cast<int8_t>(persist));
+    }
+    s.forcing_dirty = true;
+    s.forcing_step_sync = true;
+    s.forcing_ever_set = true;
+    return SWMM_OK;
+}
+
 int swmm_2d_force_evap(SWMM_Engine engine, int idx, double value, int mode, int persist) {
     GET_ENGINE(engine);
-    CHECK_2D_ACTIVE(eng);
+    CHECK_2D_FORCING(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     CHECK_TRI_IDX(idx, router2d);
     if (!std::isfinite(value) || mode < SWMM_FORCING_NONE || mode > SWMM_FORCING_ADD ||
         (persist != SWMM_FORCING_RESET && persist != SWMM_FORCING_PERSIST))
@@ -1482,7 +1568,9 @@ int swmm_2d_force_evap(SWMM_Engine engine, int idx, double value, int mode, int 
 
 int swmm_2d_force_evap_uniform(SWMM_Engine engine, double value, int mode, int persist) {
     GET_ENGINE(engine);
-    CHECK_2D_ACTIVE(eng);
+    CHECK_2D_FORCING(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     if (!std::isfinite(value) || mode < SWMM_FORCING_NONE || mode > SWMM_FORCING_ADD ||
         (persist != SWMM_FORCING_RESET && persist != SWMM_FORCING_PERSIST))
         return SWMM_ERR_BADPARAM;
@@ -1507,7 +1595,9 @@ int swmm_2d_force_evap_uniform(SWMM_Engine engine, double value, int mode, int p
 
 int swmm_2d_force_coupling_flux(SWMM_Engine engine, int idx, double value, int mode, int persist) {
     GET_ENGINE(engine);
-    CHECK_2D_ACTIVE(eng);
+    CHECK_2D_FORCING(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     CHECK_TRI_IDX(idx, router2d);
     if (!std::isfinite(value) || mode < SWMM_FORCING_NONE || mode > SWMM_FORCING_ADD ||
         (persist != SWMM_FORCING_RESET && persist != SWMM_FORCING_PERSIST))
@@ -1528,7 +1618,9 @@ int swmm_2d_force_coupling_flux(SWMM_Engine engine, int idx, double value, int m
 
 int swmm_2d_force_clear_all(SWMM_Engine engine) {
     GET_ENGINE(engine);
-    CHECK_2D_ACTIVE(eng);
+    CHECK_2D_FORCING(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     if (eng->livePassiveExchange() && eng->livePassiveExchange()->preflightsHistory())
         return SWMM_ERR_LIFECYCLE;
     router2d.prepareOneShotForcing(eng->context());
@@ -1709,6 +1801,8 @@ int swmm_2d_set_edge_bc_concentrations(SWMM_Engine engine, int cell, int edge, c
                                        int count) {
     GET_ENGINE(engine);
     CHECK_2D_ACTIVE(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     CHECK_TRI_IDX(cell, router2d);
     CHECK_EDGE_IDX(cell, edge, router2d);
     auto& tr = router2d.state().transport;
@@ -1750,6 +1844,8 @@ int swmm_2d_clear_edge_bc(SWMM_Engine engine, int tri_idx, int edge) {
 int swmm_2d_set_edge_bc_type(SWMM_Engine engine, int tri_idx, int edge, int bc_type) {
     GET_ENGINE(engine);
     CHECK_2D_MESH(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     CHECK_TRI_IDX(tri_idx, router2d);
     CHECK_EDGE_IDX(tri_idx, edge, router2d);
     if (bc_type != SWMM_2D_BC_WALL && bc_type != SWMM_2D_BC_NORMAL_FLOW &&
@@ -1786,6 +1882,8 @@ int swmm_2d_get_edge_bc_head(SWMM_Engine engine, int tri_idx, int edge, double* 
 int swmm_2d_set_edge_bc_head(SWMM_Engine engine, int tri_idx, int edge, double head) {
     GET_ENGINE(engine);
     CHECK_2D_MESH(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     CHECK_TRI_IDX(tri_idx, router2d);
     CHECK_EDGE_IDX(tri_idx, edge, router2d);
     if (!std::isfinite(head))
@@ -1806,6 +1904,8 @@ int swmm_2d_set_edge_bc_head(SWMM_Engine engine, int tri_idx, int edge, double h
 int swmm_2d_set_edge_bc_group(SWMM_Engine engine, int tri_idx, int edge, const char* group) {
     GET_ENGINE(engine);
     CHECK_2D_MESH(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     CHECK_TRI_IDX(tri_idx, router2d);
     CHECK_EDGE_IDX(tri_idx, edge, router2d);
     if (!group)
@@ -1879,6 +1979,8 @@ int swmm_2d_get_edge_wall_drag(SWMM_Engine engine, int tri_idx, int edge, double
 int swmm_2d_set_edge_wall_drag(SWMM_Engine engine, int tri_idx, int edge, double cw) {
     GET_ENGINE(engine);
     CHECK_2D_MESH(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     CHECK_TRI_IDX(tri_idx, router2d);
     CHECK_EDGE_IDX(tri_idx, edge, router2d);
     if (!std::isfinite(cw) || cw < 0)
@@ -1931,6 +2033,8 @@ int swmm_2d_get_edge_bc_slope(SWMM_Engine engine, int tri_idx, int edge, double*
 int swmm_2d_set_edge_bc_slope(SWMM_Engine engine, int tri_idx, int edge, double slope) {
     GET_ENGINE(engine);
     CHECK_2D_MESH(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     CHECK_TRI_IDX(tri_idx, router2d);
     CHECK_EDGE_IDX(tri_idx, edge, router2d);
     if (!std::isfinite(slope) || slope < 0.0)
@@ -1967,6 +2071,8 @@ int swmm_2d_get_edge_bc_cum_flux(SWMM_Engine engine, int tri_idx, int edge, doub
 int swmm_2d_set_edge_bc_tseries_name(SWMM_Engine engine, int tri_idx, int edge, const char* name) {
     GET_ENGINE(engine);
     CHECK_2D_MESH(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     CHECK_TRI_IDX(tri_idx, router2d);
     CHECK_EDGE_IDX(tri_idx, edge, router2d);
     if (router2d.isActive() && name && *name && eng->context().find_timeseries(name) < 0)
@@ -2066,6 +2172,8 @@ int swmm_2d_get_edge_bc_rating_curve_name(SWMM_Engine engine, int tri_idx, int e
 int swmm_2d_set_edge_bc_flow(SWMM_Engine engine, int tri_idx, int edge, double flow) {
     GET_ENGINE(engine);
     CHECK_2D_MESH(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     CHECK_TRI_IDX(tri_idx, router2d);
     CHECK_EDGE_IDX(tri_idx, edge, router2d);
     if (!std::isfinite(flow))
@@ -2089,6 +2197,8 @@ int swmm_2d_set_edge_bc_flow_tseries_name(SWMM_Engine engine, int tri_idx, int e
                                           const char* name) {
     GET_ENGINE(engine);
     CHECK_2D_MESH(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     CHECK_TRI_IDX(tri_idx, router2d);
     CHECK_EDGE_IDX(tri_idx, edge, router2d);
     if (router2d.isActive() && name && *name && eng->context().find_timeseries(name) < 0)
@@ -2114,6 +2224,8 @@ int swmm_2d_set_edge_bc_rating_curve_name(SWMM_Engine engine, int tri_idx, int e
                                           const char* name) {
     GET_ENGINE(engine);
     CHECK_2D_MESH(eng);
+    if (router2d.amrDynamic())
+        return SWMM_ERR_LIFECYCLE; // AMR DYNAMIC: the run mesh is not the authored mesh
     CHECK_TRI_IDX(tri_idx, router2d);
     CHECK_EDGE_IDX(tri_idx, edge, router2d);
     if (router2d.isActive() && name && *name && eng->context().find_curve(name) < 0)

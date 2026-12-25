@@ -38,6 +38,17 @@
  *          patch's geometry is skipped; when the unit system differs cross-section sizes are
  *          converted (the other tables keep internal units). Each difference is a warning.
  *
+ *          With a match tolerance, a node or link the ID and the map do not find is matched by
+ *          location: a node to the one target node within the tolerance that nothing else
+ *          matches, and that no other patch node is within the tolerance of; a link to the one
+ *          target link that joins its end nodes, which are found by ID, the map, or the link's
+ *          first and last vertices. Two or more candidates, for a node, a link or a link's end
+ *          vertex, are a conflict that lists them; the apply never picks one. A node the patch
+ *          adds within the tolerance of a target node is a conflict, and an ID or map match
+ *          farther from the patch's location than the tolerance is a warning. The location is
+ *          the block's geometry (an add's or a remove's row, a move's old value), else its
+ *          `# at` comment.
+ *
  * @note    An apply loads the result through the engine's C API. A program that links this
  *          library statically carries a second SQLite; it should apply through
  *          swmm_scn_patch_apply() so that one SQLite opens the file.
@@ -67,6 +78,9 @@ enum class ApplyMode {
     Strict,      ///< Any conflict stops the apply; nothing is written.
     Interactive, ///< Every conflict has a resolution from the caller.
     Force,       ///< Every conflict takes the patch's value.
+    ThreeWay,    ///< As Interactive, with the patch's from state as the common ancestor: texts
+                 ///< merge line by line, and an object the model removed is one conflict. The
+                 ///< file's history must hold the patch's from revision.
 };
 
 /// The caller's answer to one conflict, in interactive mode.
@@ -89,7 +103,25 @@ struct ApplyOptions {
     bool commit = false;                 ///< Commit a revision of kind `patch` after writing.
     std::string message;                 ///< Its message; empty for "Apply patch: <title>".
     Actor who;                           ///< Its author; required to commit.
-    std::vector<Resolution> resolutions; ///< Interactive mode.
+    std::vector<Resolution> resolutions; ///< Interactive and three-way modes.
+    /// Three-way mode: the partition that holds the patch's to state, from which an object the
+    /// model removed is taken whole. A merge names it; for a patch it is left empty and built
+    /// from the patch's from revision.
+    std::string theirs_partition;
+    /// Match nodes and links the ID and the map do not find by location, within this distance
+    /// in the model's CRS units; 0 does not. Refused when the patch's CRS is not the model's.
+    double match_tolerance = 0;
+    /// Write the ID map, with every match made by location, to this CSV file; empty for none.
+    std::string write_map_path;
+};
+
+/// A node or link that matching by location found but could not choose: one of an ambiguous
+/// match's candidates, with the ID map entry that picks it.
+struct MatchCandidate {
+    std::string kind;      ///< The entry's kind: node or link.
+    std::string source;    ///< The entry's source: the ID the patch gives the node or link.
+    std::string target_id; ///< The target's node or link.
+    double distance = 0;   ///< From the patch's location, in the target's CRS units.
 };
 
 /// One change of the patch against the target.
@@ -106,11 +138,23 @@ struct ApplyItem {
     std::string target;      ///< What the target holds; empty for nothing.
     std::string patch;       ///< The value the patch writes; empty for none.
     std::string status;      ///< clean, already, conflict or skip.
-    std::string reason;      ///< Why it conflicts or is skipped; empty when clean.
+    std::string reason;      ///< Why it conflicts or is skipped; "merged by line" for a text
+                             ///< both sides changed in other lines; else empty when clean.
     std::string action;      ///< write, keep, take or value once resolved; none when not written.
     std::string written;     ///< A resolution's value, when it is not the patch's.
     bool has_extent = false; ///< True when the object has map geometry in the patch or the target.
     double min_x = 0, min_y = 0, max_x = 0, max_y = 0;
+    bool can_take = false;      ///< A conflict can take the patch's value.
+    bool can_value = false;     ///< A conflict can take a value the caller gives (a new ID for an
+                                ///< object a three-way apply adds under an ID in use).
+    std::string matched_by;     ///< How the target's object was found: id, map or location; empty
+                                ///< when the target has no such object.
+    double match_distance = -1; ///< From the patch's location to the target object's, when
+                                ///< matching by location measured it; else -1.
+    /// An ambiguous match's candidates, nearest first; empty for any other change. A link the
+    /// patch adds lists the nodes near its undecided end (picked through the end node it
+    /// names); another link lists the target links that join its ends' candidates.
+    std::vector<MatchCandidate> candidates;
 };
 
 /// What a check or an apply found and did.
@@ -126,29 +170,41 @@ struct ApplyReport {
     std::string applied_in;  ///< A revision that recorded this patch before; else empty.
     std::string revision_id; ///< The `patch` revision, when one was committed.
     std::string refused;     ///< Why nothing was written: "conflict" or "model"; else empty.
-    std::vector<std::string> model_errors;   ///< Loading the result through the engine.
+    std::vector<std::string> model_errors;   ///< Loading the result through the engine; for a
+                                             ///< three-way write, references it left dangling.
     std::vector<std::string> model_warnings; ///< The same load's warnings.
 };
 
 /// The patch that takes another one's changes back out: adds become removes, values swap.
 Patch reversePatch(const Patch& patch);
 
+/// An ID map: (object kind, source ID) to target ID; an empty kind is any kind.
+using IdMap = std::map<std::pair<std::string, std::string>, std::string>;
+
 /**
- * @brief Read an ID map: one "source,target" pair per line; a first line "source,target" and
- *        lines starting with "#" are ignored.
- * @throws HistoryError Invalid, when the file cannot be read or a line has no comma.
+ * @brief Read an ID map: one "source,target" pair per line, for any kind; or, after a first
+ *        line "kind,source,target", one "kind,source,target" triple per line, an empty kind
+ *        for any kind. A first line "source,target" and lines starting with "#" are ignored.
+ * @throws HistoryError Invalid, when the file cannot be read or a line has too few commas.
  */
-std::map<std::string, std::string> readIdMap(const std::string& path);
+IdMap readIdMap(const std::string& path);
 
 /**
  * @brief Classify every change of a patch against the working copy, and write nothing.
  *
+ * @details In three-way mode the patch's from revision is the common ancestor: theirs is the
+ *          patch applied to a copy of that revision's snapshot, kept for the call only.
+ *
  * @param[in] db Open database.
  * @param[in] text The patch file's text.
- * @param[in] options Mode, direction and ID map; resolutions are checked against the report.
+ * @param[in] options Mode, direction, ID map and match tolerance; resolutions are checked
+ *     against the report. A map to write is written by a check too.
  * @return The report.
  * @throws HistoryError Invalid for a text that is not a patch, a patch-id that does not match
- *     its body, or a schema or hash version this engine does not know; NoWorkingCopy.
+ *     its body, or a schema or hash version this engine does not know; in three-way mode for a
+ *     patch whose from revision the file's history does not hold; for a match tolerance that is
+ *     negative or not a number, or given when the patch's CRS is not the model's; and when the
+ *     map cannot be written. NoWorkingCopy.
  */
 ApplyReport checkPatch(sqlite3* db, std::string_view text, const ApplyOptions& options);
 
@@ -169,6 +225,57 @@ ApplyReport checkPatch(sqlite3* db, std::string_view text, const ApplyOptions& o
  *     changes, so that a `patch` revision holds only the patch.
  */
 ApplyReport applyPatch(sqlite3* db, std::string_view text, const ApplyOptions& options);
+
+/**
+ * @brief Write a merge's combined model: apply the patch from the merge's ancestor to theirs in
+ *        three-way mode, as applyPatch() does, while the merge is in progress.
+ *
+ * @details Only ScenarioMerge calls this; an apply of any other kind is refused while a merge is
+ *          in progress. Nothing is committed and no journal entry is written. References the
+ *          write leaves dangling are model errors, and the working copy is put back.
+ *
+ * @param[in] db Open database of a file on disk.
+ * @param[in] text The patch from the ancestor to theirs.
+ * @param[in] options Three-way mode, theirs' partition and the conflicts' answers.
+ * @return The report.
+ */
+ApplyReport applyMerge(sqlite3* db, std::string_view text, const ApplyOptions& options);
+
+/**
+ * @brief Apply a patch to a partition that is not the working copy, inside the caller's
+ *        transaction: an update applies a scenario's or its source's changes to a copy of a
+ *        revision's model this way.
+ *
+ * @details The changes are checked and written as applyPatch() does, but nothing is loaded
+ *          through the engine, committed or journaled. When a conflict has no answer nothing is
+ *          written (report.refused = "conflict"). References the write leaves dangling are model
+ *          errors; the caller decides whether to keep the write.
+ *
+ * @param[in,out] db Open writable database, in a transaction with deferred foreign keys.
+ * @param[in] text The patch file's text.
+ * @param[in] options Mode (three-way, with theirs' partition) and answers.
+ * @param[in] partition The partition to apply to; it holds a whole model.
+ * @param[in] first_item The number answers give this patch's first change, when several
+ *     patches' changes are numbered as one list; answers outside this patch are left out.
+ * @return The report; written counts the changes written.
+ * @throws HistoryError as checkPatch(); Invalid for an answer that names a change of this patch
+ *     that is no conflict, or that cannot be written.
+ */
+ApplyReport applyToPartition(sqlite3* db, std::string_view text, const ApplyOptions& options,
+                             const std::string& partition, int first_item = 0);
+
+/**
+ * @brief Load one partition of a project through the engine, as a run of it would, without
+ *        moving the working copy.
+ * @param[in] db Open database of a file on disk, not in a transaction.
+ * @param[in] partition The partition.
+ * @param[out] errors Why it does not load.
+ * @param[out] warnings What the load warned of.
+ * @return True when it loads.
+ * @throws HistoryError Invalid when the project is not a file.
+ */
+bool loadPartition(sqlite3* db, const std::string& partition, std::vector<std::string>& errors,
+                   std::vector<std::string>& warnings);
 
 /**
  * @brief Undo a revision: take its changes back out of the working copy as a new revision.
@@ -223,6 +330,36 @@ ApplyReport applyPatchToInp(const std::string& inp_in, std::string_view text,
  *     no stored model; Invalid when the model cannot be read or written.
  */
 void exportInp(sqlite3* db, const std::string& ref, const std::string& inp_path);
+
+/**
+ * @brief Record that a patch was applied in a revision, inside the caller's transaction.
+ * @details A record of the patch in that revision already is kept: a series applied again from
+ *          the same revision may write a revision that exists, which keeps its record.
+ * @param[in,out] db Open writable database with the provenance tables.
+ * @param[in] h The patch's header as applied; its author is kept as patch_author.
+ * @param[in] revision_id The revision that applied it.
+ * @param[in] r The apply's report, for its counts.
+ */
+void recordAppliedPatch(sqlite3* db, const PatchHeader& h, const std::string& revision_id,
+                        const ApplyReport& r);
+
+/**
+ * @brief Fill the partition a three-way apply of a patch takes theirs from, inside the caller's
+ *        transaction: the patch's from revision with the patch applied strictly.
+ * @param[in,out] db Open writable database, in a transaction with deferred foreign keys.
+ * @param[in] text The patch file's text.
+ * @param[in] options Its reverse flag says which end the patch starts from.
+ * @return The partition, for ApplyOptions::theirs_partition.
+ * @throws HistoryError Invalid when the project lacks the patch's from revision, or the patch
+ *     does not apply to it.
+ */
+std::string fillTheirsPartition(sqlite3* db, std::string_view text, const ApplyOptions& options);
+
+/**
+ * @brief Empty the partition fillTheirsPartition() fills, inside the caller's transaction.
+ * @param[in,out] db Open writable database, in a transaction with deferred foreign keys.
+ */
+void clearTheirsPartition(sqlite3* db);
 
 } // namespace openswmm::scn
 

@@ -71,7 +71,11 @@ limit withdrawals), `queued_ft3` and `direct_ft3`. The scalar `remaining_s`
 is the remaining uniform queue delivery span. Positive pending water credits
 the network. Negative pending water debits it. The Boolean `flush_on_report`
 records the network's binary output policy, which also determines when the
-native surface must flush pending batches.
+native surface must flush pending batches. A request can also carry
+`equalize_area_ft2` and `equalize_rate_ft2_per_s`, each 2D-coupled junction's
+head response from the network's last routing step (zero on other nodes), which
+sizes the surface's `COUPLING_EQUALIZE` cap. Both are nonnegative. A request
+without them sizes the cap by its pond-area floor.
 
 **Sealed lids (any version).** When the model has 2D-coupled MANHOLE, GRATE or
 CURB nodes with SurDepth > 0, the geometry adds `sealed_lid_nodes` (zero-based

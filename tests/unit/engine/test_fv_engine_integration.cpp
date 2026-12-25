@@ -40,6 +40,7 @@
 #include <string>
 #include <vector>
 
+#include "../../../src/engine/core/FvOptionRows.hpp"
 #include "core/SWMMEngine.hpp"
 #include "openswmm/engine/openswmm_engine.h"
 #include "openswmm/engine/openswmm_model.h"
@@ -1491,15 +1492,27 @@ TEST(FvEngine, StructureCouplingSubstepTracksTheMovingHead) {
     ASSERT_TRUE(frozen.parsed && substep.parsed && dw.parsed);
 
     // A junction at a structure holds real storage, so its head is integrated
-    // and a frozen weir keeps spending a head difference that has already gone
-    // (22.8 cfs against DW's 3.9). Re-evaluating it is what brings the peak back.
+    // and a frozen weir keeps spending a head difference that has already gone.
+    // Until 2026-12-20 the frozen weir peaked at 22.8 cfs (SUBSTEP 11.5, DW 3.9)
+    // in the first minutes: under local stepping the junctions at its ends
+    // stepped past their storage limit at the end of every routing step. With
+    // that limit kept, as global stepping always kept it, both modes peak at
+    // 5.3 cfs here and the peak no longer separates them: SUBSTEP must be no
+    // farther from DW than frozen, and the two runs must differ.
     ASSERT_TRUE(frozen.peak_flow.count("W1") && substep.peak_flow.count("W1") &&
                 dw.peak_flow.count("W1"));
     const double dw_peak = dw.peak_flow.at("W1");
-    EXPECT_LT(std::fabs(substep.peak_flow.at("W1") - dw_peak),
-              0.5 * std::fabs(frozen.peak_flow.at("W1") - dw_peak))
+    EXPECT_LE(std::fabs(substep.peak_flow.at("W1") - dw_peak),
+              std::fabs(frozen.peak_flow.at("W1") - dw_peak))
         << "weir peak " << substep.peak_flow.at("W1") << " cfs under SUBSTEP, "
         << frozen.peak_flow.at("W1") << " frozen, " << dw_peak << " DW";
+    auto bytes = [](const char* tag) {
+        std::ifstream in(outDir() + "/coupling_" + tag + ".out", std::ios::binary);
+        std::stringstream ss;
+        ss << in.rdbuf();
+        return ss.str();
+    };
+    EXPECT_NE(bytes("substep"), bytes("frozen")) << "FV_STRUCTURE_COUPLING is not read";
     EXPECT_LT(std::fabs(substep.continuity_pct), 0.5)
         << "routing continuity " << substep.continuity_pct << " %";
     EXPECT_LT(std::fabs(frozen.continuity_pct), 0.5)
@@ -1573,6 +1586,101 @@ std::string tableRow(const std::string& rpt, const std::string& table, const std
 }
 
 } // namespace
+
+// ---------------------------------------------------------------------------
+// A flooding pass-through junction (see AnOverloadedPassThroughJunctionFloodsAtItsRim).
+//
+// Once the injection cap filled a splice's cells to the rim, the junction went
+// to the solved path, which held its head at the rim and booked the surplus as
+// flooding. Booking it left no carry, and the carry was the only thing keeping
+// the junction solved, so the next refresh read it as clean, spliced it again,
+// and the cap refilled the cells: it flipped every substep (looped-fm junction
+// 50, 2026-12-21: 19,212 switches in 30,546 refreshes). While spliced, the pipe
+// from the dead end behind it drained straight into the outlet pipe, so the
+// dead end never flooded and the junction's own balance broke.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/**
+ * @brief Write an overloaded degree-two junction with an equally rimmed dead end behind it.
+ *
+ * JU is a dead end with 2 CFS and JM takes 20 CFS; both are 5 ft deep on the same invert, so once
+ * JM floods at its rim JU cannot push its inflow through C1 and floods too (as under DW). Two-hour
+ * CFS deck, no ponding. Truncates the destination and returns its path without checking the write.
+ *
+ * @param[in] name Artifact basename, without extension, beneath outDir().
+ * @param[in] routing Routing token inserted verbatim into FLOW_ROUTING (FV or DYNWAVE).
+ * @return Owned generated input path.
+ */
+std::string writeFloodedSpliceModel(const std::string& name, const char* routing) {
+    const std::string path = outDir() + "/" + name + ".inp";
+    std::ofstream os(path);
+    os << "[OPTIONS]\nFLOW_UNITS           CFS\nFLOW_ROUTING         " << routing
+       << "\nSTART_DATE           01/01/2026\nSTART_TIME           00:00:00\n"
+          "END_DATE             01/01/2026\nEND_TIME             02:00:00\n"
+          "REPORT_STEP          00:05:00\nROUTING_STEP         5\n"
+          "ALLOW_PONDING        NO\n\n"
+          "[JUNCTIONS]\nJU  100.0  5.0  0  0  0\nJM  100.0  5.0  0  0  0\n\n"
+          "[OUTFALLS]\nOF   97.0  FREE  NO\n\n"
+          "[CONDUITS]\nC1  JU  JM  100  0.013  0  0  0  0\n"
+          "C2  JM  OF  100  0.013  0  0  0  0\n\n"
+          "[XSECTIONS]\nC1  CIRCULAR  1.0  0  0  0  1\nC2  CIRCULAR  1.0  0  0  0  1\n\n"
+          "[INFLOWS]\nJU  FLOW  \"\"  FLOW  1.0  1.0  2.0\nJM  FLOW  \"\"  FLOW  1.0  1.0  20.0\n\n"
+          "[TIMESERIES]\n\n[REPORT]\nINPUT  NO\nCONTROLS  NO\nNODES ALL\nLINKS ALL\n";
+    return path;
+}
+
+/**
+ * @brief Read one whitespace-separated field of a node's row in a report summary table.
+ *
+ * @param[in] rpt Report path.
+ * @param[in] table Table header substring, as tableRow takes it.
+ * @param[in] node Exact first-column node identifier.
+ * @param[in] field Zero-based field index, the node name being field 0.
+ * @return The field as a number, or NaN if the row or field is missing.
+ */
+double tableField(const std::string& rpt, const std::string& table, const std::string& node,
+                  int field) {
+    std::istringstream ss(tableRow(rpt, table, node));
+    std::string tok;
+    for (int i = 0; ss >> tok; ++i)
+        if (i == field)
+            return std::stod(tok);
+    return std::nan("");
+}
+
+} // namespace
+
+TEST(FvEngine, AFloodingPassThroughJunctionKeepsItsHeadSoTheDeadEndBehindItFloods) {
+    const RunResult fv = runModel(writeFloodedSpliceModel("splice_flood_fv", "FV"));
+    ASSERT_TRUE(fv.parsed) << "the FV run did not finish";
+    const RunResult dw = runModel(writeFloodedSpliceModel("splice_flood_dw", "DYNWAVE"));
+    ASSERT_TRUE(dw.parsed) << "the DW run did not finish";
+    const std::string rpt_fv = outDir() + "/splice_flood_fv.rpt";
+    const std::string rpt_dw = outDir() + "/splice_flood_dw.rpt";
+
+    // Node Flooding Summary: name, hours, max rate, days, hr:min, volume (10^6 gal), ponded.
+    const double ju_dw = tableField(rpt_dw, "Node Flooding Summary", "JU", 5);
+    ASSERT_GT(ju_dw, 0.1) << "the DW control did not flood JU's inflow";
+    // Measured before the fix: 0.000 against DW's 0.110 (all of JU's 2 cfs for 2 h).
+    const double ju_fv = tableField(rpt_fv, "Node Flooding Summary", "JU", 5);
+    EXPECT_NEAR(ju_fv, ju_dw, 0.1 * ju_dw)
+        << "JU flooded " << ju_fv << " 10^6 gal against DW's " << ju_dw
+        << ": its inflow drained through the junction's splice";
+
+    // Before the fix JM averaged 3.66 ft; DW holds it at 4.99.
+    double davg = 0.0, dmax = 0.0;
+    ASSERT_TRUE(nodeDepthSummary(rpt_fv, "JM", davg, dmax));
+    EXPECT_NEAR(davg, 5.0, 0.2) << "JM average depth " << davg << " ft is not held at its rim";
+
+    // Node Inflow Summary: name, type, max lateral, max total, days, hr:min, lateral volume,
+    // total volume, flow balance error %. Before the fix: -22.5 % (DW 0.06 %).
+    const double jm_err = tableField(rpt_fv, "Node Inflow Summary", "JM", 8);
+    EXPECT_LT(std::fabs(jm_err), 1.0) << "JM flow balance error " << jm_err << " %";
+    EXPECT_LT(std::fabs(fv.continuity_pct), 0.5)
+        << "routing continuity " << fv.continuity_pct << " %";
+}
 
 // Under FV the report said "STEADY", classified every conduit as 100 % dry,
 // left the Conduit Surcharge Summary permanently empty, and printed the
@@ -1840,6 +1948,239 @@ std::string writeCsoChainModel(const std::string& name) {
     return path;
 }
 
+/**
+ * @brief Write a throttle fixture: a small steep pipe below a chamber that spills over a weir.
+ *
+ * Copy of Bellinge's G75F65Y chamber in CMS/metres: up to 0.2 m3/s into chamber JY, whose 104 mm
+ * throttle C_THR falls 8 % to OUT1 and runs full; the rest crosses transverse weir W_CSO into
+ * junction JX, which drains by a 0.3 m pipe to OUT2. FV_PRESSURE_CLOSURE is TPA. Truncates the
+ * destination input file and returns its path even when stream creation/write fails; does not run
+ * the model.
+ *
+ * @param[in] name Artifact basename, without extension, beneath outDir().
+ * @param[in] lts False writes FV_LTS NO; true leaves local time stepping at its default.
+ * @return Owned generated input path.
+ */
+std::string writeThrottleBelowWeirModel(const std::string& name, bool lts) {
+    const std::string path = outDir() + "/" + name + ".inp";
+    std::ofstream os(path);
+    os << "[OPTIONS]\nFLOW_UNITS           CMS\nFLOW_ROUTING         FV\n"
+          "LINK_OFFSETS         DEPTH\n"
+          "START_DATE           06/29/2012\nSTART_TIME           00:00:00\n"
+          "END_DATE             06/29/2012\nEND_TIME             03:00:00\n"
+          "REPORT_STEP          00:00:30\nROUTING_STEP         10\nMIN_SURFAREA         1.167\n"
+          "FV_PRESSURE_CLOSURE  TPA\n"
+       << (lts ? "" : "FV_LTS               NO\n")
+       << "\n[JUNCTIONS]\nJY  30.700  1.269  0 0 0\nJX  30.579  1.390  0 0 0\n\n"
+          "[OUTFALLS]\nOUT1  29.919  FREE NO\nOUT2  30.419  FREE NO\n\n"
+          "[CONDUITS]\nC_THR  JY  OUT1  9.449  0.013 0 0 0 0\n"
+          "C_OV   JX  OUT2  8.384  0.013 0 0 0 0\n\n"
+          "[WEIRS]\nW_CSO  JY  JX  TRANSVERSE  0.249  1.77  NO  0  0  NO\n\n"
+          "[XSECTIONS]\nC_THR  CIRCULAR  0.104 0 0 0 1\nC_OV   CIRCULAR  0.30  0 0 0 1\n"
+          "W_CSO  RECT_OPEN 1.01 2.8 0 0 1\n\n"
+          "[TIMESERIES]\nHYD 06/29/2012 00:00 0.0\nHYD 06/29/2012 00:30 0.2\n"
+          "HYD 06/29/2012 01:30 0.2\nHYD 06/29/2012 02:00 0.0\nHYD 06/29/2012 03:00 0.0\n\n"
+          "[INFLOWS]\nJY  FLOW  HYD  FLOW  1.0  1.0  0\n\n"
+          "[REPORT]\nINPUT  NO\nCONTROLS  NO\nNODES ALL\nLINKS ALL\n";
+    return path;
+}
+
+/**
+ * @brief Write a pumped force main fixture: a wet well lifted 60 ft through two 656 ft pipes.
+ *
+ * The small-pump-fm model of the extran set in GPM/feet: a pump switched by the wet well's depth
+ * feeds sealed junctions J1 and J2 (4 in. H-W mains C1, C2) and a free outfall at the top, where
+ * C2 runs part full between pump cycles. FV_PRESSURE_CLOSURE is TPA. Truncates the destination
+ * input file and returns its path even when stream creation/write fails; does not run the model.
+ *
+ * @param[in] name Artifact basename, without extension, beneath outDir().
+ * @param[in] lts FV_LTS YES or NO.
+ * @param[in] cfl FV_CFL value.
+ * @return Owned generated input path.
+ */
+std::string writePumpedForceMainModel(const std::string& name, bool lts, double cfl) {
+    const std::string path = outDir() + "/" + name + ".inp";
+    std::ofstream os(path);
+    os << "[OPTIONS]\nFLOW_UNITS           GPM\nFLOW_ROUTING         FV\n"
+       << "FV_PRESSURE_CLOSURE  TPA\nFV_LTS               " << (lts ? "YES" : "NO")
+       << "\nFV_CFL               " << cfl
+       << "\nLINK_OFFSETS         DEPTH\nFORCE_MAIN_EQUATION  H-W\nALLOW_PONDING        YES\n"
+          "START_DATE           01/03/2019\nSTART_TIME           00:00:00\n"
+          "END_DATE             01/03/2019\nEND_TIME             05:00:00\n"
+          "REPORT_STEP          00:01:00\nROUTING_STEP         10\nMIN_SURFAREA         12.557\n\n"
+          "[JUNCTIONS]\nJ1  20  0  0  3277.559055  0\nJ2  20  0  0  3277.559055  0\n\n"
+          "[OUTFALLS]\nTOP  80  FREE  NO\n\n"
+          "[STORAGE]\nWELL  0  10  0  FUNCTIONAL  12.6  0  0  0  0\n\n"
+          "[CONDUITS]\nC1  J1  J2   656.167979  0.0123    0 0 0 0\n"
+          "C2  J2  TOP  656.167979  0.009364  0 0 0 0\n\n"
+          "[PUMPS]\nP1  WELL  J1  LIFT  ON  4  2\n\n"
+          "[XSECTIONS]\nC1  FORCE_MAIN  0.333333  120 0 0 1\nC2  FORCE_MAIN  0.333333  120 0 0 1\n\n"
+          "[CONTROLS]\nRULE P1_ON\nIF NODE WELL HEAD >= 4\nTHEN PUMP P1 STATUS = ON\n"
+          "RULE P1_OFF\nIF NODE WELL HEAD <= 2\nTHEN PUMP P1 STATUS = OFF\n\n"
+          "[DWF]\nWELL  FLOW  30\n\n"
+          "[CURVES]\nLIFT  PUMP3  20 1000\nLIFT  40 800\nLIFT  60 600\nLIFT  80 400\nLIFT  100 200\n\n"
+          "[REPORT]\nINPUT  NO\nCONTROLS  NO\nNODES ALL\nLINKS ALL\n";
+    return path;
+}
+
+/**
+ * @brief Write an overloaded network fixture: the extran1 layout with every pipe a 1 ft egg.
+ *
+ * 40 to 50 cfs enter three manholes whose pipes carry a few cfs, so the whole network fills,
+ * floods and chatters between the part-full and pressurized regimes within minutes. CFS/feet,
+ * FV_PRESSURE_CLOSURE TPA, 40 minutes. Truncates the destination input file and returns its path
+ * even when stream creation/write fails; does not run the model.
+ *
+ * @param[in] name Artifact basename, without extension, beneath outDir().
+ * @param[in] lts FV_LTS YES or NO.
+ * @param[in] cfl FV_CFL value.
+ * @return Owned generated input path.
+ */
+std::string writeOverloadedEggNetworkModel(const std::string& name, bool lts, double cfl) {
+    const std::string path = outDir() + "/" + name + ".inp";
+    std::ofstream os(path);
+    os << "[OPTIONS]\nFLOW_UNITS           CFS\nFLOW_ROUTING         FV\n"
+       << "FV_PRESSURE_CLOSURE  TPA\nFV_LTS               " << (lts ? "YES" : "NO")
+       << "\nFV_CFL               " << cfl
+       << "\nLINK_OFFSETS         DEPTH\nALLOW_PONDING        NO\n"
+          "START_DATE           01/01/2002\nSTART_TIME           00:00:00\n"
+          "END_DATE             01/01/2002\nEND_TIME             00:40:00\n"
+          "REPORT_STEP          00:05:00\nROUTING_STEP         20\nVARIABLE_STEP        0\n"
+          "MIN_SURFAREA         12.557\n\n"
+          "[JUNCTIONS]\n80408  124.6  13.4  0 0 0\n80608  118.3  16.7  0 0 0\n"
+          "81009  128.2   8.8  0 0 0\n81309  117.5  12.5  0 0 0\n82309  112.3  42.7  0 0 0\n"
+          "10309  101.6   9.4  0 0 0\n15009  111.5  13.5  0 0 0\n16009  102.0  18.0  0 0 0\n"
+          "16109  102.8  22.2  0 0 0\n\n"
+          "[OUTFALLS]\n10208  89.9  FREE  NO\n\n"
+          "[CONDUITS]\n8040  80408  80608  1800  0.015   0  0    0 0\n"
+          "8060  80608  82309  2075  0.015   0  2.2  0 0\n"
+          "8100  81009  81309  5100  0.015   0  0    0 0\n"
+          "8130  81309  15009  3500  0.015   0  0    0 0\n"
+          "1030  10309  10208  4500  0.016   0  0    0 0\n"
+          "1570  15009  16009  5000  0.0154  0  0    0 0\n"
+          "1600  16109  16009   500  0.015   0  0    0 0\n"
+          "1630  16009  10309   300  0.015   0  0    0 0\n"
+          "1602  82309  16109  5000  0.034   0  0    0 0\n\n[XSECTIONS]\n";
+    for (const char* pipe :
+         {"8040", "8060", "8100", "8130", "1030", "1570", "1600", "1630", "1602"})
+        os << pipe << "  EGG  1 0 0 0 1\n";
+    os << "\n[INFLOWS]\n80408  FLOW  Q1  FLOW  1.0  1.0\n81009  FLOW  Q2  FLOW  1.0  1.0\n"
+          "82309  FLOW  Q3  FLOW  1.0  1.0\n\n"
+          "[TIMESERIES]\nQ1  0  0\nQ1  0.25  45\nQ1  3  45\nQ2  0  0\nQ2  0.25  50\nQ2  3  50\n"
+          "Q3  0  0\nQ3  0.25  40\nQ3  3  40\n\n"
+          "[REPORT]\nINPUT  NO\nCONTROLS  NO\nNODES ALL\nLINKS ALL\n";
+    return path;
+}
+
+/**
+ * @brief Write a regulator fixture: a box conduit into a small storage drained by an orifice.
+ *
+ * A cut-down owa-extran tunnelmh: 500 cfs for half an hour down a 3000 ft 10 ft box into a
+ * 10 ft2 storage, whose step limit is far below the conduit cells' own, drained by a side orifice
+ * to a free outfall. CFS/feet, FV_PRESSURE_CLOSURE SLOT, fixed 5 s routing steps, one hour.
+ * Truncates the destination input file and returns its path even when stream creation/write
+ * fails; does not run the model.
+ *
+ * @param[in] name Artifact basename, without extension, beneath outDir().
+ * @param[in] lts_lines Option lines choosing the stepping, each ending in a newline.
+ * @return Owned generated input path.
+ */
+std::string writeRegulatorModel(const std::string& name, const char* lts_lines) {
+    const std::string path = outDir() + "/" + name + ".inp";
+    std::ofstream os(path);
+    os << "[OPTIONS]\nFLOW_UNITS           CFS\nFLOW_ROUTING         FV\n"
+       << "FV_PRESSURE_CLOSURE  SLOT\n"
+       << lts_lines
+       << "LINK_OFFSETS         DEPTH\nALLOW_PONDING        NO\n"
+          "START_DATE           01/01/2020\nSTART_TIME           00:00:00\n"
+          "END_DATE             01/01/2020\nEND_TIME             01:00:00\n"
+          "REPORT_STEP          00:00:30\nROUTING_STEP         5\nVARIABLE_STEP        0\n"
+          "MIN_SURFAREA         0\n\n[JUNCTIONS]\nLoadNode  -32  50  0  0  0\n\n"
+          "[OUTFALLS]\nToTunnel  -50  FREE  NO\n\n"
+          "[STORAGE]\nRegulator  -34  50  0  FUNCTIONAL  10  0  0  0  0\n\n"
+          "[CONDUITS]\nStoragePipe  LoadNode  Regulator  3000  0.013  0  0  0  0\n\n"
+          "[ORIFICES]\nGate  Regulator  ToTunnel  SIDE  0  0.9  NO  0.17\n\n"
+          "[XSECTIONS]\nStoragePipe  RECT_CLOSED  10  10  0  0  1  0\n"
+          "Gate  RECT_CLOSED  10  10  0  0\n\n"
+          "[INFLOWS]\nLoadNode  FLOW  FlowIn  FLOW  1.0  500  0\n\n"
+          "[TIMESERIES]\nFlowIn  0  1\nFlowIn  0.5  1\nFlowIn  0.6  0\nFlowIn  24  0\n\n"
+          "[REPORT]\nINPUT  NO\nCONTROLS  NO\nNODES ALL\nLINKS ALL\n";
+    return path;
+}
+
+/**
+ * @brief Write a flooding storage fixture: a small chamber that fills and spills 1 cm above its
+ * outfall.
+ *
+ * Copy of Bellinge's G71F320 in CMS/metres: 14 m3/s for an hour down an 86 m, 2.2 m pipe into
+ * storage S (3.98 m2, 3.64 m deep), which drains by a 59 m, 2.25 m pipe with a 1.6 m inlet offset
+ * to an outfall held 1 cm below S's rim, so nearly all of the inflow floods. A 3 m side pipe sets
+ * a base step well below S's own, which LTS gives S a coarser tier than. FV_PRESSURE_CLOSURE
+ * SLOT, two hours. Truncates the destination input file and returns its path even when stream
+ * creation/write fails; does not run the model.
+ *
+ * @param[in] name Artifact basename, without extension, beneath outDir().
+ * @param[in] option_lines Option lines choosing the stepping, each ending in a newline.
+ * @return Owned generated input path.
+ */
+std::string writeFloodingStorageModel(const std::string& name, const char* option_lines) {
+    const std::string path = outDir() + "/" + name + ".inp";
+    std::ofstream os(path);
+    os << "[OPTIONS]\nFLOW_UNITS           CMS\nFLOW_ROUTING         FV\n"
+       << "FV_PRESSURE_CLOSURE  SLOT\n"
+       << option_lines
+       << "LINK_OFFSETS         DEPTH\nALLOW_PONDING        NO\n"
+          "START_DATE           06/29/2012\nSTART_TIME           00:00:00\n"
+          "END_DATE             06/29/2012\nEND_TIME             02:00:00\n"
+          "REPORT_STEP          00:01:00\nROUTING_STEP         10\nMIN_SURFAREA         1.167\n\n"
+          "[JUNCTIONS]\nJ_UP    12.70  5.0  0  0  0\nJ_SIDE  12.75  5.0  0  0  0\n\n"
+          "[STORAGE]\nS  12.46  3.64  0  FUNCTIONAL  0  0  3.98  0  0\n\n"
+          "[OUTFALLS]\nOUT  10.84  FIXED  16.09  NO\n\n"
+          "[CONDUITS]\nC_IN    J_UP    S     86.4  0.013  0    0  0  0\n"
+          "C_OUT   S       OUT   59.4  0.013  1.6  0  0  0\n"
+          "C_SIDE  J_SIDE  J_UP  3     0.013  0    0  0  0\n\n"
+          "[XSECTIONS]\nC_IN    CIRCULAR  2.2   0  0  0  1\nC_OUT   CIRCULAR  2.25  0  0  0  1\n"
+          "C_SIDE  CIRCULAR  0.3   0  0  0  1\n\n"
+          "[TIMESERIES]\nHYD  06/29/2012  00:00  0.0\nHYD  06/29/2012  00:15  14.0\n"
+          "HYD  06/29/2012  01:15  14.0\nHYD  06/29/2012  01:30  0.0\n"
+          "HYD  06/29/2012  02:00  0.0\n\n"
+          "[INFLOWS]\nJ_UP    FLOW  HYD  FLOW  1.0  1.0  0\n"
+          "J_SIDE  FLOW  \"\"   FLOW  1.0  1.0  0.05\n\n"
+          "[REPORT]\nINPUT  NO\nCONTROLS  NO\nNODES ALL\nLINKS ALL\n";
+    return path;
+}
+
+/**
+ * @brief Write an empty storage drained by a steep pipe into a fixed-stage outfall, under TPA.
+ *
+ * C_OUT leaves S 1.6 m above its invert, so its crown at S (16.31 m) stands above S's rim
+ * (16.10 m) and above any stage up to the rim, while the outfall end is deeply submerged.
+ *
+ * @param[in] name Base file name in outDir().
+ * @param[in] stage Outfall stage in m.
+ * @param[in] lts Whether the run uses local time stepping.
+ * @return Owned generated input path.
+ */
+std::string writeStorageBelowOutfallModel(const std::string& name, double stage, bool lts) {
+    const std::string path = outDir() + "/" + name + ".inp";
+    std::ofstream os(path);
+    os << "[OPTIONS]\nFLOW_UNITS           CMS\nFLOW_ROUTING         FV\n"
+       << "FV_PRESSURE_CLOSURE  TPA\nFV_LTS               " << (lts ? "YES" : "NO")
+       << "\nFV_CFL               0.50\n"
+          "LINK_OFFSETS         DEPTH\nALLOW_PONDING        NO\n"
+          "START_DATE           06/29/2012\nSTART_TIME           00:00:00\n"
+          "END_DATE             06/29/2012\nEND_TIME             01:00:00\n"
+          "REPORT_STEP          00:01:00\nROUTING_STEP         10\nMIN_SURFAREA         1.167\n\n"
+          "[STORAGE]\nS  12.46  3.64  0  FUNCTIONAL  0  0  3.98  0  0\n\n"
+          "[OUTFALLS]\nOUT  10.84  FIXED  "
+       << stage
+       << "  NO\n\n"
+          "[CONDUITS]\nC_OUT  S  OUT  59.4  0.013  1.6  0  0  0\n\n"
+          "[XSECTIONS]\nC_OUT  CIRCULAR  2.25  0  0  0  1\n\n"
+          "[REPORT]\nINPUT  NO\nCONTROLS  NO\nNODES ALL\nLINKS ALL\n";
+    return path;
+}
+
 } // namespace
 
 // The weir's discharge is evaluated from the node heads and held across the
@@ -1892,6 +2233,453 @@ TEST(FvEngine, AManholeBelowACsoWeirFillsAndPushesTheSpillUphill) {
     EXPECT_LT(routingRow(rpt, "Flooding Loss"), 0.001 * inflow) << "the spill flooded JX";
     EXPECT_GT(routingRow(rpt, "External Outflow"), 0.95 * inflow);
     EXPECT_LT(std::fabs(fv.continuity_pct), 0.1);
+}
+
+// A TPA cell that falls below the column-separation floor leaves the pressurized
+// regime in the substep that crosses it. Inside a macro cycle nothing did that:
+// the flag was held to the next cycle, C_THR's top cell drained against a line
+// depth of -285 ft until its area was zero, and the cell update divided by it
+// (Bellinge G75F65Y_G75S541_l1, ERROR 14 "non-finite state nan", 2026-12-19).
+// With the division alone guarded the run finished 22 % over the peak that
+// global stepping gives, so the peak is asserted too.
+TEST(FvEngine, ATpaCellBelowTheColumnSeparationFloorLeavesTheRegimeInsideAMacroCycle) {
+    const RunResult global = runModel(writeThrottleBelowWeirModel("throttle_tpa_global", false));
+    ASSERT_TRUE(global.parsed);
+    const double peak = global.peak_flow.at("C_THR");
+    ASSERT_GT(peak, 0.0);
+
+    const RunResult lts = runModel(writeThrottleBelowWeirModel("throttle_tpa_lts", true));
+    ASSERT_TRUE(lts.parsed) << "the run under local time stepping wrote no routing balance";
+    EXPECT_LT(std::fabs(lts.continuity_pct), 0.1);
+    EXPECT_NEAR(lts.peak_flow.at("C_THR"), peak, 0.1 * peak);
+
+    std::ifstream in(outDir() + "/throttle_tpa_lts.rpt");
+    std::string line;
+    double cycles = -1.0;
+    while (std::getline(in, line)) {
+        const auto v = trailingNumbers(line);
+        if (line.find("LTS Macro Cycles Fired") != std::string::npos && !v.empty())
+            cycles = v.back();
+    }
+    EXPECT_GT(cycles, 0.0) << "LTS never ran a macro cycle, so this variant tests nothing";
+}
+
+// A part-full cell beside a TPA-flagged one took its own free-surface tier, one
+// level above the flagged cell's: it received the bore's inflow over twice the step
+// and overshot its crown by as much, and every pump stroke peaked C2 a third over
+// global stepping (49.7 gpm) at every FV_CFL (small-pump-fm, 2026-12-20). Since the
+// force main's top cell shows its free-surface section at the free outfall
+// (faceSide, 2026-12-21), C2 peaks near the slot closure (64 gpm against 63-77) and one
+// run moves by +-3 % with the step under either stepping, so the means over six
+// FV_CFL limits are compared, as in ATpaRegimeChangesInsideAMacroCycle.
+TEST(FvEngine, APartFullCellBesideAPressurizedOneStepsWithIt) {
+    double global = 0.0, lts = 0.0;
+    for (const int pct : {50, 48, 46, 44, 42, 40}) {
+        const double cfl = 0.01 * pct;
+        const std::string tag = "pumped_main_tpa_" + std::to_string(pct);
+        const RunResult g = runModel(writePumpedForceMainModel(tag + "_global", false, cfl));
+        const RunResult l = runModel(writePumpedForceMainModel(tag + "_lts", true, cfl));
+        ASSERT_TRUE(g.parsed && l.parsed) << tag;
+        EXPECT_LT(std::fabs(l.continuity_pct), 0.1) << tag;
+        global += g.peak_flow.at("C2") / 6.0;
+        lts += l.peak_flow.at("C2") / 6.0;
+    }
+    ASSERT_GT(global, 0.0);
+    EXPECT_NEAR(lts, global, 0.05 * global) << "mean C2 peak over six FV_CFL limits, gpm";
+}
+
+// The regime flag is re-evaluated after each step a cell takes. Held for a whole
+// macro cycle, a cell past its crown kept the free-surface closure and a vented one
+// its seal, and the surges in 8100 and 8130 peaked 23 % over global stepping. These
+// pipes chatter and one run's peak moves by +-10 % with the step, so the means over
+// six FV_CFL limits are compared, not single runs.
+TEST(FvEngine, ATpaRegimeChangesInsideAMacroCycle) {
+    double global = 0.0, lts = 0.0;
+    for (const int pct : {50, 48, 46, 44, 42, 40}) {
+        const std::string tag = "egg_network_tpa_" + std::to_string(pct);
+        const RunResult g =
+            runModel(writeOverloadedEggNetworkModel(tag + "_global", false, 0.01 * pct));
+        const RunResult l =
+            runModel(writeOverloadedEggNetworkModel(tag + "_lts", true, 0.01 * pct));
+        ASSERT_TRUE(g.parsed && l.parsed) << tag;
+        EXPECT_LT(std::fabs(l.continuity_pct), 0.1) << tag;
+        global += (g.peak_flow.at("8100") + g.peak_flow.at("8130")) / 6.0;
+        lts += (l.peak_flow.at("8100") + l.peak_flow.at("8130")) / 6.0;
+    }
+    ASSERT_GT(global, 0.0);
+    EXPECT_NEAR(lts, global, 0.12 * global);
+}
+
+// One local-stepping tier is global stepping to the last bit, nodes included
+// (FvLts.ASingleTierReproducesGlobalSteppingBitForBit checks a reach without
+// nodes). The census used to drop the node's step limit whenever tiering was
+// eligible, although with one tier no node has a tier of its own to step on:
+// the 10 ft2 regulator stepped past its limit and its depth came up to 1.4 ft
+// off global stepping (tunnelmh: 115 % in peak flow).
+TEST(FvEngine, ASingleLtsTierKeepsTheNodeStepLimit) {
+    std::string bytes[2];
+    for (const bool one_tier : {false, true}) {
+        const std::string name = one_tier ? "regulator_one_tier" : "regulator_global";
+        const char* lts = one_tier ? "FV_LTS               YES\nFV_LTS_MAX_TIERS     1\n"
+                                   : "FV_LTS               NO\n";
+        runModel(writeRegulatorModel(name, lts));
+        std::ifstream in(outDir() + "/" + name + ".out", std::ios::binary);
+        std::stringstream ss;
+        ss << in.rdbuf();
+        bytes[one_tier ? 1 : 0] = ss.str();
+    }
+    ASSERT_FALSE(bytes[0].empty());
+    EXPECT_TRUE(bytes[1] == bytes[0]) << "the one-tier output differs from global stepping";
+}
+
+// With several tiers, the substeps that end a routing step where a whole macro
+// cycle no longer fits are global substeps too, and they dropped the node's
+// limit the same way: the regulator took an oversized step before each routing
+// step ended and its depth came 0.047 ft off global stepping, 0.008 ft with the
+// limit kept. The same tails rang the pid-extran structure junctions.
+TEST(FvEngine, TheTailOfALtsRoutingStepKeepsTheNodeStepLimit) {
+    std::vector<double> depth[2];
+    for (const bool lts : {false, true}) {
+        const std::string name = lts ? "regulator_lts" : "regulator_global_steps";
+        const std::string inp = writeRegulatorModel(name, lts ? "FV_LTS               YES\n"
+                                                              : "FV_LTS               NO\n");
+        const std::string rpt = outDir() + "/" + name + ".rpt";
+        const std::string out = outDir() + "/" + name + ".out";
+        SWMM_Engine e = swmm_engine_create();
+        ASSERT_EQ(swmm_engine_open(e, inp.c_str(), rpt.c_str(), out.c_str(), nullptr), 0);
+        ASSERT_EQ(swmm_engine_initialize(e), 0);
+        ASSERT_EQ(swmm_engine_start(e, 1), 0);
+        const int node = swmm_node_index(e, "Regulator");
+        ASSERT_GE(node, 0);
+        double elapsed = 0.0;
+        while (swmm_engine_step(e, &elapsed) == 0 && elapsed > 0.0) {
+            double d = 0.0;
+            swmm_node_get_depth(e, node, &d);
+            depth[lts ? 1 : 0].push_back(d);
+        }
+        swmm_engine_end(e);
+        swmm_engine_destroy(e);
+    }
+    ASSERT_EQ(depth[1].size(), depth[0].size());
+    ASSERT_FALSE(depth[0].empty());
+    double worst = 0.0;
+    for (std::size_t i = 0; i < depth[0].size(); ++i)
+        worst = std::max(worst, std::fabs(depth[1][i] - depth[0][i]));
+    EXPECT_LT(worst, 0.02) << "largest regulator depth difference from global stepping, ft";
+}
+
+// A storage that floods holds its head at the rim and spills the surplus. The
+// node's semi-implicit correction raised the head the faces saw above the rim
+// by a step-sized amount, which pushed part of the surplus out through the
+// outlet instead: S flooded 47.1 ML at FV_CFL 0.5, 50.5 ML at 0.25 and 26.4 ML
+// under LTS, whose coarse node tier takes the longer step. Capped at the
+// ceiling, all three flood 56.17 ML.
+TEST(FvEngine, AFloodingStorageSpillsTheSameVolumeAtAnyStep) {
+    const char* runs[3][2] = {
+        {"flooding_storage_global", "FV_LTS               NO\n"},
+        {"flooding_storage_half_cfl", "FV_LTS               NO\nFV_CFL               0.25\n"},
+        {"flooding_storage_lts", "FV_LTS               YES\n"}};
+    double flooded[3] = {0.0, 0.0, 0.0};
+    for (int i = 0; i < 3; ++i) {
+        const std::string name = runs[i][0];
+        const std::string inp = writeFloodingStorageModel(name, runs[i][1]);
+        const std::string rpt = outDir() + "/" + name + ".rpt";
+        const std::string out = outDir() + "/" + name + ".out";
+        SWMM_Engine e = swmm_engine_create();
+        ASSERT_EQ(swmm_engine_open(e, inp.c_str(), rpt.c_str(), out.c_str(), nullptr), 0);
+        ASSERT_EQ(swmm_engine_initialize(e), 0);
+        ASSERT_EQ(swmm_engine_start(e, 1), 0);
+        double elapsed = 0.0;
+        while (swmm_engine_step(e, &elapsed) == 0 && elapsed > 0.0) {
+        }
+        const int node = swmm_node_index(e, "S");
+        ASSERT_GE(node, 0);
+        ASSERT_EQ(swmm_node_get_stat_vol_flooded(e, node, &flooded[i]), 0);
+        swmm_engine_end(e);
+        swmm_engine_destroy(e);
+    }
+    ASSERT_GT(flooded[0], 0.0);
+    EXPECT_NEAR(flooded[1], flooded[0], 0.01 * flooded[0]) << "S's flood volume at half the CFL";
+    EXPECT_NEAR(flooded[2], flooded[0], 0.01 * flooded[0]) << "S's flood volume under LTS";
+}
+
+// A storage curve with no area at any depth (EPA edsyphon, K4.3) has no depth for a
+// volume: the first water to reach NS put its head at the rim plus the surcharge
+// depth. All of it flooded and OUT got nothing under either closure; edsyphon, with
+// a surcharge depth of 13591 m, stopped with ERROR 14. Such a node is a junction.
+TEST(FvEngine, AStorageNodeWithNoAreaRoutesLikeAJunction) {
+    for (const std::string variant : {"SLOT_lts", "SLOT_global", "TPA_lts", "TPA_global"}) {
+        const std::string closure = variant.substr(0, variant.find('_'));
+        const bool lts = variant.find("_lts") != std::string::npos;
+        RunResult run[2];
+        for (const bool storage : {false, true}) {
+            const std::string name = "no_area_" + variant + (storage ? "_storage" : "_junction");
+            const std::string path = outDir() + "/" + name + ".inp";
+            {
+                std::ofstream os(path);
+                os << "[OPTIONS]\nFLOW_UNITS           CFS\nFLOW_ROUTING         FV\n"
+                   << "FV_PRESSURE_CLOSURE  " << closure << "\n"
+                   << "FV_LTS               " << (lts ? "YES" : "NO") << "\n"
+                   << "START_DATE           01/01/2026\nSTART_TIME           00:00:00\n"
+                      "END_DATE             01/01/2026\nEND_TIME             01:00:00\n"
+                      "REPORT_STEP          00:01:00\nROUTING_STEP         5\n\n"
+                      "[JUNCTIONS]\nJU  12  20  0  0  0\n"
+                   << (storage ? "\n[STORAGE]\nNS  0  25  0  TABULAR  NOAREA  100  0\n\n"
+                                 "[CURVES]\nNOAREA  STORAGE  0  0\nNOAREA  1  0\n"
+                               : "NS  0  25  0  100  0\n")
+                   << "\n[OUTFALLS]\nOUT  0  FREE  NO\n\n"
+                      "[CONDUITS]\nC1  JU  NS   400  0.013  0  0  0  0\n"
+                      "C2  NS  OUT  400  0.013  0  0  0  0\n\n"
+                      "[XSECTIONS]\nC1  CIRCULAR  2.5   0  0  0  1\n"
+                      "C2  CIRCULAR  1.25  0  0  0  1\n\n"
+                      "[TIMESERIES]\nHYD  0:00  0\nHYD  0:10  8\nHYD  1:00  8\n\n"
+                      "[INFLOWS]\nJU  FLOW  HYD  FLOW  1.0  1.0  0\n\n"
+                      "[REPORT]\nINPUT  NO\nCONTROLS  NO\nNODES ALL\nLINKS ALL\n";
+            }
+            run[storage] = runModel(path);
+            ASSERT_TRUE(run[storage].parsed) << name;
+            EXPECT_LT(std::fabs(run[storage].continuity_pct), 0.1) << name;
+        }
+        ASSERT_GT(run[0].outflow_volume, 0.0) << variant;
+        EXPECT_NEAR(run[1].outflow_volume, run[0].outflow_volume, 0.01 * run[0].outflow_volume)
+            << variant;
+        EXPECT_NEAR(run[1].peak_flow.at("C2"), run[0].peak_flow.at("C2"),
+                    0.01 * run[0].peak_flow.at("C2"))
+            << variant;
+        EXPECT_NEAR(run[1].max_depth.at("NS"), run[0].max_depth.at("NS"), 0.1) << variant;
+    }
+}
+
+// A storage's SurDepth is a pressure allowance above its rim, not more shaft.
+// The depth-volume table spread its samples over rim + SurDepth while the volume
+// stopped at the rim, so the first water above the rim put the head at the limit,
+// and a deep allowance left no samples to describe the storage below the rim.
+TEST(FvEngine, AStorageNodesSurchargeDepthIsNotShaftHeight) {
+    const auto run = [](const std::string& name, const std::string& options,
+                        const std::string& node, double peak, double outlet) {
+        const std::string path = outDir() + "/" + name + ".inp";
+        {
+            std::ofstream os(path);
+            os << "[OPTIONS]\nFLOW_UNITS           CFS\nFLOW_ROUTING         FV\n"
+               << options
+               << "START_DATE           01/01/2026\nSTART_TIME           00:00:00\n"
+                  "END_DATE             01/01/2026\nEND_TIME             02:00:00\n"
+                  "REPORT_STEP          00:01:00\nROUTING_STEP         5\n\n"
+                  "[JUNCTIONS]\nJU  12  20  0  100  0\n"
+               << node
+               << "\n[OUTFALLS]\nOUT  0  FREE  NO\n\n"
+                  "[CONDUITS]\nC1  JU  NS   400  0.013  0  0  0  0\n"
+                  "C2  NS  OUT  400  0.013  0  0  0  0\n\n"
+                  "[XSECTIONS]\nC1  CIRCULAR  2.5   0  0  0  1\n"
+               << "C2  CIRCULAR  " << outlet << "  0  0  0  1\n\n"
+               << "[TIMESERIES]\nHYD  0:00  0\nHYD  0:30  " << peak << "\nHYD  2:00  " << peak
+               << "\n\n[INFLOWS]\nJU  FLOW  HYD  FLOW  1.0  1.0  0\n\n"
+                  "[REPORT]\nINPUT  NO\nCONTROLS  NO\nNODES ALL\nLINKS ALL\n";
+        }
+        const RunResult r = runModel(path);
+        EXPECT_TRUE(r.parsed) << name;
+        EXPECT_LT(std::fabs(r.continuity_pct), 0.1) << name;
+        return r;
+    };
+
+    // Filled past its rim, the storage rises as the same node without storage does.
+    for (const std::string closure : {"SLOT", "TPA"})
+        for (const std::string lts : {"YES", "NO"}) {
+            const std::string name = "sealed_storage_" + closure + "_lts_" + lts;
+            const std::string options =
+                "FV_PRESSURE_CLOSURE  " + closure + "\nFV_LTS               " + lts + "\n";
+            const RunResult junction =
+                run(name + "_junction", options, "NS  0  10  0  100  0\n", 12.0, 1.0);
+            const RunResult storage =
+                run(name + "_storage", options,
+                    "\n[STORAGE]\nNS  0  10  0  FUNCTIONAL  0  0  100  100  0\n", 12.0, 1.0);
+            EXPECT_GT(junction.max_depth.at("NS"), 40.0) << name;
+            EXPECT_NEAR(storage.max_depth.at("NS"), junction.max_depth.at("NS"), 5.0) << name;
+            EXPECT_NEAR(storage.avg_depth.at("NS"), junction.avg_depth.at("NS"), 2.0) << name;
+            EXPECT_NEAR(storage.outflow_volume, junction.outflow_volume,
+                        0.05 * junction.outflow_volume)
+                << name;
+        }
+
+    // Water that stays below the rim does not know how large the allowance is.
+    const RunResult modest =
+        run("storage_below_rim_sur100", "",
+            "\n[STORAGE]\nNS  0  10  0  FUNCTIONAL  0  0  1000  100  0\n", 5.0, 1.25);
+    const RunResult huge =
+        run("storage_below_rim_sur10000", "",
+            "\n[STORAGE]\nNS  0  10  0  FUNCTIONAL  0  0  1000  10000  0\n", 5.0, 1.25);
+    EXPECT_LT(modest.max_depth.at("NS"), 10.0);
+    EXPECT_NEAR(huge.avg_depth.at("NS"), modest.avg_depth.at("NS"), 0.01);
+    EXPECT_NEAR(huge.outflow_volume, modest.outflow_volume, 0.001 * modest.outflow_volume);
+}
+
+// A channel entering a storage that stands above the channel's upper end is backed up by it. The
+// ghost at the storage face took the storage's depth and the channel cell's velocity: beside a thin
+// jet that made it supercritical, so no wave crossed the face and 80 cfs ran at 22 ft/s into a
+// storage 3 ft above the channel's upper invert while the junction above stayed dry. The same
+// inflow arriving after the storage had filled ran backed up (many-isolated-nodes, UAL1(01) into
+// S005401, where the jet ended in a surge that flooded the junction).
+TEST(FvEngine, AChannelIntoADeepStorageIsBackedUpByItsHead) {
+    for (const std::string closure : {"SLOT", "TPA"})
+        for (const std::string lts : {"YES", "NO"}) {
+            const std::string name = "channel_jet_" + closure + "_lts_" + lts;
+            const std::string inp = outDir() + "/" + name + ".inp";
+            {
+                std::ofstream os(inp);
+                os << "[OPTIONS]\nFLOW_UNITS           CFS\nFLOW_ROUTING         FV\n"
+                   << "FV_PRESSURE_CLOSURE  " << closure << "\nFV_LTS               " << lts
+                   << "\nSTART_DATE           01/01/2026\nSTART_TIME           00:00:00\n"
+                      "END_DATE             01/01/2026\nEND_TIME             01:30:00\n"
+                      "REPORT_STEP          00:01:00\nROUTING_STEP         10\n\n"
+                      "[JUNCTIONS]\nJU  728.4  6.1  0  0  0\n\n"
+                      "[OUTFALLS]\nOUT  700  FREE  NO\n\n"
+                      "[STORAGE]\nST  723.8  10.2  0  TABULAR  ST_CURVE  0  0\n\n"
+                      "[CONDUITS]\nC1  JU  ST   10   0.013  0  0  0  0\n"
+                      "C2  ST  OUT  200  0.013  0  0  0  0\n\n"
+                      "[XSECTIONS]\nC1  TRAPEZOIDAL  5.8  6  1  1  1\n"
+                      "C2  CIRCULAR     1.0  0  0  0  1\n\n"
+                      "[CURVES]\nST_CURVE  STORAGE  0  435.6\nST_CURVE  2.2  3972.67\n"
+                      "ST_CURVE  4.2  129460\nST_CURVE  6.2  219630\nST_CURVE  8.2  619205\n"
+                      "ST_CURVE  10.2  952614\n\n"
+                      "[TIMESERIES]\nTS_JU  0:00  0\nTS_JU  0:10  80\nTS_JU  1:30  80\n"
+                      "TS_ST  0:00  0\nTS_ST  0:10  300\nTS_ST  0:50  300\nTS_ST  1:00  0\n\n"
+                      "[INFLOWS]\nJU  FLOW  TS_JU\nST  FLOW  TS_ST\n\n"
+                      "[REPORT]\nINPUT  NO\nCONTROLS  NO\n";
+            }
+            const std::string rpt = outDir() + "/" + name + ".rpt";
+            const std::string out = outDir() + "/" + name + ".out";
+            SWMM_Engine e = swmm_engine_create();
+            ASSERT_EQ(swmm_engine_open(e, inp.c_str(), rpt.c_str(), out.c_str(), nullptr), 0);
+            ASSERT_EQ(swmm_engine_initialize(e), 0);
+            ASSERT_EQ(swmm_engine_start(e, 1), 0);
+            const int ju = swmm_node_index(e, "JU");
+            const int st = swmm_node_index(e, "ST");
+            const int c1 = swmm_link_index(e, "C1");
+            ASSERT_GE(ju, 0);
+            ASSERT_GE(st, 0);
+            ASSERT_GE(c1, 0);
+            // From 1 h the storage stands about 3 ft above JU's invert, filled by its own inflow,
+            // and C1 carries a steady 80 cfs into it.
+            double elapsed = 0.0, worst_drop = -1.0e9, fastest = 0.0;
+            int samples = 0;
+            while (swmm_engine_step(e, &elapsed) == 0 && elapsed > 0.0) {
+                if (elapsed * 24.0 < 1.0)
+                    continue;
+                double h_ju = 0.0, h_st = 0.0, v = 0.0;
+                swmm_node_get_head(e, ju, &h_ju);
+                swmm_node_get_head(e, st, &h_st);
+                swmm_link_get_velocity(e, c1, &v);
+                worst_drop = std::max(worst_drop, h_st - h_ju);
+                fastest = std::max(fastest, std::fabs(v));
+                ++samples;
+            }
+            swmm_engine_end(e);
+            swmm_engine_destroy(e);
+            ASSERT_GT(samples, 0) << name;
+            // Water does not run 3 ft uphill: JU stands at the storage's level, give or take the
+            // channel's own losses, and the channel runs deep and slow.
+            EXPECT_LT(worst_drop, 0.5) << name;
+            EXPECT_LT(fastest, 5.0) << name;
+        }
+}
+
+// A pipe whose bed falls more per cell than the pipe is deep runs no faster than friction allows.
+// With four cells a 1 ft pipe falling 23.8 ft over 200 ft from a storage standing 7 ft deep ran at
+// 33 cfs (Manning gives 13.8 with the whole head spent on friction), its cells alternating between
+// full and nearly empty: every face was a free overfall whose flux followed the slot's acoustic
+// celerity. The 0.5 ft pipe of writeCapacityModel, falling 10 ft, carried four times DYNWAVE's
+// flow.
+TEST(FvEngine, ASteepPipeRunningFullIsHeldToItsFrictionLimit) {
+    auto storageDeck = [](const std::string& name, const char* routing,
+                          const std::string& options) {
+        const std::string path = outDir() + "/" + name + ".inp";
+        std::ofstream os(path);
+        os << "[OPTIONS]\nFLOW_UNITS           CFS\nFLOW_ROUTING         " << routing << "\n"
+           << options
+           << "START_DATE           01/01/2026\nSTART_TIME           00:00:00\n"
+              "END_DATE             01/01/2026\nEND_TIME             00:30:00\n"
+              "REPORT_STEP          00:01:00\nROUTING_STEP         5\n\n"
+              "[OUTFALLS]\nOUT  76.2  FREE  NO\n\n"
+              "[STORAGE]\nST  100  20  7  FUNCTIONAL  0  0  1000000  0  0\n\n"
+              "[CONDUITS]\nC2  ST  OUT  200  0.013  0  0  0  0\n\n"
+              "[XSECTIONS]\nC2  CIRCULAR  1.0  0  0  0  1\n\n"
+              "[REPORT]\nINPUT  NO\nCONTROLS  NO\nNODES ALL\nLINKS ALL\n";
+        return path;
+    };
+    // Mean outflow (cfs) over the run, from the routing report's external outflow (acre-ft).
+    auto meanFlow = [](const RunResult& r, double seconds) {
+        return r.outflow_volume * 43560.0 / seconds;
+    };
+
+    const RunResult dw_storage = runModel(storageDeck("steep_full_dw", "DYNWAVE", ""));
+    const RunResult dw_capacity =
+        runModel(writeCapacityModel("steep_capacity_dw", "DYNWAVE", "NO", 0.0, 0.0));
+    ASSERT_TRUE(dw_storage.parsed && dw_capacity.parsed);
+    const double q_dw = meanFlow(dw_storage, 1800.0);
+    const double q_dw_capacity = meanFlow(dw_capacity, 7200.0);
+    // Manning full flow with all 30.8 ft of head spent on friction over 200 ft.
+    const double q_manning =
+        0.25 * 3.14159265 * (1.486 / 0.013) * std::pow(0.25, 2.0 / 3.0) * std::sqrt(29.8 / 200.0);
+    EXPECT_NEAR(q_dw, q_manning, 0.1 * q_manning) << "the DYNWAVE control moved";
+
+    for (const std::string closure : {"SLOT", "TPA"})
+        for (const std::string lts : {"YES", "NO"}) {
+            const std::string name = "steep_full_" + closure + "_lts_" + lts;
+            const std::string options =
+                "FV_PRESSURE_CLOSURE  " + closure + "\nFV_LTS               " + lts + "\n";
+            const RunResult fv = runModel(storageDeck(name, "FV", options));
+            const RunResult cap =
+                runModel(writeCapacityModel("steep_capacity_" + closure + "_lts_" + lts, "FV", "NO",
+                                            0.0, 0.0, options.c_str()));
+            ASSERT_TRUE(fv.parsed && cap.parsed) << name;
+            const double q_fv = meanFlow(fv, 1800.0);
+            EXPECT_LT(q_fv, 1.1 * q_manning) << name << ": " << q_fv << " cfs";
+            EXPECT_NEAR(q_fv, q_dw, 0.15 * q_dw) << name << ": " << q_fv << " cfs";
+            const double q_cap = meanFlow(cap, 7200.0);
+            EXPECT_NEAR(q_cap, q_dw_capacity, 0.15 * q_dw_capacity)
+                << name << ": " << q_cap << " cfs";
+            EXPECT_LT(std::fabs(fv.continuity_pct), 0.5) << name;
+        }
+}
+
+// C_OUT's first cell is pressurized while its face at S, higher up the slope, stands below the
+// crown. TPA presented that face as a full pipe beside S's part-full ghost at the same head,
+// and the Riemann solver carried the area jump as a standing flux: with the outfall 1 cm below
+// S's rim, 6.8 m3/s climbed from the outfall into S and flooded 2.4 ha-m in an hour. Inside the
+// pipe the same jump, between the part-full top cell and the pressurized one below it, held S
+// 1.1 mm under the outfall at rest (10 cm on 8 cells). A cell full at its centre now shows its
+// free-surface section at a face whose crown stands above its head there, beside a part-full
+// side, and a vented ghost above the crown shows the slot line.
+TEST(FvEngine, ATpaPipeDrawsNoWaterUphillIntoAStorage) {
+    for (const bool lts : {false, true}) {
+        const std::string tag = lts ? "storage_below_outfall_lts" : "storage_below_outfall_global";
+        // Stage 1 cm below the rim: S fills to the stage and spills only the overshoot (the slot
+        // closure floods 0.032 ha-m here, the fix 0.031).
+        const RunResult full = runModel(writeStorageBelowOutfallModel(tag, 16.09, lts));
+        ASSERT_TRUE(full.parsed) << tag;
+        EXPECT_LT(routingRow(outDir() + "/" + tag + ".rpt", "Flooding Loss"), 0.05)
+            << tag << ": water climbed from the outfall into the full storage, ha-m";
+
+        // Stage 26 cm below the rim: S comes to rest at the stage.
+        const std::string rest = tag + "_rest";
+        const std::string inp = writeStorageBelowOutfallModel(rest, 15.80, lts);
+        const std::string rpt = outDir() + "/" + rest + ".rpt";
+        const std::string out = outDir() + "/" + rest + ".out";
+        SWMM_Engine e = swmm_engine_create();
+        ASSERT_EQ(swmm_engine_open(e, inp.c_str(), rpt.c_str(), out.c_str(), nullptr), 0);
+        ASSERT_EQ(swmm_engine_initialize(e), 0);
+        ASSERT_EQ(swmm_engine_start(e, 1), 0);
+        double elapsed = 0.0;
+        while (swmm_engine_step(e, &elapsed) == 0 && elapsed > 0.0) {
+        }
+        const int node = swmm_node_index(e, "S");
+        ASSERT_GE(node, 0);
+        double depth = 0.0;
+        ASSERT_EQ(swmm_node_get_depth(e, node, &depth), 0);
+        EXPECT_NEAR(depth, 15.80 - 12.46, 1.0e-4) << rest << ": S's resting depth, m";
+        swmm_engine_end(e);
+        swmm_engine_destroy(e);
+    }
 }
 
 // A structure's published flow is the routing-step mean of the water it moved.
@@ -3153,12 +3941,11 @@ std::string fileBytes(const std::string& path) {
 /**
  * @brief The SWASHES Thacker bowl runs to its end at FV_ORDER 2 on a one-cell-per-conduit chain.
  *
- * 200 conduits of 2 cm over a parabolic bed, a planar surface at rest, 10 s. Every cell is a
- * chain end (ordinary junctions end chains), so no cell has a stencil; kept on the second-order
- * face path with zeroed slopes, the thin film beside the moving front took a bed source its
- * faces did not balance and the run stopped with ERROR 14 at step 145, -1409 ft/s in C0174
- * (#229). Cells without a stencil are first order now, and the run completes; its depth error
- * equals the order-1 run's.
+ * 200 conduits of 2 cm over a parabolic bed, a planar surface at rest, 10 s. When ordinary
+ * junctions ended the reconstruction no cell had a stencil; kept on the second-order face path
+ * with zeroed slopes, the thin film beside the moving front took a bed source its faces did not
+ * balance and the run stopped with ERROR 14 at step 145, -1409 ft/s in C0174 (#229). Cells
+ * without a stencil, those beside a dry one among them, are first order, and the run completes.
  */
 TEST(FvEngine, Order2ThackerBowlRunsToTheEnd) {
     const RunResult r = runOrder2Deck("thacker_planar_1d_order2.inp", "order2_thacker");
@@ -3168,21 +3955,203 @@ TEST(FvEngine, Order2ThackerBowlRunsToTheEnd) {
 }
 
 /**
- * @brief At one cell per conduit, FV_ORDER 2 is FV_ORDER 1, bit for bit.
+ * @brief FV_ORDER 2 sharpens the transcritical bump at one cell per conduit.
  *
- * The SWASHES transcritical bump, 25 conduits of 1 m. With every cell a chain end there is no
- * slope to reconstruct; the old second-order path still bed-extrapolated the face depths under a
- * flat surface and velocity and applied the centred bed source, and read l1 17.8 % against
- * 5.2 % at order 1 with MINMOD and VANLEER bit-identical (#229). Now the two decks produce the
- * same binary output.
+ * 25 conduits of 1 m joined by ordinary junctions. These junctions ended the reconstruction until
+ * 2026-12-24, so no cell had a stencil and order 2 was order 1 bit for bit; before #229 it was
+ * worse than order 1 (l1 17.8 % against 5.2 %). Now a plain junction between like conduits is
+ * crossed, and the upstream level the crest controls must come out closer to the exact one: total head
+ * E = z + h + q^2 / (2 g h^2) over a bed 0.2 m high with q = 1.53 m2/s.
  */
-TEST(FvEngine, Order2WithOneCellPerConduitMatchesOrder1) {
-    ASSERT_TRUE(runOrder2Deck("bump_transcritical_order1.inp", "order2_bump_o1").parsed);
-    ASSERT_TRUE(runOrder2Deck("bump_transcritical_order2.inp", "order2_bump_o2").parsed);
-    const std::string a = fileBytes(outDir() + "/order2_bump_o1.out"),
-                      b = fileBytes(outDir() + "/order2_bump_o2.out");
-    ASSERT_GT(a.size(), 1000u);
-    EXPECT_EQ(a, b) << "order 2 differs from order 1 where no cell has a stencil";
+TEST(FvEngine, Order2SharpensTheBumpAtOneCellPerConduit) {
+    const double q = 1.53, grav = 9.81;
+    const double hc = std::cbrt(q * q / grav), head = 0.2 + 1.5 * hc;
+    double h = head;
+    for (int i = 0; i < 100; ++i)
+        h = head - q * q / (2.0 * grav * h * h);
+    auto upstreamError = [&](const char* deck, const char* tag) {
+        const std::string inp = outDir() + "/" + tag + ".inp";
+        EXPECT_TRUE(runOrder2Deck(deck, tag).parsed);
+        openswmm::SWMMEngine engine;
+        EXPECT_EQ(engine.open(inp.c_str(), (outDir() + "/" + tag + "_s.rpt").c_str(),
+                              (outDir() + "/" + tag + "_s.out").c_str()),
+                  0);
+        EXPECT_EQ(engine.initialize(), 0);
+        EXPECT_EQ(engine.start(0), 0);
+        double elapsed = 0.0;
+        do {
+            EXPECT_EQ(engine.step(&elapsed), 0);
+        } while (elapsed > 0.0);
+        const int n = engine.context().node_names.find("N0004");
+        const double d = engine.context().nodes.depth[static_cast<std::size_t>(n)] * 0.3048;
+        EXPECT_EQ(engine.end(), 0);
+        return std::fabs(d - h);
+    };
+    const double e1 = upstreamError("bump_transcritical_order1.inp", "order2_bump_o1");
+    const double e2 = upstreamError("bump_transcritical_order2.inp", "order2_bump_o2");
+    EXPECT_LT(e2, 0.5 * e1) << "order 1 " << e1 << " m, order 2 " << e2 << " m";
+}
+
+/**
+ * @brief FV_ORDER 2 brings RK2 unless the model names an integrator, in either line order.
+ *
+ * The saved model names the integrator only when the model did, so that a model saved at order 1 and
+ * switched to order 2 later still gets RK2.
+ */
+TEST(FvEngine, Order2DefaultsToRk2UnlessTheModelNamesAnIntegrator) {
+    using openswmm::fv::TimeIntegration;
+    openswmm::fv::FvOptions a;
+    EXPECT_EQ(a.time_integration, TimeIntegration::EULER);
+    a.setOrder(2);
+    EXPECT_EQ(a.time_integration, TimeIntegration::RK2);
+    a.setOrder(1);
+    EXPECT_EQ(a.time_integration, TimeIntegration::EULER);
+
+    auto rows = [](const openswmm::fv::FvOptions& fv) {
+        openswmm::SimulationOptions o;
+        o.fv = fv;
+        std::string s;
+        for (const auto& [key, value] : openswmm::fvOptionRows(o))
+            if (key == "FV_TIME_INTEGRATION")
+                s = value;
+        return s;
+    };
+    EXPECT_EQ(rows(a), "") << "a default was saved as a choice";
+    a.setOrder(2);
+    EXPECT_EQ(rows(a), "");
+
+    openswmm::fv::FvOptions before, after;
+    before.setTimeIntegration(TimeIntegration::EULER);
+    before.setOrder(2);
+    after.setOrder(2);
+    after.setTimeIntegration(TimeIntegration::EULER);
+    for (const auto& o : {before, after}) {
+        EXPECT_EQ(o.time_integration, TimeIntegration::EULER);
+        EXPECT_EQ(rows(o), "EULER");
+    }
+}
+
+/**
+ * @brief A frictionless lake over a submerged bump stays at rest at FV_ORDER 2.
+ *
+ * The SWASHES submersed lake, 25 conduits of 1 m with four cells each, 0.5 m deep, for ten minutes. The
+ * depths are given to six decimals, so the water starts with a small slosh. Under forward Euler
+ * second order fed it until the flow reached 0.1 m3/s; it must die away.
+ */
+TEST(FvEngine, Order2LakeAtRestSettles) {
+    const std::string base = outDir() + "/order2_lake_at_rest";
+    const int n = 25;
+    {
+        std::ofstream os(base + ".inp");
+        auto z = [](int i) { return std::max(0.0, 0.2 - 0.05 * (i - 10) * (i - 10)); };
+        os << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING FV\nSTART_DATE 01/01/2026\nSTART_TIME 00:00:00\n"
+              "END_DATE 01/01/2026\nEND_TIME 00:10:00\nREPORT_STEP 00:01:00\nROUTING_STEP 0.05\n"
+              "VARIABLE_STEP 0\nMIN_SURFAREA 0.01\nMIN_SLOPE 0\nFV_MIN_CELLS 4\nFV_ORDER 2\n"
+              "[JUNCTIONS]\n";
+        for (int i = 0; i < n; ++i)
+            os << "N" << i << " " << z(i) << " 2 " << 0.5 - z(i) << " 0 0\n";
+        os << "[OUTFALLS]\nN" << n << " 0 FIXED 0.5 NO\n[CONDUITS]\n";
+        for (int i = 0; i < n; ++i)
+            os << "C" << i << " N" << i << " N" << i + 1 << " 1 1e-8 0 0 0 0\n";
+        os << "[XSECTIONS]\n";
+        for (int i = 0; i < n; ++i)
+            os << "C" << i << " RECT_OPEN 2 1 0 0 1\n";
+    }
+    openswmm::SWMMEngine engine;
+    ASSERT_EQ(
+        engine.open((base + ".inp").c_str(), (base + ".rpt").c_str(), (base + ".out").c_str()), 0);
+    ASSERT_EQ(engine.initialize(), 0);
+    ASSERT_EQ(engine.start(0), 0);
+    double elapsed = 0.0;
+    do {
+        ASSERT_EQ(engine.step(&elapsed), 0) << engine.last_error_message();
+    } while (elapsed > 0.0);
+    double q = 0.0;
+    for (double v : engine.context().links.flow)
+        q = std::max(q, std::fabs(v) * 0.0283168);
+    EXPECT_LT(q, 0.01) << "the lake is moving at " << q << " m3/s after ten minutes";
+    ASSERT_EQ(engine.end(), 0);
+}
+
+/**
+ * @brief Second order does not see how a channel is cut into conduits.
+ *
+ * One 600 ft channel over a bump, filling from dry for ten minutes at FV_ORDER 2 with two cells per
+ * conduit, cut by ordinary junctions, by virtual junctions, and by either with every other
+ * conduit, or all of them, drawn against the flow. A plain junction between like conduits is an interface and
+ * a virtual one is an interior face, so the conduits must carry the same water. The reconstruction
+ * stopped at ordinary junctions, and took its slopes with the wrong sign in a chain walked
+ * from its downstream end or crossing a reversed conduit (2026-12-24).
+ */
+TEST(FvEngine, Order2IsTheSameHoweverTheChannelIsCut) {
+    const int n = 12;
+    auto run = [&](bool vj, int reversed,
+                   const std::string& tag) { // reversed: 0 none, 1 odd, 2 all
+        const std::string inp = outDir() + "/" + tag + ".inp";
+        {
+            std::ofstream os(inp);
+            auto z = [](double x) {
+                return 5.0 - 0.004 * x + std::exp(-std::pow((x - 300.0) / 60.0, 2));
+            };
+            os << "[OPTIONS]\nFLOW_UNITS CFS\nFLOW_ROUTING FV\nSTART_DATE 01/01/2026\n"
+                  "START_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 00:10:00\n"
+                  "REPORT_STEP 00:01:00\nROUTING_STEP 0.5\nVARIABLE_STEP 0\nFV_MIN_CELLS 2\n"
+                  "FV_ORDER 2\n[JUNCTIONS]\n";
+            os.precision(12);
+            for (int i = 0; i < n; ++i)
+                if (i == 0 || !vj)
+                    os << "N" << i << " " << z(50.0 * i) << " 20 0 0 0\n";
+            if (vj) {
+                os << "[VIRTUAL_JUNCTIONS]\n";
+                for (int i = 1; i < n; ++i)
+                    os << "N" << i << " " << z(50.0 * i) << "\n";
+            }
+            os << "[OUTFALLS]\nN" << n << " " << z(50.0 * n) << " FREE NO\n[CONDUITS]\n";
+            for (int i = 0; i < n; ++i) {
+                const bool r = reversed == 2 || (reversed == 1 && i % 2 == 1);
+                os << "C" << i << " N" << (r ? i + 1 : i) << " N" << (r ? i : i + 1)
+                   << " 50 0.02 0 0 0 0\n";
+            }
+            os << "[XSECTIONS]\n";
+            for (int i = 0; i < n; ++i)
+                os << "C" << i << " RECT_OPEN 20 10 0 0 1\n";
+            os << "[INFLOWS]\nN0 FLOW \"\" FLOW 1 1 60\n[REPORT]\nLINKS ALL\n";
+        }
+        openswmm::SWMMEngine engine;
+        EXPECT_EQ(engine.open(inp.c_str(), (outDir() + "/" + tag + ".rpt").c_str(),
+                              (outDir() + "/" + tag + ".out").c_str()),
+                  0);
+        EXPECT_EQ(engine.initialize(), 0);
+        EXPECT_EQ(engine.start(0), 0);
+        double elapsed = 0.0;
+        do {
+            EXPECT_EQ(engine.step(&elapsed), 0);
+        } while (elapsed > 0.0);
+        std::vector<double> v;
+        for (int i = 0; i < n; ++i) {
+            const int l = engine.context().link_names.find("C" + std::to_string(i));
+            v.push_back(engine.context().links.volume[static_cast<std::size_t>(l)]);
+        }
+        EXPECT_EQ(engine.end(), 0);
+        return v;
+    };
+    const std::vector<double> ref = run(true, 0, "order2_cut_vj");
+    ASSERT_GT(ref[0], 100.0) << "the channel did not fill";
+    struct Case {
+        bool vj;
+        int reversed;
+        const char* tag;
+    };
+    for (const Case& c :
+         {Case{false, 0, "order2_cut_ordinary"}, Case{false, 1, "order2_cut_ordinary_odd"},
+          Case{false, 2, "order2_cut_ordinary_all"}, Case{true, 1, "order2_cut_vj_odd"},
+          Case{true, 2, "order2_cut_vj_all"}}) {
+        const std::vector<double> v = run(c.vj, c.reversed, c.tag);
+        for (int i = 0; i < n; ++i)
+            EXPECT_NEAR(v[static_cast<std::size_t>(i)] / ref[static_cast<std::size_t>(i)], 1.0,
+                        1e-4)
+                << c.tag << ", conduit " << i;
+    }
 }
 
 /**

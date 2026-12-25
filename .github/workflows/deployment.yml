@@ -37,6 +37,11 @@ env:
   # (pyproject [tool.cibuildwheel.macos].environment). Must be ≤ every bundled
   # dylib's minimum or delocate/CPack will ship libs that won't load on 11.x.
   MACOSX_DEPLOYMENT_TARGET: "11.0"
+  # CUDA Toolkit the Linux and Windows engine packages compile their CUDA plugin
+  # with. Device code for Blackwell GPUs (10.0, 12.0) needs 12.8 or later. vcpkg
+  # does not rebuild Kokkos when only the toolkit changes: bump the overlay
+  # port's port-version with this.
+  CUDA_VERSION: "13.5.1"
 
 jobs:
   python-contracts:
@@ -100,9 +105,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # Not ubuntu-latest: from 26.04 its GCC targets x86-64-v3, so the archive would not run on
+          # a processor without AVX2 and FMA, nor on a Linux with an older glibc.
+          - os: ubuntu-24.04
             alias: Linux-x64
             cmake_preset: Linux
+            cuda_preset: Linux-cuda
             shell_ext: .sh
             vcpkg_triplet: x64-linux
             cmake_osx_arch: ""
@@ -125,11 +133,15 @@ jobs:
           - os: windows-latest
             alias: Windows-x64
             cmake_preset: Windows
+            cuda_preset: Windows-cuda
             shell_ext: .bat
             vcpkg_triplet: x64-windows
             cmake_osx_arch: ""
 
     runs-on: ${{ matrix.os }}
+    # The macOS signing secrets live in the `release` environment, so only the macOS builds of a
+    # tag or a manual run can read them, never a pull request. Empty = no environment.
+    environment: ${{ startsWith(matrix.alias, 'macOS') && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && 'release' || '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -247,6 +259,111 @@ jobs:
         shell: pwsh
         run: echo "VCPKG_ROOT=${{ github.workspace }}\vcpkg" >> $env:GITHUB_ENV
 
+      # The CUDA plugin is compiled here and never run. Compiling takes the
+      # toolkit's compiler, headers and link libraries, not a GPU or a driver,
+      # and the hosted runners have neither.
+      - name: Install the CUDA compiler (Linux)
+        if: matrix.cuda_preset && runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          series="${CUDA_VERSION%.*}"
+          . /etc/os-release
+          repo="https://developer.download.nvidia.com/compute/cuda/repos/ubuntu${VERSION_ID//./}/x86_64"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cuda-keyring.deb" "$repo/cuda-keyring_1.1-1_all.deb"
+          sudo dpkg -i "$RUNNER_TEMP/cuda-keyring.deb"
+          sudo apt-get update
+          # nvcc brings its CRT headers, NVVM, the runtime link libraries and the CCCL headers.
+          sudo apt-get install -y --no-install-recommends "cuda-nvcc-${series/./-}"
+          root="/usr/local/cuda-$series"
+          echo "CUDA_PATH=$root" >> "$GITHUB_ENV"
+          echo "$root/bin" >> "$GITHUB_PATH"
+          printf '__global__ void kernel() {}\nint main() { return 0; }\n' > "$RUNNER_TEMP/cuda_smoke.cu"
+          "$root/bin/nvcc" --version
+          "$root/bin/nvcc" -c "$RUNNER_TEMP/cuda_smoke.cu" -o "$RUNNER_TEMP/cuda_smoke.o"
+
+      - name: Install the CUDA compiler (Windows)
+        if: matrix.cuda_preset && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # NVIDIA's Windows network installer fails when given a list of sub-packages (exit
+          # 0xE0E00019), so the toolkit is put together from NVIDIA's per-component archives: the compiler with its CRT
+          # headers and code generators, the runtime link libraries and the CCCL headers.
+          # No driver, no math libraries.
+          $series = ($env:CUDA_VERSION -split '\.')[0..1] -join '.'
+          $base = 'https://developer.download.nvidia.com/compute/cuda/redist'
+          function Get-WithRetry($url, $file) {
+            foreach ($attempt in 1..3) {
+              try { Invoke-WebRequest -Uri $url -OutFile $file; return }
+              catch {
+                if ($attempt -eq 3) { throw }
+                Write-Host "attempt $attempt of 3 failed: $url"
+                Start-Sleep -Seconds 20
+              }
+            }
+          }
+          # The release manifest names each component's archive and its SHA-256.
+          $manifestFile = Join-Path $env:RUNNER_TEMP 'cuda_redist.json'
+          Get-WithRetry "$base/redistrib_$($env:CUDA_VERSION).json" $manifestFile
+          $manifest = Get-Content $manifestFile -Raw | ConvertFrom-Json
+          $root = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v$series"
+          New-Item -ItemType Directory -Force -Path $root | Out-Null
+          foreach ($component in 'cuda_nvcc', 'cuda_crt', 'libnvvm', 'libnvptxcompiler', 'cuda_cudart', 'cccl') {
+            $archive = $manifest.$component.'windows-x86_64'
+            if (-not $archive) {
+              Write-Host "::error::CUDA $($env:CUDA_VERSION) has no Windows archive for $component"
+              exit 1
+            }
+            $zip = Join-Path $env:RUNNER_TEMP "$component.zip"
+            Get-WithRetry "$base/$($archive.relative_path)" $zip
+            if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $archive.sha256) {
+              Write-Host "::error::$component does not match the SHA-256 in NVIDIA's manifest"
+              exit 1
+            }
+            # Each archive holds one folder laid out as the toolkit root.
+            & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $root --strip-components=1
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "::error::could not unpack $component"
+              exit 1
+            }
+            Remove-Item $zip
+          }
+          "CUDA_PATH=$root" >> $env:GITHUB_ENV
+          "$root\bin" >> $env:GITHUB_PATH
+          Set-Content -Path "$env:RUNNER_TEMP\cuda_smoke.cu" -Value "__global__ void kernel() {}`nint main() { return 0; }"
+          & "$root\bin\nvcc.exe" --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & "$root\bin\nvcc.exe" -c "$env:RUNNER_TEMP\cuda_smoke.cu" -o "$env:RUNNER_TEMP\cuda_smoke.obj"
+          if ($LASTEXITCODE -ne 0) {
+            # Show each tool nvcc ran and the host compiler it ran them against.
+            & "$root\bin\nvcc.exe" -v -c "$env:RUNNER_TEMP\cuda_smoke.cu" -o "$env:RUNNER_TEMP\cuda_smoke.obj"
+            Write-Host "MSVC toolset: $env:VCToolsVersion"
+            Write-Host "::error::nvcc $($env:CUDA_VERSION) could not compile a kernel with this runner's MSVC"
+            exit 1
+          }
+
+      # A build has one GPU backend, so the CUDA plugin comes from a second build
+      # tree of the same source, compiler and flags (the engine refuses a plugin
+      # built otherwise: cmake/GpuContract.cmake). Only the plugin is built there.
+      # It is staged with its CUDA runtime library, and the package build below
+      # installs the staged files beside the OpenMP plugin.
+      - name: Build the CUDA plugin
+        if: matrix.cuda_preset
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --preset=${{ matrix.cuda_preset }} -B build-cuda \
+            -DOPENSWMM_GPU_PLUGIN_INSTALL_DESTINATION=. \
+            -DOPENSWMM_BUILD_TESTS=OFF \
+            -DOPENSWMM_BUILD_UNIT_TESTS=OFF \
+            -DOPENSWMM_BUILD_REGRESSION_TESTS=OFF \
+            -DOPENSWMM_BUILD_BENCHMARKS=OFF
+          cmake --build build-cuda --config Release --target openswmm_gpu_cuda
+          cmake --install build-cuda/src/engine/2d/gpu --config Release --prefix "$PWD/cuda-plugin"
+          ls -l cuda-plugin
+          if [ "$RUNNER_OS" = Linux ]; then
+            readelf -d cuda-plugin/libopenswmm_gpu_cuda.so | grep -E 'NEEDED|RUNPATH|RPATH'
+          fi
+
       - name: Configure (Release)
         # Release packaging skips the test/benchmark targets so vcpkg pulls only
         # the runtime deps. Kokkos is a vcpkg/CMake default, but requested
@@ -268,9 +385,49 @@ jobs:
           -DOPENSWMM_BUILD_BENCHMARKS=OFF
           -DCMAKE_OSX_ARCHITECTURES=${{ matrix.cmake_osx_arch }}
           ${{ env.OPENSWMM_METAL_ARGS }}
+          ${{ matrix.cuda_preset && format('"-DOPENSWMM_GPU_EXTRA_PLUGIN_DIR={0}/cuda-plugin"', github.workspace) || '' }}
 
       - name: Build and package
         run: cmake --build build-${{ matrix.vcpkg_triplet }} --target package --config Release
+
+      # Signs and notarizes the zip when the `release` environment holds the secrets. Before the
+      # checks below, so they test the files that ship.
+      - name: Sign and notarize the macOS archive
+        if: runner.os == 'macOS'
+        timeout-minutes: 60
+        shell: bash
+        env:
+          CERT_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_CERT_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_CERT_PASSWORD }}
+          NOTARY_KEY_BASE64: ${{ secrets.MACOS_NOTARY_KEY_P8_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+        run: |
+          if [ -z "$CERT_BASE64" ]; then
+            if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+              echo "::warning::No Developer ID certificate: this release's macOS archive will not be signed or notarized."
+            fi
+            exit 0
+          fi
+          cert="$RUNNER_TEMP/devid.p12"
+          keychain="$RUNNER_TEMP/devid.keychain-db"
+          keychain_password=$(openssl rand -base64 32)
+          trap 'rm -f "$cert"; security delete-keychain "$keychain" 2>/dev/null || true' EXIT
+          echo "$CERT_BASE64" | base64 --decode > "$cert"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$cert" -P "$CERT_PASSWORD" -T /usr/bin/codesign -f pkcs12 -k "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
+          CODESIGN_IDENTITY=$(security find-identity -v -p codesigning "$keychain" \
+            | sed -n 's/.*"\(Developer ID Application: .*\)".*/\1/p' | head -1)
+          if [ -z "$CODESIGN_IDENTITY" ]; then
+            echo "::error::The certificate holds no valid Developer ID Application identity"
+            exit 1
+          fi
+          export CODESIGN_IDENTITY
+          bash scripts/sign_macos_archive.sh build-${{ matrix.vcpkg_triplet }}/*.zip
 
       # Gate: fail if the Kokkos GPU plugin did not build (silent Kokkos-default
       # regression); this catches a plugin that configured but failed to
@@ -328,6 +485,26 @@ jobs:
             exit 1
           }
           Write-Host "Kokkos plugin built: $($plugin.FullName)"
+
+      # Gate: the package itself must hold the CUDA plugin beside the OpenMP one.
+      - name: Verify the package carries the CUDA plugin
+        if: matrix.cuda_preset
+        shell: bash
+        run: |
+          set -euo pipefail
+          # CMake lists the zip: the Windows runner's bash has no unzip.
+          listing=$(cmake -E tar tf build-${{ matrix.vcpkg_triplet }}/*.zip | tr -d '\r')
+          for backend in omp cuda; do
+            if ! grep -E "(^|/)(lib)?openswmm_gpu_$backend\.(so|dll)$" <<<"$listing"; then
+              echo "::error::the package has no openswmm_gpu_$backend plugin"
+              exit 1
+            fi
+          done
+          grep -i cudart <<<"$listing" || echo "::notice::no CUDA runtime library in the package: the plugin links it statically"
+          # Both plugins were built for this package's engine: the engine compares
+          # the build contracts before it loads one, and runs on the CPU when they differ.
+          py=python3; [ "$RUNNER_OS" = Windows ] && py=python
+          "$py" scripts/check_gpu_plugin_contract.py build-${{ matrix.vcpkg_triplet }}/*.zip --require omp --require cuda
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@v5
@@ -462,12 +639,37 @@ jobs:
             echo "CIBW_REPAIR_WHEEL_COMMAND_MACOS=DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/opt/libomp/lib delocate-wheel --require-archs {delocate_archs} -w {dest_dir} -v {wheel}"
           } >> "$GITHUB_ENV"
 
+      # The Linux x86_64 and Windows wheels carry the CUDA plugin beside the engine.
+      # A wheel build has one GPU backend, so the plugin comes from a second
+      # configure of the same python/ project with the compiler and flags of the
+      # wheel builds (the engine refuses a plugin built otherwise:
+      # cmake/GpuContract.cmake). It is compiled and never run, which takes the
+      # CUDA compiler and no GPU. On Linux this happens inside the manylinux
+      # container (before-all in python/pyproject.toml, switched on by
+      # OPENSWMM_WHEEL_CUDA_VERSION below); on Windows, here. The wheel builds
+      # install the staged files (python/CMakeLists.txt).
+      - name: Build the CUDA plugin for the wheels (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+          VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet 'cmake>=4.3' ninja 'Cython>=3.0.12' numpy
+          stage="$(cygpath -m "$GITHUB_WORKSPACE")/wheel-gpu-plugins"
+          python scripts/build_wheel_cuda_plugin.py --cuda-version "$CUDA_VERSION" --stage "$stage"
+          echo "OPENSWMM_WHEEL_GPU_PLUGIN_DIR=$stage" >> "$GITHUB_ENV"
+
       - name: Build wheels
         uses: pypa/cibuildwheel@v3.1.4
         with:
           package-dir: ./python
           output-dir:  ./wheelhouse
         env:
+          # Read by the Linux before-all, which builds the CUDA plugin in the
+          # manylinux x86_64 container only (pyproject's environment-pass).
+          OPENSWMM_WHEEL_CUDA_VERSION: ${{ env.CUDA_VERSION }}
           # Host-side VCPKG_ROOT consumed by macOS/Windows builds.
           # Linux ignores this (VCPKG_ROOT is set to /host/vcpkg inside
           # the container by pyproject.toml's before-all hook).
@@ -487,6 +689,40 @@ jobs:
       - name: Check wheels for CPU-specific instructions
         if: runner.os == 'Linux'
         run: python3 scripts/check_wheel_isa.py wheelhouse/*.whl
+
+      # Gate: the wheels that must carry the CUDA plugin do, and the plugin was
+      # built for the engine beside it. The engine compares the two build
+      # contracts before it loads a plugin and runs on the CPU when they differ,
+      # so a mismatch would otherwise show only on a user's GPU machine. The
+      # contracts are read from the files; nothing is loaded, so no GPU is needed.
+      - name: Check the wheels carry a CUDA plugin built for their engine
+        if: matrix.os == 'ubuntu-24.04' || runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = Linux ]; then
+            py=python3; wheels=(wheelhouse/*manylinux*x86_64.whl)
+          else
+            py=python; wheels=(wheelhouse/*win_amd64.whl)
+          fi
+          "$py" scripts/check_gpu_plugin_contract.py "${wheels[@]}" --require cuda
+          if [ "$RUNNER_OS" = Linux ]; then
+            # Every library the plugin needs is in the wheel or on any Linux,
+            # apart from the NVIDIA driver's, which the wheel must not carry.
+            rm -rf wheel-check && mkdir wheel-check
+            unzip -q "${wheels[0]}" -d wheel-check
+            plugin=$(find wheel-check -name 'libopenswmm_gpu_cuda.so')
+            ldd "$plugin"
+            missing=$(ldd "$plugin" | grep 'not found' | grep -v 'libcuda\.so\.1' || true)
+            if [ -n "$missing" ]; then
+              echo "::error::the CUDA plugin needs libraries the wheel does not carry: $missing"
+              exit 1
+            fi
+            if find wheel-check -name 'libcuda.so*' | grep .; then
+              echo "::error::the wheel carries the NVIDIA driver library"
+              exit 1
+            fi
+          fi
 
       # Gate: each macOS 26 wheel is tagged macosx_26_0_arm64 and carries the worker beside the engine,
       # with only bundle-relative loads, valid signatures, the Metal device library and the license texts.
@@ -951,11 +1187,37 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Download all artifacts
         uses: actions/download-artifact@v5
         with:
           path: dist
+
+      # The test job's logs are an artifact of this run, not a release file. SHA256SUMS lists
+      # every file the release carries, by the name it is published under.
+      - name: Drop the test logs and checksum the release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf dist/release-gate-unit-test-logs
+          find dist -type f | while IFS= read -r file; do
+            printf '%s  %s\n' "$(sha256sum "$file" | cut -d' ' -f1)" "$(basename "$file")"
+          done | sort -u -k2 -k1 > SHA256SUMS
+          # The release holds one file per name: two artifacts with one name and different
+          # contents would leave whichever was uploaded last.
+          clash=$(cut -d' ' -f3- SHA256SUMS | uniq -d)
+          if [ -n "$clash" ]; then
+            echo "::error::two artifacts carry different files of the same name:"; echo "$clash"; exit 1
+          fi
+          mv SHA256SUMS dist/SHA256SUMS
+          cat dist/SHA256SUMS
+
+      - name: Attest the release files' build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/**/*
 
       - name: Create release
         uses: softprops/action-gh-release@v2

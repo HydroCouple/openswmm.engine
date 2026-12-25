@@ -215,9 +215,9 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model,
             }
         }
         if (independentClock()) {
-            std::string profile = "Independent groundwater model v6 actual thin-column storage";
+            std::string profile = "Independent groundwater model v7 check margin";
             a(profile, o.base_step, o.max_step, o.binds_surface_dt, o.budget_fraction,
-              o.head_tolerance);
+              o.head_tolerance, o.check_margin);
         }
         if (recharge_backend_.evaluate) {
             std::string operator_profile = "host OpenMP CLOSED_FORM recharge v1";
@@ -750,7 +750,7 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model,
         auto& state = *clock_state_;
         checkpointIndependentClock(a, *state.schedule);
         a.fixed(state.link_out);
-        a.fixed(state.receipt_limit);
+        a.fixed(state.receipt_limit, state.bed_limit);
         if (!lid_receipts_enabled_)
             a.fixed(node_pending_up_, node_pending_down_);
         a(producer_end_, state.firings, state.subcycles, state.elapsed, state.maximum,
@@ -758,7 +758,9 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model,
           state.budget_exceedance, state.max_return_depth);
         if (a.reading()) {
             for (int cell : state.cells)
-                if (!(state.receipt_limit[cell] >= 0) || !std::isfinite(state.receipt_limit[cell]))
+                if (!(state.receipt_limit[cell] >= 0) ||
+                    !std::isfinite(state.receipt_limit[cell]) || !(state.bed_limit[cell] >= 0) ||
+                    !std::isfinite(state.bed_limit[cell]))
                     throw std::runtime_error("Invalid groundwater receipt-rate limit.");
             for (int k = 0; k < 3; ++k)
                 if (state.budget_firings[k] > state.firings[k] || !(state.excess_in[k] >= 0) ||
@@ -799,6 +801,7 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model,
             },
             true);
         if (a.reading()) {
+            std::fill(state.scan_idle.begin(), state.scan_idle.end(), 0);
             state.pending_slots = 0;
             const std::array<const std::vector<double>*, static_cast<std::size_t>(GwSlot::count)>
                 fields{&s.xacc_from_surface,

@@ -325,6 +325,10 @@ returned:
     div = s.nodes["D1"]
     div.divider.type                       # integer divider type code
 
+Reading a sub-view on a node of another type raises
+:exc:`AttributeError`. A storage unit's footprint on the map is
+:meth:`Spatial.storage_polygon` (:doc:`spatial`).
+
 ----
 
 Statistics sub-view

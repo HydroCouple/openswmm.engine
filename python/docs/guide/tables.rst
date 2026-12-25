@@ -112,6 +112,13 @@ when you need :class:`TimeSeries` or :class:`Curve` specifically.
   SWMM DateTime float).
 * ``.add_point(x, y)`` / ``.clear()`` / ``len(ts)`` — common point-table
   operations.
+* ``.quantity`` says what the values are, as a :class:`SeriesQuantity`
+  derived from the series' uses: ``RAINFALL``, ``RAIN_DEPTH``, ``FLOW``,
+  ``LENGTH``, ``EVAPORATION``, ``TEMPERATURE``, ``FLOW_PER_LENGTH``,
+  ``NO_PROJECT_UNIT`` for values that do not follow the flow units (a
+  concentration, a control-rule value), ``MIXED`` when its uses disagree and
+  ``UNUSED`` when nothing refers to it. A flow-units change converts a
+  series by its quantity and leaves a ``MIXED`` or ``UNUSED`` one unchanged.
 
 ----
 
@@ -121,6 +128,11 @@ when you need :class:`TimeSeries` or :class:`Curve` specifically.
 * ``.points`` returns a ``float64`` ``(n_points, 2)`` numpy array.
 * ``.add_point(x, y)`` / ``.lookup(x)`` / ``.clear()`` — common point-table
   operations.
+* ``.vertices`` / ``.add_vertex(x, y, bulge=0.0)`` / ``.set_vertices(rows)``
+  — the rows of an ``XPOLYGON`` curve, the boundary of a POLYGON
+  cross-section, each an ``(x, y, bulge)``
+  triple; the bulge bows the edge to the next vertex into a circular arc
+  (see :doc:`xsect_geometry`).
 
 ----
 

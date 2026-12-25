@@ -630,6 +630,9 @@ CascadeResult analyze_gage_impact(const SimulationContext& ctx, int gage_idx) {
         if (ctx.subcatches.gage[static_cast<std::size_t>(i)] == gage_idx)
             result.add(SWMM_REF_SUBCATCH, i, "gage", false);
     }
+    for (std::size_t r = 0; r < ctx.rainfall_2d.size(); ++r)
+        if (ctx.rainfall_2d[r].gage == gage_idx)
+            result.add(SWMM_REF_RAINFALL_2D, static_cast<int>(r), "gage", true);
     const std::string& gage_name = ctx.gage_names.name_of(gage_idx);
     add_rule_refs(ctx, gage_name, result);
     if (!gage_name.empty()) {
@@ -1554,6 +1557,25 @@ CascadeResult delete_gage(SimulationContext& ctx, int gage_idx, DeleteRecord* re
         record->add({}, [gage_idx](SimulationContext& c) {
             renumber_refs_up(c.subcatches.gage, gage_idx);
         });
+
+    // --- Step 4: [2D_RAINFALL] rows — drop this gage's, renumber the rest ---
+    if (!ctx.rainfall_2d.empty()) {
+        const auto before = ctx.rainfall_2d;
+        std::vector<Rainfall2DRow> after;
+        for (std::size_t r = 0; r < before.size(); ++r) {
+            if (before[r].gage == gage_idx) {
+                result.add(SWMM_REF_RAINFALL_2D, static_cast<int>(r), "gage", true);
+                continue;
+            }
+            after.push_back(before[r]);
+            if (after.back().gage > gage_idx)
+                --after.back().gage;
+        }
+        ctx.rainfall_2d = std::move(after);
+        if (record)
+            // No check: in a gage batch a later delete also changes the rows; undo runs in reverse.
+            record->add({}, [before](SimulationContext& c) { c.rainfall_2d = before; });
+    }
 
     return result;
 }

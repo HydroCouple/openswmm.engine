@@ -2636,7 +2636,8 @@ TEST(NumberFields, SixOnlyFlagsReadEveryYesNoSpelling) {
         {"FV_LTS", "FV_LTS               YES"},
         {"FV_NODE_FEEDBACK_DT", "FV_NODE_FEEDBACK_DT  NO"},
         {"FV_LTS_CROWN_TIER", "FV_LTS_CROWN_TIER    YES"},
-        {"ANDERSON_ACCEL", "ANDERSON_ACCEL       NO"}};
+        {"ANDERSON_ACCEL", "ANDERSON_ACCEL       NO"},
+        {"RECORD_MODULATED_CONTROLS", "RECORD_MODULATED_CONTROLS NO"}};
     const std::pair<const char*, bool> spellings[] = {
         {"YES", true}, {"true", true},   {"On", true},   {"1", true},
         {"NO", false}, {"false", false}, {"off", false}, {"0", false}};

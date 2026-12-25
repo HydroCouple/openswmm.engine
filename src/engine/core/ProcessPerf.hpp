@@ -116,6 +116,37 @@ enum class ProcessPhase : std::size_t {
     surface_tail_settle,
     surface_tail_steps,
     surface_swe_scan,
+    // AMR DYNAMIC (A4'): the adapt check's marking and the four parts of an adapt (forest
+    // refine/coarsen and run mesh build, the state transfer, the rebuild of what hangs on the
+    // cells, and the marcher's re-initialize); their sum is the adapt overhead (plan R8).
+    surface_amr_mark,
+    surface_amr_forest,
+    surface_amr_transfer,
+    surface_amr_rebuild,
+    surface_amr_attach,
+    // Routing-step scopes around the hydraulic solve: control-rule evaluation, the link
+    // setting transitions, the inflow and RDII passes. Then the dynamic-wave Picard phases
+    // as the master thread sees them (each includes its team barrier).
+    step_controls,
+    step_settings,
+    step_inflows,
+    step_rdii,
+    dw_node_init,
+    dw_geometry,
+    dw_momentum,
+    dw_gather,
+    dw_structures,
+    dw_node_depths,
+    dw_bypass,
+    // The independent groundwater clock's own work (self times): one check's
+    // scheduling, the step-bound and rung reselection after each event, the
+    // budget sizing around a cell batch, the early budget-wake scan, and the
+    // surface work the check publishes that no surface scope claims.
+    gw_clock,
+    gw_clock_reselect,
+    gw_clock_budgets,
+    gw_clock_scan,
+    gw_clock_publish,
     count
 };
 struct ProcessPhaseName {
@@ -193,7 +224,28 @@ inline constexpr std::array<ProcessPhaseName, std::size_t(ProcessPhase::count)> 
      {"2D", "macro_cycles"},
      {"2D", "tail_settle"},
      {"2D", "tail_steps"},
-     {"2D", "swe_scan"}}};
+     {"2D", "swe_scan"},
+     {"2D", "amr_mark"},
+     {"2D", "amr_forest"},
+     {"2D", "amr_transfer"},
+     {"2D", "amr_rebuild"},
+     {"2D", "amr_attach"},
+     {"HYD", "step_controls"},
+     {"HYD", "step_settings"},
+     {"HYD", "step_inflows"},
+     {"HYD", "step_rdii"},
+     {"DW", "node_init"},
+     {"DW", "geometry"},
+     {"DW", "momentum"},
+     {"DW", "gather"},
+     {"DW", "structures"},
+     {"DW", "node_depths"},
+     {"DW", "bypass"},
+     {"GW2D", "clock"},
+     {"GW2D", "clock_reselect"},
+     {"GW2D", "clock_budgets"},
+     {"GW2D", "clock_scan"},
+     {"GW2D", "clock_publish"}}};
 inline std::array<std::atomic<double>, std::size_t(ProcessPhase::count)> process_seconds{};
 inline std::array<std::atomic<unsigned long long>, std::size_t(ProcessPhase::count)>
     process_calls{};
@@ -293,6 +345,16 @@ enum class ProcessCounter : std::size_t {
     // plan: a full macro cycle fit (so the global tail ran after it), or the aligned cycle needed
     // more halvings of the window than the rebuild assigned the tiers for.
     lts_align_cliffs,
+    // The surface marcher under an independent groundwater clock: steps whose
+    // finest substep was the clock's check interval (a whole tiered cycle, or a
+    // tail landing on the next check), steps the clock left alone, and over the
+    // bound steps the sums of floor(surface step / check interval) and of the
+    // cells on the clock's base rung.
+    gw_check_cycles,
+    gw_check_tails,
+    gw_check_free,
+    gw_check_step_ratio,
+    gw_check_base_cells,
     count
 };
 inline constexpr std::array<const char*, std::size_t(ProcessCounter::count)> process_counter_names{
@@ -356,7 +418,12 @@ inline constexpr std::array<const char*, std::size_t(ProcessCounter::count)> pro
      "runoff.idle_sources",
      "runoff.zero_deliveries",
      "outfall.zero_volume",
-     "lts.align_cliffs"}};
+     "lts.align_cliffs",
+     "gw_check.cycles",
+     "gw_check.tails",
+     "gw_check.free",
+     "gw_check.step_ratio",
+     "gw_check.base_cells"}};
 inline std::array<std::atomic<unsigned long long>, std::size_t(ProcessCounter::count)>
     process_counts{};
 
@@ -442,33 +509,65 @@ inline void fold_thread_process_totals() noexcept {
     }
 }
 
+// Keeps the profiling path out of the code it times, where it would be inlined at every scope.
+#if defined(_MSC_VER)
+#define OPENSWMM_PERF_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+#define OPENSWMM_PERF_NOINLINE __attribute__((noinline))
+#else
+#define OPENSWMM_PERF_NOINLINE
+#endif
+
 // GatedTimer preserves nested_wall across module boundaries. Each scope books
 // into private storage before merging, including scopes inside OMP face loops.
-// With profiling disabled there are no clock reads, allocations or atomic writes.
+// With profiling disabled there are no clock reads, allocations or atomic writes: a scope
+// costs the enabled() test and one flag, so only timer_ is set until begin() runs.
 class ProcessTimer {
-    double seconds_ = 0;
+    double seconds_;
     ProcessPhase phase_;
-    bool per_item_ = false;
+    bool per_item_;
     std::optional<GatedTimer> timer_;
-    AllocationSnapshot allocations_ = nullptr;
-    std::uint64_t allocations_begin_ = 0, bytes_begin_ = 0;
+    AllocationSnapshot allocations_;
+    std::uint64_t allocations_begin_, bytes_begin_;
+
+    OPENSWMM_PERF_NOINLINE void begin(ProcessPhase phase, bool per_item) noexcept {
+        if (!process_attribution_valid.load(std::memory_order_relaxed))
+            return;
+        seconds_ = 0;
+        phase_ = phase;
+        per_item_ = per_item;
+        allocations_begin_ = bytes_begin_ = 0;
+        allocations_ = allocation_snapshot();
+        if (allocations_)
+            allocations_(&allocations_begin_, &bytes_begin_);
+        timer_.emplace(seconds_);
+    }
 
 public:
-    explicit ProcessTimer(ProcessPhase phase) noexcept : phase_(phase) {
-        if (enabled() && process_attribution_valid.load(std::memory_order_relaxed)) {
-            allocations_ = allocation_snapshot();
-            if (allocations_)
-                allocations_(&allocations_begin_, &bytes_begin_);
-            timer_.emplace(seconds_);
-        }
+    explicit ProcessTimer(ProcessPhase phase) noexcept : ProcessTimer(phase, enabled()) {}
+    /// For a loop that has already read enabled(): times the scope when @p on is true, which
+    /// requires enabled().
+    ProcessTimer(ProcessPhase phase, bool on) noexcept {
+        if (on) [[unlikely]]
+            begin(phase, false);
     }
     /// Tag for a scope entered once per face or cell inside a worksharing loop: its time and
     /// call are booked into the calling thread's own block (see ThreadProcessTotals).
     struct PerItem {};
-    ProcessTimer(ProcessPhase phase, PerItem) noexcept : ProcessTimer(phase) { per_item_ = true; }
+    ProcessTimer(ProcessPhase phase, PerItem) noexcept {
+        if (enabled()) [[unlikely]]
+            begin(phase, true);
+    }
     void stop() noexcept {
-        if (!timer_)
-            return;
+        if (timer_) [[unlikely]]
+            finish();
+    }
+    ~ProcessTimer() noexcept { stop(); }
+    ProcessTimer(const ProcessTimer&) = delete;
+    ProcessTimer& operator=(const ProcessTimer&) = delete;
+
+private:
+    OPENSWMM_PERF_NOINLINE void finish() noexcept {
         timer_.reset();
         if (!process_attribution_valid.load(std::memory_order_relaxed))
             return;
@@ -498,9 +597,6 @@ public:
         }
         process_calls[std::size_t(phase_)].fetch_add(1, std::memory_order_relaxed);
     }
-    ~ProcessTimer() noexcept { stop(); }
-    ProcessTimer(const ProcessTimer&) = delete;
-    ProcessTimer& operator=(const ProcessTimer&) = delete;
 };
 
 // A histogram entry describes one SIGMA cell firing, including the final capture
@@ -576,7 +672,7 @@ inline void dump_process() noexcept {
         return;
     }
     fold_thread_process_totals();
-    for (const char* group : {"2D", "GW2D", "HYD"}) {
+    for (const char* group : {"2D", "GW2D", "HYD", "DW"}) {
         bool any = false;
         for (std::size_t i = 0; i < process_names.size(); ++i)
             if (std::string_view(process_names[i].group) == group && process_calls[i].load())

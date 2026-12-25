@@ -12,6 +12,11 @@ add_executable(openswmm
     scenario_cli.cpp
 )
 
+# The engine takes UTF-8 paths. This makes UTF-8 the process's code page, so argv holds it too.
+if(MSVC)
+    target_sources(openswmm PRIVATE openswmm.manifest)
+endif()
+
 target_link_libraries(openswmm
     PRIVATE
         openswmm_engine
@@ -86,6 +91,10 @@ if(WIN32)
             $<TARGET_RUNTIME_DLLS:openswmm_legacy_engine>
             ${_openswmm_cli_gpu_plugin_file}
             $<TARGET_FILE_DIR:openswmm>
+        COMMAND ${CMAKE_COMMAND}
+            -DFROM=$<TARGET_FILE_DIR:openswmm_engine>
+            -DTO=$<TARGET_FILE_DIR:openswmm>
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/CopyEngineDlls.cmake
         COMMAND_EXPAND_LISTS
     )
     add_dependencies(openswmm_stage_runtime openswmm ${_openswmm_cli_gpu_plugin})

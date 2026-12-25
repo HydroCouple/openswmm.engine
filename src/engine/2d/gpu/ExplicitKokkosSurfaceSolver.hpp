@@ -196,6 +196,7 @@ public:
     /// Plan S3: the router's ledgers stay on the device between folds (ISurfaceSolver).
     void bindLedgers(const LedgerBindings& bindings) override;
     bool foldLedgers(const LedgerFold& fold) override;
+    bool refreshInfiltration(const InfiltrationRefresh& refresh) override;
     void ensureHost(unsigned fields) noexcept override;
     void ledgersChangedOnHost(unsigned fields) noexcept override;
     /// Plan S4: volume, head, depth, edge_flux and the momentum stay on the device between
@@ -552,6 +553,10 @@ private:
     std::vector<double> fold_out_host_, pin_coupling_host_;
     /// The state arrays hold pending applied values: the next fold uploads them whole.
     bool host_applied_dirty_ = true;
+    /// The device may hold applied depths no reader has drained: set by whatever fires sources,
+    /// cleared by the drain in ensureHost, so repeated host reads between advances cost nothing
+    /// (#411). Conservative: it may be set over a ledger of zeros.
+    bool applied_host_stale_ = true;
     bool cum_host_stale_ = false, memory_host_stale_ = false, subcatch_host_stale_ = false;
     /// Size each mirror to its bound vector, uploading the host contents on a shape change.
     void syncLedgerMirrors();
@@ -607,6 +612,27 @@ private:
     void buildStatisticsArrays(const MeshData& mesh, const SurfaceStateData& state);
     double t_last_sync_ = 0.0;
     int cycles_since_rebuild_ = 1000;
+    /// A face pass has booked into the side accumulators (or the row gathers) since every cell
+    /// last gathered them. False lets settleAccumulatorsDev return without its sweep over every
+    /// cell and edge; true is always safe. Mirrors ExplicitInertialSolver::accumulators_pending_.
+    bool accumulators_pending_ = true;
+    /// The compact lists and face tiers match d_active_ and d_tier_ (syncAndRebuild skips
+    /// rebuilding them while neither changes).
+    bool lists_current_ = false;
+    IView d_active_flips_; ///< one int: the last halo pass changed some cell's activity
+    /// The infiltration histories, once refreshInfiltration took them over: rows of n cells as
+    /// InfiltrationHistory lays them out, and the depth offered since the last refresh.
+    bool infil_on_device_ = false, infil_rate_host_stale_ = false, rain_host_stale_ = false;
+    int infil_slots_ = 0;
+    std::vector<int> infil_methods_; ///< the methods present, one kernel each
+    IView d_infil_method_, d_infil_saved_valid_;
+    DView d_infil_params_, d_infil_state_, d_infil_bank_cum_, d_infil_saved_, d_infil_offered_;
+    DView d_rain_cum_;
+    /// Host change counters at the last look at each forcing array (pushForcings).
+    std::uint64_t rain_epoch_seen_ = 0, evap_epoch_seen_ = 0, coup_epoch_seen_ = 0,
+                  infil_epoch_seen_ = 0;
+    /// The last window's edge flux is not formed yet (materializeEdgeFlux forms it on demand).
+    bool edge_flux_pending_ = false;
     double last_dt_ = 0.0;
     long last_steps_ = 0, substeps_run_ = 0, face_passes_ = 0;
     bool initialized_ = false;
@@ -622,7 +648,9 @@ public:
     /// d_fold_out_ (infiltration volume, storage, evaporation) and, when consuming, adds the
     /// pending applied ledgers into the cumulative mirrors and clears them; the subcatchment fold
     /// adds each subcatchment's applied infiltration volume in ascending cell order first.
-    void ledgerBlockFold(bool consume, bool infiltration, int nblocks);
+    void ledgerBlockFold(bool consume, bool infiltration, int nblocks, double dt = 0.0,
+                         bool rainfall = false);
+    template <int Method> void refreshInfiltrationMethod(const InfiltrationRefresh& refresh);
     void ledgerSubcatchFold(int nblocks);
     /// Plan S4 gather: host[k] = view(index(k)) for k < n, through d_gather_.
     void gatherToHost(std::vector<double>& host, const DView& view, const IView& index, int n);
@@ -684,7 +712,7 @@ public:
     /// each, and lower the dry front cells' tiers over the compact list of the edges that can act.
     void launchDtCandidate();
     void compactByTier();
-    void frontPullDown();
+    bool frontPullDown(); ///< true when it lowered a tier
     /**
      * @brief Settle device receipts/sources and rebuild active halos, CFL tiers and compact
      * lists.
@@ -943,6 +971,8 @@ public:
      * advance engine calendar or 1D node state, and does not rebuild tiers.
      */
     void publishAndCopyBack(double t_current, double t_target);
+    /// Form the last window's per-slot edge flux in d_edge_flux_, if no reader has yet.
+    void materializeEdgeFlux();
 };
 
 } // namespace openswmm::twoD::gpu

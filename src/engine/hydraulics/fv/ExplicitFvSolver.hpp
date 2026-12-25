@@ -542,16 +542,26 @@ private:
      *
      * Reads initialized active lists/current geometry, velocities, node heads, forcing and regime.
      * Includes ghost/far pass-through wave speeds, local cell lengths and applicable algebraic-feedback
-     * or node-storage accuracy bounds. Eligible LTS supplies separate node cadence, so its global
-     * census omits node accuracy bounds. Const numerical state is preserved, but mutable
+     * or node-storage accuracy bounds. A macro cycle supplies separate node cadence, so a census
+     * that bounds one omits node accuracy bounds. Const numerical state is preserved, but mutable
      * argmin/performance telemetry and optional OPENSWMM_FV_DT_TRACE diagnostics update. No minimum
      * timestep floor or time advance is applied here.
      *
      * @param[in] press_edit True only when the synchronous pressure pass will run: full eligible
      *     pressure faces lose their acoustic bound and folded nodes lose explicit feedback limits.
+     * @param[in] tiered True only for a census that bounds a local-stepping macro cycle, in which
+     *     every node steps on its own tier; it omits the node bounds. Every global substep,
+     *     including those the local path falls back to, passes false.
      * @return Stable/accuracy interval in seconds; 1e30 when no finite constraint is found.
      */
-    double censusDt(bool press_edit = false) const;
+    double censusDt(bool press_edit = false, bool tiered = false) const;
+    /**
+     * @brief Count the last census's dt-argmin once more.
+     *
+     * For a caller that reuses the bound censusDt() last returned in place of a second census of
+     * the same state: the repeated call would have bumped the same telemetry counter.
+     */
+    void recountCensusArgmin() const noexcept;
     void reconstructState();
     /**
      * @brief The part of a one-cell face's flux that the node head does not enter.
@@ -737,6 +747,10 @@ private:
     /// other directly (faceSide/computeFaceFlux) — the direct spliced face —
     /// which transmits both momentum and depth across the interface exactly.
     std::vector<std::uint8_t> node_pass_;
+    /// True when the last refreshStructFlows changed any node_pass_ entry. A
+    /// census bound taken before the refresh then no longer describes the
+    /// state after it (censusDt reads node_pass_ through passThroughFarCell).
+    bool node_pass_changed_ = false;
     /// Static/full halves of the PUBLISH-stage test — see
     /// node_publish_stage(). Deliberately separate from node_pass_, which the
     /// SOLVER reads: widening node_pass_ instead would change the direct-face
@@ -1563,6 +1577,23 @@ private:
      *     pass-through/algebraic, or no other face is present.
      */
     int passThroughFarCell(int face, int nd) const noexcept;
+    /**
+     * @brief What a boundary face of a statically pass-through-eligible junction sees through it.
+     *
+     * The junction has exactly two faces, so the other one, its cell and the frame change between
+     * the two are topology, resolved once in initialize(). Whether the junction IS a pass-through
+     * at a given moment (node_pass_, algebraicActive) is still decided at each use.
+     */
+    struct FaceFar {
+        int cell = -1;          ///< the other face's cell, -1 when it has none
+        bool carries_u = false; ///< a far cell, and both node-face signs non-zero
+        double ufac = 0.0;      ///< -s_this * s_far * dir: far cell velocity into this face's frame
+        double end = 0.0;       ///< +1 when the far face is the far cell's downstream end, else -1
+        /// The two cells share a section and a bed level here, so second-order reconstruction
+        /// is carried across the junction as it is across an interior face.
+        bool like = false;
+    };
+    std::vector<FaceFar> face_far_;       ///< per face; default-valued off those junctions
     std::vector<uint8_t> tpa_scratch_;    ///< previous-flag snapshot (sweep)
     std::vector<double> tpa_eta_scratch_; ///< previous-level snapshot (sweep's vent test)
     std::vector<uint8_t> save_tpa_;       ///< step-rejection snapshot
@@ -1575,9 +1606,12 @@ private:
      * cells enter at a_crown, and flagged cells exit below the 30-ft pressure bound or after hysteresis
      * plus an unsubmerged atmospheric connection. Transitions refresh regime-consistent
      * depth/stage/closure without changing conserved area. Called at each takeSubstep invocation,
-     * including each forward Euler stage of RK2. Snapshot allocation may throw.
+     * including each forward Euler stage of RK2, and by runMacroCycle for every cell at the cycle's
+     * start and then for the cells that fired in the last base step. Snapshot allocation may throw.
+     *
+     * @param[in] due Cells to update, each listed once; null updates every cell.
      */
-    void updateTpaFlags();
+    void updateTpaFlags(const std::vector<int>* due = nullptr);
 
     /**
      * @brief Test the current per-cell two-component-pressure regime.
@@ -1811,6 +1845,9 @@ private:
     mutable long dt_argmin_band_ = 0;
     mutable long dt_argmin_free_ = 0;
     mutable long dt_argmin_node_ = 0;
+    /// Which of the four the last censusDt() bumped: 0 none, 1 node,
+    /// 2 pressurized, 3 band, 4 free (recountCensusArgmin).
+    mutable std::uint8_t census_argmin_ = 0;
     double active_sum_ = 0.0;
     double active_min_ = -1.0;
     double active_max_ = -1.0;

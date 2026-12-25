@@ -186,6 +186,15 @@ cdef extern from "openswmm_2d.h":
                                 double value, int mode, int persist)
     int swmm_2d_force_rainfall_uniform(void* engine,
                                         double value, int mode, int persist)
+    int swmm_2d_force_rainfall_bulk(void* engine, const int* idx,
+                                     const double* values, int count,
+                                     int mode, int persist) nogil
+    int swmm_2d_rainfall_tags_count(void* engine, int* count)
+    int swmm_2d_rainfall_tags_get_tag(void* engine, int row, char* buf, int buflen)
+    int swmm_2d_rainfall_tags_get(void* engine, int row, int* gage_idx, double* factor)
+    int swmm_2d_rainfall_tags_set(void* engine, const char* tag, int gage_idx,
+                                   double factor)
+    int swmm_2d_rainfall_tags_remove(void* engine, const char* tag)
     int swmm_2d_force_evap(void* engine, int idx,
                             double value, int mode, int persist)
     int swmm_2d_force_evap_uniform(void* engine,

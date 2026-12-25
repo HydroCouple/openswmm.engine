@@ -87,6 +87,7 @@ static const int DEFAULT_MAXTRIALS = 8;           // Max. trials per time step
 typedef struct {
     char converged;                 // TRUE if iterations for a node done
     char hasRegulator;              // TRUE if an orifice, weir or outlet is attached
+    char slotSolved;                // 2 if slotDy holds the joint slot Newton step (1: work flag)
     int chamberFirst, chamberCount; // incident conduit slice for physical volume inversion
     double newSurfArea;             // current surface area (ft2)
     double oldSurfArea;             // previous surface area (ft2)
@@ -98,6 +99,8 @@ typedef struct {
     double conduitLoss;             // aggregate conduit loss charged to this node (cfs)
     double lossFactor;              // fraction affordable without drying below zero
     double conduitVolumeChange;     // assigned change in adjacent conduit storage (ft3)
+    double slotDy;                  // joint slot Newton head change (ft)
+    double slotDiag, slotRes, slotDir, slotAp; // its conjugate-gradient work values
 } TXnode;
 
 //-----------------------------------------------------------------------------
@@ -112,6 +115,10 @@ static double* StageStorage; // conduit storage a stage boundary moved, per outf
 static int HasConduitLosses; // evaporation or seepage possible this step
 static double Omega;         // actual under-relaxation parameter
 static int Steps;            // number of Picard iterations
+static int* SlotNodes;       // slot-sealed junctions solved together this trial, ascending
+static int* SlotEdges;       // conduits joining two of them, ascending
+static int NSlotNodes;       // number of SlotNodes
+static int NSlotEdges;       // number of SlotEdges
 
 //-----------------------------------------------------------------------------
 //  Function declarations
@@ -134,6 +141,9 @@ static int stageBoundaryEnd(int link);
 static double stageEndDepth(int link, double nodeDepth, int atNode2);
 
 static int findNodeDepths(double dt);
+static int isSlotSealed(int node);
+static int isSlotNewtonNode(int node);
+static void solveSlotSealedHeads(double dt);
 static void setNodeDepth(int node, double dt);
 static double getFloodedDepth(int node, int canPond, double dV, double yNew, double yMax,
                               double dt);
@@ -155,7 +165,12 @@ void dynwave_init() {
     LastStep = 0.0;
     Xnode = (TXnode*)calloc(Nobjects[NODE], sizeof(TXnode));
     StageStorage = (double*)calloc(Nobjects[NODE], sizeof(double));
-    if (Xnode == NULL || (Nobjects[NODE] > 0 && StageStorage == NULL)) {
+    SlotNodes = (int*)calloc(Nobjects[NODE] + 1, sizeof(int));
+    SlotEdges = (int*)calloc(Nobjects[LINK] + 1, sizeof(int));
+    NSlotNodes = 0;
+    NSlotEdges = 0;
+    if (Xnode == NULL || (Nobjects[NODE] > 0 && StageStorage == NULL) || SlotNodes == NULL ||
+        SlotEdges == NULL) {
         report_writeErrorMsg(ERR_MEMORY, " Not enough memory for dynamic wave routing.");
         return;
     }
@@ -252,6 +267,8 @@ void dynwave_close() {
     FREE(Xnode);
     FREE(ChamberLinks);
     FREE(StageStorage);
+    FREE(SlotNodes);
+    FREE(SlotEdges);
 }
 
 /*!
@@ -1000,6 +1017,10 @@ int findNodeDepths(double dt) {
     for (i = 0; i < Nobjects[LINK]; i++)
         link_setOutfallDepth(i);
 
+    // --- joint Newton step for adjoining slot-sealed junctions (#387)
+    if (SurchargeMethod == SLOT)
+        solveSlotSealedHeads(dt);
+
     // --- compute new depth for all non-outfall nodes and determine if
     //     depth change from previous iteration is below tolerance
     //
@@ -1029,6 +1050,153 @@ int findNodeDepths(double dt) {
             return FALSE;
     }
     return TRUE;
+}
+
+//=============================================================================
+
+/**
+ * @brief TRUE if a node takes the slot-sealed Newton step in setNodeDepth.
+ *
+ * @param[in] i Node index.
+ * @return TRUE for a plain junction (no chamber area, inlet capture node, ponding or orifice,
+ *         weir or outlet) that stays above its crown for the whole step under SLOT.
+ */
+int isSlotSealed(int i) {
+    double yCrown = Node[i].crownElev - Node[i].invertElev;
+    int canPond = (AllowPonding && Node[i].pondedArea > 0.0);
+    int isPonded = (canPond && Node[i].newDepth > Node[i].fullDepth);
+    return SurchargeMethod == SLOT && Node[i].type == JUNCTION && Node[i].storageArea == 0.0 &&
+           !isPonded && Node[i].inlet != CAPTURE && !Xnode[i].hasRegulator && yCrown > 0.0 &&
+           Node[i].oldDepth > yCrown && Node[i].newDepth > yCrown;
+}
+
+/**
+ * @brief TRUE for a slot-sealed junction below its flood cap.
+ *
+ * A flooded junction sits at its cap and spills its excess, so its head is fixed. Such a node is
+ * a free unknown of solveSlotSealedHeads (#387).
+ *
+ * @param[in] i Node index.
+ * @return TRUE or FALSE.
+ */
+int isSlotNewtonNode(int i) {
+    double yMax = Node[i].fullDepth;
+    if (!(AllowPonding && Node[i].pondedArea > 0.0))
+        yMax += Node[i].surDepth;
+    return isSlotSealed(i) && Node[i].newDepth < yMax;
+}
+
+/**
+ * @brief Joint Newton head change of slot-sealed junctions that share a conduit (#387).
+ *
+ * Each sealed junction's Newton step on As*(y - yOld) = dV(y) treats its neighbours' heads as
+ * fixed; along a run of sealed junctions that converges at sqrt(1/2) per trial or slower and ran
+ * the #387 decks out of trials. The adjoining ones are solved together with the conduits'
+ * coupling kept,
+ *   (As_i + dt/2 sum_k dq_k/dh) dy_i - dt/2 sum_(sealed j) dq_ij/dh dy_j = R_i,
+ * by Jacobi-preconditioned conjugate gradients (symmetric positive definite for As > 0 and
+ * dq/dh >= 0). A sealed junction with no sealed neighbour keeps its own step, and so does a
+ * flooded one, whose head is fixed at its cap. Same arithmetic order as the v6 engine
+ * (DWSolver::solveSlotSealedHeads).
+ *
+ * @param[in] dt Time step (sec).
+ */
+void solveSlotSealedHeads(double dt) {
+    int i, k, it, maxIter;
+    double rz = 0.0, tol = 0.01 * HeadTol;
+
+    for (k = 0; k < NSlotNodes; k++)
+        Xnode[SlotNodes[k]].slotSolved = 0;
+    NSlotNodes = 0;
+    NSlotEdges = 0;
+
+    // --- candidates: sealed, not flooded, positive Newton denominator
+    for (i = 0; i < Nobjects[NODE]; i++) {
+        double as, jac, dQ, dV;
+        if (!isSlotNewtonNode(i))
+            continue;
+        as = MAX(Xnode[i].newSurfArea, 0.0);
+        jac = as + 0.5 * dt * Xnode[i].sumdqdh;
+        if (!(as > 0.0 && jac > 0.0))
+            continue;
+        dQ = Node[i].inflow - Node[i].outflow;
+        dV = 0.5 * (Node[i].oldNetInflow + dQ) * dt;
+        Xnode[i].slotSolved = 1;
+        SlotNodes[NSlotNodes++] = i;
+        Xnode[i].slotDiag = jac;
+        Xnode[i].slotRes = dV - as * (Node[i].newDepth - Node[i].oldDepth);
+    }
+    if (NSlotNodes == 0)
+        return;
+
+    // --- conduits joining two candidates; their ends are solved together
+    for (i = 0; i < Nobjects[LINK]; i++) {
+        int n1 = Link[i].node1, n2 = Link[i].node2;
+        if (Link[i].type != CONDUIT || Link[i].xsect.type == DUMMY || n1 == n2)
+            continue;
+        if (Xnode[n1].slotSolved && Xnode[n2].slotSolved) {
+            SlotEdges[NSlotEdges++] = i;
+            Xnode[n1].slotSolved = 2;
+            Xnode[n2].slotSolved = 2;
+        }
+    }
+    it = 0;
+    for (k = 0; k < NSlotNodes; k++) {
+        i = SlotNodes[k];
+        if (Xnode[i].slotSolved == 2)
+            SlotNodes[it++] = i;
+        else
+            Xnode[i].slotSolved = 0;
+    }
+    NSlotNodes = it;
+    if (NSlotNodes == 0)
+        return;
+
+    for (k = 0; k < NSlotNodes; k++) {
+        i = SlotNodes[k];
+        Xnode[i].slotDy = 0.0;
+        Xnode[i].slotDir = Xnode[i].slotRes / Xnode[i].slotDiag;
+        rz += Xnode[i].slotRes * Xnode[i].slotDir;
+    }
+    // --- stop once no preconditioned residual (a head change) exceeds 1 % of HeadTol
+    maxIter = MIN(NSlotNodes, 500);
+    for (it = 0; it < maxIter && rz > 0.0; it++) {
+        double pap = 0.0, alpha, beta, rzNew = 0.0, worst = 0.0;
+        for (k = 0; k < NSlotNodes; k++) {
+            i = SlotNodes[k];
+            Xnode[i].slotAp = Xnode[i].slotDiag * Xnode[i].slotDir;
+        }
+        for (k = 0; k < NSlotEdges; k++) {
+            int j = SlotEdges[k], n1 = Link[j].node1, n2 = Link[j].node2;
+            double g = 0.5 * dt * Link[j].dqdh;
+            Xnode[n1].slotAp -= g * Xnode[n2].slotDir;
+            Xnode[n2].slotAp -= g * Xnode[n1].slotDir;
+        }
+        for (k = 0; k < NSlotNodes; k++) {
+            i = SlotNodes[k];
+            pap += Xnode[i].slotDir * Xnode[i].slotAp;
+        }
+        if (!(pap > 0.0))
+            break;
+        alpha = rz / pap;
+        for (k = 0; k < NSlotNodes; k++) {
+            double z;
+            i = SlotNodes[k];
+            Xnode[i].slotDy += alpha * Xnode[i].slotDir;
+            Xnode[i].slotRes -= alpha * Xnode[i].slotAp;
+            z = Xnode[i].slotRes / Xnode[i].slotDiag;
+            rzNew += Xnode[i].slotRes * z;
+            worst = MAX(worst, fabs(z));
+        }
+        if (worst <= tol)
+            break;
+        beta = rzNew / rz;
+        rz = rzNew;
+        for (k = 0; k < NSlotNodes; k++) {
+            i = SlotNodes[k];
+            Xnode[i].slotDir = Xnode[i].slotRes / Xnode[i].slotDiag + beta * Xnode[i].slotDir;
+        }
+    }
 }
 
 //=============================================================================
@@ -1188,14 +1356,15 @@ void setNodeDepth(int i, double dt) {
         //     it bounded as As vanishes. Inlet capture nodes and junctions
         //     with an orifice, weir or outlet attached keep the stock rule,
         //     as does a junction with no slot at all.
-        if (SurchargeMethod == SLOT && Node[i].type == JUNCTION && !isPonded &&
-            Node[i].inlet != CAPTURE && !Xnode[i].hasRegulator && yCrown > 0.0 && yOld > yCrown &&
-            yLast > yCrown) {
+        if (isSlotSealed(i)) {
             double as = MAX(Xnode[i].newSurfArea, 0.0);
             double jac = as + 0.5 * dt * Xnode[i].sumdqdh;
             if (as > 0.0 && jac > 0.0) {
                 newtonStep = TRUE;
-                yNew = yLast + (dV - as * (yLast - yOld)) / jac;
+                // --- adjoining sealed junctions took the step together
+                //     (solveSlotSealedHeads, #387)
+                yNew = yLast + (Xnode[i].slotSolved == 2 ? Xnode[i].slotDy
+                                                         : (dV - as * (yLast - yOld)) / jac);
                 // --- below the crown the junction is no longer sealed: stop
                 //     there and let the next iteration take it down
                 if (yNew < yCrown)

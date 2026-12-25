@@ -431,6 +431,16 @@ TEST_F(GeoPackageTest, VariablesCatalog) {
     EXPECT_GE(column_int(stmt.get(), 0), 20); // At least 20 pre-defined variables
 }
 
+// Every open fills the catalog. Filling one whose labels are current writes nothing, so opening a
+// file to read it does not change it.
+TEST_F(GeoPackageTest, FillingACurrentCatalogWritesNothing) {
+    auto db = create_db();
+    populate_default_variables(db.get());
+    const int before = sqlite3_total_changes(db.get());
+    populate_default_variables(db.get());
+    EXPECT_EQ(sqlite3_total_changes(db.get()), before);
+}
+
 // ============================================================================
 // Geometry encoding/decoding tests
 // ============================================================================
@@ -733,6 +743,32 @@ TEST_F(GeoPackageTest, JunctionsRoundTrip) {
     EXPECT_EQ(ctx_in.nodes.type[j1], NodeType::JUNCTION);
     EXPECT_DOUBLE_EQ(ctx_in.nodes.invert_elev[j1], 100.0);
     EXPECT_DOUBLE_EQ(ctx_in.nodes.full_depth[j1], 6.0);
+}
+
+// A link whose end node is not in the model is ERROR 209 with the node's name, as the .inp reader
+// reports it, so a model check that opens the GeoPackage catches it. The file stays under
+// data/gpkg_findings_out/ for review.
+TEST_F(GeoPackageTest, LinkToAMissingNodeIsError209) {
+    const fs::path dir = "gpkg_findings_out";
+    fs::create_directories(dir);
+    const std::string path = (dir / "link_to_missing_node.gpkg").string();
+    fs::remove(path);
+    auto ctx_out = build_test_context();
+    ASSERT_EQ(write_to_file(path, ctx_out, "test_run"), 0);
+    {
+        auto db = open_database(path);
+        exec(db.get(), "UPDATE links SET from_node = 'NO_UPSTREAM' WHERE link_id = 'C1'");
+        exec(db.get(), "UPDATE links SET to_node = 'NO_DOWNSTREAM' WHERE link_id = 'C2'");
+    }
+
+    SimulationContext ctx_in{};
+    read_from_file(path, ctx_in, "test_run");
+    std::string all;
+    for (const auto& e : ctx_in.errors)
+        all += e + "\n";
+    EXPECT_THAT(all, ::testing::HasSubstr("ERROR 209"));
+    EXPECT_THAT(all, ::testing::HasSubstr("NO_UPSTREAM"));
+    EXPECT_THAT(all, ::testing::HasSubstr("NO_DOWNSTREAM"));
 }
 
 // Virtual junctions are JUNCTION-typed, so without dedicated columns a .gpkg
@@ -1909,6 +1945,22 @@ TEST_F(GeoPackageTest, MultipleSimulationRuns) {
     EXPECT_EQ(ctx_b.node_names.size(), 4);
 }
 
+// A caller may name its partition like the one a save stages in (#400): that partition is saved
+// directly, and a save over it keeps its model.
+TEST_F(GeoPackageTest, APartitionNamedLikeTheSaveStagingKeepsItsModel) {
+    auto ctx = build_test_context();
+    {
+        auto db = open_database(db_path_);
+        create_schema(db.get());
+        write_model(db.get(), ctx, "save:staging");
+        write_model(db.get(), ctx, "save:staging");
+    }
+    auto db = open_database(db_path_, SQLITE_OPEN_READONLY);
+    SimulationContext read{};
+    ASSERT_EQ(read_model(db.get(), read, "save:staging"), 0);
+    EXPECT_EQ(read.node_names.size(), 4);
+}
+
 // ============================================================================
 // GeoPackage metadata test
 // ============================================================================
@@ -2217,6 +2269,19 @@ TEST_F(GeoPackageCApiTest, TransactionCommit) {
     // Verify persisted
     EXPECT_EQ(swmm_gpkg_observed_value_count(gpkg, sid), 1);
 
+    swmm_gpkg_close(gpkg);
+}
+
+// A variable an observed series creates carries the given units in both labels.
+TEST_F(GeoPackageCApiTest, AnObservedVariableCarriesItsUnitsInBothLabels) {
+    SWMM_Gpkg gpkg = swmm_gpkg_open(db_path_.c_str());
+    ASSERT_NE(gpkg, nullptr);
+    EXPECT_GE(swmm_gpkg_create_observed_series(gpkg, "turbidity_series", "turbidity", "NODE", "J1",
+                                               "Sensor", "NTU"),
+              0);
+    EXPECT_EQ(swmm_gpkg_query_int(gpkg, "SELECT count(*) FROM variables WHERE name = 'turbidity' "
+                                        "AND units = 'NTU' AND units_us = 'NTU'"),
+              1);
     swmm_gpkg_close(gpkg);
 }
 
@@ -2589,6 +2654,36 @@ TEST_F(GeoPackageTest, SpeciesRowsReachResultTimeseries) {
     bind_text(stmt2.get(), 2, node_ids[0]);
     ASSERT_EQ(sqlite3_step(stmt2.get()), SQLITE_ROW) << "no water-age row";
     EXPECT_DOUBLE_EQ(sqlite3_column_double(stmt2.get(), 0), 2.5);
+}
+
+// A species is in the same units in a US and an SI run, so both catalog labels name them. A file
+// written before the catalog had units_us gets the US label at its next run.
+TEST_F(GeoPackageTest, SpeciesCarryTheirUnitsInBothLabels) {
+    SimulationContext ctx = build_test_context();
+    ctx.reported_species_names = {"TSS", "__WATER_AGE__"};
+    auto run = [&](const char* id) {
+        GeoPackageOutputPlugin plugin;
+        ASSERT_EQ(plugin.initialize({db_path_, id}, nullptr), 0);
+        ASSERT_EQ(plugin.validate(ctx), 0);
+        ASSERT_EQ(plugin.prepare(ctx), 0);
+        ASSERT_EQ(plugin.finalize(ctx), 0);
+    };
+    auto labeledInBoth = [&] {
+        auto db = open_database(db_path_);
+        auto stmt = prepare(db.get(), "SELECT count(*) FROM variables WHERE category = 'QUALITY' "
+                                      "AND units_us IS units");
+        return sqlite3_step(stmt.get()) == SQLITE_ROW ? column_int(stmt.get(), 0) : -1;
+    };
+
+    run("run_species");
+    EXPECT_EQ(labeledInBoth(), 6);
+    {
+        auto db = open_database(db_path_);
+        exec(db.get(), "UPDATE variables SET units_us = NULL WHERE category = 'QUALITY'");
+    }
+    ASSERT_EQ(labeledInBoth(), 0);
+    run("run_species_again");
+    EXPECT_EQ(labeledInBoth(), 6);
 }
 
 TEST_F(GeoPackageTest, IgnoreQualityRegistersNoSpeciesVariables) {

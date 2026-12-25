@@ -282,9 +282,9 @@ const std::vector<std::string>& textTables() {
 }
 
 const std::vector<std::string>& runOutputTables() {
-    static const std::vector<std::string> tables = {"simulations", "result_timeseries",
-                                                    "result_summary", "restart_records",
-                                                    "restart_record_chunks"};
+    static const std::vector<std::string> tables = {
+        "simulations",           "result_timeseries",      "result_summary",   "restart_records",
+        "restart_record_chunks", "result_control_actions", "result_run_events"};
     return tables;
 }
 

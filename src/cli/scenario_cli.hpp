@@ -28,7 +28,7 @@ bool is_scenario_subcommand(const char* arg);
  *        or `openswmm patch <verb> ...`.
  * @param[in] argc Arguments from the subcommand word on.
  * @param[in] argv Those arguments: the subcommand word first.
- * @return 0 on success, 1 on an error (printed to stderr), 2 on a usage error.
+ * @return 0 on success or for --help, 1 on an error (printed to stderr), 2 on a usage error.
  */
 int run_scenario_cli(int argc, char* argv[]);
 

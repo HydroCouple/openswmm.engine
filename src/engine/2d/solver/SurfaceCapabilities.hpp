@@ -16,6 +16,7 @@
 
 #pragma once
 #include <cstdint>
+#include <iterator>
 #include <string>
 #include "GpuPluginAbi.h"
 #include "../data/SolverOptions2D.hpp"
@@ -89,6 +90,8 @@ inline std::uint64_t requiredSurfaceCapabilities(const SolverOptions2D& opts, bo
         need |= OPENSWMM_GPU_CAP_POROUS_HEAT;
     if (surface_heat)
         need |= OPENSWMM_GPU_CAP_SURFACE_HEAT;
+    if (opts.amr != 0)
+        need |= OPENSWMM_GPU_CAP_AMR_DYNAMIC;
     return need;
 }
 
@@ -114,14 +117,16 @@ inline std::string surfaceCapabilityNames(std::uint64_t mask) {
                                             "Metal face worker",
                                             "sealed lids (SurDepth on a coupled node)",
                                             "ORDER2_TIME_SCHEME HANCOCK",
-                                            "LTS_WINDOW_ALIGN YES"};
+                                            "LTS_WINDOW_ALIGN YES",
+                                            "AMR DYNAMIC"};
     std::string out;
     for (int bit = 0; bit < 64; ++bit) {
         if (!(mask & (1ull << bit)))
             continue;
         if (!out.empty())
             out += ", ";
-        out += bit < 17 ? names[bit] : "capability bit " + std::to_string(bit);
+        out += bit < static_cast<int>(std::size(names)) ? names[bit]
+                                                        : "capability bit " + std::to_string(bit);
     }
     return out.empty() ? "none" : out;
 }

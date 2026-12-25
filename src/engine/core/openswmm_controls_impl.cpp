@@ -138,9 +138,8 @@ SWMM_ENGINE_API int swmm_control_add_rule(SWMM_Engine engine, const char* rule_t
     }
 
     // Parse into a throwaway engine first: parseRuleText() appends rules as it
-    // goes and only rebuilds the evaluation index once the whole block parses,
-    // so compiling straight into the live engine would leave it half-mutated
-    // on a mid-block rejection. Same trade-off as swmm_control_validate_rule —
+    // goes, so compiling straight into the live engine would leave it
+    // half-mutated on a mid-block rejection. Same trade-off as swmm_control_validate_rule —
     // a block referencing a VARIABLE / EXPRESSION declared in an *earlier*
     // block won't resolve here.
     openswmm::controls::ControlEngine sandbox;
@@ -160,6 +159,8 @@ SWMM_ENGINE_API int swmm_control_add_rule(SWMM_Engine engine, const char* rule_t
     // Known-good — compile into the live engine so the rule takes effect now.
     eng->controlEngine().parseRuleText(std::string(rule_text), ctx);
     ctx.control_rules.rule_text.push_back(rule_text);
+    // The run no longer matches its revision's rules: kept with the run as a run event.
+    ctx.recordRunEvent("swmm_control_add_rule", parse_rule_name(rule_text), {}, rule_text);
 
     return SWMM_OK;
 }
@@ -206,6 +207,11 @@ SWMM_ENGINE_API int swmm_control_get_id(SWMM_Engine engine, int idx, char* buf, 
 SWMM_ENGINE_API int swmm_control_clear_rules(SWMM_Engine engine) {
     CHECK_HANDLE(engine);
     auto& ctx = to_engine(engine)->context();
+    // While a run goes on its compiled rules keep acting: clearing their text then would only
+    // make the stored rules disagree with the run. Refused, as remove and replace are.
+    if (ctx.state == openswmm::EngineState::INITIALIZED ||
+        ctx.state == openswmm::EngineState::RUNNING || ctx.state == openswmm::EngineState::PAUSED)
+        return SWMM_ERR_LIFECYCLE;
     ctx.control_rules.rule_text.clear();
     return SWMM_OK;
 }
@@ -310,7 +316,10 @@ SWMM_ENGINE_API int swmm_control_set_link_setting(SWMM_Engine engine, int link_i
     CHECK_HANDLE(engine);
     auto& ctx = to_engine(engine)->context();
     CHECK_INDEX(link_idx >= 0 && link_idx < ctx.n_links());
-    ctx.links.setting[static_cast<std::size_t>(link_idx)] = setting;
+    double& value = ctx.links.setting[static_cast<std::size_t>(link_idx)];
+    if (value != setting)
+        ctx.recordControlAction(ctx.apiChange(link_idx, "setting", value, setting));
+    value = setting;
     return SWMM_OK;
 }
 
@@ -318,6 +327,10 @@ SWMM_ENGINE_API int swmm_control_set_link_status(SWMM_Engine engine, int link_id
     CHECK_HANDLE(engine);
     auto& ctx = to_engine(engine)->context();
     CHECK_INDEX(link_idx >= 0 && link_idx < ctx.n_links());
+    const bool closed = ctx.links.is_closed[static_cast<std::size_t>(link_idx)];
+    if (closed != (status == 0))
+        ctx.recordControlAction(
+            ctx.apiChange(link_idx, "status", closed ? 0.0 : 1.0, status == 0 ? 0.0 : 1.0));
     ctx.links.is_closed[static_cast<std::size_t>(link_idx)] = (status == 0);
     return SWMM_OK;
 }

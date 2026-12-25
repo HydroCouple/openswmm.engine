@@ -15,6 +15,9 @@
 #include "GeoPackageSchema.hpp"
 #include "GpkgUtils.hpp"
 #include "GpkgGeometry.hpp"
+#include "PartitionSync.hpp"
+#include "ScenarioDirty.hpp"
+#include "ScenarioHistory.hpp"
 #include <version.h>
 
 #include "core/NodeCoupling2D.hpp"
@@ -425,6 +428,11 @@ static void write_options(sqlite3* db, const SimulationContext& ctx, const std::
     insert_d("SYS_FLOW_TOL", opts.sys_flow_tol);
     insert_d("LAT_FLOW_TOL", opts.lat_flow_tol);
     insert("THREADS", std::to_string(opts.num_threads));
+    // Written only when set, so a model that does not use them keeps its rows and its hash.
+    if (opts.record_modulated_controls)
+        insert("RECORD_MODULATED_CONTROLS", "YES");
+    if (opts.modulated_control_tolerance != 0.001)
+        insert_d("MODULATED_CONTROL_TOLERANCE", opts.modulated_control_tolerance);
     insert_d("DRY_DAYS", opts.dry_days);
     insert("IGNORE_RDII", opts.ignore_rdii ? "YES" : "NO");
 
@@ -557,7 +565,12 @@ static void write_nodes(sqlite3* db, const SimulationContext& ctx, const std::st
         }
 
         bind_double(stmt.get(), 5, safe_dbl(ctx.nodes.invert_elev, i));
-        bind_double(stmt.get(), 6, safe_dbl(ctx.nodes.full_depth, i));
+        // The depth the model states, not the crown the open raised it to.
+        const auto ui = static_cast<std::size_t>(i);
+        const bool raised = ui < ctx.nodes.full_depth_authored.size() &&
+                            !std::isnan(ctx.nodes.full_depth_authored[ui]);
+        bind_double(stmt.get(), 6,
+                    raised ? ctx.nodes.full_depth_authored[ui] : safe_dbl(ctx.nodes.full_depth, i));
         bind_double(stmt.get(), 7, safe_dbl(ctx.nodes.init_depth, i));
         bind_double(stmt.get(), 8, safe_dbl(ctx.nodes.sur_depth, i));
         bind_double(stmt.get(), 9, safe_dbl(ctx.nodes.ponded_area, i));
@@ -2846,10 +2859,20 @@ static void write_options_2d(sqlite3* db, const SimulationContext& ctx, const st
         insert("2D_ORDER2_TIME_SCHEME", o.order2_time_scheme != 0 ? "HANCOCK" : "RK2");
     if (o.lts_window_align == 0)
         insert("2D_LTS_WINDOW_ALIGN", "NO");
+    if (o.flux_precision != 0)
+        insert("2D_FLUX_PRECISION", "SINGLE");
     if (o.amr != 0)
         insert("2D_AMR", "DYNAMIC");
     if (o.amr_terrain_tol != 0.05)
         insert("2D_AMR_TERRAIN_TOL", fmt_g17(o.amr_terrain_tol));
+    if (o.amr_terrain_ratio != 0.25)
+        insert("2D_AMR_TERRAIN_RATIO", fmt_g17(o.amr_terrain_ratio));
+    if (o.amr_surface_tol != 0.002)
+        insert("2D_AMR_SURFACE_TOL", fmt_g17(o.amr_surface_tol));
+    if (o.amr_interval != 1)
+        insert("2D_AMR_INTERVAL", std::to_string(o.amr_interval));
+    if (o.amr_min_level != 0)
+        insert("2D_AMR_MIN_LEVEL", std::to_string(o.amr_min_level));
     insert("2D_MOMENTUM_EQUATION", o.momentum == twoD::Momentum2D::FULL_SWE ? "FULL_SWE"
                                    : o.momentum == twoD::Momentum2D::DIFFUSIVE_WAVE
                                        ? "DIFFUSIVE_WAVE"
@@ -3281,6 +3304,37 @@ static void write_mesh_2d(sqlite3* db, const SimulationContext& ctx, const std::
 // Public API
 // ============================================================================
 
+/**
+ * @brief Add a partition's `simulations` row unless it has one.
+ * @details Hot start slots and climate rows reference their simulations row, so it must exist
+ *          inside the model's write transaction. A saved project model is marked 'model' and is
+ *          not listed as a run; a run's writer marks its own row.
+ */
+static void ensure_simulation_row(sqlite3* db, const std::string& simulation_id) {
+    auto parent = prepare(db, "INSERT INTO simulations "
+                              "(simulation_id, name, created_at, engine_version, status) "
+                              "VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'), ?, 'model') "
+                              "ON CONFLICT(simulation_id) DO NOTHING");
+    bind_text(parent.get(), 1, simulation_id);
+    bind_text(parent.get(), 2, simulation_id);
+    bind_text(parent.get(), 3, OPENSWMM_VERSION_FULL);
+    checked_model_step(db, parent.get());
+}
+
+/// True when a partition holds a saved model: every save writes the model's options.
+static bool holds_model(sqlite3* db, const std::string& simulation_id) {
+    auto stmt = prepare(db, "SELECT 1 FROM options WHERE simulation_id = ? LIMIT 1");
+    bind_text(stmt.get(), 1, simulation_id);
+    return sqlite3_step(stmt.get()) == SQLITE_ROW;
+}
+
+/// The partition a save into a partition that holds a model writes first, inside its transaction.
+static constexpr const char* kSavePartition = "save:staging";
+
+static void write_partition(sqlite3* db, const SimulationContext& ctx,
+                            const std::string& simulation_id, int srs_id, const std::string& folder,
+                            const external_inputs::Bundle& inputs);
+
 void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& simulation_id,
                  int srs_id, std::vector<std::string>* warnings) {
     // The .gpkg is the engine's CANONICAL store: values are persisted in
@@ -3342,6 +3396,45 @@ void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& s
     // observations and saved states remain in the container. Deferred FK checks
     // permit replacement of cross-referenced registries without partial updates.
     exec(db, "PRAGMA defer_foreign_keys=ON");
+    // A partition that holds a model is written beside it and brought in line row by row, so
+    // a row that stays keeps its fid: GIS clients know features by it (plan: Engine integration,
+    // item 5). A partition that holds none is written directly.
+    // Rows written to another partition are no edit of the working copy: the edit record's
+    // triggers are left out of them (ScenarioDirty.hpp).
+    if (simulation_id != kSavePartition && holds_model(db, simulation_id)) {
+        auto triggers = scn::pauseDirtyTriggers(db);
+        write_partition(db, ctx, kSavePartition, srs_id, folder, inputs);
+        ensure_simulation_row(db, simulation_id);
+        scn::resumeDirtyTriggers(db, triggers);
+        scn::syncPartition(db, kSavePartition, simulation_id);
+        triggers = scn::pauseDirtyTriggers(db);
+        scn::clearPartition(db, kSavePartition);
+        auto staging = prepare(db, "DELETE FROM simulations WHERE simulation_id = ?");
+        bind_text(staging.get(), 1, kSavePartition);
+        checked_model_step(db, staging.get());
+        scn::resumeDirtyTriggers(db, triggers);
+    } else if (simulation_id != scn::kWorkingCopy) {
+        const auto triggers = scn::pauseDirtyTriggers(db);
+        write_partition(db, ctx, simulation_id, srs_id, folder, inputs);
+        scn::resumeDirtyTriggers(db, triggers);
+    } else {
+        write_partition(db, ctx, simulation_id, srs_id, folder, inputs);
+    }
+    txn.commit();
+}
+
+/**
+ * @brief Write the model into one partition, replacing what the partition held.
+ * @param[in] db Open database inside the model's write transaction, foreign keys deferred.
+ * @param[in] ctx The model.
+ * @param[in] simulation_id The partition.
+ * @param[in] srs_id SRS ID of the geometry.
+ * @param[in] folder Folder of the .gpkg, for the files the model writes.
+ * @param[in] inputs The model's input files, read before the transaction.
+ */
+static void write_partition(sqlite3* db, const SimulationContext& ctx,
+                            const std::string& simulation_id, int srs_id, const std::string& folder,
+                            const external_inputs::Bundle& inputs) {
     for (const char* table : {"options",
                               "nodes",
                               "storages",
@@ -3412,19 +3505,7 @@ void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& s
         bind_text(remove.get(), 1, simulation_id);
         checked_model_step(db, remove.get());
     }
-    // Hot start slots and climate rows reference their simulations row, so it
-    // must exist inside this transaction. A saved project model is marked
-    // 'model' and is not listed as a run; a run's writer marks its own row.
-    {
-        auto parent = prepare(db, "INSERT INTO simulations "
-                                  "(simulation_id, name, created_at, engine_version, status) "
-                                  "VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'), ?, 'model') "
-                                  "ON CONFLICT(simulation_id) DO NOTHING");
-        bind_text(parent.get(), 1, simulation_id);
-        bind_text(parent.get(), 2, simulation_id);
-        bind_text(parent.get(), 3, OPENSWMM_VERSION_FULL);
-        checked_model_step(db, parent.get());
-    }
+    ensure_simulation_row(db, simulation_id);
 
     // Register CRS and feature tables
     const auto& sp = ctx.spatial;
@@ -3524,7 +3605,6 @@ void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& s
 
     write_model_supplement(db, ctx, simulation_id);
     write_external_inputs(db, simulation_id, inputs);
-    txn.commit();
 }
 
 int write_to_file(const std::string& path, const SimulationContext& ctx,

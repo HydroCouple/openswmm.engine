@@ -122,7 +122,7 @@ std::string reportOf(const fs::path& p) {
     for (std::string line; std::getline(is, line);)
         if (line.find("Analysis begun") == std::string::npos &&
             line.find("Analysis ended") == std::string::npos &&
-            line.find("Elapsed") == std::string::npos)
+            line.find("Total elapsed time") == std::string::npos)
             kept += line + "\n";
     return kept;
 }

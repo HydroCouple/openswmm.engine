@@ -477,6 +477,33 @@ OPENSWMM_KERNEL_FN FaceFluxT<Real> riemannFlux(const FaceStateT<Real>& L,
 }
 
 /**
+ * @brief Give a node's own-head ghost the interior side's discharge where the inherited velocity
+ *     would carry it supercritically into the node at the node's greater depth.
+ *
+ * The ghost takes the node's depth and the interior cell's velocity. Beside a thin jet running
+ * into a deep node that pairs a deep pool with the jet's speed: a ghost faster than its own waves
+ * lets no wave cross the face, so the jet ignored the node's head (a channel ran at 22 ft/s into a
+ * storage 3 ft above its upper invert) until it slowed below the ghost's wave speed and the head
+ * came back as a surge. Such a ghost carries the cell side's discharge instead, the quantity the
+ * face transmits. Every other ghost is left as it is: a subcritical one, one no deeper than the
+ * cell side, and one the cell is drawing from.
+ *
+ * @param[in,out] ghost Own-head node ghost state in the face section; pass-through and closed-end
+ *     ghosts must not be passed.
+ * @param[in] cell The face's interior cell side, reconstructed at the same z*.
+ * @param[in] into +1 when the ghost is the face's right side, -1 when it is the left: the sign of
+ *     a face velocity that runs from the cell into the node.
+ */
+template <class Real>
+OPENSWMM_KERNEL_FN void ghostKeepsDischarge(FaceStateT<Real>& ghost, const FaceStateT<Real>& cell,
+                                            Real into) noexcept {
+    if (ghost.a > cell.a && into * ghost.u >= ghost.c) {
+        ghost.q = cell.q;
+        ghost.u = cell.q / ghost.a;
+    }
+}
+
+/**
  * @brief Evaluate a conservative advected-scalar flux using the hydraulic fan.
  *
  * HLL uses the physical-state discharges on supersonic branches. For a dry/dry result with zero

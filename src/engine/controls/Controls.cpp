@@ -80,6 +80,21 @@ void ControlEngine::buildPremiseSoA() {
     total_premises_ = rule_premise_offset_.back();
     premise_results_.assign(static_cast<size_t>(total_premises_), 0);
 
+    // Flat copies of what evaluate() reads per premise every call: the AND/OR link of each
+    // premise, and the (rule, premise) pairs that need the scalar path, in rule order.
+    premise_is_or_.clear();
+    premise_is_or_.reserve(static_cast<size_t>(total_premises_));
+    scalar_premises_.clear();
+    for (int r = 0; r < static_cast<int>(rules_.size()); ++r) {
+        const auto& premises = rules_[static_cast<size_t>(r)].premises;
+        for (int p = 0; p < static_cast<int>(premises.size()); ++p) {
+            const auto& prem = premises[static_cast<size_t>(p)];
+            premise_is_or_.push_back(prem.logic == LogicOp::AND ? 0 : 1);
+            if (prem.is_expression || prem.rhs_is_variable)
+                scalar_premises_.emplace_back(r, p);
+        }
+    }
+
     // Count premises per variable type
     std::unordered_map<int, int> type_counts;
     for (int r = 0; r < static_cast<int>(rules_.size()); ++r) {
@@ -144,6 +159,7 @@ void ControlEngine::buildPremiseSoA() {
 
     // Allocate per-rule result tracking
     rule_results_.resize(rules_.size(), true);
+    premise_index_stale_ = false;
 }
 
 // ============================================================================
@@ -157,10 +173,52 @@ void ControlEngine::batchEvaluateGroup(PremiseSoA& g, const SimulationContext& c
 
     // Phase 1a: Batch gather LHS values — single pass over one SoA array
     // This is the key vectorisation win: all gathers hit the same array type
-    for (int i = 0; i < g.count; ++i) {
-        auto ui = static_cast<size_t>(i);
-        g.lhs_values[ui] =
-            getVariableValue(ctx, g.var_type, g.obj_idx[ui], current_time, g.param[ui]);
+    // The attributes that are one array read times one unit factor are gathered straight from
+    // that array (the same multiply getVariableValue does); the rest go through it.
+    const double* src = nullptr;
+    double scale = 1.0;
+    int n_obj = 0;
+    {
+        const int fu = static_cast<int>(ctx.options.flow_units);
+        const int us = ucf::getUnitSystem(fu);
+        switch (g.var_type) {
+        case ConditionVar::NODE_DEPTH:
+            src = ctx.nodes.depth.data(), scale = ucf::Ucf[3][us], n_obj = ctx.n_nodes();
+            break;
+        case ConditionVar::NODE_MAXDEPTH:
+            src = ctx.nodes.full_depth.data(), scale = ucf::Ucf[3][us], n_obj = ctx.n_nodes();
+            break;
+        case ConditionVar::NODE_HEAD:
+            src = ctx.nodes.head.data(), scale = ucf::Ucf[3][us], n_obj = ctx.n_nodes();
+            break;
+        case ConditionVar::NODE_VOLUME:
+            src = ctx.nodes.volume.data(), scale = ucf::Ucf[5][us], n_obj = ctx.n_nodes();
+            break;
+        case ConditionVar::NODE_INFLOW:
+            src = ctx.nodes.lat_flow.data(), scale = ucf::Qcf[fu], n_obj = ctx.n_nodes();
+            break;
+        case ConditionVar::LINK_DEPTH:
+            src = ctx.links.depth.data(), scale = ucf::Ucf[3][us], n_obj = ctx.n_links();
+            break;
+        case ConditionVar::LINK_FULLDEPTH:
+            src = ctx.links.xsect_y_full.data(), scale = ucf::Ucf[3][us], n_obj = ctx.n_links();
+            break;
+        default:
+            break;
+        }
+    }
+    if (src) {
+        for (int i = 0; i < g.count; ++i) {
+            auto ui = static_cast<size_t>(i);
+            const int idx = g.obj_idx[ui];
+            g.lhs_values[ui] = (idx >= 0 && idx < n_obj) ? src[idx] * scale : MISSING;
+        }
+    } else {
+        for (int i = 0; i < g.count; ++i) {
+            auto ui = static_cast<size_t>(i);
+            g.lhs_values[ui] =
+                getVariableValue(ctx, g.var_type, g.obj_idx[ui], current_time, g.param[ui]);
+        }
     }
 
     // Phase 1b: Batch compare — SIMD-friendly: contiguous lhs[] vs threshold[]
@@ -235,6 +293,8 @@ int ControlEngine::evaluate(SimulationContext& ctx, double current_date, double 
     const double dt_days = interval / constants::SEC_PER_DAY;
     const double half_step = dt_days / 2.0;
     pending_actions_.clear();
+    if (premise_index_stale_)
+        buildPremiseSoA();
 
     // ---- Phase 1a: batch gather + compare each premise group ----
     //              Group-major; SIMD-friendly; writes results into both
@@ -247,16 +307,11 @@ int ControlEngine::evaluate(SimulationContext& ctx, double current_date, double 
     //              These can't be batched. We walk each rule, re-evaluate
     //              just those premises with the scalar path, and stash the
     //              result in the flat cache so Phase 2 doesn't care.
-    for (size_t r = 0; r < rules_.size(); ++r) {
-        const auto& rule = rules_[r];
-        const int base = rule_premise_offset_[r];
-        for (size_t p = 0; p < rule.premises.size(); ++p) {
-            const auto& prem = rule.premises[p];
-            if (!prem.is_expression && !prem.rhs_is_variable)
-                continue;
-            const bool ok = evaluatePremise(ctx, prem, current_time, half_step);
-            premise_results_[static_cast<size_t>(base) + p] = ok ? 1 : 0;
-        }
+    for (const auto& [r, p] : scalar_premises_) {
+        const auto& prem = rules_[static_cast<size_t>(r)].premises[static_cast<size_t>(p)];
+        const bool ok = evaluatePremise(ctx, prem, current_time, half_step);
+        premise_results_[static_cast<size_t>(rule_premise_offset_[static_cast<size_t>(r)] + p)] =
+            ok ? 1 : 0;
     }
 
     // ---- Phase 2: per-rule AND/OR reduction in declaration order ----
@@ -265,15 +320,14 @@ int ControlEngine::evaluate(SimulationContext& ctx, double current_date, double 
     //              combined out-of-order).
     rule_results_.assign(rules_.size(), false);
     for (size_t r = 0; r < rules_.size(); ++r) {
-        const auto& rule = rules_[r];
         const int base = rule_premise_offset_[r];
+        const size_t n_premises = static_cast<size_t>(rule_premise_offset_[r + 1] - base);
         bool result = false;
-        for (size_t p = 0; p < rule.premises.size(); ++p) {
+        for (size_t p = 0; p < n_premises; ++p) {
             const uint8_t pval = premise_results_[static_cast<size_t>(base) + p];
-            const auto logic = rule.premises[p].logic;
             if (p == 0) {
                 result = (pval != 0);
-            } else if (logic == LogicOp::AND) {
+            } else if (!premise_is_or_[static_cast<size_t>(base) + p]) {
                 // Legacy stops the rule at a failed AND chain. Continuing
                 // would let a later OR incorrectly revive the rule.
                 if (!result)
@@ -333,29 +387,41 @@ int ControlEngine::applyPendingActions(SimulationContext& ctx, double current_ti
     // Legacy updateActionList: one slot per link, the first action kept
     // unless a later one has strictly higher priority; executeActionList
     // walks the slots head first, which fixes the logged order.
-    for (auto& s : action_slots_)
-        s = -1; // clearActionList
+    //
+    // The winner per link is found through a link -> arrival-order lookup instead of a scan of
+    // the slots; the slots are then laid out as that scan left them: links in arrival order
+    // fill the existing nodes from the head, and each link beyond them was prepended.
+    if (link_arrival_.size() != static_cast<size_t>(ctx.n_links()))
+        link_arrival_.assign(static_cast<size_t>(ctx.n_links()), -1);
+    slot_winners_.clear();
     for (int k = 0; k < static_cast<int>(pending_actions_.size()); ++k) {
         const auto& pa = pending_actions_[static_cast<size_t>(k)];
         if (pa.link_idx < 0 || pa.link_idx >= ctx.n_links())
             continue;
-        size_t s = 0;
-        bool listed = false;
-        for (; s < action_slots_.size() && action_slots_[s] >= 0; ++s) {
-            auto& cur = action_slots_[s];
-            if (pending_actions_[static_cast<size_t>(cur)].link_idx == pa.link_idx) {
-                if (pa.priority > pending_actions_[static_cast<size_t>(cur)].priority)
-                    cur = k;
-                listed = true;
-                break;
-            }
+        int& arrival = link_arrival_[static_cast<size_t>(pa.link_idx)];
+        if (arrival < 0) {
+            arrival = static_cast<int>(slot_winners_.size());
+            slot_winners_.push_back(k);
+        } else {
+            int& cur = slot_winners_[static_cast<size_t>(arrival)];
+            if (pa.priority > pending_actions_[static_cast<size_t>(cur)].priority)
+                cur = k;
         }
-        if (listed)
-            continue;
-        if (s < action_slots_.size())
-            action_slots_[s] = k; // reuse a node
-        else
-            action_slots_.insert(action_slots_.begin(), k); // prepend
+    }
+    for (const int k : slot_winners_)
+        link_arrival_[static_cast<size_t>(pending_actions_[static_cast<size_t>(k)].link_idx)] = -1;
+    const size_t n_old = action_slots_.size();
+    const size_t n_won = slot_winners_.size();
+    if (n_won <= n_old) {
+        std::copy(slot_winners_.begin(), slot_winners_.end(), action_slots_.begin());
+        std::fill(action_slots_.begin() + static_cast<std::ptrdiff_t>(n_won), action_slots_.end(),
+                  -1); // clearActionList
+    } else {
+        action_slots_.resize(n_won);
+        std::copy(slot_winners_.begin(), slot_winners_.begin() + static_cast<std::ptrdiff_t>(n_old),
+                  action_slots_.begin() + static_cast<std::ptrdiff_t>(n_won - n_old));
+        std::reverse_copy(slot_winners_.begin() + static_cast<std::ptrdiff_t>(n_old),
+                          slot_winners_.end(), action_slots_.begin());
     }
 
     int changes = 0;
@@ -365,7 +431,8 @@ int ControlEngine::applyPendingActions(SimulationContext& ctx, double current_ti
         const std::pair<int, PendingAction> kv{pending_actions_[static_cast<size_t>(slot)].link_idx,
                                                pending_actions_[static_cast<size_t>(slot)]};
         auto ul = static_cast<size_t>(kv.first);
-        if (ctx.links.target_setting[ul] != kv.second.value) {
+        const double before = ctx.links.target_setting[ul];
+        if (before != kv.second.value) {
             ctx.links.target_setting[ul] = kv.second.value;
             // timeLastSet is owned by the routing layer (SWMMEngine::
             // stepRouting) and updated only on open<->closed transitions,
@@ -393,6 +460,24 @@ int ControlEngine::applyPendingActions(SimulationContext& ctx, double current_ti
                 entry.new_setting = kv.second.value;
                 entry.date = eval_date_;
                 ctx.logControlAction(entry);
+            }
+            // Kept with the run when a writer keeps control actions, whatever the report
+            // option: numeric actions always, modulated ones as the model asks.
+            if (ctx.control_sink) {
+                const int ri = kv.second.rule_idx;
+                ControlActionRecord record;
+                record.date = eval_date_;
+                record.link = kv.first;
+                record.source = "rule";
+                if (ri >= 0 && ri < static_cast<int>(rules_.size()))
+                    record.rule = rules_[static_cast<std::size_t>(ri)].name;
+                record.kind = kv.second.type == ActionType::CURVE        ? "curve"
+                              : kv.second.type == ActionType::TIMESERIES ? "timeseries"
+                              : kv.second.type == ActionType::PID        ? "pid"
+                                                                         : "numeric";
+                record.before = before;
+                record.after = kv.second.value;
+                ctx.recordTargetSetting(std::move(record), kv.second.type != ActionType::NUMERIC);
             }
             changes++;
         }
@@ -1222,7 +1307,10 @@ void ControlEngine::clearRules() {
     premise_groups_.clear();
     premise_results_.clear();
     rule_premise_offset_.clear();
+    premise_is_or_.clear();
+    scalar_premises_.clear();
     total_premises_ = 0;
+    premise_index_stale_ = false;
     rule_results_.clear();
     pending_actions_.clear();
     action_slots_.clear();
@@ -1285,8 +1373,16 @@ int ControlEngine::parseRuleText(const std::string& text, SimulationContext& ctx
 
     auto finishRule = [&]() {
         if (!current_rule.name.empty()) {
+            const int r = static_cast<int>(rules_.size());
+            for (auto& a : current_rule.then_actions)
+                a.rule_idx = r;
+            for (auto& a : current_rule.else_actions)
+                a.rule_idx = r;
             rules_.push_back(std::move(current_rule));
             rules_parsed++;
+            // evaluate() rebuilds the index: a model's rules arrive one call each, so
+            // rebuilding here would cost the square of the rule count.
+            premise_index_stale_ = true;
         }
         current_rule = Rule{};
         state = ParseState::IDLE;
@@ -1713,17 +1809,6 @@ int ControlEngine::parseRuleText(const std::string& text, SimulationContext& ctx
 
     // Finish the last rule
     finishRule();
-
-    // Re-index rule_idx on all actions
-    for (int r = 0; r < static_cast<int>(rules_.size()); ++r) {
-        for (auto& a : rules_[static_cast<size_t>(r)].then_actions)
-            a.rule_idx = r;
-        for (auto& a : rules_[static_cast<size_t>(r)].else_actions)
-            a.rule_idx = r;
-    }
-
-    // Rebuild SoA index for batch evaluation
-    buildPremiseSoA();
 
     return rules_parsed;
 }

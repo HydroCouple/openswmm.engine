@@ -53,6 +53,7 @@
 #include "infil/Infil2D.hpp"
 #include "../hydrology/FrozenGround.hpp"
 #include "mesh/RainfallInterpolator.hpp"
+#include "mesh/RunMesh.hpp"
 
 #include <memory>
 #include <functional>
@@ -62,6 +63,7 @@
 #include <string>
 #include <vector>
 #include "solver/ISurfaceSolver.hpp"
+#include "solver/InertialEdges.hpp"
 
 namespace openswmm::runoff {
 class SourceWaterDriver;
@@ -677,11 +679,49 @@ public:
      * resolution/rebuild before routing. This getter performs no automatic cache/solver
      * synchronization or physical update.
      */
-    const MeshData& mesh() const noexcept { return mesh_; }
+    const MeshData& mesh() const noexcept { return amr_dynamic_ ? authored_mesh_ : mesh_; }
     /// True when the mesh's [2D_REFINEMENT] rows attached at initialize and their closure is
     /// the authored cells; false with no rows, or with a mismatch (reported once in the
     /// warnings and ignored: the run uses the authored mesh either way).
     bool refinementValid() const noexcept { return refinement_valid_; }
+
+    /**
+     * @brief AMR DYNAMIC (plans/2D_AMR_COARSENING_REFRAME_PLAN_2026-12-19.md §3.2): true once
+     * initialize() attached the [2D_REFINEMENT] forest and the run mesh may differ from the
+     * authored mesh. mesh() and state() then publish the authored view (§3.3): the authored
+     * mesh, and the run state carried onto it; runMesh() and runState() are the solver's.
+     */
+    bool amrDynamic() const noexcept { return amr_dynamic_; }
+    /// Per authored cell, the level of the run cell holding it (-(level + 1) for a green half
+    /// of a coarse leaf); empty when AMR is OFF.
+    const std::vector<std::int8_t>& amrPublishedLevel() const noexcept {
+        return amr_level_authored_;
+    }
+    /// Run statistics of AMR DYNAMIC (the .rpt "2D Solver Statistics" block reports them).
+    struct AmrStats {
+        long adapts = 0;            ///< adapt checks that changed the run mesh
+        long families_joined = 0;   ///< families coarsened
+        long families_split = 0;    ///< coarse leaves refined (the forest's balance splits too)
+        long refused = 0;           ///< marked families the closure refused
+        int cells_min = 0;          ///< fewest run cells
+        int cells_max = 0;          ///< most run cells (the authored count)
+        int cells_now = 0;          ///< run cells after the last adapt
+        double max_eta_shift = 0.0; ///< largest |η* − η| of any transfer (m)
+        double volume_drift = 0.0;  ///< largest |ΣV_after − ΣV_before| of any transfer (m³)
+        double adapt_seconds = 0.0; ///< wall seconds in the adapt checks and adapts (A4')
+    };
+    const AmrStats& amrStats() const noexcept { return amr_stats_; }
+    /// The run mesh under AMR DYNAMIC, null when AMR is OFF.
+    const RunMesh* runMesh() const noexcept { return amr_dynamic_ ? &run_ : nullptr; }
+    /// The solver's state, per run cell (the authored state when AMR is OFF).
+    const SurfaceStateData& runState() const noexcept { return state_; }
+    /// The coupling points as resolved for the solver's mesh.
+    const std::vector<CouplingPoint>& couplingPoints() const noexcept { return coupling_points_; }
+    /// The solver's mesh (the authored mesh when AMR is OFF).
+    const MeshData& runMeshData() const noexcept { return mesh_; }
+    /// Test hook: the next adapt check coarsens every family the rules of §4.1 item 1 allow
+    /// (1) or refines every coarse leaf (2), instead of marking by the water.
+    void amrForce(int mode) noexcept { amr_force_ = mode; }
 
     /**
      * @brief Access mesh data (mutable, for input parsing).
@@ -696,7 +736,7 @@ public:
      * resolution/rebuild before routing. This getter performs no automatic cache/solver
      * synchronization or physical update.
      */
-    MeshData& mesh() noexcept { return mesh_; }
+    MeshData& mesh() noexcept { return amr_dynamic_ ? authored_mesh_ : mesh_; }
 
     /**
      * @brief Access surface state (read-only).
@@ -711,7 +751,13 @@ public:
      * resolution/rebuild before routing. This getter performs no automatic cache/solver
      * synchronization or physical update.
      */
-    const SurfaceStateData& state() const noexcept { return state_; }
+    const SurfaceStateData& state() const noexcept {
+        if (amr_dynamic_) {
+            publishIfStale();
+            return published_;
+        }
+        return state_;
+    }
 
     /**
      * @brief Access surface state (mutable, for forcing).
@@ -726,7 +772,13 @@ public:
      * resolution/rebuild before routing. This getter performs no automatic cache/solver
      * synchronization or physical update.
      */
-    SurfaceStateData& state() noexcept { return state_; }
+    SurfaceStateData& state() noexcept {
+        if (amr_dynamic_) {
+            publishIfStale();
+            return published_;
+        }
+        return state_;
+    }
 
     /**
      * @brief Signed native surface reaction loss for the qualified RK2 owner.
@@ -1099,6 +1151,20 @@ public:
     const SurfaceQuality2D& surfaceQuality() const noexcept { return surface_quality_; }
 
     /**
+     * @brief Run the cells' buildup, sweeping and washoff for one runoff step (S7). Under AMR
+     * DYNAMIC (A5' D3) the quality state stays on the authored cells: the step runs on a fresh
+     * publication, what it washed off goes to the run cells holding each authored cell (by the
+     * share of the authored cell's area each holds) and the run cells' runoff volumes it
+     * consumed are cleared.
+     * @param[in] ctx Context of the runoff step (land uses, calendar, tables).
+     * @param[in] dt_runoff Runoff step, s.
+     * @param[in] abs_time Absolute date of the step's start.
+     * @param[in] is_raining Whether rain falls in the step (sweeping waits for a dry one).
+     */
+    void stepSurfaceQuality(const SimulationContext& ctx, double dt_runoff, double abs_time,
+                            bool is_raining);
+
+    /**
      * @brief G1: the authored `[2D_AQUIFER*]` rows, in the user's own units. Reached by the
      * section handlers and the InpWriter through `SimulationContext::twod_io.aquifer`.
      *
@@ -1290,6 +1356,12 @@ public:
         ledgersChangedOnHost(ISurfaceSolver::kLedgerCumulative);
     }
     /**
+     * @brief The surface state a hot start writes: the run state.
+     * @return state_. Under AMR DYNAMIC the run mesh is the authored mesh until the first adapt,
+     * and a hot start applies before the run starts, so the file's authored rows fit it.
+     */
+    SurfaceStateData& hotstartState() noexcept { return state_; }
+    /**
      * @brief Take the surface arrays a hot start rewrote on the host.
      * @param[in,out] ctx The 2D mass balance is re-seeded from the restored storage.
      * @note Called after a hot start assigned volume, head, depth, face fluxes, infiltration and
@@ -1404,7 +1476,10 @@ public:
      * contents/invalidate views. No copy, reset, queue consumption, ownership transfer or
      * synchronization occurs in this query.
      */
-    const std::vector<double>& rainCumulative() const noexcept { return rain_cum_; }
+    const std::vector<double>& rainCumulative() const noexcept {
+        ensureHostLedgers(ISurfaceSolver::kLedgerCumulative);
+        return rain_cum_;
+    }
 
     /**
      * @brief Static rainfall weights built at initialize() (diagnostic inspection).
@@ -1417,6 +1492,15 @@ public:
      * query.
      */
     const RainfallInterpolator& rainfallInterpolator() const noexcept { return interp_; }
+
+    /// The [2D_RAINFALL] cells of one mesh, ascending: cell[k] takes gage[k] times factor[k]
+    /// whatever RAINFALL_MODE maps onto the others.
+    struct TagRain {
+        std::vector<int> cell, gage;
+        std::vector<double> factor;
+    };
+    /// The run mesh's [2D_RAINFALL] cells, resolved at initialize().
+    const TagRain& tagRain() const noexcept { return tag_rain_; }
 
     /**
      * @brief Per-row buffer for `[2D_BOUNDARY_CONDITIONS]` parse output.
@@ -1807,6 +1891,62 @@ private:
     MeshData mesh_;
     bool refinement_valid_ = false; ///< [2D_REFINEMENT] attached and matched at initialize
     SurfaceStateData state_;
+
+    // AMR DYNAMIC (plan §3.2–3.3, A3'). mesh_ and state_ are the RUN mesh and state while
+    // amr_dynamic_; the authored mesh and the publication onto it live here.
+    bool amr_dynamic_ = false;
+    /// #386: set by the engine before initialize() when the run keeps engine checkpoints. Their
+    /// source stage is tied to one mesh, so AMR DYNAMIC then stands down: the run is AMR OFF's.
+    bool amr_checkpointed_ = false;
+    std::unique_ptr<RefinementForest> forest_;
+    MeshData authored_mesh_;
+    RunMesh run_;                               ///< the current run mesh
+    RunMesh authored_run_;                      ///< the identity run mesh (publication target)
+    std::vector<std::uint8_t> pinned_authored_; ///< authored cells that never coarsen
+    mutable SurfaceStateData published_;        ///< the run state on the authored mesh
+    mutable SurfaceStateData publish_scratch_;
+    mutable std::vector<double> publish_eta_;
+    mutable bool published_stale_ = false;
+    mutable std::string amr_publish_error_;
+    std::vector<std::int8_t> amr_level_authored_;
+    AmrStats amr_stats_;
+    ISurfaceSolver::RunStats amr_prior_stats_; ///< counters of the marchers the adapts replaced
+    int amr_force_ = 0;
+    bool amr_force_alternate_ = false; ///< OPENSWMM_2D_AMR_FORCE=ALTERNATE
+    bool amr_force_coarsen_ = false;   ///< OPENSWMM_2D_AMR_FORCE=COARSEN
+    bool amr_alternate_next_coarsen_ = true;
+    long amr_batches_ = 0;
+    std::vector<std::int8_t> amr_streak_; ///< per forest node: consecutive eligible checks
+    std::vector<std::uint8_t> amr_wet_, amr_front_; ///< amrMark's scratch, kept between checks
+    std::vector<double> amr_reach_;
+    /// The state buffer an adapt transfers into; the state it replaces becomes the next one's
+    /// buffer, so the per-cell arrays keep their capacity from adapt to adapt.
+    SurfaceStateData amr_spare_state_;
+    RunMeshScratch amr_update_scratch_; ///< updateRunMesh()'s scratch, kept between adapts
+    /// The edge table the fresh marcher adopts at an adapt, updated from the previous marcher's
+    /// through the cell maps; the previous table becomes the next adapt's buffer.
+    InertialEdges amr_spare_edges_;
+    bool amr_adopt_edges_ = false; ///< amr_spare_edges_ is for the mesh attachSolver() sees
+    double amr_gage_to_si_ = 1.0;  ///< the gage-coordinate factor interp_ was built with
+    /// A5' D4: the held infiltration rate per authored cell (the run cells hold its area-weighted
+    /// sum), and per run cell the applied depth of the routing step being booked.
+    std::vector<double> amr_infil_rate_, amr_applied_run_;
+    RainfallInterpolator authored_interp_;
+    TagRain authored_tag_rain_;
+    bool solver_announced_ = false;
+    void amrAttach(SimulationContext& ctx, double mesh_to_si);
+    void amrAdaptIfDue(SimulationContext& ctx, double dt, bool final_batch);
+    void amrMark(double dt_interval, std::vector<int>& to_join, std::vector<int>& to_split);
+    void amrApply(SimulationContext& ctx, const std::vector<int>& to_join,
+                  const std::vector<int>& to_split);
+    void amrRefreshLevels();
+    void amrInfilRatesToRun();
+    void amrBookInfiltration(double dt);
+    void publishIfStale() const noexcept;
+    void attachSolver(SimulationContext& ctx);
+    void resolveCouplingPoints(SimulationContext& ctx, bool announce);
+    void buildNodeCoupling(SimulationContext& ctx, bool announce);
+    int authoredOfRunCell(int run_cell) const noexcept;
     ChannelGroundState channel_ground_;
     SolverOptions2D options_;
     BoundaryData boundary_;
@@ -1822,6 +1962,11 @@ private:
     /// cadence). Advanced on the routing/co-advance cadence, NEVER per
     /// marcher substep.
     double infil_elapsed_ = 0.0;
+    /// The solver's backend owns the infiltration histories, rates and offers
+    /// (ISurfaceSolver::refreshInfiltration); infil_'s bank is then no longer current.
+    bool infil_on_device_ = false;
+    bool cellRatesAreWholeSource() const noexcept;
+    bool refreshInfiltrationOnDevice(surface::InfilBank::Factors factors);
 
     /// Per-cell APPLIED cumulative infiltrated depth (m) — see
     /// infilCumulative(). Filled in accumulateMassBalance() by draining the
@@ -1947,8 +2092,9 @@ private:
      * - Argument window (in): Positive held exchange window s supplied by owning routing
      * advance.
      * @note Clears borrowed state area pointer first. With equalizing points, rebuilds per-node
-     * m2 areas from current ft2 pond areas floored at native minimum surface area, then borrows
-     * that member vector on surface state. No water/clock advance. Allocation may throw after
+     * m2 areas as the largest of the native minimum surface area, the current pond area and the
+     * junction's response to a held inflow (NodeData::equalize_area + window * equalize_rate),
+     * then borrows that member vector on surface state. Every backend caps with this one vector. No water/clock advance. Allocation may throw after
      * pointer clear; prepared point indices/layouts and exclusive state required. Later vector
      * rebuild/move invalidates views.
      */
@@ -2302,12 +2448,16 @@ private:
      * because output is resized first.
      */
     void gageRatesToCells(const SimulationContext& ctx, const std::vector<double>& rates,
-                          std::vector<double>& out) const;
+                          std::vector<double>& out, bool authored_view = false) const;
 
     /// Static per-cell rainfall-interpolation weights. Built once in
     /// initialize() (gage positions are fixed for a run); applied each step in
     /// updateRainfall() for RainfallMode::NATURAL_NEIGHBOUR.
     RainfallInterpolator interp_;
+
+    /// Match the [2D_RAINFALL] tags to the cells of @p mesh.
+    static TagRain resolveTagRain(const SimulationContext& ctx, const MeshData& mesh);
+    TagRain tag_rain_;
 
     /// Gage rainfall (user units) the current cell field was built from. A
     /// change forces a refresh ahead of the 30 s cadence, so the field never

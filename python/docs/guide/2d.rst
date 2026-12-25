@@ -105,6 +105,40 @@ zero-based.
    * - ``get_triangle_neighbours(idx)``
      - ``(n0, n1, n2)`` neighbour triangle indices (``-1`` at a boundary).
 
+Refinement
+----------
+
+A ``[2D_REFINEMENT]`` section records how the cells were derived from a
+coarser base mesh by red-green refinement: *base* rows of three vertex ids
+and *split* rows of a node and its three edge midpoints. The surface view
+reads and rewrites it, and checks it against the cells the way
+``initialize()`` does:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 38 62
+
+   * - Member
+     - What it does
+   * - ``refinement_rows()``
+     - ``(base, split)`` int32 arrays, ``(n_base, 3)`` and ``(n_split, 4)``;
+       both empty without a tree.
+   * - ``set_refinement(base, split)``
+     - Replace the rows; an empty ``base`` clears the tree.
+   * - ``refinement_check()``
+     - ``(valid, why)``: attaches the rows and compares their closure to the
+       cells; ``why`` is empty when valid.
+
+A mesher builds the tree with :class:`RefinementForest`, a standalone
+object that needs no engine: construct it from the base mesh's
+``(x, y, z)`` and triangles, ``refine(nodes)`` the leaves that need it
+(``terrain_error(node)`` helps choose them), set the elevations of the new
+vertices (``set_vertex_z``, ``set_vertex_z_bulk``), then take ``closure()`` (a :class:`ForestClosure`
+of the leaf cells' coordinates and vertex ids), ``rows()`` for
+``set_refinement``, or ``section()`` for the ``[2D_REFINEMENT]`` text.
+``leaves()``, ``node(i)`` (a :class:`ForestNode`), ``vertices()`` and the
+``vertex_count`` / ``node_count`` / ``leaf_count`` properties read it back.
+
 Coupling to 1-D nodes
 ---------------------
 
@@ -214,6 +248,8 @@ uses the 2-D-specific enums:
      - Rainfall on one triangle.
    * - ``force_rainfall_uniform(value, *, mode, persist)``
      - Rainfall on every triangle.
+   * - ``force_rainfall_bulk(values, cells=None, *, mode, persist)``
+     - One rate per triangle, or per listed triangle, in one call.
    * - ``force_evap(idx, value, *, mode, persist)``
      - Evaporation on one triangle.
    * - ``force_evap_uniform(value, *, mode, persist)``
@@ -222,6 +258,20 @@ uses the 2-D-specific enums:
      - Coupling flux on one triangle.
    * - ``force_clear_all()``
      - Remove every 2-D forcing.
+
+----
+
+Rainfall by region
+------------------
+
+``surface2d.rainfall_tags`` maps a region tag of the mesh to a rain gage and a
+factor (``[2D_RAINFALL]``). Triangles whose tag has no row follow
+``RAINFALL_MODE``. Set the rows before the solver initializes:
+
+.. code-block:: python
+
+    tags = solver.surface2d.rainfall_tags
+    tags["URBAN"] = Rainfall2DRow(gage=1, factor=0.8)
 
 ----
 

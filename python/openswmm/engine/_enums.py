@@ -64,7 +64,8 @@ class ErrorCode(IntEnum):
     @cvar CRS: Coordinate reference system error.
     @cvar NUMERICAL: Numerical error (e.g., divergence).
     @cvar DEPENDENCY: Object has dependents that block the requested operation.
-    @cvar CANCELLED: A caller cancelled a cancellable read-only operation.
+    @cvar CANCELLED: A caller cancelled a cancellable read, or a simulation
+        step after L{Solver.request_cancel}.
     @cvar BUFSIZE: An output buffer is too small for the value; nothing was written.
     @cvar GEOMETRY: Cross-section geometry is invalid, or cannot be
         changed in the current state.
@@ -203,6 +204,39 @@ class FlowUnits(IntEnum):
     CMS = 3
     LPS = 4
     MLD = 5
+
+
+class UnitsChangeMode(IntEnum):
+    """How L{ModelEditor.change_flow_units} treats the stored numbers.
+
+    Mirrors C{SWMM_UnitsChangeMode}.
+
+    @cvar KEEP_VALUES: The numbers were already in the new units and only the
+        option was wrong: keep every stored number and re-read it in the new
+        units (the model changes physically).
+    @cvar CONVERT_VALUES: Restate every number in the new units: the physical
+        model is unchanged.
+    """
+
+    KEEP_VALUES = 0
+    CONVERT_VALUES = 1
+
+
+class UnitsChangeDetailKind(IntEnum):
+    """Kind of a detail row of the last flow-units change.
+
+    Mirrors C{SWMM_UnitsChangeDetailKind}.
+
+    @cvar SECTION: One [SECTION]: the subject names it, the count is its values.
+    @cvar RULE: One control rule with a converted threshold: the subject is
+        the rule name, before/after its text.
+    @cvar REVIEW: One item left unchanged for the user: the subject names it,
+        before holds its text, after the reason.
+    """
+
+    SECTION = 0
+    RULE = 1
+    REVIEW = 2
 
 
 class RouteModel(IntEnum):
@@ -1082,6 +1116,7 @@ class RefType(IntEnum):
     INLET_DESIGN = 19
     LANDUSE = 20
     CONTROL_RULE = 21
+    RAINFALL_2D = 22
 
 
 class TableType(IntEnum):
@@ -1991,3 +2026,48 @@ class SummaryObject(IntEnum):
     NODE = 0
     LINK = 1
     SUBCATCHMENT = 2
+
+
+class ParticleDispersion(IntEnum):
+    """Particle tracker dispersion model (native SWMM_PTRACK_DISPERSION_*)."""
+    CONSTANT = 0
+    ELDER = 1
+    EDDY_VISCOSITY = 2
+    FISCHER = 3
+
+
+class ParticleRelease(IntEnum):
+    """Particle release mode (native SWMM_PTRACK_RELEASE_*)."""
+    PULSE = 0
+    CONSTANT = 1
+
+
+class ParticleSourceKind(IntEnum):
+    """Particle release geometry (native SWMM_PTRACK_SOURCE_*)."""
+    POINT = 0
+    SEGMENT = 1
+    TRIANGLE = 2
+    CELL = 3
+    POLYGON = 4
+
+
+class ParticleState(IntEnum):
+    """Stored particle state (native SWMM_PTRACK_STATE_*)."""
+    PENDING = 0
+    ACTIVE = 1
+    STRANDED = 2
+    EXITED_BOUNDARY = 3
+    EXITED_1D = 4
+    EXPIRED = 5
+    UNPLACED = 6
+
+
+class ParticleBalanceTerm(IntEnum):
+    """Columns of the particle mass balance table (native SWMM_PTRACK_BALANCE_*)."""
+    RELEASED = 0
+    ACTIVE = 1
+    STRANDED = 2
+    EXITED_BOUNDARY = 3
+    EXITED_1D = 4
+    DECAYED = 5
+    EXPIRED = 6

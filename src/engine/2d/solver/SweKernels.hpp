@@ -429,6 +429,38 @@ OPENSWMM_KERNEL_FN double bjLimiter(double w, double wf, double wmin, double wma
 }
 
 /**
+ * @brief Green-Gauss slope of a cell's bed from its vertex elevations (#388).
+ *
+ * Each edge contributes its midpoint elevation, which closes the boundary integral exactly for a
+ * bed that is linear along the edges: the slope of the plane through a triangle's three
+ * vertices, and the mean slope of a quad's bilinear surface.
+ *
+ * @param[in] x Vertex X positions in m, in the cell's vertex order, relative to any point of the
+ * cell (its centroid keeps the sums small).
+ * @param[in] y Vertex Y positions in m, relative to the same point.
+ * @param[in] z Vertex bed elevations in m, relative to any common datum (one of its vertices
+ * keeps the sums small).
+ * @param[in] n Number of vertices, 3 or 4, forming a simple polygon of nonzero area.
+ * @param[out] gx Bed slope dz/dx, dimensionless.
+ * @param[out] gy Bed slope dz/dy, dimensionless.
+ * @note The signed area makes the result independent of the vertex order's orientation. Pure
+ * host/device arithmetic: no allocation, exceptions or retained pointers.
+ */
+OPENSWMM_KERNEL_FN void cellBedSlope(const double* x, const double* y, const double* z, int n,
+                                     double& gx, double& gy) noexcept {
+    double sx = 0.0, sy = 0.0, a2 = 0.0;
+    for (int k = 0; k < n; ++k) {
+        const int l = (k + 1 == n) ? 0 : k + 1;
+        const double zs = z[k] + z[l];
+        sx += zs * (y[l] - y[k]);
+        sy -= zs * (x[l] - x[k]);
+        a2 += x[k] * y[l] - x[l] * y[k];
+    }
+    gx = sx / a2;
+    gy = sy / a2;
+}
+
+/**
  * @brief ORDER2_TIME_SCHEME HANCOCK under LTS: the time lag of a side cell of tier `t` at a face
  * of tier `k` (k <= t) firing at substep `s` of the macro cycle, as a multiple of the cell's own
  * half step. The face integrates [s, s + 2^k) dt0 and its traces sit at the midpoint; the cell's

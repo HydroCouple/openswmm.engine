@@ -31,13 +31,21 @@
 
 #include "GpkgUtils.hpp"
 
+#include <memory>
 #include <string>
+
+namespace openswmm::scn {
+struct UpdateReport;
+}
 
 /// What a SWMM_Gpkg points at.
 struct GpkgHandle {
     openswmm::gpkg::DbPtr db;
     std::string error_msg;
     bool in_transaction = false;
+    /// What the follow of the last commit, revert, patch apply or update did (Follow
+    /// Baseline); NULL when that call started none.
+    std::shared_ptr<openswmm::scn::UpdateReport> follow;
 };
 
 /**

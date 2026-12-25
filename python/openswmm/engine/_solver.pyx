@@ -66,7 +66,7 @@ Compared to the pre-v1 surface:
 import os
 from collections.abc import MutableMapping, MutableSequence
 from datetime import datetime, timedelta
-from typing import Iterator, Optional, Union
+from typing import Iterator, NamedTuple, Optional, Union
 
 from ._common cimport *
 from ._dates import datetime_to_oadate, oadate_to_datetime
@@ -98,24 +98,115 @@ from ._exceptions import (
 _SECONDS_PER_DAY = 86400.0
 
 
-def backend_info(solver, backend: str) -> dict:
+class BackendInfo(NamedTuple):
+    """Whether a compute backend is usable on this machine; from :func:`backend_info`."""
+    usable: bool
+    device_name: str
+    device_mem_bytes: int
+    reason: str
+
+
+class GpuDevice(NamedTuple):
+    """One device a GPU backend's plugin can run on; from :func:`gpu_devices`."""
+    index: int
+    usable: bool
+    name: str
+    mem_bytes: int
+    compute: str
+    pci_bus_id: str
+    reason: str
+
+
+class InputError(NamedTuple):
+    """One error recorded while opening a model, with the input row it was found at.
+
+    ``section`` is the ``[SECTION]`` name without brackets and ``line`` the 1-based file line;
+    both are empty (``""`` and 0) for an error not tied to a row of an ``.inp`` file.
+    """
+    message: str
+    section: str
+    line: int
+
+
+def backend_info(solver, backend: str) -> BackendInfo:
     """Whether a compute backend is installed and usable on this machine, without a model.
 
     *solver* is a :class:`BackendSolver` (or its integer value); *backend* is a name as written
     in an input file: ``"CPU"``, ``"AUTO"``, ``"OMP"``, ``"CUDA"``, ``"HIP"`` or ``"SYCL"``.
-    Returns ``usable`` (bool), ``device_name``, ``device_mem_bytes`` (0 when unknown) and
-    ``reason`` (empty when usable). A model that asks for an unusable backend still runs on the
-    CPU solver.
+    Returns a :class:`BackendInfo`: ``usable``, ``device_name``, ``device_mem_bytes`` (0 when
+    unknown) and ``reason`` (empty when usable). A model that asks for an unusable backend still
+    runs on the CPU solver.
     """
     cdef SWMM_BackendInfo info
     cdef bytes name = str(backend).encode("utf-8")
     _check(swmm_backend_info(int(solver), name, &info))
-    return {
-        "usable": info.usable != 0,
-        "device_name": (<bytes>info.device_name).decode("utf-8", "replace"),
-        "device_mem_bytes": int(info.device_mem_bytes),
-        "reason": (<bytes>info.reason).decode("utf-8", "replace"),
-    }
+    return BackendInfo(
+        info.usable != 0,
+        (<bytes>info.device_name).decode("utf-8", "replace"),
+        int(info.device_mem_bytes),
+        (<bytes>info.reason).decode("utf-8", "replace"),
+    )
+
+
+def gpu_set_device(int index) -> None:
+    """Choose the GPU device this process's device backends (CUDA, HIP, SYCL) run on.
+
+    The choice belongs to the process, not to a model: a device backend starts once per process
+    on one device, so a choice made after one has started takes effect only after a restart. The
+    ``OPENSWMM_GPU_DEVICE`` environment variable, when set to a whole number, overrides it.
+
+    :param index: Device index as :func:`gpu_devices` numbers them, or -1 for each backend's
+        default (its first device).
+    :raises EngineError: For an index below -1.
+    """
+    _check(swmm_gpu_set_device(index))
+
+
+def gpu_device() -> int:
+    """The GPU device index this process asks for: ``OPENSWMM_GPU_DEVICE`` when set, else the
+    value of :func:`gpu_set_device`, else -1 (each backend's first device)."""
+    cdef int index = -1
+    _check(swmm_gpu_get_device(&index))
+    return index
+
+
+def gpu_devices(str backend) -> list:
+    """The devices a backend's plugin sees, without starting its parallel runtime.
+
+    :param backend: ``"OMP"``, ``"CUDA"``, ``"HIP"`` or ``"SYCL"``, in any case. OMP has one
+        device, the CPU.
+    :returns: One :class:`GpuDevice` per device; empty when the plugin is not installed, was
+        built for another engine or sees none (:func:`backend_info` gives the reason).
+    :raises EngineError: For another backend name.
+    """
+    cdef bytes b = backend.encode("utf-8")
+    cdef SWMM_GpuDeviceInfo info
+    cdef int n = 0, i
+    _check(swmm_gpu_device_count(b, &n))
+    out = []
+    for i in range(n):
+        _check(swmm_gpu_device_info(b, i, &info))
+        out.append(GpuDevice(
+            i, info.usable != 0,
+            (<bytes>info.name).decode("utf-8", "replace"),
+            int(info.mem_bytes),
+            (<bytes>info.compute).decode("utf-8", "replace"),
+            (<bytes>info.pci_bus_id).decode("utf-8", "replace"),
+            (<bytes>info.reason).decode("utf-8", "replace")))
+    return out
+
+
+def gpu_active_device(str backend) -> int:
+    """The device index a backend's plugin runs on in this process, or -1 when no run has
+    started the backend yet (or it is not installed).
+
+    :param backend: ``"OMP"``, ``"CUDA"``, ``"HIP"`` or ``"SYCL"``, in any case.
+    :raises EngineError: For another backend name.
+    """
+    cdef bytes b = backend.encode("utf-8")
+    cdef int index = -1
+    _check(swmm_gpu_active_device(b, &index))
+    return index
 
 
 def abi_tag() -> str:
@@ -180,7 +271,9 @@ cdef void _step_end_trampoline(SWMM_Engine engine, double sim_time,
 
 cdef void _progress_trampoline(void* engine, double elapsed_frac,
                                double sim_time, void* user_data) noexcept with gil:
-    (<object>user_data)(elapsed_frac)
+    # A callback that returns False asks the run to stop at the next step.
+    if (<object>user_data)(elapsed_frac) is False:
+        swmm_engine_request_cancel(<SWMM_Engine>engine)
 
 
 cdef void _warning_trampoline(SWMM_Engine engine, int code, const char* msg,
@@ -538,6 +631,54 @@ cdef class Solver:
                                        b_app)
         _check_engine(rc, self._handle)
 
+    def set_run_controller(self, str name, version=None, digest=None, uri=None) -> None:
+        """Name what drives this run: a real-time controller, a script or an agent.
+
+        A GeoPackage results file stores it with the run, and the run's PROV-JSON
+        names it as an entity the run used. Call after the model is open and before
+        :meth:`start`; opening a model forgets it, so each run names its own.
+
+        :param name: The controller's name; ``""`` records nothing.
+        :param version: Its version, if any.
+        :param digest: What identifies its code exactly, for example a Git commit or
+            a file's SHA-256.
+        :param uri: Where to find it, if anywhere.
+        :raises LifecycleError: Before open, or once the run has started.
+        """
+        self._refuse_borrowed("set_run_controller()")
+        self._access.require_idle()
+        cdef bytes b_name = name.encode('utf-8')
+        cdef bytes b_version = (version or '').encode('utf-8')
+        cdef bytes b_digest = (digest or '').encode('utf-8')
+        cdef bytes b_uri = (uri or '').encode('utf-8')
+        rc = swmm_engine_set_run_controller(<SWMM_Engine><size_t>self.handle, b_name, b_version,
+                                            b_digest, b_uri)
+        _check_engine(rc, self._handle)
+
+    def set_run_writers(self, str output_writer, report_writer=None, path=None) -> None:
+        """Also write this run's results and report with plugin writers, for this run only.
+
+        Names the writers without storing them in the model, so the model and its
+        hash stay as they are. A role the model already gives a writer keeps it.
+        The .out and .rpt files given to the solver are written as well. Call after
+        the model is open and before :meth:`start`; opening a model forgets them.
+
+        :param output_writer: Plugin ID for the results, for example
+            ``"org.hydrocouple.openswmm.plugins.geopackage"``; ``""`` adds none.
+        :param report_writer: Plugin ID for the summary statistics, if any.
+        :param path: Destination of both writers, relative to the input's folder;
+            ``None`` uses the input's name with the writer's extension.
+        :raises LifecycleError: Before open, or once the run has started.
+        """
+        self._refuse_borrowed("set_run_writers()")
+        self._access.require_idle()
+        cdef bytes b_output = output_writer.encode('utf-8')
+        cdef bytes b_report = (report_writer or '').encode('utf-8')
+        cdef bytes b_path = os.fspath(path).encode('utf-8') if path is not None else b''
+        rc = swmm_engine_set_run_writers(<SWMM_Engine><size_t>self.handle, b_output, b_report,
+                                         b_path)
+        _check_engine(rc, self._handle)
+
     def advance_to(self, double seconds) -> timedelta:
         """Advance to exact elapsed seconds and settle both 2D domains."""
         self._refuse_borrowed("advance_to()")
@@ -620,6 +761,18 @@ cdef class Solver:
         self._access.raise_callback_error()
         _check(rc)
         return _days_to_td(elapsed)
+
+    def request_cancel(self) -> None:
+        """Ask the running simulation to stop at its next step.
+
+        The next :meth:`step`, :meth:`stride` or :meth:`advance_to` raises
+        :class:`EngineError` with :attr:`ErrorCode.CANCELLED` before advancing
+        and clears the request; the engine stays ``RUNNING``, so :meth:`end`
+        finalizes the accepted steps normally and stepping may even resume.
+        The one solver call that may be made from another thread while this
+        thread is inside a step, for a stop button or a timeout.
+        """
+        _check(swmm_engine_request_cancel(<SWMM_Engine><size_t>self.handle))
 
     def end(self) -> None:
         """End the simulation; transition to ``ENDED``."""
@@ -838,6 +991,32 @@ cdef class Solver:
         return out
 
     @property
+    def open_error_locations(self) -> list:
+        """:attr:`open_errors` with the input row each was found at.
+
+        One :class:`InputError` per error, in the same order: the message, the
+        ``[SECTION]`` it was read in and the 1-based line of the ``.inp`` file,
+        as legacy SWMM reports it. An error not tied to a row, or of a model
+        not read from an ``.inp`` file, has ``section == ""`` and ``line == 0``.
+
+        :rtype: list[InputError]
+        """
+        cdef SWMM_Engine h = <SWMM_Engine><size_t>self.handle
+        cdef int n = swmm_get_error_count(h)
+        cdef int i, line
+        cdef const char* msg
+        cdef const char* section
+        cdef list out = []
+        for i in range(n):
+            msg = swmm_get_error_at(h, i)
+            line = 0
+            section = swmm_get_error_location_at(h, i, &line)
+            out.append(InputError(msg.decode('utf-8') if msg != NULL else "",
+                                  section.decode('utf-8') if section != NULL else "",
+                                  line))
+        return out
+
+    @property
     def open_warnings(self) -> list:
         """Warnings accumulated on the engine during :meth:`open`.
 
@@ -999,8 +1178,10 @@ cdef class Solver:
 
     @property
     def is_between_events(self) -> bool:
-        """``True`` when the current routing time falls outside any
-        ``[EVENTS]`` window (i.e. routing is being skipped)."""
+        """``True`` when the model has at least one ``[EVENTS]`` window.
+
+        Despite its name it does not look at the simulation clock, so it does
+        not say whether routing is being skipped now."""
         cdef int v = 0
         _check(swmm_is_between_events(<SWMM_Engine><size_t>self.handle, &v))
         return v != 0
@@ -1096,6 +1277,39 @@ cdef class Solver:
     # ------------------------------------------------------------------
     # Views: options / userflags / events
     # ------------------------------------------------------------------
+
+    # ------------------------------------------------------------------
+    # [PLUGINS] rows (the same four calls as ModelBuilder's)
+    # ------------------------------------------------------------------
+
+    def plugins_count(self) -> int:
+        """Number of ``[PLUGINS]`` rows on the engine."""
+        cdef int count = 0
+        _check(swmm_plugins_count(self._handle, &count))
+        return count
+
+    def plugin_get(self, int idx) -> tuple:
+        """One ``[PLUGINS]`` row by index.
+
+        :param idx: Index in ``[0, plugins_count())``.
+        :returns: ``(path_or_id, args)``, args as one space-joined string.
+        """
+        return _read_engine_plugin(self._handle, idx)
+
+    def plugin_set(self, str path_or_id, str args="") -> None:
+        """Add a ``[PLUGINS]`` row, or replace the args of the row with this path or id.
+
+        :param path_or_id: Library path, plugin id, or ``id:version``.
+        :param args: Space-separated argument tokens; ``""`` for none.
+        """
+        cdef bytes b_path = path_or_id.encode('utf-8')
+        cdef bytes b_args = args.encode('utf-8')
+        _check(swmm_plugin_set(self._handle, b_path, b_args))
+
+    def plugin_remove(self, str path_or_id) -> None:
+        """Remove the ``[PLUGINS]`` row with this path or id; nothing when there is none."""
+        cdef bytes b = path_or_id.encode('utf-8')
+        _check(swmm_plugin_remove(self._handle, b))
 
     @property
     def options(self):
@@ -1633,8 +1847,10 @@ cdef class Solver:
         the simulation in ``[0.0, 1.0]`` — suitable for driving a progress
         bar. Pass ``None`` to unregister.
 
-        @param callback: A callable ``(elapsed_frac: float) -> None``, or
-            ``None`` to clear.
+        @param callback: A callable ``(elapsed_frac: float) -> bool | None``,
+            or ``None`` to clear. Returning ``False`` requests a cancel: the
+            next step raises :class:`EngineError` with ``ErrorCode.CANCELLED``
+            (see :meth:`request_cancel`).
         """
         self._refuse_borrowed("set_progress_callback()")
         self._access.require_idle()
@@ -2261,19 +2477,31 @@ def run(inp, rpt=None, out=None, *, plugin_lib=None) -> None:
     cdef bytes b_out = _path_to_str(out).encode('utf-8')
     cdef bytes b_plugin
     cdef const char* c_plugin = NULL
+    cdef const char* c_inp = b_inp
+    cdef const char* c_rpt = b_rpt
+    cdef const char* c_out = b_out
+    cdef int rc
     pl = _path_to_str(plugin_lib) if plugin_lib else None
     if pl:
         b_plugin = pl.encode('utf-8')
         c_plugin = b_plugin
-    _check(swmm_engine_run(b_inp, b_rpt, b_out, c_plugin))
+    with nogil:
+        rc = swmm_engine_run(c_inp, c_rpt, c_out, c_plugin)
+    _check(rc)
 
 
 def run_with_callback(inp, rpt=None, out=None,
                       callback=None, *, plugin_lib=None) -> None:
     """Run a SWMM simulation with an optional progress callback.
 
+    The GIL is released while the engine runs, so other Python threads keep
+    running; the callback reacquires it.
+
     :param callback: A callable receiving ``(progress: float)`` where
-        progress is in ``[0, 1]``. ``None`` to disable.
+        progress is in ``[0, 1]``. ``None`` to disable. A callback that returns
+        ``False`` cancels the run: it stops at the next step, the results so
+        far are finalized and written, and :class:`EngineError` with
+        :attr:`ErrorCode.CANCELLED` is raised.
     :raises EngineError: On any non-zero C return.
     """
     cdef bytes b_inp = _path_to_str(inp).encode('utf-8')
@@ -2281,15 +2509,25 @@ def run_with_callback(inp, rpt=None, out=None,
     cdef bytes b_out = _path_to_str(out).encode('utf-8')
     cdef bytes b_plugin
     cdef const char* c_plugin = NULL
+    cdef const char* c_inp = b_inp
+    cdef const char* c_rpt = b_rpt
+    cdef const char* c_out = b_out
+    cdef void* user_data
+    cdef int rc
     pl = _path_to_str(plugin_lib) if plugin_lib else None
     if pl:
         b_plugin = pl.encode('utf-8')
         c_plugin = b_plugin
     if callback is None:
-        _check(swmm_engine_run(b_inp, b_rpt, b_out, c_plugin))
+        with nogil:
+            rc = swmm_engine_run(c_inp, c_rpt, c_out, c_plugin)
+        _check(rc)
         return
-    _check(swmm_engine_run_with_callback(
-        b_inp, b_rpt, b_out, c_plugin, _progress_trampoline, <void*>callback))
+    user_data = <void*>callback
+    with nogil:
+        rc = swmm_engine_run_with_callback(c_inp, c_rpt, c_out, c_plugin,
+                                           _progress_trampoline, user_data)
+    _check(rc)
 
 
 cdef extern from "openswmm/engine/openswmm_model.h":

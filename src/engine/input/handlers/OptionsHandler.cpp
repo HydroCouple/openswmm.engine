@@ -880,7 +880,7 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
         } else if (key == "FV_ORDER") {
             double d = 0.0;
             if (v6Number(ctx, val, d))
-                opt.fv.order = static_cast<int>(d);
+                opt.fv.setOrder(static_cast<int>(d));
 
         } else if (key == "FV_LIMITER") {
             const std::string lv = norm(val);
@@ -907,9 +907,9 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
         } else if (key == "FV_TIME_INTEGRATION") {
             const std::string tv = norm(val);
             if (tv == "EULER")
-                opt.fv.time_integration = fv::TimeIntegration::EULER;
+                opt.fv.setTimeIntegration(fv::TimeIntegration::EULER);
             else if (tv == "RK2")
-                opt.fv.time_integration = fv::TimeIntegration::RK2;
+                opt.fv.setTimeIntegration(fv::TimeIntegration::RK2);
             else
                 ctx.errors.push_back(format_error(ERR_KEYWORD, val));
 
@@ -1076,6 +1076,18 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
 
         } else if (key == "ANDERSON_ACCEL") {
             v6Flag(ctx, val, opt.anderson_accel);
+
+        } else if (key == "RECORD_MODULATED_CONTROLS") {
+            v6Flag(ctx, val, opt.record_modulated_controls);
+
+        } else if (key == "MODULATED_CONTROL_TOLERANCE") {
+            double d = 0.0;
+            if (v6Number(ctx, val, d)) {
+                if (d < 0.0)
+                    ctx.errors.push_back(format_error(ERR_NUMBER, val));
+                else
+                    opt.modulated_control_tolerance = d;
+            }
 
         } else if (key == "LINK_OFFSETS") {
             const std::string lv = norm(val);

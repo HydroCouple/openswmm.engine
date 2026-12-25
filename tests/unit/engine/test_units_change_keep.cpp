@@ -39,8 +39,10 @@ fs::path outDir() {
     return d;
 }
 
+/// A text file with its lines ended by '\n': on Windows files are checked out, and the engine
+/// writes them, with "\r\n".
 std::string slurp(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
+    std::ifstream f(p);
     std::ostringstream s;
     s << f.rdbuf();
     return s.str();

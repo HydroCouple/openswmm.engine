@@ -1583,7 +1583,7 @@ void restoreAquiferBlock(const HotStartFile& hs, SimulationContext& ctx,
         !hs.gw_interface.empty()) {
         // V20: the surface of a model without an aquifer, at the aquifer layout's positions.
         const auto& rows = hs.gw_interface;
-        auto& surf = surface_router->state();
+        auto& surf = surface_router->hotstartState();
         const std::size_t nt = surf.volume.size();
         const bool sized =
             rows.size() >= 41 && rows[21].size() == nt && rows[22].size() == nt &&

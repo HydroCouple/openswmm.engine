@@ -14,6 +14,7 @@
 #include "GeoPackageWriter.hpp"
 #include "GeoPackageSchema.hpp"
 #include "GpkgUtils.hpp"
+#include "ScenarioDetail.hpp"
 #include "ScenarioHistory.hpp"
 
 #include "core/FileIO.hpp"
@@ -25,7 +26,8 @@ namespace openswmm::gpkg {
 
 int GeoPackageInputPlugin::initialize(const std::vector<std::string>& init_args,
                                       const IPluginComponentInfo* /*info*/) {
-    // Optional args: [0] = simulation_id, [1] = srs_id
+    // Optional args: [0] = simulation_id, [1] = srs_id, [2] = folder for the model's stored input
+    // files (empty: <gpkg>.resources, the working copy's)
     if (!init_args.empty())
         simulation_id_ = init_args[0];
     if (init_args.size() > 1) {
@@ -35,6 +37,8 @@ int GeoPackageInputPlugin::initialize(const std::vector<std::string>& init_args,
             srs_id_ = 0;
         }
     }
+    if (init_args.size() > 2)
+        resources_dir_ = init_args[2];
     state_ = PluginState::INITIALIZED;
     return 0;
 }
@@ -65,12 +69,20 @@ int GeoPackageInputPlugin::read(const std::string& path, SimulationContext& ctx)
             sqlite3_stmt* raw = nullptr;
             if (sqlite3_prepare_v2(db.get(),
                                    "SELECT 'm:' || base_model_hash FROM prov_head WHERE id = 1 "
-                                   "AND EXISTS (SELECT 1 FROM options o WHERE o.simulation_id = "
-                                   "'m:' || base_model_hash)",
+                                   "AND base_model_hash IS NOT NULL",
                                    -1, &raw, nullptr) == SQLITE_OK &&
                 sqlite3_step(raw) == SQLITE_ROW)
                 head_snapshot = column_text(raw, 0);
             sqlite3_finalize(raw);
+            // Only a snapshot that holds a model; its options may be held by an earlier one.
+            if (!head_snapshot.empty()) {
+                auto options = prepare(db.get(), "SELECT 1 FROM options WHERE simulation_id = ?1 "
+                                                 "LIMIT 1");
+                bind_text(options.get(), 1,
+                          scn::detail::heldBy(db.get(), head_snapshot, "options"));
+                if (sqlite3_step(options.get()) != SQLITE_ROW)
+                    head_snapshot.clear();
+            }
         }
         if (!head_snapshot.empty()) {
             simulation_id_ = head_snapshot;
@@ -92,9 +104,10 @@ int GeoPackageInputPlugin::read(const std::string& path, SimulationContext& ctx)
         }
 
         // A run of a project with history holds no model rows of its own: its row names the
-        // snapshot that does.
-        int rc = read_model(db.get(), ctx, scn::modelPartition(db.get(), simulation_id_),
-                            scratchDirFor(path));
+        // snapshot that does, and a snapshot may share tables with an earlier one.
+        const std::string partition = scn::modelPartition(db.get(), simulation_id_);
+        const scn::SharedTableViews shared(db.get(), partition);
+        int rc = read_model(db.get(), ctx, partition, scratchDirFor(path), resources_dir_);
         if (rc != 0) {
             error_msg_ =
                 ctx.errors.empty() ? "Failed to read model from GeoPackage" : ctx.errors.back();

@@ -189,6 +189,30 @@ class FlowUnits(IntEnum):
     MLD = 5
 
 
+class UnitsChangeMode(IntEnum):
+    """How ``ModelEditor.change_flow_units`` treats the stored numbers (``SWMM_UnitsChangeMode``).
+
+    @cvar KEEP_VALUES: Keep every stored number and re-read it in the new units.
+    @cvar CONVERT_VALUES: Restate every number in the new units.
+    """
+
+    KEEP_VALUES = 0
+    CONVERT_VALUES = 1
+
+
+class UnitsChangeDetailKind(IntEnum):
+    """Kind of a detail row of the last flow-units change (``SWMM_UnitsChangeDetailKind``).
+
+    @cvar SECTION: One [SECTION] with its changed-value count.
+    @cvar RULE: One control rule with a converted threshold.
+    @cvar REVIEW: One item left unchanged for the user to review.
+    """
+
+    SECTION = 0
+    RULE = 1
+    REVIEW = 2
+
+
 class RouteModel(IntEnum):
     """Hydraulic routing models.
 
@@ -921,6 +945,7 @@ class RefType(IntEnum):
     INLET_DESIGN = 19
     LANDUSE = 20
     CONTROL_RULE = 21
+    RAINFALL_2D = 22
 
 
 class TableType(IntEnum):
@@ -1573,3 +1598,48 @@ class SummaryObject(IntEnum):
     NODE = 0
     LINK = 1
     SUBCATCHMENT = 2
+
+
+class ParticleDispersion(IntEnum):
+    """Particle tracker dispersion model (native SWMM_PTRACK_DISPERSION_*)."""
+    CONSTANT = 0
+    ELDER = 1
+    EDDY_VISCOSITY = 2
+    FISCHER = 3
+
+
+class ParticleRelease(IntEnum):
+    """Particle release mode (native SWMM_PTRACK_RELEASE_*)."""
+    PULSE = 0
+    CONSTANT = 1
+
+
+class ParticleSourceKind(IntEnum):
+    """Particle release geometry (native SWMM_PTRACK_SOURCE_*)."""
+    POINT = 0
+    SEGMENT = 1
+    TRIANGLE = 2
+    CELL = 3
+    POLYGON = 4
+
+
+class ParticleState(IntEnum):
+    """Stored particle state (native SWMM_PTRACK_STATE_*)."""
+    PENDING = 0
+    ACTIVE = 1
+    STRANDED = 2
+    EXITED_BOUNDARY = 3
+    EXITED_1D = 4
+    EXPIRED = 5
+    UNPLACED = 6
+
+
+class ParticleBalanceTerm(IntEnum):
+    """Columns of the particle mass balance table (native SWMM_PTRACK_BALANCE_*)."""
+    RELEASED = 0
+    ACTIVE = 1
+    STRANDED = 2
+    EXITED_BOUNDARY = 3
+    EXITED_1D = 4
+    DECAYED = 5
+    EXPIRED = 6

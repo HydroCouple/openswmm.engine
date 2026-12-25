@@ -36,7 +36,239 @@ retroactive.
   `tests/benchmarks/manufactured/2d-wind-setup-closed-basin`) matches the exact profile within
   0.2 %; models without the key are bit-identical. Equations, assumptions and limits: Hydraulics
   Reference Chapter 9, §9.2.5, §9.5.3, §9.10.2 and §9.12.
-
+- **`FV_ORDER 2` is carried across plain junctions.** The finite-volume reconstruction stopped at
+  every ordinary junction, so the cells on both sides of it were first order. It now crosses a
+  junction that joins two conduits of one section at one bed level, as it always crossed a virtual
+  junction. The slopes also had the wrong sign in conduits
+  whose bed rises along the flow. `FV_ORDER 1`, the default, is unchanged.
+- **`FV_ORDER 2` steps with RK2 unless the model says otherwise.** Forward Euler let ripples grow at
+  second order where friction is low. RK2 turns local time stepping off, so these runs take more
+  steps. `FV_TIME_INTEGRATION EULER` in the model is kept, including one written by an earlier version's
+  save. The option is now saved only when the model names it.
+  A model newly stored in a GeoPackage therefore has a different model hash than one stored by an
+  earlier version; files already stored keep theirs.
+- **A GeoPackage project keeps its own history: revisions, scenarios and milestones.** A revision is
+  a stored copy of the model with a message and an author; a scenario is a named line of revisions,
+  and a milestone a name that stays on one revision. A run made from the project records the revision
+  it used. Two revisions can be compared object by object, a revision undone, one scenario merged
+  into another, and scenarios updated from their baseline or set to follow it; a conflict is
+  reported, never settled on its own. Clean up removes stored models and runs that are no longer
+  needed and keeps every revision's row. From the command line: `openswmm scenario`, `openswmm diff`
+  and `openswmm patch`; in C: `openswmm_scenario.h`; in Python: `History`. `.inp` files keep no
+  history, and results do not change.
+- **Changes travel between projects as patch files.** `openswmm patch create` writes the changes
+  between two revisions as a text file, or as a series with one file per revision. `openswmm patch
+  apply` checks every change against the target first and writes nothing while a conflict has no
+  answer; a series is applied whole or not at all. A single patch also applies to an `.inp` file, and
+  the original is kept as `<name>.inp.orig`.
+- **Export a project as one self-contained GeoPackage (#439).** `swmm_scn_export_project()` and
+  Python's `History.export_project()` write a copy with the input files the project stores, with or
+  without its history and runs. A file that was missing when the model was saved is reported, since
+  no copy can carry it.
+- **Results change for a model read from a GeoPackage with a pump that starts OFF (#437).** The pump
+  ran ON, with no message, while the same model ran it OFF from an `.inp`. It now starts OFF from
+  both, and also after `swmm_link_set_pump_init_state()`. A `[PUMPS]` line with no status still runs
+  ON, as in SWMM 5, and is now saved to a GeoPackage as ON; it was saved as OFF. **Check GeoPackages
+  saved earlier from such a line:** they hold OFF, so that pump now starts OFF until its initial
+  status is set to ON.
+- **2D results files are compressed again (#440).** The packaged engine's HDF5 was built without
+  zlib, so `[2D_OPTIONS] OUTPUT_COMPRESSION` did nothing and said nothing: files were stored
+  uncompressed, and a compressed file could not be read (in SWMMVis on Linux too). The vcpkg
+  manifest now asks for zlib. Values are unchanged; files are smaller. `OUTPUT_COMPRESSION 0`
+  writes uncompressed files.
+- **Results change for 2D-coupled models under dynamic wave routing: the `[2D_OPTIONS]
+  COUPLING_EQUALIZE` cap, on by default, allows for the flow a junction's pipes carry away.** Below
+  the rim the cap treated a manhole as a closed tank and held its exchange with the surface to a
+  fraction of what the pipes can carry, so a manhole under standing water could settle in either of
+  two states. On a 7.5 h Bellinge interval, eight runs that differ only in report step and
+  groundwater clock ended up to 0.38 m apart in average node depth; they now agree within 0.05 m.
+  More water passes between the pipes and the surface, and flow routing continuity there is 0.75 to
+  0.80 % against 0.59 to 0.64 %. Storage nodes, `COUPLING_EQUALIZE NO` and models with no coupled
+  junction are unchanged. Hydraulic checkpoints are version 10; versions 5 to 9 still load.
+- **Results change for Richards columns (`CLOSURE SIGMA`) that take water from a manhole or other
+  node through its bed.** That inflow was held to the room in the top soil layer, which it does not
+  enter, so in a flooded cell it depended on when the cell was last updated. It is now held to the
+  room in the whole column or, with layered transport, in the layer the bed touches. On a 12 h
+  Bellinge storm the beds pass about 3 % more net water into the aquifer, and bed heads change by up
+  to 0.064 m. Surface infiltration, water leaving the aquifer and the other closures are unchanged.
+- **Results change under `GW_CLOCK INDEPENDENT`: fewer groundwater cell updates.** This clock is
+  experimental and off by default; `SHARED`, the default, is unchanged. A cell that wants a longer
+  step now takes it at its next deadline. A cell that holds a node bed (SIGMA column, no layered
+  transport) keeps the fine step for the bed's exchange only, and its surface intake follows the
+  same rules as any other cell's. On a 12 h storm on a 25,600-cell model the second change cut
+  updates from 72 to 40 million and one timed run from 1,435 to 977 s. Heads in flooded cells with
+  a node bed still depend on the time step: they moved by up to 0.13 m on that storm at the default
+  options, and by up to 0.24 m with `GW_CHECK_MARGIN 5`. A checkpoint an earlier build wrote with
+  this clock is refused.
+- **`[2D_AQUIFER_OPTIONS] GW_CHECK_MARGIN` (`AUTO` or seconds).** Under `GW_CLOCK INDEPENDENT`, how
+  late a check may come after a deadline set by a cell's accuracy limit. `AUTO` is the surface
+  `MAX_TIMESTEP`; a larger value is reduced to it. A smaller value lets cells take longer steps.
+- **Less fixed work per window on the 2D GPU solver (#411).** The Kokkos solver rebuilds its lists
+  only when a cell changes activity or time-step tier, forms edge fluxes only when something reads
+  them, and runs infiltration and its share of the mass balance on the device. Results are
+  identical on the OpenMP backend; not yet run on a CUDA device. The solver plugin ABI is 24.
+- **`[2D_OPTIONS] FLUX_PRECISION SINGLE` (#411).** Opt-in single-precision face fluxes for
+  first-order FULL_SWE on the Kokkos backends, for cards that are slow in double precision.
+- **On Windows the command-line tool's build folder holds zlib's DLL.** HDF5 loads it, but the copy
+  step did not know its name, so `openswmm.exe` could not start from the build folder and the unit
+  tests that run it hung until the job's time limit. The packages already carried the DLL.
+- **On Linux the engine library no longer exports HDF5's functions.** A program with its own HDF5,
+  such as SWMMVis, could have its calls answered by the engine's copy. macOS already hid them.
+- **The Linux x86_64 package runs on any 64-bit x86 processor.** It is built on Ubuntu 24.04. The
+  newer build machine's compiler and libraries needed AVX2 and FMA and a newer glibc.
+- **Windows test builds no longer fail on a DLL that another test is copying.** Test programs
+  that share an output directory each copied the same runtime DLLs into it after linking, in
+  place. vcpkg's `z-applocal`, which runs on that directory after every link, stopped the
+  build when it met a DLL another test was still writing (`open_for_read(...
+  openswmm.engine.dll): permission denied`, or "The process cannot access the file because
+  it is being used by another process", Unit Testing on Windows). The copy
+  (`tests/StageRuntimeDlls.cmake`) now writes each DLL under a name of its own and renames
+  it into place, so the directory only ever holds whole DLLs, and it tells a DLL that is in
+  place by size and time without opening it. Linking stays parallel; other platforms are
+  unchanged.
+- **Rainfall per region of the 2D mesh (#411).** A new section, `[2D_RAINFALL]`
+  (`TAG GAGE [FACTOR]`), gives the cells carrying a tag their own rain gage and factor; the other
+  cells follow `RAINFALL_MODE`. A tag on no cell is an error at initialize. C API
+  `swmm_2d_rainfall_tags_count/get_tag/get/set/remove`; Python `surface2d.rainfall_tags`.
+- **Bulk 2D rainfall forcing (#411).** `swmm_2d_force_rainfall_bulk()` (Python
+  `surface2d.force_rainfall_bulk()`) sets the rate of every cell, or of a list of cells, in one
+  call, and changes nothing if any entry is refused.
+- **2D forcing setters no longer pull the surface from the GPU (#411).** Each call transferred and
+  cleared the applied infiltration and coupling of every cell, so forcing a mesh cell by cell cost
+  a device round trip per cell. The setters now read nothing back, and the Kokkos solver drains
+  those arrays at most once between advances, which also helps loops over the per-cell getters.
+- **A revision can keep content that is not part of the model (#409).** `swmm_scn_attach()` keeps
+  text with a revision under a kind, one per kind (attaching again replaces it), and
+  `swmm_scn_attachments()` lists a revision's attachments, all of them or one kind. They are stored
+  in a new provenance table, `prov_attachments`, which an older file gains the next time its
+  history is used. No hash, compare, patch or merge sees them. SWMMVis will keep its map view
+  there. Python: `History.attach()` and `History.attachments()`, which return `Attachment`
+  records.
+- **Each platform's engine package has its own file name (2026-12-21).** The packages are now
+  `openswmm-engine-<version>-<os>-<arch>` (`linux-x64`, `macos-arm64`, `macos-x64`,
+  `windows-x64`), and the folder inside each archive carries the same name. They were all
+  `openswmm-engine-<version>`, so the GitHub Release, where a name can be used once, kept one
+  platform's `.zip` and one `.tar.gz`: `v6.0.0-alpha.3` has a single engine zip.
+- **The Windows and Linux engine packages carry the CUDA plugin (2026-12-21).** `deployment.yml`
+  installs the CUDA Toolkit's compiler on the hosted runners (CUDA 13.5; no GPU or driver is
+  needed to compile), builds `openswmm_gpu_cuda` in a second build tree with the `Windows-cuda` or
+  new `Linux-cuda` preset, and installs it with its CUDA runtime library beside the OpenMP plugin
+  through the new `OPENSWMM_GPU_EXTRA_PLUGIN_DIR` option. The engine accepts the plugin because
+  both trees share the compiler and flags of the build contract. The plugin is compiled only: no
+  workflow runs it, and it needs the user's NVIDIA driver. Linux CUDA builds now compile device
+  code through CMake's CUDA language, as Windows does, so they carry all six GPU architectures
+  (Turing to Blackwell) instead of one and no longer use `nvcc_wrapper` as the C++ compiler
+  (Kokkos overlay port-version 6, which also backports upstream's fix for an
+  MSVC error in `ViewCtorProp` under nvcc).
+- **The Linux x86_64 and Windows Python wheels carry the CUDA plugin (2026-12-22).** The
+  `manylinux` x86_64 and `win_amd64` wheels now hold `openswmm_gpu_cuda` in `openswmm/engine/`,
+  where `import openswmm` already registers plugins, so a model run from Python on a machine with
+  an NVIDIA GPU and driver can use it with no other install. The plugin is built in the wheel
+  build itself, from a second configure of `python/` with the same compiler and flags
+  (`scripts/build_wheel_cuda_plugin.py`, which also installs the CUDA compiler from NVIDIA's
+  per-component archives after checking each against NVIDIA's SHA-256): in the `manylinux`
+  container on Linux, in a workflow step on Windows. The engine package's plugin could not be
+  reused, because the build contract ties a plugin to one compiler and set of flags. The NVIDIA
+  driver library is kept out of the wheel (`auditwheel repair --exclude libcuda.so.1`). These
+  wheels hold the CUDA plugin only, so `import openswmm` now also registers the
+  `openswmm-gpu-omp` companion beside them; it is still left out when the wheel has its own
+  OpenMP plugin. The `musllinux`, aarch64 and macOS wheels are unchanged. On a machine without
+  an NVIDIA driver the plugin cannot load and the run uses the CPU, as before. No workflow runs
+  the plugin.
+- **Release builds check that a packaged GPU plugin matches its engine (2026-12-22).**
+  `scripts/check_gpu_plugin_contract.py` reads the build contract from the engine library and
+  from each `openswmm_gpu_<backend>` plugin in a wheel, archive or directory, without loading
+  them, and fails when a required plugin is missing or was built for another engine. The engine
+  refuses such a plugin at run time and runs on the CPU, which no build step showed before.
+  `deployment.yml` runs it on the Linux and Windows engine packages and on the wheels that carry
+  the CUDA plugin.
+- **Particle tracking post-processor and C API.** The 2D mass-tracer random-walk particle
+  tracker that lived in the GUI moved into the engine as a headless post-processor over saved 2D
+  HDF5 results (`src/engine/output/ParticleTracker.*`, `ParticleTraceJob.*`,
+  `ParticleTraceFile.*`): RT0 flux reconstruction on the display fan, Ito random walk with
+  constant/Elder/eddy-viscosity/Fischer dispersion, stranding, decay, expiry, outflow-edge and 1D
+  coupling exits, per-cell concentrations, arrival targets, and the version 1 `.ptrace-<n>.h5`
+  sidecar writer and reader (byte-compatible with the GUI's files). New public header
+  `openswmm_particle_tracking.h`: `swmm_ptrack_*` (open results, settings, schedule, sources,
+  targets, run with a cancellable progress callback, run summary) and `swmm_ptrace_*` (read a
+  sidecar: header, frames, particles, concentration, balance, exits, arrivals). Unit tests
+  `test_particle_tracker` (analytic) and `test_particle_tracking_api` (end to end, artifacts under
+  `tests/output/particle_tracking_2026-12-21/`).
+- **Slot-sealed junctions that share a conduit take their Newton step together (#387).** Under
+  `SURCHARGE_METHOD SLOT` (and `DYNAMIC_SLOT`), each junction above its crown took a Newton step with its
+  neighbours' heads held fixed. Along a run of such junctions the trials then converged at about 0.71 per trial
+  or slower: in `extran3-rtc` 48 % of steps ran out of trials, and `many-isolated-nodes-special` took 4.8 trials
+  per step. Adjoining sealed junctions are now solved together, the same step with the conduits' coupling kept,
+  by preconditioned conjugate gradients. `extran3-rtc` goes to 0.7 % of steps unconverged (0.8 % before the
+  Newton step was introduced) with its continuity unchanged, `kevin-test-model` from 1.7 % to 0.1 %, and
+  `many-isolated-nodes-special` to 3.4 trials. A sealed junction with no sealed neighbour, and a flooded one,
+  keeps its own step, so models without adjoining sealed junctions give the same results as before. Both
+  engines change alike.
+- **2D `RECONSTRUCTION_ORDER 2` takes the face depth from the limited water surface and the cell's bed slope
+  (#388).** The depth was fitted and limited on its own. That clipped the smooth depth maximum of a sloshing
+  basin and left a bed step at every face. The depth is now the limited surface less the slope of the cell's
+  bed: the plane through a triangle's three vertices, or a quad's mean slope. It is kept nonnegative at every
+  face. On a triangle mesh both sides of a face now reconstruct the same bed. On the planar Thacker basin
+  (0.1 m to 0.0125 m cells) the depth error at 4 s falls by 14 % to 37 %. With `DRY_DEPTH` 1e-6 m it falls by
+  13 % to 56 %, and the order of convergence stays between 1.1 and 1.2, where it had fallen to 0.75. On the
+  radial basin the error falls by 4 % to 11 % at 2 s and changes by between -4 % and +4 % at 6 s. At the
+  deck's `DRY_DEPTH` of 1e-4 m the planar basin stays about 3 ms out of phase on every mesh: water shallower
+  than `DRY_DEPTH` carries no momentum. This changes every order-2 2D result. The CPU, Kokkos and WebGPU
+  marchers change together. The reference manual (§9.5.10 and a new §9.10.2) gives the convergence order to
+  expect with a moving shoreline and why convergence studies need `DRY_DEPTH` 1e-6 m.
+- **A macOS Release build links on Xcode 27.3 (#403).** The GeoPackage code is now a CMake OBJECT library, which
+  the engine links object by object. It used to be a static archive linked whole. Xcode 27.3's `ar` writes an
+  archive of 13 or more LTO objects in a form ld rejects ("linking with album file"), so the `Darwin` preset's
+  build failed at the engine library. With no archive, no whole-archive link flags are needed on any platform.
+  `libopenswmm.geopackage.a` is no longer built or installed. The installed
+  `OpenSWMMEngine::openswmm_geopackage` target now carries only its compile definition, include path and SQLite
+  link. The engine library still contains the GeoPackage code and exports every `swmm_gpkg_*` function, as before.
+- **Python's `History.switch()` can name the author of parked changes.** `author`, `agent_session` and `app`
+  are as for `commit()` and go to `swmm_scn_switch_as()`. Without them the rule is unchanged.
+- **Python's `change_flow_units()` raises for an unknown units code every time.** After another units change
+  or a dry run on the same model, an unknown code returned a result that listed the earlier change's sections
+  instead of raising `BadParamError`, because the engine keeps those rows when it refuses the code. The
+  description of `Solver.is_between_events` now says what it reports: whether the model has any `[EVENTS]`
+  window, not whether routing is being skipped at the current time.
+- **An unknown inlet placement word no longer makes the legacy reader run past its word list.** The list of
+  `[INLET_USAGE]` placements had no end marker, so a word other than `AUTOMATIC`, `ON_GRADE` or `ON_SAG` was
+  compared with whatever followed it in memory before the row was refused. EPA SWMM has the same defect.
+- **The legacy reader frees a treatment expression it refuses.** A syntax error part of the way through left the
+  pieces already parsed allocated. What it accepts and what each expression evaluates to are unchanged.
+- **The temporary model file written when flow units change and values are kept is not world-writable.** It is
+  created as the engine's other output files are.
+- **On Windows, patches, ID maps and PROV documents may have names in any alphabet.** The scenario functions
+  opened them in the system code page, so a name with other characters was not found or was written
+  misspelled, and a patch could not replace such an `.inp` file. The `openswmm` command now receives its
+  arguments as UTF-8 too, so a model with such a name also runs from the command line (Windows 10 version
+  1903 or later).
+- **A running simulation can be asked to stop.** `swmm_engine_request_cancel()` sets a flag the next
+  `swmm_engine_step()` consumes: that step (also one inside `swmm_engine_stride()`, `swmm_engine_advance_to()`
+  or the `swmm_engine_run*()` loop) returns `SWMM_ERR_CANCELLED` before advancing. The lifecycle and error
+  state are untouched, so `swmm_engine_end()` finalizes the accepted steps and stepping may resume. It is the
+  one engine call another thread may make while the owning thread is inside a step; a progress callback may
+  make it with the engine it is given, which is how a `swmm_engine_run*()` caller cancels. Python:
+  `Solver.request_cancel()`; a `run_with_callback()` callback that returns `False` cancels the run, and both
+  `run()` and `run_with_callback()` now release the GIL while the engine runs.
+- **Python binds the rest of the December C API and types what it returns.** `Solver.open_error_locations`
+  pairs each `open_errors` message with the `[SECTION]` and 1-based `.inp` line it was read at
+  (`InputError`, from `swmm_get_error_location_at()`). `gpu_set_device()`, `gpu_device()`, `gpu_devices()`
+  (`GpuDevice` records) and `gpu_active_device()` expose the process-wide GPU device choice and the devices
+  each backend's plugin sees. `Solver.plugins_count/plugin_get/plugin_set/plugin_remove` read and edit the
+  `[PLUGINS]` rows of an opened model, as `ModelBuilder` already could. `UnitsChangeMode` and
+  `UnitsChangeDetailKind` name the `change_flow_units()` modes and detail kinds. `backend_info()` returns a
+  `BackendInfo` record (was a dict), and `History.status/refs/compare/log`, `inspect_patch()`,
+  `History.check_patch/apply_patch` and `apply_patch_to_inp()` return `HistoryStatus`, `HistoryRef`,
+  `HistoryChange`, `Revision`, `PatchInfo` and `PatchReport`/`PatchChange` records (were dicts): read
+  fields by attribute, or `._asdict()` for JSON. The History calls that write release the GIL.
+  `capabilities()` gains `abi_tag`, `backends` (each backend's usability per solver) and `gpu_devices`.
+- **The catalog's effects are reviewed, and an unreviewed method fails the check.** `gen_catalog.py` derives
+  `read` from the C symbols a method wraps (about a hundred getters whose C names carry `init`, `step`,
+  `start`, `end`, `run`, `stride`, `read` or `apply` were `write` by default), classifies `rename_*` as
+  `structural`, and refuses a method no rule places until it is listed in `catalog_overrides.json`;
+  35 such methods were reviewed. `api_drift_audit.py` now sees anonymous `typedef enum { ... } SWMM_X;`
+  enums, and CI runs `engine_feature_gaps.py --check` and `python_surface.py --check` with the other
+  contracts.
 - **A GeoPackage or HDF5 model opens from a read-only folder, and one that cannot be opened says why.**
   A GeoPackage is saved in SQLite's WAL mode, which needs to create a file beside the database even to
   read it, so a model in a folder that cannot be written did not open. It is now read as immutable there
@@ -60,6 +292,81 @@ retroactive.
   and set the new midpoints, exact per-node terrain error, the closure to write as the mesh, the rows and the
   section text); Python mirrors them as `Surface2D.refinement_rows/set_refinement/refinement_check` and
   `RefinementForest`. No existing run changes.
+
+- **2D adaptive mesh refinement, release 2: `[2D_OPTIONS] AMR DYNAMIC` runs.** The run mesh coarsens from the
+  authored mesh toward the base of its `[2D_REFINEMENT]` tree where the water is flat and the bed a coarse cell
+  would hide is small, and refines back toward the authored mesh at the wet/dry front, in the rings around it a
+  wave can cross in one interval, and wherever a coarse cell's free surface disagrees with a neighbor's or hides
+  more terrain than `AMR_TERRAIN_TOL` (m) or `AMR_TERRAIN_RATIO` of its depth; `AMR_SURFACE_TOL` (m) bounds the
+  spread a family may have and still coarsen, `AMR_INTERVAL` sets the 2D steps between checks and `AMR_MIN_LEVEL`
+  the coarsest level a cell may reach. Cells with a node coupling, an exterior edge, a boundary condition, a wall
+  drag, an edge conveyance or a subcatchment delivery never coarsen. Water and momentum transfer exactly at every
+  adapt (one shared free surface per family through each cell's closure; face discharge by vertex pair), the
+  marcher is re-initialized on the new mesh with its source clock and step counters carried, and everything the
+  engine shows stays per authored cell: results, the report, the API and the results file, which gains
+  `Mesh2_face_level`. The "2D Solver Statistics" block reports the adapts, families joined, leaves split, marks
+  refused and the run-cell range. This release runs the CPU marcher at `RECONSTRUCTION_ORDER 1` on all-triangle
+  meshes with water only: Coriolis, turbulence and `WALL_DRAG`, surface transport, surface heat, 2D groundwater,
+  2D infiltration, mesh snow, frozen ground, common source stages, the live passive exchange, runtime forcings and
+  checkpoints are refused at initialize, and the 2D API's per-cell and per-edge setters and forcers return
+  `SWMM_ERR_LIFECYCLE` while it runs. `AMR OFF` runs, and a DYNAMIC run that coarsens nothing, are byte-identical
+  to before. Refs #373.
+
+- **`AMR DYNAMIC` runs on meshes in projected coordinates.** On a mesh with UTM-scale x and y (Bellinge,
+  EPSG:25832) the overlap clip of the refinement forest rounded a green half's share of its own authored cell
+  to 0.99999…, so a DYNAMIC run was refused at initialize ("run cell N covers coupled authored cell N") or
+  put an authored cell through the coarse-cell path. The clip is computed relative to the cell now, and a
+  regression test moves the test mesh to those coordinates. Refs #378.
+
+- **2D adaptive mesh refinement, release 3: the dynamic run mesh takes order 2 and sizes its front halo by
+  distance.** `[2D_OPTIONS] AMR DYNAMIC` now accepts `RECONSTRUCTION_ORDER 2` with `ORDER2_TIME_SCHEME HANCOCK`
+  (RK2 is refused: its two stages are not carried across an adapt), and the coarse run cells take the
+  local-time-stepping tier their own size allows, as authored by `LTS_TIERS`. The refinement halo around the
+  wet/dry front is walked by distance, each crossed cell charging its own size, instead of counting rings of
+  the smallest cell anywhere, so a front next to fine cells no longer drags sixteen rings of them along on a
+  mesh that is fine elsewhere. `OPENSWMM_PERF=1` reports the adapt in five `[PERF-2D]` phases
+  (`amr_mark`, `amr_forest`, `amr_transfer`, `amr_rebuild`, `amr_attach`). Order-1 DYNAMIC results change
+  where the halo's shape changed; `AMR OFF` runs are byte-identical. Refs #379.
+
+- **`AMR DYNAMIC` keeps the per-cell coupling volumes and the report's rainfall per authored cell
+  while the run is coarse.** Once an adapt changed the run mesh's cell count, the per-cell coupling
+  volumes (`swmm_2d_get_coupling_volume_bulk`) stopped counting, and the cumulative rainfall of a
+  report time that fell inside a batch was built on the run cells, so `Mesh2_face_rain_cum` dropped
+  that frame. Both are kept per authored cell now. Water ledgers and `AMR OFF` runs are unchanged.
+  Refs #381.
+
+- **2D adaptive mesh refinement, release 4: `AMR DYNAMIC` carries surface transport, infiltration and
+  washoff.** Each transported species' mass moves with the water at every adapt: a family's mass goes to its
+  new cells by their share of its water (by area when dry), so a uniform concentration stays uniform and the
+  total is exact. 2D infiltration and the land surface's buildup, washoff and sweeping stay on the authored
+  cells. Their rates come from each authored cell's depth and rain, a coarse run cell removes the
+  area-weighted sum of its cells' infiltration and books what it removed back to them (cumulative
+  infiltration, `INFIL_MEMORY`, subcatchment aquifer recharge), and washoff enters the run cell that holds
+  the authored cell. `[2D_BOUNDARY_QUALITY]` edges follow their cells through each adapt. What reads the 2D model
+  during a DYNAMIC run (the report, the input writers) sees the authored mesh, not the run mesh. Still refused
+  under DYNAMIC: the surface temperature row, surface heat, 2D groundwater, mesh snow and frozen ground.
+  `AMR OFF` runs are byte-identical. Refs #382.
+
+- **`AMR DYNAMIC` resumes the 2D surface from a hot start file.** `USE HOTSTART` restored the surface into
+  the authored-mesh copy the engine shows, not into the run state, so a DYNAMIC run started from its
+  initial surface with no warning. The surface now lands in the run state, which is the authored mesh
+  until the first adapt; a DYNAMIC run that coarsens nothing resumes exactly as `AMR OFF` does, and a file
+  saved by a coarse run restores its water. `AMR OFF` runs are unchanged. Refs #383.
+
+- **`AMR DYNAMIC` runs the mesh as authored when the run keeps engine checkpoints.** An engine checkpoint of a
+  2D surface needs a 2D aquifer, a local heat bed or RK2, and DYNAMIC refuses all three, so a checkpoint
+  session or a `[RESTART]` continuation of a DYNAMIC model stopped at initialize. A checkpoint session, a
+  `[RESTART]` record with `RECORD_CONTINUATION YES`, a run continued from one and a Hot Start file that
+  carries the engine checkpoint now stand DYNAMIC down, with a notice in the report, and give the results of
+  `AMR OFF` on the CPU marcher. DYNAMIC runs without engine checkpoints are unchanged. Refs #386.
+
+- **`AMR DYNAMIC` stops joining families that split again at the next check.** A wet family joined when the
+  free-surface spread inside it was within `AMR_SURFACE_TOL`, but the coarse cell refines when it differs from
+  a wet neighbor by more than that, so on a gently sloping surface a family joined, split and joined again all
+  run long (206 adapts in 20 minutes on a test pond). Each of those adapts moved water between cells without a
+  face flux, which the 2D washoff read as runoff (+36 % on the test pond). A family now joins only when every
+  wet neighbor's free surface is within `AMR_SURFACE_TOL` of each of its cells'. DYNAMIC results change
+  wherever a family used to flip; `AMR OFF` runs are unchanged. Refs #384.
 
 - **The per-step spill cap is reported.** The live junction exchange caps a coupled node's 1D -> 2D spill within
   one routing step at the pond it held above its rim when the step began (hydraulics reference eq. 9-30b), so a
@@ -146,6 +453,46 @@ retroactive.
   instead of appending a table, and a STREET section set through the API converts the street's
   lengths as the open does, so in SI it matches an opened deck to the bit. After initialize, edits are
   still stored for the next open only. (#319)
+- **Renaming, removing or adding a transect in an open model keeps its IRREGULAR conduits on it.**
+  `swmm_transect_rename()` renamed the transect only: its conduits kept the old name, so the saved model did
+  not open again (ERROR 209), an edit of the renamed transect no longer rebuilt their sections, and setting a
+  conduit to it appended another section table. The conduits and the section table built for the transect
+  now follow the rename, as they do for a street. `swmm_transect_remove()` erased the transect's data and
+  nothing else; it now returns `SWMM_ERR_DEPENDENCY` and changes nothing while an IRREGULAR conduit uses the
+  transect, removes an unused one with its section table, and is refused once a run starts
+  (`SWMM_ERR_LIFECYCLE`). A conduit's channel roughness, length factor and Link Summary row are now found by
+  its transect's name: after a remove, or for a transect added after the model opened, they came from
+  another transect or from the `[CONDUITS]` roughness. Models as opened run as before. (#350)
+- **A STREET conduit stays in the report's street summaries after its street is renamed in an open model.**
+  The report found a conduit's street by the name its section table had at open, so after
+  `swmm_street_rename()` the Street Flow Summary left out the renamed street's conduits, and the Street
+  Inlet Flow Summary divided an inlet's peak capture by one street side instead of the street's own count.
+  The report now finds the street by the conduit's name, as the run and the saved model already did. (#355)
+- **An edit in an open model gives a conduit the slope of its new ends and length.**
+  `swmm_link_set_length()`, `swmm_link_set_offset_up()` and `_dn()`, `swmm_link_set_nodes()`,
+  `swmm_node_set_invert_elev()` and `swmm_transect_set_modifiers()` stored the new value only: the slope
+  getter, the Link Summary, the Link Flow Summary and a run from the same engine kept the slope of the
+  model as opened, while the model saved and opened again got the new one. While the model is open and
+  not yet initialized, each of these now gives the conduits it changes their new slope and flow scalars,
+  computed as the open computes them, with no new input warning. The conduits on an edited node are found
+  through an index of each node's links, so an invert edit costs 0.1-0.2 microseconds on a 43,000-link
+  model instead of 56-79. (#354, #360)
+- **A run started after an edit routes an adverse conduit as the saved model would (DYNWAVE and FV).**
+  The open reverses a conduit that runs uphill from its From node to its To node. An edit that made a
+  conduit adverse kept its ends, and `swmm_links_restore_authored_orientation()` undoes the open's
+  reversals for an editing host, so a run from that engine routed such a conduit as authored. Under DYNWAVE
+  and FV, `swmm_engine_initialize()` now applies the open's rule to every conduit with a negative slope,
+  DUMMY sections excepted. The authored From and To nodes and offsets stay what the host shows, and results
+  report the conduit's flow in the authored direction, negative when the water runs against it. A model as
+  opened has no adverse conduit left, so its results are unchanged (88 corpus decks give byte-identical
+  output). KINWAVE still refuses an adverse conduit (ERROR 115). (#358)
+- **A compiled cross section finds depth from area without a Newton solve on almost every piece.**
+  A POLYGON section, or a circle under `XSECT_GEOMETRY EXACT`, fits an inverse series to each piece; a piece
+  whose fit did not converge fell back to a Newton solve on every call, as 177 of 3,649 pieces did in the
+  property-test shapes. Such a piece is now split at its mid-depth and both halves refit while the section
+  has a free piece slot; 11 pieces, all in sections that use every slot, stay on Newton. Sections without
+  such a piece compile bit-identically, and depth from area on the others costs about a third of what it
+  did. (#367)
 - **[LID_USAGE] rows keep their file order when a row drains to a node defined further down.**
   Since the rows were checked as legacy checks them, a row whose DrainTo names an object not read
   yet waits for a second pass after every section. In the usual section order [LID_USAGE] comes

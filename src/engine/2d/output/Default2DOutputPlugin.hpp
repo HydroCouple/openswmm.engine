@@ -128,6 +128,8 @@ class SourceResultHistory;
  * - /Mesh2_face_vx                 [nTime, nFace] cell velocity X (m/s)
  * - /Mesh2_face_vy                 [nTime, nFace] cell velocity Y (m/s)
  * - /Mesh2_face_continuity_err     [nTime, nFace] per-cell continuity residual (m³/s)
+ * - /Mesh2_face_level              [nTime, nFace] AMR DYNAMIC only: level of the run cell holding
+ *   the face in the [2D_REFINEMENT] tree (int8; a green half of a coarse leaf is -(level+1))
  * - /Mesh2_edge_flux               [nTime, nFace, edgeStride] edge normal flux
  * - /Mesh2_node_head               [nTime, nNode] reconstructed vertex head (m)
  *
@@ -518,6 +520,7 @@ private:
     hid_t ds_face_vx_ = H5I_INVALID_HID;
     hid_t ds_face_vy_ = H5I_INVALID_HID;
     hid_t ds_face_continuity_err_ = H5I_INVALID_HID;
+    hid_t ds_face_level_ = H5I_INVALID_HID; ///< AMR DYNAMIC only; made at the first frame
     hid_t ds_edge_flux_ = H5I_INVALID_HID;
     hid_t ds_node_head_ = H5I_INVALID_HID;
     hid_t ds_node_depth_ = H5I_INVALID_HID;
@@ -638,6 +641,8 @@ private:
      * otherwise left to HDF5.
      */
     void extendAndWrite2D(hid_t ds, const double* data, hsize_t n_cols);
+    /// extendAndWrite2D for an int8 dataset (Mesh2_face_level).
+    void extendAndWrite2DInt8(hid_t ds, const int8_t* data, hsize_t n_cols);
     /**
      * @brief Extend one time-record field and write its current n_steps_ hyperslab.
      * @param[in] ds Valid borrowed dataset of the matching rank and unlimited leading dimension.

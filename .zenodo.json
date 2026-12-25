@@ -1,5 +1,5 @@
 {
-  "title": "OpenSWMM Engine",
+  "title": "Open-Source SWMM6: The Next Generation Stormwater Management Model",
   "upload_type": "software",
   "description": "<p>OpenSWMM Engine, developed by HydroCouple (<a href=\"https://github.com/HydroCouple/openswmm.engine\">github.com/HydroCouple/openswmm.engine</a>), is an open-source hydrology, hydraulics and water-quality simulation engine for stormwater, wastewater and combined sewer systems. It is built on the EPA Storm Water Management Model (SWMM) 5.x and provides a reentrant C++20 engine, a public C API, Python bindings, two-dimensional surface flow and a command-line solver.</p><p>Portions are derived from EPA SWMM, which is in the public domain. The U.S. Environmental Protection Agency does not endorse this software.</p>",
   "creators": [
@@ -8,7 +8,8 @@
       "orcid": "0000-0002-9859-2264"
     },
     {
-      "name": "HydroCouple Developers"
+      "name": "Wiesner-Friedman, Corinne",
+      "orcid": "0000-0002-5845-1969"
     }
   ],
   "license": "apache-2.0",

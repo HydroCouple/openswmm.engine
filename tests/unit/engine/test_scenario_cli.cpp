@@ -32,6 +32,7 @@
 
 #include <array>
 #include <cstdio>
+#include <fstream>
 #include <regex>
 #include <string>
 #include <sys/wait.h>
@@ -105,14 +106,28 @@ TEST(ScenarioCli, InputFilesNamedLikeSubcommandsStillRun) {
     }
 }
 
+TEST(ScenarioCli, HelpAfterASubcommandSucceeds) {
+    for (const char* args : {"scenario --help", "scenario -h", "scenario commit --help",
+                             "diff --help", "patch --help", "patch apply -h"}) {
+        const Result r = cli(args);
+        EXPECT_EQ(r.code, 0) << args << "\n" << r.output;
+        EXPECT_NE(r.output.find("openswmm scenario status"), std::string::npos) << args;
+        EXPECT_EQ(r.output.find("Error"), std::string::npos) << args << "\n" << r.output;
+    }
+    EXPECT_EQ(cli("scenario").code, 2);
+}
+
 TEST(ScenarioCli, HelpListsTheVerbs) {
     const Result r = cli("--help");
     EXPECT_EQ(r.code, 0);
     for (const char* verb : {"status", "commit", "revert", "create", "switch", "tag", "list", "log",
-                             "adopt", "export"})
+                             "adopt", "export", "update", "merge", "follow", "rename", "delete"})
         EXPECT_NE(r.output.find(std::string("openswmm scenario ") + verb), std::string::npos)
             << verb;
-    for (const char* line : {"openswmm diff ", "openswmm patch create ", "openswmm patch show "})
+    for (const char* line :
+         {"openswmm diff ", "openswmm patch create ", "openswmm patch show ",
+          "<project.gpkg> --series -o FOLDER --from REF", "<project.gpkg> (FOLDER | FILE FILE...)",
+          "[--match-within DISTANCE]", "[--write-map IDS.csv]"})
         EXPECT_NE(r.output.find(line), std::string::npos) << line;
 }
 
@@ -313,6 +328,21 @@ TEST(ScenarioCli, PatchApply) {
     EXPECT_EQ(r.code, 0) << r.output;
     EXPECT_NE(r.output.find("{take}"), std::string::npos) << r.output;
 
+    // --three-way merges against the patch's from revision: a fork of the source holds it, the
+    // other project does not.
+    EXPECT_EQ(cli("patch apply --force --three-way " + q(other) + " " + q(patch)).code, 2);
+    r = cli("patch apply --three-way --check " + q(other) + " " + q(patch));
+    EXPECT_EQ(r.code, 1) << r.output;
+    EXPECT_NE(r.output.find("three-way needs the patch's from revision"), std::string::npos)
+        << r.output;
+    const fs::path fork = dir / "fork.gpkg";
+    fs::copy_file(source, fork);
+    ASSERT_EQ(cli("scenario create " + q(fork) + " Before --from " + first).code, 0);
+    ASSERT_EQ(cli("scenario switch " + q(fork) + " Before").code, 0);
+    r = cli("patch apply --three-way --no-commit " + q(fork) + " " + q(patch));
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("Applied: 1 change written"), std::string::npos) << r.output;
+
     // An .inp target is rewritten and kept as .orig.
     const fs::path inp = dir / "base.inp";
     fs::copy_file(fs::path("provenance") / "base.inp", inp);
@@ -321,6 +351,493 @@ TEST(ScenarioCli, PatchApply) {
     EXPECT_TRUE(fs::exists(dir / "base.inp.orig"));
     EXPECT_NE(readFile(inp).find("YES"), std::string::npos);
     EXPECT_EQ(cli("patch apply --check " + q(inp) + " " + q(patch)).code, 2);
+}
+
+// --match-within finds a node the project names otherwise by its location; --write-map keeps
+// the match as an ID map that --map takes.
+TEST(ScenarioCli, PatchApplyMatchesByLocation) {
+    const fs::path dir = freshDir("patch_match");
+    const fs::path base = fs::path("provenance") / "base.inp";
+    const fs::path source = dir / "source.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(base, source, false), "");
+    ASSERT_EQ(cli("scenario commit " + q(source) + " -m Base").code, 0);
+    {
+        Db db(source);
+        exec(db.get(), "UPDATE nodes SET invert_elev = 9.5 WHERE simulation_id = 'default' AND "
+                       "node_id = 'J1'");
+    }
+    ASSERT_EQ(cli("scenario commit " + q(source) + " -m Lower").code, 0);
+    const fs::path patch = dir / "lower.swmmpatch";
+    const std::string log = cli("scenario log " + q(source)).output;
+    const std::string first = log.substr(log.rfind("revision ") + 9, 12);
+    ASSERT_EQ(cli("patch create " + q(source) + " --from " + first + " -o " + q(patch)).code, 0);
+
+    // The target names J1 MH1.
+    const fs::path inp = dir / "target.inp";
+    std::ofstream(inp, std::ios::binary) << editedModel(base, {{R"(\bJ1\b)", "MH1"}});
+    const fs::path target = dir / "target.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(inp, target, false), "");
+    Result r = cli("patch apply --check " + q(target) + " " + q(patch));
+    EXPECT_EQ(r.code, 1) << r.output;
+    const fs::path ids = dir / "ids.csv";
+    r = cli("patch apply --check --match-within 2 --write-map " + q(ids) + " " + q(target) + " " +
+            q(patch));
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("0 clean node J1 modify nodes.invert_elev: 10.0 -> 9.5 (as MH1, by "
+                            "location 0)\n"),
+              std::string::npos)
+        << r.output;
+    EXPECT_NE(readFile(ids).find("\nnode,J1,MH1\n"), std::string::npos) << readFile(ids);
+    r = cli("patch apply --no-commit --map " + q(ids) + " " + q(target) + " " + q(patch));
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("(as MH1, by the map)"), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find("Applied: 1 change written"), std::string::npos) << r.output;
+
+    // A distance below 0 or not a number, and an .inp target, are usage errors.
+    for (const char* bad : {"-1", "two", "nan", ""})
+        EXPECT_EQ(cli("patch apply --check --match-within '" + std::string(bad) + "' " + q(target) +
+                      " " + q(patch))
+                      .code,
+                  2)
+            << bad;
+    EXPECT_EQ(cli("patch apply --match-within 2 " + q(inp) + " " + q(patch)).code, 2);
+    EXPECT_EQ(cli("patch apply --write-map " + q(ids) + " " + q(inp) + " " + q(patch)).code, 2);
+}
+
+// A series: one patch per revision into a folder, then checked and applied in chain order,
+// one revision per patch, all or nothing.
+TEST(ScenarioCli, PatchSeries) {
+    const fs::path dir = freshDir("patch_series");
+    const fs::path source = dir / "source.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(fs::path("provenance") / "base.inp", source, false), "");
+    ASSERT_EQ(cli("scenario commit " + q(source) + " -m Base").code, 0);
+    setPonding(source, "YES");
+    ASSERT_EQ(cli("scenario commit " + q(source) + " -m Ponding").code, 0);
+    setPonding(source, "PARTIAL");
+    ASSERT_EQ(cli("scenario commit " + q(source) + " -m 'Partial ponding'").code, 0);
+    const std::string log = cli("scenario log " + q(source)).output;
+    const std::string first = log.substr(log.rfind("revision ") + 9, 12);
+
+    const fs::path folder = dir / "series";
+    Result r = cli("patch create " + q(source) + " --series -o " + q(folder) + " --from " + first);
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("0001-ponding.swmmpatch: Ponding (revision "), std::string::npos)
+        << r.output;
+    EXPECT_NE(r.output.find("0002-partial-ponding.swmmpatch: Partial ponding (revision "),
+              std::string::npos)
+        << r.output;
+    EXPECT_NE(r.output.find("Wrote 2 patches to "), std::string::npos) << r.output;
+    r = cli("patch create " + q(source) + " --series -o " + q(folder) + " --from " + first);
+    EXPECT_EQ(r.code, 1) << r.output;
+    EXPECT_NE(r.output.find("the folder holds patches already"), std::string::npos) << r.output;
+    EXPECT_EQ(cli("patch create " + q(source) + " --series -o " + q(dir / "x")).code, 2)
+        << "--from is required";
+    EXPECT_EQ(cli("patch create " + q(source) + " --series -o " + q(dir / "x") + " --from " +
+                  first + " --title T")
+                  .code,
+              2);
+
+    const fs::path target = dir / "target.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(fs::path("provenance") / "base.inp", target, false), "");
+    r = cli("patch apply --check " + q(target) + " " + q(folder));
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("patch 1 clean: Ponding (0001-ponding.swmmpatch)\n0 clean option "
+                            "ALLOW_PONDING modify options.value: NO -> YES\n"),
+              std::string::npos)
+        << r.output;
+    EXPECT_NE(r.output.find("1 clean option ALLOW_PONDING modify options.value: YES -> PARTIAL"),
+              std::string::npos)
+        << "the second patch is checked against the first one's result, numbered after it\n"
+        << r.output;
+    EXPECT_NE(r.output.find("Checked only: 2 patches apply; nothing was written.\n"),
+              std::string::npos)
+        << r.output;
+
+    // Files named in any order are applied in chain order.
+    r = cli("patch apply " + q(target) + " " + q(folder / "0002-partial-ponding.swmmpatch") + " " +
+            q(folder / "0001-ponding.swmmpatch") + " --author 'Ben Reviewer'");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("patch 1 applied: Ponding (0001-ponding.swmmpatch) -> revision "),
+              std::string::npos)
+        << r.output;
+    EXPECT_NE(r.output.find("Applied: 2 revisions written for 2 patches.\n"), std::string::npos)
+        << r.output;
+    const std::string target_log = cli("scenario log " + q(target)).output;
+    EXPECT_NE(target_log.find("Partial ponding"), std::string::npos) << target_log;
+    EXPECT_LT(target_log.find("Partial ponding"), target_log.find("    Ponding"))
+        << "the newest revision is listed first\n"
+        << target_log;
+    EXPECT_NE(target_log.find("author: Ben Reviewer"), std::string::npos) << target_log;
+    EXPECT_NE(target_log.find("kind: patch\npatch by: Ada Modeler\n"), std::string::npos)
+        << "the log names the patch's own author\n"
+        << target_log;
+    r = cli("patch apply " + q(target) + " " + q(folder));
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("patch 2 already: Partial ponding"), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find("Applied: 0 revisions written for 2 patches.\n"), std::string::npos)
+        << r.output;
+
+    // A conflict stops the series: nothing is written, and the exit code is 1.
+    const fs::path other = dir / "other.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(fs::path("provenance") / "base.inp", other, false), "");
+    setPonding(other, "PARTIAL");
+    r = cli("patch apply --check " + q(other) + " " + q(folder));
+    EXPECT_EQ(r.code, 1) << r.output;
+    EXPECT_NE(r.output.find("patch 1 conflict: Ponding (0001-ponding.swmmpatch) [1 conflicts "
+                            "have no answer]"),
+              std::string::npos)
+        << r.output;
+    EXPECT_NE(r.output.find("patch 2 not checked: Partial ponding"), std::string::npos) << r.output;
+    const std::string before = contentOf(other);
+    r = cli("patch apply " + q(other) + " " + q(folder));
+    EXPECT_EQ(r.code, 1) << r.output;
+    EXPECT_NE(r.output.find("Nothing was written: patch 1 stops the series (conflict).\n"),
+              std::string::npos)
+        << r.output;
+    EXPECT_TRUE(contentOf(other) == before);
+
+    // A series goes to a project, as revisions with their patches' titles.
+    const fs::path inp = dir / "base.inp";
+    fs::copy_file(fs::path("provenance") / "base.inp", inp);
+    EXPECT_EQ(cli("patch apply " + q(inp) + " " + q(folder)).code, 2);
+    EXPECT_EQ(cli("patch apply --no-commit " + q(target) + " " + q(folder)).code, 2);
+    EXPECT_EQ(cli("patch apply -m Message " + q(target) + " " + q(folder)).code, 2);
+    r = cli("patch apply " + q(target) + " " + q(folder / "0002-partial-ponding.swmmpatch") + " " +
+            q(folder / "missing.swmmpatch"));
+    EXPECT_EQ(r.code, 1) << r.output;
+    EXPECT_NE(r.output.find("Error: no file "), std::string::npos) << r.output;
+}
+
+TEST(ScenarioCli, Update) {
+    const fs::path dir = freshDir("update");
+    const fs::path gpkg = dir / "project.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(fs::path("provenance") / "base.inp", gpkg, false), "");
+    const std::string p = q(gpkg);
+    auto edit = [&](const std::string& sql) {
+        Db db(gpkg);
+        exec(db.get(), sql);
+    };
+    const std::string roughness = "UPDATE conduits SET roughness = %s WHERE simulation_id = "
+                                  "'default' AND link_id = 'C1'";
+    ASSERT_EQ(cli("scenario commit " + p + " -m Base").code, 0);
+    ASSERT_EQ(cli("scenario create " + p + " 'Alt C'").code, 0);
+    ASSERT_EQ(cli("scenario create " + p + " 'Alt G'").code, 0);
+    ASSERT_EQ(cli("scenario switch " + p + " 'Alt C'").code, 0);
+    edit("UPDATE subcatchments SET width = 450 WHERE simulation_id = 'default' AND "
+         "subcatch_id = 'S1'");
+    ASSERT_EQ(cli("scenario commit " + p + " -m 'Widen S1'").code, 0);
+    ASSERT_EQ(cli("scenario switch " + p + " 'Alt G'").code, 0);
+    edit(std::regex_replace(roughness, std::regex("%s"), "0.011"));
+    ASSERT_EQ(cli("scenario commit " + p + " -m 'Smooth C1'").code, 0);
+    ASSERT_EQ(cli("scenario switch " + p + " Baseline").code, 0);
+    edit(std::regex_replace(roughness, std::regex("%s"), "0.015"));
+    ASSERT_EQ(cli("scenario commit " + p + " -m 'Fix C1 roughness'").code, 0);
+    const std::string log = cli("scenario log " + p).output;
+    const std::string fix = log.substr(log.find("revision ") + 9, 12);
+    const std::string base = log.substr(log.rfind("revision ") + 9, 12);
+
+    // A check of every scenario built on Baseline: Alt G's conflict, with its three values.
+    Result r = cli("scenario update " + p + " --from Baseline --all --check");
+    EXPECT_EQ(r.code, 1) << r.output;
+    EXPECT_NE(r.output.find("Alt C: clean (built on " + base + ")\n"), std::string::npos)
+        << r.output;
+    EXPECT_NE(r.output.find("Alt G: conflict (built on " + base +
+                            "): 1 conflicts have no answer\n  0 conflict link C1 "
+                            "conduits.roughness: was 0.013, source 0.015, scenario 0.011 ["),
+              std::string::npos)
+        << r.output;
+    EXPECT_EQ(r.output.find("Updated"), std::string::npos) << r.output;
+    EXPECT_EQ(r.output.find("Nothing was updated"), std::string::npos) << r.output;
+
+    r = cli("scenario update " + p + " --from Baseline 'Alt C'");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("Alt C: clean (built on " + base + ") -> "), std::string::npos)
+        << r.output;
+    EXPECT_NE(r.output.find("Updated 1 scenario as update:1; undo with --undo update:1.\n"),
+              std::string::npos)
+        << r.output;
+    r = cli("scenario update " + p + " --from Baseline 'Alt C'");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("Alt C: up to date (built on " + fix + ")\nNothing was updated.\n"),
+              std::string::npos)
+        << r.output;
+    r = cli("scenario update " + p + " --undo last");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_EQ(r.output, "Undid the last update.\n");
+    r = cli("scenario update " + p + " --undo update:1");
+    EXPECT_EQ(r.code, 1) << r.output;
+    EXPECT_NE(r.output.find("update:1 was undone already"), std::string::npos) << r.output;
+
+    // Only the fix, merged into Alt C, with a message of its own.
+    r = cli("scenario update " + p + " --from Baseline 'Alt C' --only " + fix +
+            " --method merge -m 'Take the roughness fix' --author 'Ben Reviewer'");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("Updated 1 scenario as update:2;"), std::string::npos) << r.output;
+    {
+        Db db(gpkg);
+        EXPECT_EQ(db.scalar("SELECT kind || ' ' || author || ' ' || message FROM prov_revisions "
+                            "WHERE revision_id = (SELECT revision_id FROM prov_refs WHERE name = "
+                            "'Alt C')"),
+                  "patch Ben Reviewer Take the roughness fix");
+    }
+
+    // A conflict can be answered only through the API; the CLI reports it and changes nothing.
+    r = cli("scenario update " + p + " --from Baseline 'Alt G'");
+    EXPECT_EQ(r.code, 1) << r.output;
+    EXPECT_NE(r.output.find("Nothing was updated.\n"), std::string::npos) << r.output;
+
+    for (const std::string args :
+         {" --all", " --from Baseline", " --from Baseline --all 'Alt C'",
+          " --from Baseline --all --method squash", " --undo last 'Alt C'",
+          " --undo last --from Baseline", " --from Baseline --all --bogus"})
+        EXPECT_EQ(cli("scenario update " + p + args).code, 2) << args;
+    r = cli("scenario update " + p + " --from Nowhere --all");
+    EXPECT_EQ(r.code, 1) << r.output;
+    EXPECT_NE(r.output.find("Error: update"), std::string::npos) << r.output;
+}
+
+// `scenario follow` (E21): a Baseline commit rebases the clean follower and lists the other's
+// conflict after the commit's own line, with the command that undoes it. A revert and a patch
+// apply of Baseline are followed too; --off stops it.
+TEST(ScenarioCli, Follow) {
+    const fs::path dir = freshDir("follow");
+    const fs::path gpkg = dir / "project.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(fs::path("provenance") / "base.inp", gpkg, false), "");
+    const std::string p = q(gpkg);
+    auto edit = [&](const std::string& sql) {
+        Db db(gpkg);
+        exec(db.get(), sql);
+    };
+    ASSERT_EQ(cli("scenario commit " + p + " -m Base").code, 0);
+    ASSERT_EQ(cli("scenario create " + p + " 'Alt C'").code, 0);
+    ASSERT_EQ(cli("scenario create " + p + " 'Alt G'").code, 0);
+    ASSERT_EQ(cli("scenario switch " + p + " 'Alt C'").code, 0);
+    edit("UPDATE subcatchments SET width = 450 WHERE simulation_id = 'default' AND "
+         "subcatch_id = 'S1'");
+    ASSERT_EQ(cli("scenario commit " + p + " -m 'Widen S1'").code, 0);
+    ASSERT_EQ(cli("scenario switch " + p + " 'Alt G'").code, 0);
+    edit("UPDATE conduits SET roughness = 0.011 WHERE simulation_id = 'default' AND link_id = "
+         "'C1'");
+    ASSERT_EQ(cli("scenario commit " + p + " -m 'Smooth C1'").code, 0);
+
+    Result r = cli("scenario follow " + p + " 'Alt C' --source Baseline");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_EQ(r.output, "Alt C follows Baseline.\n");
+    ASSERT_EQ(cli("scenario follow " + p + " 'Alt G' --source Baseline").code, 0);
+    r = cli("scenario list " + p);
+    EXPECT_NE(r.output.find("  Alt C  follows Baseline\n"), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find("  Alt G  follows Baseline\n"), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find("  Baseline\n"), std::string::npos) << r.output;
+
+    ASSERT_EQ(cli("scenario switch " + p + " Baseline").code, 0);
+    edit("UPDATE conduits SET roughness = 0.015 WHERE simulation_id = 'default' AND link_id = "
+         "'C1'");
+    r = cli("scenario commit " + p + " -m 'Fix C1 roughness'");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find(" to Baseline.\nfollow Alt C: clean -> "), std::string::npos)
+        << r.output;
+    EXPECT_NE(r.output.find("\nfollow Alt G: conflict: 1 conflicts have no answer\nFollowed as "
+                            "follow:1; `openswmm scenario update " +
+                            gpkg.string() + " --undo follow:1` moves them back.\n"),
+              std::string::npos)
+        << r.output;
+
+    // A revert of the fix, then the fix again as a patch: each moves Alt C. Alt G, which the
+    // revert leaves as it is, is up to date.
+    const std::string log = cli("scenario log " + p + " Baseline").output;
+    const std::string fix = log.substr(log.find("revision ") + 9, 12);
+    const std::string base = log.substr(log.rfind("revision ") + 9, 12);
+    const fs::path patch = dir / "fix.swmmpatch";
+    ASSERT_EQ(
+        cli("patch create " + p + " -o " + q(patch) + " --from " + base + " --to " + fix).code, 0);
+    r = cli("scenario revert " + p + " " + fix);
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("\nfollow Alt C: clean -> "), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find("\nfollow Alt G: up to date\nFollowed as follow:2;"), std::string::npos)
+        << r.output;
+    r = cli("patch apply " + p + " " + q(patch));
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find(".\nfollow Alt C: clean -> "), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find("Followed as follow:3;"), std::string::npos) << r.output;
+    r = cli("scenario update " + p + " --undo follow:3");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_EQ(r.output, "Undid follow:3.\n");
+
+    r = cli("scenario follow " + p + " 'Alt C' --off");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_EQ(r.output, "Alt C follows no scenario.\n");
+    EXPECT_EQ(cli("scenario list " + p).output.find("Alt C  follows"), std::string::npos);
+
+    for (const std::string args : {" 'Alt C'", " 'Alt C' --source Baseline --off",
+                                   " --source Baseline", " 'Alt C' 'Alt G' --off"})
+        EXPECT_EQ(cli("scenario follow " + p + args).code, 2) << args;
+    r = cli("scenario follow " + p + " 'Alt C' --source Nowhere");
+    EXPECT_EQ(r.code, 1) << r.output;
+    EXPECT_NE(r.output.find("Error: follow: no scenario 'Nowhere'"), std::string::npos) << r.output;
+}
+
+// A deleted scenario's line gives the command that brings it back, and that command works.
+TEST(ScenarioCli, RenameAndDelete) {
+    const fs::path dir = freshDir("rename_delete");
+    const fs::path gpkg = dir / "project.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(fs::path("provenance") / "base.inp", gpkg, false), "");
+    const std::string p = q(gpkg);
+    ASSERT_EQ(cli("scenario commit " + p + " -m Base").code, 0);
+    ASSERT_EQ(cli("scenario create " + p + " 'Alt C'").code, 0);
+
+    Result r = cli("scenario rename " + p + " 'Alt C' 'Wide S1'");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_EQ(r.output, "Renamed scenario Alt C to Wide S1.\n");
+    EXPECT_NE(cli("scenario list " + p).output.find("  Wide S1\n"), std::string::npos);
+
+    r = cli("scenario delete " + p + " 'Wide S1'");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_EQ(cli("scenario list " + p).output.find("Wide S1"), std::string::npos);
+    const std::string back = "scenario create " + gpkg.string() + " \"Wide S1\" --from ";
+    const size_t at = r.output.find("`openswmm " + back);
+    ASSERT_NE(at, std::string::npos) << r.output;
+    ASSERT_EQ(cli("scenario create " + p + " \"Wide S1\" --from " +
+                  r.output.substr(at + back.size() + 10, 12))
+                  .code,
+              0);
+    EXPECT_NE(cli("scenario list " + p).output.find("  Wide S1\n"), std::string::npos);
+
+    r = cli("scenario delete " + p + " Baseline");
+    EXPECT_EQ(r.code, 1);
+    EXPECT_NE(r.output.find("Error: delete: Baseline is"), std::string::npos) << r.output;
+    EXPECT_EQ(cli("scenario rename " + p + " 'Wide S1'").code, 2);
+    EXPECT_EQ(cli("scenario delete " + p).code, 2);
+}
+
+// `scenario merge` (E23): Baseline's roughness fix merges into Alt C cleanly and conflicts with
+// Alt G's and Alt H's own roughness. A refusal and --check write nothing.
+TEST(ScenarioCli, Merge) {
+    const fs::path dir = freshDir("merge");
+    const fs::path gpkg = dir / "project.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(fs::path("provenance") / "base.inp", gpkg, false), "");
+    const std::string p = q(gpkg);
+    auto edit = [&](const std::string& sql) {
+        Db db(gpkg);
+        exec(db.get(), sql);
+    };
+    auto roughness = [](const char* value) {
+        return std::string("UPDATE conduits SET roughness = ") + value +
+               " WHERE simulation_id = 'default' AND link_id = 'C1'";
+    };
+    auto value = [&](const std::string& sql) {
+        Db db(gpkg);
+        return db.scalar(sql);
+    };
+    const std::string kC1 =
+        "SELECT roughness FROM conduits WHERE simulation_id = 'default' AND link_id = 'C1'";
+    const std::string kHead = "SELECT r.kind || '|' || r.author || '|' || r.message || '|' || "
+                              "(SELECT count(*) FROM prov_revision_parents WHERE revision_id = "
+                              "r.revision_id) FROM prov_revisions r JOIN prov_head h ON "
+                              "h.base_revision_id = r.revision_id";
+    ASSERT_EQ(cli("scenario commit " + p + " -m Base").code, 0);
+    for (const char* name : {"Alt C", "Alt G", "Alt H"})
+        ASSERT_EQ(cli("scenario create " + p + " '" + name + "'").code, 0);
+    ASSERT_EQ(cli("scenario switch " + p + " 'Alt C'").code, 0);
+    edit("UPDATE subcatchments SET width = 450 WHERE simulation_id = 'default' AND "
+         "subcatch_id = 'S1'");
+    ASSERT_EQ(cli("scenario commit " + p + " -m 'Widen S1'").code, 0);
+    for (const auto& [name, rough] : {std::pair{"Alt G", "0.011"}, std::pair{"Alt H", "0.009"}}) {
+        ASSERT_EQ(cli("scenario switch " + p + " '" + name + "'").code, 0);
+        edit(roughness(rough));
+        ASSERT_EQ(cli("scenario commit " + p + " -m 'Own C1 roughness'").code, 0);
+    }
+    ASSERT_EQ(cli("scenario switch " + p + " Baseline").code, 0);
+    edit(roughness("0.015"));
+    ASSERT_EQ(cli("scenario commit " + p + " -m 'Fix C1 roughness'").code, 0);
+
+    // A clean merge: --check lists it and writes nothing; the merge commits a merge revision.
+    ASSERT_EQ(cli("scenario switch " + p + " 'Alt C'").code, 0);
+    std::string before = contentOf(gpkg);
+    Result r = cli("scenario merge " + p + " --from Baseline --check");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find(" clean link C1 modify conduits.roughness: 0.013 -> 0.015"),
+              std::string::npos)
+        << r.output;
+    EXPECT_NE(r.output.find("Checked only: nothing was written.\n"), std::string::npos) << r.output;
+    EXPECT_TRUE(contentOf(gpkg) == before) << "--check writes nothing";
+    r = cli("scenario merge " + p + " --from Baseline --author 'Ben Reviewer'");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("Merged Baseline: revision "), std::string::npos) << r.output;
+    EXPECT_EQ(value(kC1), "0.015");
+    EXPECT_EQ(value("SELECT width FROM subcatchments WHERE simulation_id = 'default' AND "
+                    "subcatch_id = 'S1'"),
+              "450.0");
+    EXPECT_EQ(value(kHead), "merge|Ben Reviewer|Combine Baseline into Alt C|2");
+    r = cli("scenario merge " + p + " --from Baseline");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_EQ(r.output, "Nothing to merge: Baseline is in the working copy's history already.\n");
+
+    // A conflict without an answer: listed with its three values, exit 1, nothing written.
+    ASSERT_EQ(cli("scenario switch " + p + " 'Alt G'").code, 0);
+    before = contentOf(gpkg);
+    const std::string conflict =
+        "conflict 1 link C1 conduits.roughness: was 0.013, ours 0.011, theirs 0.015 [";
+    r = cli("scenario merge " + p + " --from Baseline");
+    EXPECT_EQ(r.code, 1) << r.output;
+    EXPECT_NE(r.output.find(conflict), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find("] -> no answer\n1 conflict: 0 answered, 1 without an answer\n"
+                            "Nothing was written: "),
+              std::string::npos)
+        << r.output;
+    EXPECT_TRUE(contentOf(gpkg) == before) << "a refusal writes nothing";
+    r = cli("scenario merge " + p + " --from Baseline --check");
+    EXPECT_EQ(r.code, 1) << r.output;
+    EXPECT_NE(r.output.find("Checked only: nothing was written.\n"), std::string::npos) << r.output;
+    r = cli("scenario merge " + p + " --from Baseline --check --prefer theirs");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("] -> theirs\n1 conflict: 1 answered, 0 without an answer\n"),
+              std::string::npos)
+        << r.output;
+    EXPECT_TRUE(contentOf(gpkg) == before);
+
+    // Answers that do not fit the merge are refused before anything is written.
+    const fs::path answers = dir / "answers.csv";
+    const std::pair<const char*, const char*> bad[] = {
+        {"7,ours\n", "names conflict 7, which the merge does not have"},
+        {"1,maybe\n", "line 1: the answer is not ours, theirs or value"},
+        {"1,value\n", "line 1: a value answer needs the value after it"},
+        {"1,ours,0.012\n", "line 1: only a value answer takes a value"},
+        {"x,ours\n", "line 1: the conflict's seq is not a whole number from 1"},
+        {"1,ours\n1,theirs\n", "line 2: this conflict is answered twice"}};
+    for (const auto& [text, error] : bad) {
+        std::ofstream(answers) << text;
+        r = cli("scenario merge " + p + " --from Baseline --answers " + q(answers));
+        EXPECT_EQ(r.code, 1) << text << r.output;
+        EXPECT_NE(r.output.find(error), std::string::npos) << text << r.output;
+    }
+    EXPECT_TRUE(contentOf(gpkg) == before);
+
+    // Answered by file: a value of its own, with a message.
+    std::ofstream(answers) << "# seq,answer[,value]\n\n 1 , value , 0.012 \r\n";
+    r = cli("scenario merge " + p + " --from Baseline --answers " + q(answers) +
+            " -m 'Split the difference'");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("] -> value 0.012\n"), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find("Merged Baseline: revision "), std::string::npos) << r.output;
+    EXPECT_EQ(value(kC1), "0.012");
+    EXPECT_EQ(value(kHead), "merge|Ada Modeler|Split the difference|2");
+    EXPECT_EQ(value("SELECT count(*) FROM prov_merge"), "0");
+
+    // Answered by --prefer: Alt H keeps its own roughness.
+    ASSERT_EQ(cli("scenario switch " + p + " 'Alt H'").code, 0);
+    r = cli("scenario merge " + p + " --from Baseline --prefer ours");
+    EXPECT_EQ(r.code, 0) << r.output;
+    EXPECT_NE(r.output.find("ours 0.009, theirs 0.015 ["), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find("] -> ours\n"), std::string::npos) << r.output;
+    EXPECT_EQ(value(kC1), "0.009");
+    EXPECT_EQ(value(kHead), "merge|Ada Modeler|Combine Baseline into Alt H|2");
+
+    for (const std::string args : {"", " --check", " --from Baseline --prefer sideways",
+                                   " --from Baseline --bogus", " --from Baseline Alt"})
+        EXPECT_EQ(cli("scenario merge " + p + args).code, 2) << args;
+    r = cli("scenario merge " + p + " --from Nowhere");
+    EXPECT_EQ(r.code, 1) << r.output;
+    EXPECT_NE(r.output.find("Error: merge"), std::string::npos) << r.output;
 }
 
 TEST(ScenarioCli, DiffAndPatch) {

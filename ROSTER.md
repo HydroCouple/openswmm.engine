@@ -2,11 +2,11 @@
 
 The people who maintain **openswmm.engine**. The roles in [AUTHORS.md](./AUTHORS.md) are generated from this page. Everyone who has earned a [badge](./BADGES.md) is listed in the [contributors table](https://github.com/HydroCouple/community-recognition/blob/main/CONTRIBUTORS.md).
 
-## Lead developer
+## Technical Leader and Director
 
-| Name | GitHub |
-|---|---|
-| Caleb Buahin | [@cbuahin](https://github.com/cbuahin) |
+| Name | GitHub | In the project |
+|---|---|---|
+| Caleb Buahin | [@cbuahin](https://github.com/cbuahin) | architect and primary developer |
 
 ## Chief Scientist
 

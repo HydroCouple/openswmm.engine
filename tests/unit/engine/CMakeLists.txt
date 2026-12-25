@@ -673,7 +673,7 @@ set_property(TEST test_engine_checkpoint APPEND PROPERTY ENVIRONMENT
     "GTEST_TOTAL_SHARDS=2" "GTEST_SHARD_INDEX=0")
 set_property(TEST test_engine_checkpoint_2 APPEND PROPERTY ENVIRONMENT
     "GTEST_TOTAL_SHARDS=2" "GTEST_SHARD_INDEX=1")
-set_tests_properties(test_engine_checkpoint test_engine_checkpoint_2 PROPERTIES TIMEOUT 3600)
+set_tests_properties(test_engine_checkpoint test_engine_checkpoint_2 PROPERTIES TIMEOUT 5400)
 if(MSVC)
     # An MSVC Debug build runs these two cases in about 40 and 50 minutes (5 and 8 minutes on
     # Linux), which puts the whole executable past two hours. The other platforms run them.
@@ -1397,6 +1397,14 @@ if(OPENSWMM_BUILD_2D)
     # Rainfall→mesh interpolation (natural-neighbour / IDW) + RAINFALL_MODE
     # option round-trip. Pure geometry over the engine-exported interpolator.
     add_gtest_unit(test_engine_2d_rainfall_interp test_2d_rainfall_interp.cpp)
+    # [2D_RAINFALL] gage and factor per region tag (#411): parse, C API, gage delete and undo,
+    # .inp / GeoPackage round trip, the rain on the cells, and the bulk rainfall setter.
+    add_gtest_unit(test_engine_2d_rainfall_tags test_2d_rainfall_tags.cpp)
+    if(NOT WIN32 AND OPENSWMM_BUILD_GPU_PLUGIN AND OPENSWMM_GPU_BACKEND STREQUAL "omp"
+            AND TARGET openswmm_gpu_omp)
+        target_compile_definitions(test_engine_2d_rainfall_tags PRIVATE OPENSWMM_TEST_HAVE_OMP_PLUGIN)
+        add_dependencies(test_engine_2d_rainfall_tags openswmm_gpu_omp)
+    endif()
     # VFR (volume–free-surface) closure + VFR_FACE edge gate: closure math
     # (round-trip / monotone / C¹ / dry anchor), lake-at-rest C-property at a
     # shoreline (zero fluxes under VFR, spurious under FLAT — the uphill-creep
@@ -1467,6 +1475,18 @@ if(OPENSWMM_BUILD_2D)
     # AMR A2': [2D_REFINEMENT] through the parser, the .inp/.2dm/GeoPackage writers, the check
     # at initialize and the swmm_2d_forest_* / swmm_2d_refinement_* C API.
     add_gtest_unit(test_engine_2d_amr_refinement_io test_2d_amr_refinement_io.cpp)
+    # AMR A3': the run mesh of the forest's leaves over the authored mesh, pinned cells and
+    # the mesh-side family rule (geometry only).
+    add_gtest_unit(test_engine_2d_amr_run_mesh test_2d_amr_run_mesh.cpp)
+    # AMR A3': state transfer between run meshes (volume exact, η* split, momentum rules).
+    add_gtest_unit(test_engine_2d_amr_transfer test_2d_amr_transfer.cpp)
+    # AMR A3': AMR DYNAMIC through the router and the engine (R1' identity, 1,000 forced
+    # adapts under rain, a stage boundary and a coupled node, lake at rest, dam-break front).
+    add_gtest_unit(test_engine_2d_amr_dynamic test_2d_amr_dynamic.cpp)
+    if(OPENSWMM_2D_HDF5_OUTPUT)
+        target_compile_definitions(test_engine_2d_amr_dynamic PRIVATE
+            OPENSWMM_AMR_RESULTS_FILE_TESTS)
+    endif()
     # X3-P3 LTS_WINDOW_ALIGN: the key, its writers, the capability bit, the schedule the engine
     # reports under it and its checkpoint identity (the marcher gates sit with the LTS fixtures
     # in test_engine_2d_units_and_options).
@@ -2012,18 +2032,36 @@ endif()
 
 # GeoPackage tests (only if the library is built)
 if(OPENSWMM_WITH_GEOPACKAGE)
-    # Scenario provenance (plans: SCENARIO_PROVENANCE_PLAN). Each test links the static
-    # GeoPackage library for its schema calls and for SQLite, which it uses on a file only
+    # Scenario provenance (plans: SCENARIO_PROVENANCE_PLAN). Each test links the
+    # GeoPackage objects for its schema calls and for SQLite, which it uses on a file only
     # while no engine handle has that file open.
-    foreach(scenario_test schema hash history compare capi patch_format patch_apply prov)
+    foreach(scenario_test schema hash history compare capi patch_format patch_apply prov merge update
+                          shared_tables patch_series patch_match follow dirty prune export)
         add_gtest_unit(test_engine_scenario_${scenario_test} test_scenario_${scenario_test}.cpp)
         target_link_libraries(test_engine_scenario_${scenario_test} PRIVATE openswmm_geopackage)
     endforeach()
-    add_gtest_unit(test_engine_scenario_cli test_scenario_cli.cpp)
-    target_link_libraries(test_engine_scenario_cli PRIVATE openswmm_geopackage)
-    target_compile_definitions(test_engine_scenario_cli
-        PRIVATE OPENSWMM_CLI_PATH="$<TARGET_FILE:openswmm>")
-    add_dependencies(test_engine_scenario_cli openswmm)
+    # What controls did during a run, kept with the run (#399).
+    add_gtest_unit(test_engine_run_control_record test_run_control_record.cpp)
+    target_link_libraries(test_engine_run_control_record PRIVATE openswmm_geopackage)
+    # A save into a file that holds the model keeps every row that stays (#400).
+    add_gtest_unit(test_engine_geopackage_save_in_place test_geopackage_save_in_place.cpp)
+    target_link_libraries(test_engine_geopackage_save_in_place PRIVATE openswmm_geopackage)
+    if(NOT WIN32) # runs the CLI through a POSIX shell
+        add_gtest_unit(test_engine_scenario_cli test_scenario_cli.cpp)
+        target_link_libraries(test_engine_scenario_cli PRIVATE openswmm_geopackage)
+        target_compile_definitions(test_engine_scenario_cli
+            PRIVATE OPENSWMM_CLI_PATH="$<TARGET_FILE:openswmm>")
+        add_dependencies(test_engine_scenario_cli openswmm)
+    endif()
+    # The CLI's own arguments outside the ANSI code page, on every platform.
+    add_test(NAME test_engine_cli_utf8_names
+        COMMAND ${CMAKE_COMMAND}
+            -DCLI=$<TARGET_FILE:openswmm>
+            -DMODEL=provenance/base.inp
+            -DOUT=cli_utf8_names_out
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cli_utf8_names.cmake
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(test_engine_cli_utf8_names PROPERTIES LABELS "unit")
 
     add_executable(test_engine_geopackage test_geopackage.cpp)
     target_link_libraries(test_engine_geopackage

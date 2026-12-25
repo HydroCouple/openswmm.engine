@@ -321,9 +321,21 @@ void ExplicitInertialSolver::initialize(MeshData& mesh, SurfaceStateData& state,
     // (fireFaces* build the VFR pair on demand if the face mode is switched).
     // n_face is the diffusive-wave law's, n2_face the local-inertial law's;
     // FULL_SWE applies friction per cell and reads neither.
-    edges_.build(mesh, {opts.face_reconstruction == FaceDepth2D::VFR_FACE,
-                        opts.momentum == Momentum2D::DIFFUSIVE_WAVE,
-                        opts.momentum == Momentum2D::LOCAL_INERTIAL});
+    const InertialEdges::Needs needs{opts.face_reconstruction == FaceDepth2D::VFR_FACE,
+                                     opts.momentum == Momentum2D::DIFFUSIVE_WAVE,
+                                     opts.momentum == Momentum2D::LOCAL_INERTIAL};
+    if (edges_adopted_) {
+        edges_adopted_ = false;
+        if (adopted_edges_.cell_ptr.size() != static_cast<std::size_t>(nt) + 1 ||
+            adopted_edges_.needs.vfr_faces != needs.vfr_faces ||
+            adopted_edges_.needs.n_face != needs.n_face ||
+            adopted_edges_.needs.n2_face != needs.n2_face)
+            throw std::invalid_argument(
+                "ExplicitInertialSolver: the adopted edge table is not this mesh's");
+        edges_ = std::move(adopted_edges_);
+    } else {
+        edges_.build(mesh, needs);
+    }
     const auto ne = static_cast<std::size_t>(edges_.ne);
     q_.assign(ne, 0.0);
     face_accum_stride_ = opts.momentum == Momentum2D::FULL_SWE ? 6 : 2;
@@ -3453,9 +3465,7 @@ void ExplicitInertialSolver::computeLimitedGradientsSwe(const std::vector<int>& 
         // midpoints lie outside the hull of its data, so the face values take negative weights:
         // a lake at rest around an emerged bump left rest from rounding at 30 s and reached 1e-2 m
         // by 200 s (#228). Borrow the wet neighbors of the connected neighbors so the plane is a
-        // least-squares fit again. It stays exact for a linear surface; the first-ring count still
-        // decides the depth positivity scaling below.
-        const int ring1 = count;
+        // least-squares fit again. It stays exact for a linear surface.
         if (shore && count >= 1 && count < mesh_->cell_vertex_count(i)) {
             int seen[16], nseen = 0;
             for (int p = begin; p < end; ++p) {
@@ -3510,11 +3520,12 @@ void ExplicitInertialSolver::computeLimitedGradientsSwe(const std::vector<int>& 
             gy[m] = (xx * by[m] - xy * bx[m]) / det;
         }
         // Keep the existing scalar BJ bounds, dry-sill exclusion and shoreline
-        // velocity fallback. Only the fully-wet geometric gradient changes.
+        // velocity fallback. Only the fully-wet geometric gradient changes. The depth is not
+        // limited on its own: it follows the limited surface (below).
         for (int p = begin; p < end; ++p) {
             if (!(connected & (1u << (p - begin))))
                 continue;
-            for (int m = 0; m < 4; ++m) {
+            for (int m = 0; m < 3; ++m) {
                 const double wf = wi[m] + gx[m] * ed.cell_arm_x[p] + gy[m] * ed.cell_arm_y[p];
                 phi[m] = std::min(phi[m], swe::bjLimiter(wi[m], wf, lo[m], hiw[m]));
             }
@@ -3527,7 +3538,7 @@ void ExplicitInertialSolver::computeLimitedGradientsSwe(const std::vector<int>& 
             const int slot = wall_slot_[w];
             const double ax = mesh_->edge_mx(slot) - mesh_->tri_cx[i];
             const double ay = mesh_->edge_my(slot) - mesh_->tri_cy[i];
-            for (int m = 0; m < 4; ++m) {
+            for (int m = 0; m < 3; ++m) {
                 const double wf = wi[m] + gx[m] * ax + gy[m] * ay;
                 phi[m] = std::min(phi[m], swe::bjLimiter(wi[m], wf, lo[m], hiw[m]));
             }
@@ -3551,7 +3562,32 @@ void ExplicitInertialSolver::computeLimitedGradientsSwe(const std::vector<int>& 
                                                     std::min(wi[2], b[2]), std::max(wi[2], b[3])));
             }
         }
-        if (ring1 < nvc) {
+        // The depth is the limited surface less the cell's own bed slope (#388), so a face's
+        // reconstructed bed is the cell's bed carried along that slope: on a triangle, the mean
+        // of the face's two vertex elevations, the same from both sides. A depth fitted and
+        // limited on its own clipped the smooth maximum of a sloshing basin and gave a bed step
+        // at every face. On the planar Thacker basin at DRY_DEPTH 1e-6 m that held the order of
+        // the depth error near 0.75 on the finest meshes; with this it stays near 1.1.
+        {
+            double px[kMaxCellVerts], py[kMaxCellVerts], pz[kMaxCellVerts];
+            const int v0 = mesh_->cell_vertex(i, 0);
+            for (int k = 0; k < nvc; ++k) {
+                const int v = mesh_->cell_vertex(i, k);
+                px[k] = mesh_->vx[v] - mesh_->tri_cx[i];
+                py[k] = mesh_->vy[v] - mesh_->tri_cy[i];
+                pz[k] = mesh_->vz[v] - mesh_->vz[v0];
+            }
+            double bed_gx, bed_gy;
+            swe::cellBedSlope(px, py, pz, nvc, bed_gx, bed_gy);
+            gx[3] = phi[0] * gx[0] - bed_gx;
+            gy[3] = phi[0] * gy[0] - bed_gy;
+            phi[3] = 1;
+        }
+        // No face depth below zero. A shoreline cell's omitted faces need it, and so does any
+        // cell now that the depth follows the surface: water thin over a steep bed would
+        // otherwise reconstruct a negative depth at its downhill faces. Scaling the surface with
+        // the depth keeps a flat surface flat, so the lake at rest holds.
+        {
             double positive = 1;
             for (int e = 0; e < nvc; ++e) {
                 const int a = mesh_->cell_vertex(i, e), b = mesh_->cell_vertex(i, (e + 1) % nvc);
@@ -5055,6 +5091,16 @@ double ExplicitInertialSolver::advanceImpl(double t_current, double t_target) {
             // the last of several fine GW steps, spoiling convergence.
             const double p = gw_->clockState()->schedule->producerStep();
             const double next = (std::floor(t / p) + 1) * p;
+            if (perf::enabled()) {
+                if (dt0_ > p && next > t) {
+                    perf::count(perf::ProcessCounter::gw_check_step_ratio,
+                                static_cast<unsigned long long>(dt0_ / p));
+                    perf::count(perf::ProcessCounter::gw_check_base_cells,
+                                gw_->clockState()->schedule->checkedCells());
+                } else {
+                    perf::count(perf::ProcessCounter::gw_check_free);
+                }
+            }
             if (dt0_ > p && next > t) {
                 // On a check instant with room for a whole cycle, run the tiered
                 // cycle with the check cadence as its finest step: every substep
@@ -5068,12 +5114,14 @@ double ExplicitInertialSolver::advanceImpl(double t_current, double t_target) {
                     std::abs(index - std::round(index)) <=
                     64 * std::numeric_limits<double>::epsilon() * std::max(1., std::abs(index));
                 if (on_check && !rk2_ && nsub_full * p <= t_target - t) {
+                    perf::count(perf::ProcessCounter::gw_check_cycles);
                     runMacroCycle(p, nsub_full, t);
                     t += nsub_full * p;
                     last_dt_ = p;
                     ++cycles_since_rebuild;
                     continue;
                 }
+                perf::count(perf::ProcessCounter::gw_check_tails);
                 target = std::min(target, next);
             }
         }
@@ -5438,6 +5486,36 @@ void ExplicitInertialSolver::refreshBoundaries() {
     }
     resolveRk2BoundarySignals(t_last_sync_);
     cycles_since_rebuild_ = kRebuildEveryCycles;
+}
+
+std::vector<double> ExplicitInertialSolver::faceDischargeBySlot() const {
+    const auto n = static_cast<std::size_t>(mesh_ ? mesh_->n_cells() : 0) * kMaxCellVerts;
+    std::vector<double> out(n, 0.0);
+    for (int e = 0; e < edges_.ne; ++e) {
+        const auto ei = static_cast<std::size_t>(e);
+        out[static_cast<std::size_t>(edges_.slotL[ei])] = q_[ei];
+        out[static_cast<std::size_t>(edges_.slotR[ei])] = -q_[ei];
+    }
+    return out;
+}
+
+void ExplicitInertialSolver::setFaceDischargeBySlot(const std::vector<double>& q_out) {
+    const auto n = static_cast<std::size_t>(mesh_ ? mesh_->n_cells() : 0) * kMaxCellVerts;
+    if (q_out.size() != n)
+        throw std::invalid_argument("setFaceDischargeBySlot: one value per edge slot is required");
+    for (int e = 0; e < edges_.ne; ++e) {
+        const auto ei = static_cast<std::size_t>(e);
+        q_[ei] = 0.5 * (q_out[static_cast<std::size_t>(edges_.slotL[ei])] -
+                        q_out[static_cast<std::size_t>(edges_.slotR[ei])]);
+    }
+}
+
+void ExplicitInertialSolver::setCellDischarge(const std::vector<double>& qx,
+                                              const std::vector<double>& qy) {
+    if (qx.size() != qcx_.size() || qy.size() != qcy_.size())
+        throw std::invalid_argument("setCellDischarge: one value per cell is required");
+    qcx_ = qx;
+    qcy_ = qy;
 }
 
 void ExplicitInertialSolver::resyncFromVolumes(double /*t0*/) {

@@ -597,7 +597,7 @@ int FlowTracer::prepare(const char* path, const char* cache, const char* digest,
                 const int j = nm[i];
                 signals.clear();
                 for (const auto& [k, sign] : leaving[i])
-                    signals.push_back({sign * p.q[k] * fq, sign * cur.q[k] * fq});
+                    signals.push_back({sign * fq * p.q[k], sign * fq * cur.q[k]});
                 signals.push_back({-p.lat[j] * fq, -cur.lat[j] * fq});
                 signals.push_back({p.ov[j] * fq, cur.ov[j] * fq});
                 addOutflowProducts(signals, p.nv[j] * fvol, cur.nv[j] * fvol, dt, cuts,

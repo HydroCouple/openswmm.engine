@@ -53,6 +53,7 @@
 
 #include <sqlite3.h>
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -90,6 +91,17 @@ struct ChangeCounts {
  * @return The counts; an object both moved and modified counts in both.
  */
 ChangeCounts countChanges(const ObjectHashes& from, const ObjectHashes& to);
+
+/**
+ * @brief One whole-object change for each object that differs, from the hashes alone.
+ * @param[in] from Object hashes of the older state.
+ * @param[in] to Object hashes of the newer state.
+ * @param[in] renames Renames the caller knows of, as for comparePartitions().
+ * @return By key: added, removed, renamed (with renamed_from), modified, or moved when only the
+ *     geometry changed. A renamed object is listed under its new ID.
+ */
+std::vector<Change> objectChanges(const ObjectHashes& from, const ObjectHashes& to,
+                                  const std::vector<Rename>& renames);
 
 /**
  * @brief Compare two partitions of one file.
@@ -155,6 +167,19 @@ bool storedInDisplayUnits(const std::string& table, const std::string& column);
  *     "+"; empty when the texts have the same lines.
  */
 std::string lineDiff(const std::string& old_text, const std::string& new_text, int context = 3);
+
+/**
+ * @brief Combine two edits of one text line by line (a diff3 over Myers' diff).
+ * @details Each side's changes against the base are hunks of base lines. A hunk only one side
+ *          made is taken; hunks of both sides whose base lines overlap or touch must give the
+ *          same lines, or the texts conflict. Line ends are kept as they are.
+ * @param[in] base The text both sides started from.
+ * @param[in] ours One side's text.
+ * @param[in] theirs The other side's text.
+ * @return The combined text; std::nullopt when both sides changed the same lines differently.
+ */
+std::optional<std::string> mergeLines(const std::string& base, const std::string& ours,
+                                      const std::string& theirs);
 
 } // namespace openswmm::scn
 

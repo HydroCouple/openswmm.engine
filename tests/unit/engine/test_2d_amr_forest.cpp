@@ -713,3 +713,105 @@ TEST(AmrForest, OverlapSharesPartitionTheAuthoredCells) {
     std::printf("[AMR-A1'] overlaps: %d cut shares over %d rounds, %d of them thirds\n", cut,
                 rounds, thirds);
 }
+
+// authoredLeaf() marks the nodes that were leaves at attach; leafAcross() finds the same-level
+// neighbor that would lose its green split; coarsenableParents() lists the families coarsen()
+// can join. Refining back toward the authored mesh never adds a node.
+TEST(AmrForest, AuthoredLeavesNeighborsAcrossAndFamilies) {
+    const Base b = grid(6, 4, 1.5);
+    const auto built = mesherForest(b);
+    for (int n = 0; n < built.nodeCount(); ++n)
+        EXPECT_FALSE(built.authoredLeaf(n)) << "built forests have no authored leaves: " << n;
+    RefinementForest f = attach(writeOut(built));
+    const int nodes = f.nodeCount();
+    for (int n = 0; n < nodes; ++n)
+        EXPECT_EQ(f.authoredLeaf(n), f.isLeaf(n)) << n;
+
+    // Every family: four leaf children of one split node; none twice; sorted.
+    const auto families = f.coarsenableParents();
+    ASSERT_FALSE(families.empty());
+    EXPECT_TRUE(std::is_sorted(families.begin(), families.end()));
+    EXPECT_EQ(std::adjacent_find(families.begin(), families.end()), families.end());
+    for (const int p : families) {
+        ASSERT_FALSE(f.isLeaf(p));
+        for (int c = 0; c < 4; ++c)
+            EXPECT_TRUE(f.isLeaf(f.firstChild(p) + c)) << p;
+    }
+    int with_four = 0;
+    for (int n = 0; n < nodes; ++n)
+        if (!f.isLeaf(n) && f.firstChild(n) >= 0 && f.isLeaf(f.firstChild(n)) &&
+            f.isLeaf(f.firstChild(n) + 1) && f.isLeaf(f.firstChild(n) + 2) &&
+            f.isLeaf(f.firstChild(n) + 3))
+            ++with_four;
+    EXPECT_EQ(static_cast<int>(families.size()), with_four);
+
+    // leafAcross on leaves: symmetric, and the edge is shared (two vertices in common); -1 on
+    // the boundary or toward a finer neighbor, where the edge is not used whole.
+    int interior = 0, none = 0;
+    for (const int n : f.leaves()) {
+        const auto t = f.nodeVertices(n);
+        for (int k = 0; k < 3; ++k) {
+            const int o = f.leafAcross(n, k);
+            if (o < 0) {
+                ++none;
+                continue;
+            }
+            ++interior;
+            ASSERT_TRUE(f.isLeaf(o));
+            EXPECT_EQ(f.level(o), f.level(n));
+            const auto u = f.nodeVertices(o);
+            int shared = 0;
+            for (const int a : {t[k], t[(k + 1) % 3]})
+                shared += std::count(u.begin(), u.end(), a);
+            EXPECT_EQ(shared, 2) << n << " " << o;
+            bool back = false;
+            for (int j = 0; j < 3; ++j)
+                back = back || f.leafAcross(o, j) == n;
+            EXPECT_TRUE(back) << n << " " << o;
+        }
+    }
+    EXPECT_GT(interior, 0);
+    EXPECT_GT(none, 0);
+
+    // For a split node whose children are leaves, leafAcross names the neighbor at the parent's
+    // level, which is green-split now and whole once the family is joined.
+    // The first family coarsen() accepts on its own (the joint rules refuse one whose
+    // neighbors are finer on two edges).
+    int p = -1;
+    for (const int cand : families) {
+        RefinementForest trial = f;
+        const int one_cand[] = {cand};
+        if (trial.coarsen(one_cand) == 1) {
+            p = cand;
+            break;
+        }
+    }
+    ASSERT_GE(p, 0);
+    std::vector<int> across;
+    for (int k = 0; k < 3; ++k)
+        if (const int o = f.leafAcross(p, k); o >= 0) {
+            EXPECT_TRUE(f.isLeaf(o));
+            EXPECT_EQ(f.level(o), f.level(p));
+            across.push_back(o);
+        }
+    const LeafMesh before = f.leafMesh();
+    const int one[] = {p};
+    ASSERT_EQ(f.coarsen(one), 1);
+    const LeafMesh after = f.leafMesh();
+    EXPECT_EQ(f.nodeCount(), nodes);
+    EXPECT_TRUE(f.isLeaf(p));
+    EXPECT_FALSE(f.authoredLeaf(p));
+    const auto cellsOf = [](const LeafMesh& m, int node) {
+        return static_cast<int>(std::count(m.node.begin(), m.node.end(), node));
+    };
+    for (const int o : across) {
+        EXPECT_EQ(cellsOf(before, o), 2) << o;
+        EXPECT_EQ(cellsOf(after, o), 1) << o;
+    }
+    // Refining back restores the attached tree without creating a node.
+    ASSERT_GE(f.refine(one), 1);
+    EXPECT_EQ(f.nodeCount(), nodes);
+    for (int n = 0; n < nodes; ++n)
+        EXPECT_EQ(f.authoredLeaf(n), f.isLeaf(n)) << n;
+    EXPECT_TRUE(sameMesh(f.leafMesh(), attach(writeOut(built)).leafMesh()));
+}

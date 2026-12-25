@@ -60,6 +60,7 @@
 #include "core/FileIO.hpp" // issue #7: UTF-8 paths on Windows
 #include "Constants.hpp"
 #include "NodeCoupling2D.hpp"
+#include "Rainfall2D.hpp"
 #include "PathResolver.hpp"
 #include "SimulationContext.hpp"
 #include "../data/StorageGeometry.hpp"
@@ -1366,10 +1367,20 @@ static bool write2DSections(FILE* f, const SimulationContext& ctx, const std::st
     // YES is the default (2026-12-16); a model that keeps the global tail names it.
     if (o.lts_window_align == 0)
         std::fprintf(f, "%-22s %s\n", "LTS_WINDOW_ALIGN", "NO");
+    if (o.flux_precision != 0)
+        std::fprintf(f, "%-22s %s\n", "FLUX_PRECISION", "SINGLE");
     if (o.amr != 0)
         std::fprintf(f, "%-22s %s\n", "AMR", "DYNAMIC");
     if (o.amr_terrain_tol != 0.05)
         std::fprintf(f, "%-22s %.17g\n", "AMR_TERRAIN_TOL", o.amr_terrain_tol);
+    if (o.amr_terrain_ratio != 0.25)
+        std::fprintf(f, "%-22s %.17g\n", "AMR_TERRAIN_RATIO", o.amr_terrain_ratio);
+    if (o.amr_surface_tol != 0.002)
+        std::fprintf(f, "%-22s %.17g\n", "AMR_SURFACE_TOL", o.amr_surface_tol);
+    if (o.amr_interval != 1)
+        std::fprintf(f, "%-22s %d\n", "AMR_INTERVAL", o.amr_interval);
+    if (o.amr_min_level != 0)
+        std::fprintf(f, "%-22s %d\n", "AMR_MIN_LEVEL", o.amr_min_level);
     if (o.front_rebuild >= 0)
         std::fprintf(f, "%-22s %s\n", "FRONT_REBUILD", o.front_rebuild ? "YES" : "NO");
     if (o.lazy_source_landing != 0)
@@ -2226,15 +2237,10 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
     const bool force_abs_paths = ctx.options.write_absolute_paths;
 
     sec(f, "TITLE");
-    std::fprintf(f, ";;Project Title/Notes\n");
-    // Skip any re-parsed copies of the section-header comment so repeated
-    // load/save cycles don't accumulate duplicate ";;Project Title/Notes"
-    // lines in the [TITLE] block.
-    for (const auto& line : ctx.title_notes) {
-        if (line == ";;Project Title/Notes")
-            continue;
+    // The lines as the model holds them, comments included: a header of the writer's own would come
+    // back as a title line of a model that had none.
+    for (const auto& line : ctx.title_notes)
         std::fprintf(f, "%s\n", line.c_str());
-    }
 
     // [OPTIONS] — writes every option unconditionally, matching legacy SWMM GUI
     // ExportOptions() structure: core group, ignore group, date/time group,
@@ -2431,6 +2437,11 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
             std::fprintf(f, "%-20s %s\n", "NODE_CONTINUITY", "SEMI_IMPLICIT");
         if (o.anderson_accel && !swmm5)
             std::fprintf(f, "%-20s %s\n", "ANDERSON_ACCEL", "YES");
+        if (o.record_modulated_controls && !swmm5)
+            std::fprintf(f, "%-20s %s\n", "RECORD_MODULATED_CONTROLS", "YES");
+        if (o.modulated_control_tolerance != 0.001 && !swmm5)
+            std::fprintf(f, "%-20s %.17g\n", "MODULATED_CONTROL_TOLERANCE",
+                         o.modulated_control_tolerance);
         // VIRTUAL_JUNCTION_MOMENTUM is not emitted: FULL is retired (see
         // SimulationOptions.hpp) and virtual_junction_momentum is now always 0,
         // so writing the key could only ever re-emit the retired value.
@@ -5051,7 +5062,8 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
             // written in the legacy GUI's mixed case too, mapped from the parser's
             // uppercase canonical — writing the canonical directly made the second
             // save differ from the first ("None" → "NONE"), the gen2→gen3 drift the
-            // H6b save check caught. Always written; defaults to "None".
+            // H6b save check caught. Written only when the model has units: "None" would come
+            // back as NONE for a model that had none.
             const std::string& mu = ctx.spatial.map_units;
             const char* map_units = "None";
             if (mu == "FEET")
@@ -5062,7 +5074,8 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                 map_units = "Degrees";
             else if (!mu.empty() && mu != "NONE")
                 map_units = mu.c_str();
-            std::fprintf(f, "Units      %s\n", map_units);
+            if (!mu.empty())
+                std::fprintf(f, "Units      %s\n", map_units);
         }
 
         // [COORDINATES] — all nodes (junctions, outfalls, dividers, storage)
@@ -5513,6 +5526,17 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
             std::fprintf(f, ";;%-14s %-8s %s\n", "Node", "Type", "KEY=VALUE ...");
             for (int r = 0; r < ctx.node_coupling_2d.count(); ++r)
                 std::fprintf(f, "%s\n", nodecoupling2d::formatRow(ctx, r).c_str());
+        }
+    }
+    // [2D_RAINFALL] — names gages, so it stays in the main file when the mesh is external.
+    if (!ctx.rainfall_2d.empty()) {
+        if (swmm5) {
+            note("SWMM 5 export omits [2D_RAINFALL]");
+        } else {
+            sec(f, "2D_RAINFALL");
+            std::fprintf(f, ";;%-14s %-16s %s\n", "Tag", "Gage", "Factor");
+            for (int r = 0; r < static_cast<int>(ctx.rainfall_2d.size()); ++r)
+                std::fprintf(f, "%s\n", rainfall2d::formatRow(ctx, r).c_str());
         }
     }
     if (!swmm5 && !write2DSections(f, ctx, dst_dir, force_abs_paths, warnings, opts))

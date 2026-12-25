@@ -22,8 +22,9 @@
  * @details The provenance tables hold the revision graph of a project GeoPackage: content-
  *          addressed model snapshots, revisions and their parents, scenario and milestone
  *          names, the working copy's base, materialized compares, the intent journal, applied
- *          patches and pointer moves. They are registered as the GeoPackage extension
- *          `openswmm_provenance`. The history module is their only writer.
+ *          patches, pointer moves and content attached to revisions. They are registered as the
+ *          GeoPackage extension `openswmm_provenance`. The history module is their only
+ *          writer.
  *
  * @author    Caleb Buahin <caleb.buahin@gmail.com>
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -49,9 +50,12 @@ inline constexpr int kHashVersion = 1;
  *
  * @details Creates gpkg_extensions and every prov_ table when absent, adds revision_id,
  *          model_snapshot, model_hash, author, agent_session and app to an older simulations
- *          table, registers the `openswmm_provenance` extension and sets
- *          `openswmm_schema_version` to kSchemaVersion, both with scope write-only. A second
- *          call changes nothing. Called by create_schema(), after the simulations table exists.
+ *          table, registers the `openswmm_provenance` extension on each prov_ table and sets
+ *          `openswmm_schema_version` to kSchemaVersion on prov_snapshots, all with scope
+ *          write-only, in place of the whole-file rows earlier builds wrote. On a file with a
+ *          revision it also creates the edit record's missing triggers (ScenarioDirty.hpp). A
+ *          second call changes nothing. Called by create_schema(), after the model tables
+ *          exist.
  *
  * @param[in,out] db Open writable database.
  * @throws GpkgError on failure.

@@ -23,6 +23,7 @@
 #include "mesh/VfrClosure.hpp"
 #include "mesh/QuadVfr.hpp"
 #include "mesh/RefinementForest.hpp"
+#include "mesh/StateTransfer.hpp"
 #include "heat/MeshHeat.hpp"
 #include "solver/SurfaceFluxCalculator.hpp"
 #include "solver/ExplicitInertialSolver.hpp"
@@ -53,6 +54,7 @@
 #include "subsurface/SubsurfaceSections.hpp" // G1
 
 #include <stdexcept>
+#include <chrono>
 #include <cmath>
 #include <algorithm>
 #include <limits>
@@ -155,6 +157,28 @@ double meanDepthFromHead(const MeshData& mesh, const SolverOptions2D& opts, int 
         d = eta - mesh.tri_cz[i];
     }
     return d > 0.0 ? d : 0.0;
+}
+
+/// Largest conduit area at each node, SI m² (xsect_a_full is 1D ft²). Feeds the exchange-area
+/// sanity warning and COUPLING_AREA AUTO.
+std::vector<double> largestConduitAreaM2(const SimulationContext& ctx, const SolverOptions2D& o) {
+    std::vector<double> a_pipe_max_m2(static_cast<std::size_t>(ctx.n_nodes()), 0.0);
+    for (int l = 0; l < ctx.n_links(); ++l) {
+        const auto ul = static_cast<std::size_t>(l);
+        // Conduits only: a weir's or an orifice's opening says nothing about the inlet the
+        // surface drains through (an overflow chamber's 2 m2 weir gave its manhole a 2 m2 orifice).
+        if (ctx.links.type[ul] != LinkType::CONDUIT)
+            continue;
+        for (const int n : {ctx.links.node1[ul], ctx.links.node2[ul]}) {
+            if (n < 0)
+                continue;
+            auto& a = a_pipe_max_m2[static_cast<std::size_t>(n)];
+            a = std::max(a, ctx.links.xsect_a_full[ul]);
+        }
+    }
+    for (auto& a : a_pipe_max_m2)
+        a *= o.len_1d_to_2d * o.len_1d_to_2d;
+    return a_pipe_max_m2;
 }
 
 } // namespace
@@ -515,10 +539,6 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
         return;
     }
 
-    if (options_.amr != 0)
-        throw std::runtime_error("[2D_OPTIONS] AMR DYNAMIC is not available yet: adaptive mesh "
-                                 "coarsening is not built in this engine. Use AMR OFF.");
-
     // Resolve unit-system conversion factors. The 2D solver runs internally in
     // SI, but the 1D engine ALWAYS computes internally in feet (g=32.2,
     // PHI=1.486) — even for SI/metric FLOW_UNITS, whose metric inputs the 1D
@@ -649,12 +669,55 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     // tree that does not match is reported once and ignored; the run uses the authored mesh
     // either way.
     refinement_valid_ = false;
+    std::string refinement_why;
     if (mesh_.has_refinement()) {
-        const std::string why = refinementMismatch(mesh_);
-        if (why.empty())
+        refinement_why = refinementMismatch(mesh_);
+        if (refinement_why.empty())
             refinement_valid_ = true;
         else
-            ctx.warnings.push_back("WARNING: [2D_REFINEMENT] ignored: " + why);
+            ctx.warnings.push_back("WARNING: [2D_REFINEMENT] ignored: " + refinement_why);
+    }
+    // AMR DYNAMIC (plan §3.2): the authored mesh is the finest, the run coarsens from it by the
+    // tree, so the tree must be there and match. Quads and the two-stage RK2 scheme are outside
+    // this release (HANCOCK order 2 runs: a fresh marcher recomputes its gradients); the
+    // optional momentum physics hold per-cell state the transfer does not carry.
+    amr_dynamic_ = false;
+    forest_.reset();
+    run_ = RunMesh{};
+    authored_run_ = RunMesh{};
+    amr_level_authored_.clear();
+    amr_publish_error_.clear();
+    amr_stats_ = AmrStats{};
+    amr_batches_ = 0;
+    amr_force_ = 0;
+    amr_force_alternate_ = false;
+    amr_force_coarsen_ = false;
+    amr_infil_rate_.clear();
+    amr_applied_run_.clear();
+    published_stale_ = false;
+    solver_announced_ = false;
+    if (options_.amr != 0 && amr_checkpointed_)
+        ctx.warnings.push_back("[2D_OPTIONS] AMR DYNAMIC stands down: this run keeps engine "
+                               "checkpoints, which run the mesh as authored, so it runs as AMR "
+                               "OFF does.");
+    if (options_.amr != 0 && !amr_checkpointed_) {
+        if (!refinement_valid_)
+            throw std::runtime_error(
+                "[2D_OPTIONS] AMR DYNAMIC needs a [2D_REFINEMENT] tree whose closure is "
+                "[2D_TRIANGLES]: " +
+                (mesh_.has_refinement() ? refinement_why
+                                        : std::string("the mesh has no [2D_REFINEMENT] section")) +
+                ". Mesh with the hierarchical refinement method, or set AMR OFF.");
+        if (mesh_.n_quads() != 0)
+            throw std::runtime_error("[2D_OPTIONS] AMR DYNAMIC runs on all-triangle meshes.");
+        if (options_.rk2Stages())
+            throw std::runtime_error(
+                "[2D_OPTIONS] AMR DYNAMIC runs RECONSTRUCTION_ORDER 2 with ORDER2_TIME_SCHEME "
+                "HANCOCK only: RK2's two-stage bookkeeping is not carried across an adapt. Set "
+                "ORDER2_TIME_SCHEME HANCOCK or RECONSTRUCTION_ORDER 1.");
+        if (options_.momentumPhysics())
+            throw std::runtime_error("[2D_OPTIONS] AMR DYNAMIC does not run with Coriolis, "
+                                     "turbulence or wall drag.");
     }
 
     // Build pseudo-Laplacian vertex reconstruction stencils
@@ -708,6 +771,14 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
             ctx.warnings.push_back("2D rainfall: inverse-distance fallback used for " +
                                    std::to_string(d.idwCells) +
                                    " cells outside the gage hull or with degenerate weights.");
+    }
+    tag_rain_ = resolveTagRain(ctx, mesh_);
+    for (const auto& row : ctx.rainfall_2d) {
+        bool used = false;
+        for (std::size_t i = 0; !used && i < mesh_.tri_tag.size(); ++i)
+            used = mesh_.tri_tag[i] == row.tag;
+        if (!used)
+            throw std::runtime_error("[2D_RAINFALL] tag '" + row.tag + "' is on no mesh cell.");
     }
 
     // Resolve deferred coupling node names → indices
@@ -813,6 +884,11 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
         }
     }
 
+    // AMR DYNAMIC: attach the forest and the identity run mesh here, after every authored
+    // column, row and boundary slot has landed and before the water is seeded.
+    if (options_.amr != 0 && !amr_checkpointed_)
+        amrAttach(ctx, mesh_to_si);
+
     // Set initial heads from ground elevation plus the per-triangle
     // [2D_TRIANGLES] INIT_DEPTH column (default 0 = dry). FLAT: the bed
     // centroid. VFR: the closure's dry anchor η(V=0) — chosen so the
@@ -850,142 +926,8 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     // consumers (output snapshots, first inject) must not read zeros.
     reconstructVertexHeads(mesh_, state_, options_.num_threads);
 
-    // Build coupling point descriptors. A point whose map row did not author
-    // a CD takes [2D_OPTIONS] COUPLING_CD (resolved here, after every input
-    // section and API edit has landed, so section order does not matter).
-    // COUPLING_CD <= 0 would shut every such row; until the option was
-    // applied those rows ran at 0.65 (and the GUI could write a 0), so a
-    // non-positive value keeps 0.65 with a warning.
-    coupling_points_ = buildCouplingPoints(mesh_, ctx);
-    const double cd_default = options_.coupling_cd > 0.0 ? options_.coupling_cd : 0.65;
-    std::size_t cd_fallbacks = 0;
-    for (auto& cp : coupling_points_)
-        if (!cp.cd_authored) {
-            cp.cd = cd_default;
-            ++cd_fallbacks;
-        }
-    if (!(options_.coupling_cd > 0.0) && cd_fallbacks > 0) {
-        char buf[200];
-        std::snprintf(buf, sizeof(buf),
-                      "2D_OPTIONS COUPLING_CD %g is not a discharge coefficient; "
-                      "%zu coupling point(s) without a CD use 0.65.",
-                      options_.coupling_cd, cd_fallbacks);
-        ctx.warnings.push_back(buf);
-    }
-
-    // [2D_NODE_COUPLING]: a node's coupling type decides whether its map rows
-    // couple at all. Rows are checked against the node class here (a node's
-    // type can change after the row was read), map rows naming a NONE node
-    // are dropped with one warning, and a node AUTHORED as coupleable that no
-    // map row names is reported — a stale mapping — without failing the run.
-    {
-        const auto& rows = ctx.node_coupling_2d;
-        std::vector<int> row_of_node(static_cast<std::size_t>(ctx.n_nodes()), -1);
-        for (int r = 0; r < rows.count(); ++r) {
-            const int n = rows.node[static_cast<std::size_t>(r)];
-            const auto why =
-                nodecoupling2d::checkType(ctx, n, rows.type[static_cast<std::size_t>(r)]);
-            if (!why.empty())
-                throw std::runtime_error("[2D_NODE_COUPLING] node '" + ctx.node_names.name_of(n) +
-                                         "': " + why);
-            row_of_node[static_cast<std::size_t>(n)] = r;
-        }
-        auto type_of = [&](int n) {
-            const int r = row_of_node[static_cast<std::size_t>(n)];
-            return r >= 0 ? rows.type[static_cast<std::size_t>(r)]
-                          : nodecoupling2d::defaultType(ctx, n);
-        };
-        auto first_names = [&](const std::vector<int>& nodes) {
-            std::string s;
-            for (std::size_t i = 0; i < nodes.size() && i < 8; ++i)
-                s += (i ? ", " : "") + ctx.node_names.name_of(nodes[i]);
-            return nodes.size() > 8 ? s + ", ..." : s;
-        };
-
-        std::vector<int> ignored;
-        std::vector<std::uint8_t> mapped(static_cast<std::size_t>(ctx.n_nodes()), 0);
-        coupling_points_.erase(
-            std::remove_if(coupling_points_.begin(), coupling_points_.end(),
-                           [&](const CouplingPoint& cp) {
-                               if (type_of(cp.node_idx) != NodeCoupling2DType::NONE) {
-                                   mapped[static_cast<std::size_t>(cp.node_idx)] = 1;
-                                   return false;
-                               }
-                               if (std::find(ignored.begin(), ignored.end(), cp.node_idx) ==
-                                   ignored.end())
-                                   ignored.push_back(cp.node_idx);
-                               return true;
-                           }),
-            coupling_points_.end());
-        if (!ignored.empty())
-            ctx.warnings.push_back(
-                "WARNING: 2D map rows ignored for " + std::to_string(ignored.size()) +
-                " node(s) that are not coupleable ([2D_NODE_COUPLING] type NONE, "
-                "explicit or the inlet/virtual-junction default): " +
-                first_names(ignored));
-
-        std::vector<int> unmapped;
-        for (int r = 0; r < rows.count(); ++r) {
-            const int n = rows.node[static_cast<std::size_t>(r)];
-            if (rows.type[static_cast<std::size_t>(r)] != NodeCoupling2DType::NONE &&
-                !mapped[static_cast<std::size_t>(n)])
-                unmapped.push_back(n);
-        }
-        if (!unmapped.empty())
-            ctx.warnings.push_back("WARNING: " + std::to_string(unmapped.size()) +
-                                   " node(s) authored as coupleable in [2D_NODE_COUPLING] have no "
-                                   "[2D_VERTEX_NODE_MAP] / [2D_TRIANGLE_NODE_MAP] row and do not "
-                                   "couple: " +
-                                   first_names(unmapped));
-
-        // Exchange law, structure and coefficients of every junction point
-        // (the ORIFICE law keeps its map-row cd/area and returns early); an
-        // outfall's SPREAD (project length → m) and TAILWATER_RELAX (s).
-        for (auto& cp : coupling_points_) {
-            const int row = row_of_node[static_cast<std::size_t>(cp.node_idx)];
-            if (cp.is_outfall) {
-                if (row < 0)
-                    continue;
-                const auto& p = rows.params[static_cast<std::size_t>(row)];
-                const double spread = p[static_cast<std::size_t>(NodeCoupling2DKey::SPREAD)];
-                const double relax =
-                    p[static_cast<std::size_t>(NodeCoupling2DKey::TAILWATER_RELAX)];
-                if (spread > 0.0)
-                    cp.spread = spread * mesh_to_si;
-                if (relax > 0.0)
-                    cp.tw_relax = relax;
-                continue;
-            }
-            resolveExchangeStructure(cp, mesh_, ctx, options_, row, type_of(cp.node_idx),
-                                     mesh_to_si);
-        }
-    }
-
-    // Imported/generated maps may include unused outfalls. They cannot
-    // exchange through the hydraulic network; omit their mappings before
-    // tailwater feedback and donor reservations, without rewriting input.
-    std::vector<unsigned char> has_link(static_cast<std::size_t>(ctx.n_nodes()), 0);
-    for (int j = 0; j < ctx.n_links(); ++j) {
-        if (ctx.links.node1[j] >= 0)
-            has_link[ctx.links.node1[j]] = 1;
-        if (ctx.links.node2[j] >= 0)
-            has_link[ctx.links.node2[j]] = 1;
-    }
-    std::unordered_set<int> warned_outfalls;
-    coupling_points_.erase(
-        std::remove_if(coupling_points_.begin(), coupling_points_.end(),
-                       [&](const CouplingPoint& cp) {
-                           if (!cp.is_outfall || has_link[cp.node_idx])
-                               return false;
-                           if (warned_outfalls.insert(cp.node_idx).second)
-                               ctx.warnings.push_back(
-                                   "WARNING: 2D coupling ignored for outfall '" +
-                                   ctx.node_names.name_of(cp.node_idx) +
-                                   "': no incident hydraulic link; all vertex and cell mappings "
-                                   "to this outfall are ignored.");
-                           return true;
-                       }),
-        coupling_points_.end());
+    // The coupling points, resolved for this mesh (an AMR DYNAMIC adapt resolves them again).
+    resolveCouplingPoints(ctx, /*announce=*/true);
 
     // Auto-align ponded storage on 2D-coupled junctions with the 2D surface.
     //
@@ -1029,43 +971,14 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     // convert by squaring the length factor (len_2d_to_1d² ≈ 10.764).
     const double area_2d_to_1d = options_.len_2d_to_1d * options_.len_2d_to_1d;
 
-    // Largest conduit area at each node, SI m² (xsect_a_full is 1D ft²). Feeds
-    // the exchange-area sanity warning and COUPLING_AREA AUTO below.
-    std::vector<double> a_pipe_max_m2(static_cast<std::size_t>(ctx.n_nodes()), 0.0);
-    for (int l = 0; l < ctx.n_links(); ++l) {
-        const auto ul = static_cast<std::size_t>(l);
-        // Conduits only: a weir's or an orifice's opening says nothing about the inlet the
-        // surface drains through (an overflow chamber's 2 m2 weir gave its manhole a 2 m2 orifice).
-        if (ctx.links.type[ul] != LinkType::CONDUIT)
-            continue;
-        for (const int n : {ctx.links.node1[ul], ctx.links.node2[ul]}) {
-            if (n < 0)
-                continue;
-            auto& a = a_pipe_max_m2[static_cast<std::size_t>(n)];
-            a = std::max(a, ctx.links.xsect_a_full[ul]);
-        }
-    }
-    for (auto& a : a_pipe_max_m2)
-        a *= options_.len_1d_to_2d * options_.len_1d_to_2d;
+    // Largest conduit area at each node, SI m²: the exchange-area sanity warning below.
+    const std::vector<double> a_pipe_max_m2 = largestConduitAreaM2(ctx, options_);
 
-    // Mutable: the COUPLING_AREA AUTO derivation below rewrites cp.area.
-    for (auto& cp : coupling_points_) {
+    for (const auto& cp : coupling_points_) {
         if (cp.is_outfall)
             continue;
         auto ni = static_cast<std::size_t>(cp.node_idx);
         const double a_pipe_max = a_pipe_max_m2[ni];
-
-        // COUPLING_AREA AUTO: derive the exchange area from the largest
-        // connected conduit. Applies to EVERY junction point — the option
-        // is the escape hatch for files that baked in a constant default
-        // (GUI mappers wrote 2.0 m², 10–300× above the pipes on real
-        // models, driving the fill-and-spill churn the warning below
-        // describes), and those tokens are indistinguishable from intent.
-        // Authored values govern whenever AUTO is not requested.
-        // WEIR_ORIFICE points size from their structure instead.
-        if (options_.coupling_area_auto && a_pipe_max > 0.0 &&
-            cp.law == static_cast<int8_t>(CouplingLaw2D::ORIFICE))
-            cp.area = std::clamp(1.25 * a_pipe_max, 0.05, 2.0);
 
         // First time we touch this node: warn about any overridden user values
         // and reset ponded_area before accumulating the auto footprint. A node
@@ -1157,218 +1070,7 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     // band ABOVE the rim, and is the footprint (FOOTPRINT), the chamber
     // (CHAMBER), or relaxes from the chamber toward the wet footprint
     // (TRACKING, updated each routing step in updateTrackingPonds).
-    ctx.coupled_pond_area.clear();
-    ctx.coupled_pond_band.clear();
-    pond_track_ptr_.clear();
-    pond_track_cell_.clear();
-    pond_track_share_.clear();
-    pond_chamber_ft2_.clear();
-    {
-        const auto mode = options_.coupling_pond_mode;
-        const double band_m = options_.coupling_rim_band >= 0.0
-                                  ? options_.coupling_rim_band
-                                  : (mode == CouplingPondMode2D::FOOTPRINT ? 0.0 : 0.05);
-        const bool configured = mode != CouplingPondMode2D::FOOTPRINT || band_m > 0.0;
-        if (configured && ctx.options.routing_model != RoutingModel::DYNWAVE) {
-            ctx.warnings.push_back(
-                "WARNING: COUPLING_POND_MODE / COUPLING_RIM_BAND apply to dynamic "
-                "wave routing; coupled junctions keep the footprint step.");
-        } else if (configured) {
-            const auto n = static_cast<std::size_t>(ctx.n_nodes());
-            std::vector<double> chamber_m2(n, 0.0);
-            for (const auto& cp : coupling_points_)
-                if (!cp.is_outfall) {
-                    auto& c = chamber_m2[static_cast<std::size_t>(cp.node_idx)];
-                    c = std::max(c, cp.chamber_area);
-                }
-            ctx.coupled_pond_area.assign(n, 0.0);
-            ctx.coupled_pond_band.assign(n, band_m * options_.len_2d_to_1d);
-            pond_chamber_ft2_.assign(n, 0.0);
-            for (std::size_t i = 0; i < n; ++i) {
-                if (!ctx.coupled_node[i])
-                    continue;
-                const double chamber =
-                    chamber_m2[i] > 0.0 ? chamber_m2[i] * area_2d_to_1d : ctx.nodes.ponded_area[i];
-                pond_chamber_ft2_[i] = chamber;
-                ctx.coupled_pond_area[i] =
-                    (mode == CouplingPondMode2D::FOOTPRINT) ? ctx.nodes.ponded_area[i] : chamber;
-            }
-            if (mode == CouplingPondMode2D::TRACKING) {
-                // Each coupled node tracks the median-dual share of the cells
-                // around its coupling points (the footprint, cell by cell).
-                std::vector<std::vector<std::pair<int, double>>> cells(n);
-                for (const auto& cp : coupling_points_) {
-                    if (cp.is_outfall)
-                        continue;
-                    auto& list = cells[static_cast<std::size_t>(cp.node_idx)];
-                    if (cp.vertex_idx >= 0) {
-                        for (int k = mesh_.vert_stencil_ptr[cp.vertex_idx];
-                             k < mesh_.vert_stencil_ptr[cp.vertex_idx + 1]; ++k) {
-                            const int c = mesh_.vert_stencil_idx[k];
-                            list.emplace_back(c, mesh_.tri_area[c] / mesh_.cell_vertex_count(c));
-                        }
-                    } else {
-                        list.emplace_back(cp.cell_idx, mesh_.tri_area[cp.cell_idx]);
-                    }
-                }
-                pond_track_ptr_.assign(n + 1, 0);
-                for (std::size_t i = 0; i < n; ++i) {
-                    for (const auto& [c, share] : cells[i]) {
-                        pond_track_cell_.push_back(c);
-                        pond_track_share_.push_back(share);
-                    }
-                    pond_track_ptr_[i + 1] = static_cast<int>(pond_track_cell_.size());
-                }
-            }
-        }
-    }
-
-    // Live in-marcher exchange points: the marcher evaluates the orifice law
-    // per 2D substep against live surface heads, so every non-outfall coupling
-    // point becomes a SINGLE-CELL point (the lowest-bed incident cell, where
-    // water pools — the wet/dry ramp then reflects the real pond, not an
-    // incidentally-dry neighbour). Copied AFTER the COUPLING_AREA AUTO pass
-    // above so the live exchange sees the derived areas, and published on the
-    // state BEFORE solver_->initialize(). Outfall coupling stays on the
-    // batch-accumulated injection path.
-    {
-        node_coupling_points_.clear();
-        coupling_head_cells_.clear();
-        // COUPLING_HEAD sampling cells. VERTEX: the cells around the mapped
-        // vertex. STENCIL_WET_MEAN: the cells whose centroid lies within
-        // max(structure diameter, cell size) of the point (a manhole-area
-        // average), gathered outward from the point's own cells.
-        std::vector<char> seen(static_cast<std::size_t>(mesh_.n_cells()), 0);
-        auto add_head_cells = [&](const CouplingPoint& cp, int cell) {
-            std::vector<int> start;
-            if (cp.vertex_idx >= 0)
-                for (int k = mesh_.vert_stencil_ptr[cp.vertex_idx];
-                     k < mesh_.vert_stencil_ptr[cp.vertex_idx + 1]; ++k)
-                    start.push_back(mesh_.vert_stencil_idx[k]);
-            else
-                start.push_back(cell);
-            if (options_.coupling_head == CouplingHead2D::VERTEX) {
-                if (cp.vertex_idx >= 0)
-                    coupling_head_cells_.insert(coupling_head_cells_.end(), start.begin(),
-                                                start.end());
-                return;
-            }
-            const double cx = cp.vertex_idx >= 0 ? mesh_.vx[cp.vertex_idx] : mesh_.tri_cx[cell];
-            const double cy = cp.vertex_idx >= 0 ? mesh_.vy[cp.vertex_idx] : mesh_.tri_cy[cell];
-            const double d_struct = cp.law == static_cast<int8_t>(CouplingLaw2D::WEIR_ORIFICE)
-                                        ? cp.geo.l_weir / constants::PI_EXACT
-                                        : 2.0 * std::sqrt(cp.area / constants::PI_EXACT);
-            const double r = std::max(d_struct, std::sqrt(mesh_.tri_area[cell]));
-            constexpr std::size_t kMaxCells = 256;
-            std::vector<int> queue = start, marked = start;
-            for (int c : start)
-                seen[static_cast<std::size_t>(c)] = 1;
-            for (std::size_t q = 0; q < queue.size() && q < kMaxCells; ++q) {
-                const int c = queue[q];
-                for (int k = 0; k < mesh_.cell_vertex_count(c); ++k) {
-                    const int nb = mesh_.cell_neighbour(c, k);
-                    if (nb < 0 || seen[static_cast<std::size_t>(nb)])
-                        continue;
-                    seen[static_cast<std::size_t>(nb)] = 1;
-                    marked.push_back(nb);
-                    const double dx = mesh_.tri_cx[nb] - cx, dy = mesh_.tri_cy[nb] - cy;
-                    if (dx * dx + dy * dy <= r * r)
-                        queue.push_back(nb);
-                }
-            }
-            for (int c : marked)
-                seen[static_cast<std::size_t>(c)] = 0;
-            if (queue.size() > kMaxCells)
-                queue.resize(kMaxCells);
-            coupling_head_cells_.insert(coupling_head_cells_.end(), queue.begin(), queue.end());
-        };
-        for (auto& cp : coupling_points_) {
-            if (cp.is_outfall) {
-                // An outfall's tailwater samples the same way (plan §6 O3).
-                if (options_.coupling_head != CouplingHead2D::CELL) {
-                    cp.head_begin = static_cast<int>(coupling_head_cells_.size());
-                    add_head_cells(cp, cp.cell_idx);
-                    cp.head_end = static_cast<int>(coupling_head_cells_.size());
-                }
-                continue;
-            }
-            CouplingPoint sc = cp;
-            if (options_.coupling_head != CouplingHead2D::CELL) {
-                sc.head_begin = static_cast<int>(coupling_head_cells_.size());
-                add_head_cells(cp, cp.cell_idx);
-                sc.head_end = static_cast<int>(coupling_head_cells_.size());
-            }
-            if (cp.vertex_idx >= 0) {
-                const int v = cp.vertex_idx;
-                const int s = mesh_.vert_stencil_ptr[v];
-                const int e = mesh_.vert_stencil_ptr[v + 1];
-                int lo = cp.cell_idx;
-                double zlo = (lo >= 0) ? mesh_.tri_cz[lo] : 1.0e300;
-                for (int k = s; k < e; ++k) {
-                    const int t = mesh_.vert_stencil_idx[k];
-                    if (mesh_.tri_cz[t] < zlo) {
-                        zlo = mesh_.tri_cz[t];
-                        lo = t;
-                    }
-                }
-                sc.cell_idx = lo;
-                sc.vertex_idx = -1;
-            }
-            node_coupling_points_.push_back(sc);
-        }
-        state_.coupling_head_cells = coupling_head_cells_.empty() ? nullptr : &coupling_head_cells_;
-        if (!node_coupling_points_.empty()) {
-            state_.node_coupling = &node_coupling_points_;
-            state_.nodes_1d = &ctx.nodes;
-            state_.node_pond_base = (ctx.options.routing_model == RoutingModel::DYNWAVE)
-                                        ? &ctx.nodes.rpt_full_volume
-                                        : &ctx.nodes.full_volume;
-            state_.node_spill_volume = nullptr;
-            if (ctx.options.routing_model == RoutingModel::DYNWAVE) {
-                node_spill_volume_.assign(static_cast<std::size_t>(ctx.n_nodes()), 0.0);
-                state_.node_spill_volume = &node_spill_volume_;
-            }
-        }
-    }
-    auto& lid_nodes = ctx.coupled_lid_nodes;
-    std::sort(lid_nodes.begin(), lid_nodes.end());
-    state_.node_lid_sealed = lid_nodes.empty() ? nullptr : &ctx.coupled_lid_sealed;
-    // The cells a capped lid's pond lands on: its node's coupling cells, for every lid that
-    // can be capped (a finite blowout duration). Pinned with the outfall cells below.
-    lid_release_node_.clear();
-    lid_release_ptr_.assign(1, 0);
-    lid_release_cell_.clear();
-    for (const int n : lid_nodes) {
-        if (!(ctx.coupled_blowout_duration[static_cast<std::size_t>(n)] > 0.0))
-            continue;
-        const auto begin = lid_release_cell_.size();
-        for (const auto& cp : node_coupling_points_)
-            if (cp.node_idx == n && cp.cell_idx >= 0 &&
-                std::find(lid_release_cell_.begin() + static_cast<std::ptrdiff_t>(begin),
-                          lid_release_cell_.end(), cp.cell_idx) == lid_release_cell_.end())
-                lid_release_cell_.push_back(cp.cell_idx);
-        if (lid_release_cell_.size() == begin)
-            continue;
-        lid_release_node_.push_back(n);
-        lid_release_ptr_.push_back(static_cast<int>(lid_release_cell_.size()));
-    }
-    lid_node_names_.clear();
-    for (const int n : lid_nodes)
-        lid_node_names_.push_back(ctx.node_names.name_of(n));
-    if (!lid_nodes.empty()) {
-        std::string names;
-        for (std::size_t k = 0; k < lid_nodes.size() && k < 5; ++k)
-            names += (k ? ", " : "") + ctx.node_names.name_of(lid_nodes[k]);
-        if (lid_nodes.size() > 5)
-            names += ", ...";
-        ctx.warnings.push_back(
-            "NOTE: " + std::to_string(lid_nodes.size()) +
-            " 2D-coupled node(s) have SurDepth > 0 and start with a sealed lid (" + names +
-            "): no ponding or exchange with the mesh until the head reaches rim + SurDepth; "
-            "then the lid blows out and the node ponds and exchanges at the rim for its "
-            "BLOWOUT_DURATION (COUPLING_BLOWOUT_DURATION by default), after which it is "
-            "capped again.");
-    }
+    buildNodeCoupling(ctx, /*announce=*/true);
 
     // C3b: vertical-datum-consistency guard for 1D↔2D coupling.
     //
@@ -1642,119 +1344,9 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
         }
     }
 
-    const bool porous_heat_requested =
-        ctx.options.heat_transport && options_.groundwater != 0 && !aquifer_cfg_.empty() &&
-        gw_.options.thermal_model == "POROUS_EQUILIBRIUM" && gw_.options.transport_temperature;
     const bool gw_wanted =
         options_.groundwater < 0 ? !aquifer_cfg_.empty() : options_.groundwater > 0;
-    const bool groundwater_requested = gw_wanted && !aquifer_cfg_.empty();
-    if (!solver_) {
-        // What this model needs of a plugin solver. Anything the Kokkos
-        // marcher lacks (SurfaceCapabilities.hpp) runs on the CPU marcher,
-        // loudly, rather than silently losing a process or a transport row.
-        // The condition initializeMeshHeat() enables surface heat exchange on.
-        const bool surface_heat_requested =
-            options_.coupled_heat && ctx.options.heat_transport && state_.transport.temp_row >= 0;
-        const std::uint64_t required =
-            requiredSurfaceCapabilities(options_, mesh_.n_quads() != 0, state_.transport.active(),
-                                        groundwater_requested, porous_heat_requested,
-                                        surface_heat_requested) |
-            (ctx.coupled_lid_nodes.empty() ? 0 : OPENSWMM_GPU_CAP_SEALED_LIDS);
-        std::vector<std::string> plugin_notes;
-        solver_ = makeSurfaceSolver(options_, &backend_name_, mesh_.n_triangles(), required,
-                                    &plugin_notes);
-        // A plugin the search found but could not use was visible on stderr only;
-        // a GUI user saw the run go to the next candidate without a word.
-        for (const auto& note : plugin_notes)
-            thread_warnings_.emplace_back("2D solver: " + note + "; " + backend_name_ + " used");
-        // Say which solver this run is on. Rides the advisory-warning path
-        // (code 0) with the thread notices, so it reaches the .rpt and the
-        // GUI's warning callback — the backend choice used to be visible on
-        // stderr only, and not at all when AUTO refused the plugin.
-        const char* closure = options_.momentum == Momentum2D::FULL_SWE         ? "FULL_SWE"
-                              : options_.momentum == Momentum2D::DIFFUSIVE_WAVE ? "DIFFUSIVE_WAVE"
-                                                                                : "LOCAL_INERTIAL";
-        const std::uint64_t lacking = required & ~kKokkosSurfaceCapabilities;
-        const std::string reason =
-            !lacking ? std::string()
-            : porous_heat_requested && !state_.transport.active()
-                ? std::string(" — porous-ground heat requires the CPU marcher")
-            : groundwater_requested ? std::string(" — 2D groundwater requires the CPU marcher")
-                                    : " — the GPU/Kokkos plugin does not implement " +
-                                          surfaceCapabilityNames(lacking) + "; CPU marcher used";
-        char buf[640];
-        std::snprintf(buf, sizeof buf,
-                      "2D solver: %s; MOMENTUM_EQUATION %s; LTS_TIERS %d; %d cells "
-                      "(%d quads)%s",
-                      backend_name_.c_str(), closure, options_.lts_tiers, mesh_.n_triangles(),
-                      mesh_.n_quads(), reason.c_str());
-        thread_warnings_.emplace_back(buf);
-        if (options_.momentumPhysics()) {
-            std::snprintf(
-                buf, sizeof buf,
-                "2D optional momentum: f=%.17g s^-1; turbulence=%s; Cs=%.17g; mixing-length c=%.17g; "
-                "background nu=%.17g m2/s; interior eddy-viscosity stress; selected quadratic wall traction; "
-                "accepted cell velocities.",
-                options_.coriolisParameter(), turbulenceName(options_.turbulence),
-                options_.smagorinsky_cs, options_.mixing_length_coefficient,
-                options_.eddy_viscosity_background);
-            thread_warnings_.emplace_back(buf);
-        }
-        if (options_.wind_stress) {
-            std::snprintf(buf, sizeof buf,
-                          "2D wind stress: wind from [TIMESERIES] %s (speed, %s) and %s "
-                          "(from-bearing, deg); drag %s (Cd %.4g, cap %.4g); rho_air/rho_water "
-                          "%.5g/%.5g; full stress from %.4g m depth.",
-                          options_.wind_speed_series.c_str(), options_.wind_speed_units.c_str(),
-                          options_.wind_direction_series.c_str(),
-                          options_.wind_drag == WindDrag2D::CONSTANT ? "CONSTANT" : "WU1982",
-                          options_.wind_cd, options_.wind_cd_max, options_.wind_air_density,
-                          options_.wind_water_density, options_.wind_min_depth);
-            thread_warnings_.emplace_back(buf);
-        }
-    }
-    options_.water_heat_capacity =
-        ctx.options.heat_transport && ((options_.coupled_heat && state_.transport.temp_row >= 0) ||
-                                       (options_.groundwater != 0 && !aquifer_cfg_.empty() &&
-                                        gw_.options.thermal_model == "POROUS_EQUILIBRIUM" &&
-                                        gw_.options.transport_temperature))
-            ? ctx.options.water_density * ctx.options.water_specific_heat
-            : runtimeWaterHeatCapacity;
-    if (!(options_.water_heat_capacity > 0) || !std::isfinite(options_.water_heat_capacity))
-        throw std::runtime_error(
-            "[2D heat] Water density and specific heat must give a finite positive capacity.");
-    solver_->initialize(mesh_, state_, options_);
-    // Outfall transfers land in these cells between advances; every backend
-    // keeps them active on tier zero. The GPU backend used to miss the pins,
-    // which put Bellinge's outfall and drain flows percent apart from the CPU.
-    {
-        std::vector<int> cells;
-        for (const auto& cp : coupling_points_) {
-            if (!cp.is_outfall)
-                continue;
-            if (cp.vertex_idx < 0)
-                cells.push_back(cp.cell_idx);
-            else
-                for (int p = mesh_.vert_stencil_ptr[cp.vertex_idx];
-                     p < mesh_.vert_stencil_ptr[cp.vertex_idx + 1]; ++p)
-                    cells.push_back(mesh_.vert_stencil_idx[p]);
-        }
-        // So do the ponds of capped lids (applyLidReleases).
-        cells.insert(cells.end(), lid_release_cell_.begin(), lid_release_cell_.end());
-        solver_->pinExternalSourceCells(cells);
-        // Plan S4: the cells host readers touch between windows (the sparse gather of section
-        // 6.5): every coupling point's cell or vertex stencil, the outfall cells above included.
-        std::vector<int> readers = cells;
-        for (const auto& cp : coupling_points_) {
-            if (cp.vertex_idx < 0)
-                readers.push_back(cp.cell_idx);
-            else
-                for (int p = mesh_.vert_stencil_ptr[cp.vertex_idx];
-                     p < mesh_.vert_stencil_ptr[cp.vertex_idx + 1]; ++p)
-                    readers.push_back(mesh_.vert_stencil_idx[p]);
-        }
-        solver_->registerHostCells(readers);
-    }
+    attachSolver(ctx);
 
     // G1: the two-zone groundwater kernel, if [2D_AQUIFER] was authored. It
     // shares the marcher's unique-edge topology (one graph, one orientation
@@ -2402,6 +1994,7 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
             "Coupled groundwater SSP-RK2: CLOSED_FORM/ENSLAVED/SIGMA transport/age CPU profile with symmetric groundwater/surface reactions, global stepping and knot-aligned wells and aquifer HEAD/FLOW edges. Singular wetting-front startup is bounded without a second-order claim.");
     }
     infil_elapsed_ = 0.0;
+    infil_on_device_ = false;
     frost_slabs_.clear();
     frost_slab_of_.clear();
     state_.frost_enthalpy.clear();
@@ -2430,22 +2023,17 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
         // exactly as they do for Infil2D::cumulative().
         infil_cum_applied_.clear();
     }
+    if (amr_dynamic_ && (state_.snow.active() || !state_.frost_enthalpy.empty()))
+        throw std::runtime_error("[2D_OPTIONS] AMR DYNAMIC does not run with mesh snow or frozen "
+                                 "ground in this release.");
+    // A5' D4: the infiltration state stays on the authored cells; the run starts on them.
+    if (amr_dynamic_ && infil_.active())
+        amr_infil_rate_ = state_.infil_rate;
     rain_cum_.assign(static_cast<std::size_t>(mesh_.n_triangles()), 0.0);
     // C1: always sized (unlike infil_cum_applied_, which is empty when no
     // model resolved). Coupling has no "not configured" state — a mesh with
     // no coupling points simply reports zeros, which is the true answer.
     coupling_cum_applied_.assign(static_cast<std::size_t>(mesh_.n_triangles()), 0.0);
-    // Plan S3: a backend that keeps the ledgers on the device mirrors these vectors from here on
-    // and folds the applied ledgers into them at every mass-balance read.
-    if (solver_) {
-        ISurfaceSolver::LedgerBindings ledgers;
-        ledgers.infil_cumulative = &infil_cum_applied_;
-        ledgers.infil_applied_since = &infil_applied_since_;
-        ledgers.coupling_cumulative = &coupling_cum_applied_;
-        ledgers.subcatch_recharge = &subcatch_recharge_;
-        ledgers.cell_subcatch = &cell_subcatch_;
-        solver_->bindLedgers(ledgers);
-    }
 
     subsurface_.prepareClock();
     active_ = true;
@@ -2812,17 +2400,20 @@ bool SurfaceRouter2D::applyLidReleases(SimulationContext& ctx) {
     return changed;
 }
 
-// COUPLING_EQUALIZE: each coupled node's 1D surface area for the advance about
-// to run (the pond area at its current depth, floored at MIN_SURFAREA; the
-// conduit ends DW adds on top only make the true area larger, so the cap
-// errs tight), and the window over which the 1D heads are held.
+// COUPLING_EQUALIZE: each coupled node's 1D area for the advance about to run, and the window
+// over which the 1D heads are held. The area is the largest of MIN_SURFAREA, the pond area at
+// the node's current depth and, for a junction under dynamic wave, the area that gives its
+// head response to an inflow held over the window: its surface area plus what its links carry
+// away per unit of head (NodeData::equalize_area). Without the links a junction below its rim
+// was a closed MIN_SURFAREA tank, and the cap admitted a fraction of what its pipes carry.
 /**
  * @brief Publish per-node pond surface area and held coupling window for equalization caps.
  * @param[in] ctx Prepared native node depth/pond/storage configuration and display-unit system.
  * @param[in] window Positive held exchange window s supplied by owning routing advance.
  * @note Clears borrowed state area pointer first. With equalizing points, rebuilds per-node m2
- * areas from current ft2 pond areas floored at native minimum surface area, then borrows that
- * member vector on surface state. No water/clock advance. Allocation may throw after pointer
+ * areas as the largest of the native minimum surface area, the current pond area and the
+ * junction's response to a held inflow (NodeData::equalize_area + window * equalize_rate), then
+ * borrows that member vector on surface state. Every backend caps with this one vector. No water/clock advance. Allocation may throw after pointer
  * clear; prepared point indices/layouts and exclusive state required. Later vector rebuild/move
  * invalidates views.
  */
@@ -2846,7 +2437,11 @@ void SurfaceRouter2D::publishEqualizeAreas(const SimulationContext& ctx, double 
             (i < ctx.coupled_pond_area.size())
                 ? pond::area(x, ctx.coupled_pond_area[i], ctx.coupled_pond_band[i])
                 : (x > 0.0 ? ctx.nodes.ponded_area[i] : 0.0);
-        node_pond_area_m2_[i] = std::max(min_sa, pond_ft2) * ft2_to_m2;
+        // The junction's own response to a held inflow (NodeData::equalize_area): zero on a
+        // storage node and before the first dynamic wave step, which keep the floor above.
+        const double response_ft2 =
+            ctx.nodes.equalize_area[i] + window * ctx.nodes.equalize_rate[i];
+        node_pond_area_m2_[i] = std::max({min_sa, pond_ft2, response_ft2}) * ft2_to_m2;
     }
     state_.node_pond_area_m2 = &node_pond_area_m2_;
 }
@@ -2889,6 +2484,7 @@ void SurfaceRouter2D::refreshRenderFields() {
                                   render_eta_);
     co_render_elapsed_ = 0.0;
     render_dirty_ = false;
+    published_stale_ = true;
     if (common_stage_)
         static_cast<ExplicitInertialSolver*>(solver_.get())->refreshSourceResultBoundary();
 }
@@ -3034,6 +2630,14 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
     }
     if (dt <= 0.0)
         return;
+    if (amr_dynamic_) {
+        if (!amr_publish_error_.empty())
+            throw std::runtime_error("AMR DYNAMIC publication failed: " + amr_publish_error_);
+        if (common_stage_ || peer_passive_exchange_ || live_passive_exchange_ ||
+            state_.runtime_forcings.active())
+            throw std::runtime_error("AMR DYNAMIC does not run with a common source stage, a "
+                                     "passive exchange or runtime forcings.");
+    }
     if (peer_passive_exchange_) {
         if (peer_passive_exchange_->failed())
             throw std::runtime_error(peer_passive_exchange_->error());
@@ -3064,8 +2668,15 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
         const double window_end_ms = report_window_new_ms_ + 1000.0 * dt;
         if (window_end_ms >= ctx.next_report_ms) {
             ensureHostSurface(ISurfaceSolver::kHostHead | ISurfaceSolver::kHostDepth);
-            std::copy(state_.depth.begin(), state_.depth.end(), report_old_depth_.begin());
-            std::copy(state_.head.begin(), state_.head.end(), report_old_head_.begin());
+            // Under AMR DYNAMIC the snapshot is per authored cell, so its old side is the
+            // publication of the batch start (a copy of state_ while nothing is coarsened).
+            if (amr_dynamic_) {
+                published_stale_ = true;
+                publishIfStale();
+            }
+            const SurfaceStateData& old_side = amr_dynamic_ ? published_ : state_;
+            std::copy(old_side.depth.begin(), old_side.depth.end(), report_old_depth_.begin());
+            std::copy(old_side.head.begin(), old_side.head.end(), report_old_head_.begin());
             report_window_old_ms_ = report_window_new_ms_;
             report_old_valid_ = true;
         }
@@ -3246,12 +2857,17 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
         // The spatial mapping is linear: rate×seconds maps to depth (m).
         // Capture forcings before clear_reset_forcings expires one-shot API
         // prescriptions. They apply uniformly over this executed window.
-        gageRatesToCells(ctx, report_gage_depth, report_rain_cum_);
+        // Under AMR DYNAMIC, per authored cell like rain_cum_ (plan §3.3); the cell forcings
+        // are refused there, so their rows are skipped.
+        gageRatesToCells(ctx, report_gage_depth, report_rain_cum_, /*authored_view=*/true);
+        ensureHostLedgers(ISurfaceSolver::kLedgerCumulative); // rain_cum_ below
+        const MeshData& rain_mesh = amr_dynamic_ ? authored_mesh_ : mesh_;
+        const bool cell_forcings = !amr_dynamic_;
         const double span = std::clamp(report_s - sim_time_, 0.0, dt);
         for (std::size_t i = 0; i < report_rain_cum_.size(); ++i) {
-            if (state_.rainfall_forced[i] == 1)
+            if (cell_forcings && state_.rainfall_forced[i] == 1)
                 report_rain_cum_[i] = state_.rainfall_force_val[i] * span;
-            else if (state_.rainfall_forced[i] == 2)
+            else if (cell_forcings && state_.rainfall_forced[i] == 2)
                 report_rain_cum_[i] += state_.rainfall_force_val[i] * span;
             if (options_.rk2Stages() && subsurface_.active() &&
                 !state_.runtime_forcings.rows.empty())
@@ -3260,7 +2876,7 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
                                               ? report_rain_cum_[i] + forcing->rate * span
                                               : forcing->rate * span;
             const double area =
-                common_stage_ ? common_stage_->meshWeatherArea(int(i)) : mesh_.tri_area[i];
+                common_stage_ ? common_stage_->meshWeatherArea(int(i)) : rain_mesh.tri_area[i];
             if (common_stage_)
                 report_rain_cum_[i] = std::max(0.0, report_rain_cum_[i]);
             report_rain_cum_[i] = rain_cum_[i] + report_rain_cum_[i] * area;
@@ -3282,22 +2898,39 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
             perf::ProcessTimer infil_timer(perf::ProcessPhase::surface_infil);
             if (options_.lazy_source_landing != 0 && solver_)
                 solver_->landLazySources(); // the held infiltration rate is about to change
-            // INFIL_MEMORY APPLIED: commit the histories to what the surface took over the
-            // span accounted so far, then let the refresh start the next offer.
-            if (infil_.appliedMemory() && !infil_applied_since_.empty()) {
-                ensureHostLedgers(ISurfaceSolver::kLedgerMemory);
-                infil_.commitApplied(infil_applied_since_, infil_offered_since_, infil_span_since_,
-                                     surface::infiltrationFactors(ctx, t), options_.num_threads);
-                std::fill(infil_offered_since_.begin(), infil_offered_since_.end(), 0.0);
-                std::fill(infil_applied_since_.begin(), infil_applied_since_.end(), 0.0);
-                infil_span_since_ = 0.0;
-                ledgersChangedOnHost(ISurfaceSolver::kLedgerMemory);
+            if (!refreshInfiltrationOnDevice(surface::infiltrationFactors(ctx, t))) {
+                // INFIL_MEMORY APPLIED: commit the histories to what the surface took over the
+                // span accounted so far, then let the refresh start the next offer.
+                if (infil_.appliedMemory() && !infil_applied_since_.empty()) {
+                    ensureHostLedgers(ISurfaceSolver::kLedgerMemory);
+                    infil_.commitApplied(infil_applied_since_, infil_offered_since_,
+                                         infil_span_since_, surface::infiltrationFactors(ctx, t),
+                                         options_.num_threads);
+                    std::fill(infil_offered_since_.begin(), infil_offered_since_.end(), 0.0);
+                    std::fill(infil_applied_since_.begin(), infil_applied_since_.end(), 0.0);
+                    infil_span_since_ = 0.0;
+                    ledgersChangedOnHost(ISurfaceSolver::kLedgerMemory);
+                }
+                ensureHostSurface(
+                    ISurfaceSolver::kHostDepth); // the capacity ramps on every cell's depth
+                if (amr_dynamic_) {
+                    // A5' D4: the rates come from the authored cells, on a fresh publication of
+                    // their depths and rainfall; the run cells take the area-weighted sum.
+                    published_stale_ = true;
+                    publishIfStale();
+                    if (!amr_publish_error_.empty())
+                        throw std::runtime_error("AMR DYNAMIC publication failed: " +
+                                                 amr_publish_error_);
+                    infil_.updateRates(authored_mesh_, published_, infil_elapsed_,
+                                       surface::infiltrationFactors(ctx, t), options_.num_threads);
+                    amr_infil_rate_ = published_.infil_rate;
+                    amrInfilRatesToRun();
+                } else {
+                    infil_.updateRates(mesh_, state_, infil_elapsed_,
+                                       surface::infiltrationFactors(ctx, t), options_.num_threads,
+                                       state_.frost_open.empty() ? nullptr : &state_.frost_open);
+                }
             }
-            ensureHostSurface(
-                ISurfaceSolver::kHostDepth); // the capacity ramps on every cell's depth
-            infil_.updateRates(mesh_, state_, infil_elapsed_, surface::infiltrationFactors(ctx, t),
-                               options_.num_threads,
-                               state_.frost_open.empty() ? nullptr : &state_.frost_open);
             if (subsurface_.active())
                 subsurface_.publishInfiltration(state_, infil_.stepSeconds(),
                                                 common_stage_ ? sim_time_ : t);
@@ -3742,7 +3375,19 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
                 computeFaceVelocity(mesh_, state_, options_);
             // The cumulative envelopes DO integrate over the refresh span: this
             // sample stands for the whole window in stat_cum_volume.
-            state_.update_statistics(mesh_.tri_area, co_refresh_elapsed_, options_.num_threads);
+            if (amr_dynamic_) {
+                // The statistics live on the authored mesh (plan §3.3): publish, then
+                // integrate there. The run state's own envelopes are never read.
+                published_stale_ = true;
+                publishIfStale();
+                if (!amr_publish_error_.empty())
+                    throw std::runtime_error("AMR DYNAMIC publication failed: " +
+                                             amr_publish_error_);
+                published_.update_statistics(authored_mesh_.tri_area, co_refresh_elapsed_,
+                                             options_.num_threads);
+            } else {
+                state_.update_statistics(mesh_.tri_area, co_refresh_elapsed_, options_.num_threads);
+            }
             ledgersChangedOnHost(ISurfaceSolver::kHostStats | ISurfaceSolver::kHostVelocity);
         }
         co_refresh_elapsed_ = 0.0;
@@ -3762,6 +3407,12 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
     if (common_stage_) {
         static_cast<ExplicitInertialSolver*>(solver_.get())->refreshSourceResultBoundary();
         source_boundary_ready_ = true;
+    }
+    // AMR DYNAMIC (plan §4.4): adapt at the end of the batch, after every receipt of this
+    // batch has been booked and before the next batch starts. The final batch does not adapt.
+    if (amr_dynamic_) {
+        published_stale_ = true;
+        amrAdaptIfDue(ctx, dt, phase == BatchPhase::FINAL);
     }
 }
 
@@ -5038,6 +4689,35 @@ void SurfaceRouter2D::flushFinalBatch(SimulationContext& ctx) {
     }
 }
 
+namespace {
+/// The counters of two marchers in sequence as one run's: sums, extremes, and a mean of the
+/// active fraction weighted by the substeps each one ran; the last step is the later one's.
+ISurfaceSolver::RunStats foldRunStats(const ISurfaceSolver::RunStats& a,
+                                      const ISurfaceSolver::RunStats& b) {
+    ISurfaceSolver::RunStats out = b;
+    out.nsteps = a.nsteps + b.nsteps;
+    out.nrhs = a.nrhs + b.nrhs;
+    out.align_cliffs = a.align_cliffs + b.align_cliffs;
+    out.n_tiers = std::max(a.n_tiers, b.n_tiers);
+    for (int k = 0; k < 8; ++k)
+        out.tier_cells[k] = a.tier_cells[k] + b.tier_cells[k];
+    if (a.active_frac_min >= 0.0 && b.active_frac_min >= 0.0) {
+        out.active_frac_min = std::min(a.active_frac_min, b.active_frac_min);
+        out.active_frac_max = std::max(a.active_frac_max, b.active_frac_max);
+        const double w = static_cast<double>(a.nsteps + b.nsteps);
+        out.active_frac_mean = w > 0.0 ? (a.active_frac_mean * static_cast<double>(a.nsteps) +
+                                          b.active_frac_mean * static_cast<double>(b.nsteps)) /
+                                             w
+                                       : b.active_frac_mean;
+    } else if (a.active_frac_min >= 0.0) {
+        out.active_frac_min = a.active_frac_min;
+        out.active_frac_mean = a.active_frac_mean;
+        out.active_frac_max = a.active_frac_max;
+    }
+    return out;
+}
+} // namespace
+
 /**
  * @param[in,out] ctx Matching live context for pending physics, solver statistics and warning
  * receipts.
@@ -5055,7 +4735,9 @@ void SurfaceRouter2D::finalize(SimulationContext& ctx) {
         // Publish cumulative solver statistics BEFORE finalize() frees the
         // memory the counters live in (the "2D Solver Statistics" report
         // block reads these).
-        const auto s = solver_->run_stats();
+        auto s = solver_->run_stats();
+        if (amr_dynamic_) // the marchers the adapts replaced counted too
+            s = foldRunStats(amr_prior_stats_, s);
         auto& mb = ctx.mass_balance_2d;
         mb.solver_nsteps = s.nsteps;
         mb.solver_nrhs = s.nrhs;
@@ -5068,6 +4750,14 @@ void SurfaceRouter2D::finalize(SimulationContext& ctx) {
         mb.solver_n_tiers = s.n_tiers;
         for (int k = 0; k < s.n_tiers && k < 8; ++k)
             mb.solver_tier_cells[k] = s.tier_cells[k];
+        if (amr_dynamic_) {
+            mb.amr_adapts = amr_stats_.adapts;
+            mb.amr_families_joined = amr_stats_.families_joined;
+            mb.amr_families_split = amr_stats_.families_split;
+            mb.amr_refused = amr_stats_.refused;
+            mb.amr_cells_min = amr_stats_.cells_min;
+            mb.amr_cells_max = amr_stats_.cells_max;
+        }
         solver_->finalize();
     }
     if (active_ && perf::enabled() &&
@@ -5149,7 +4839,12 @@ void SurfaceRouter2D::surfaceRestoredFromHotstart(SimulationContext& ctx) {
         return;
     solver_->resyncFromVolumes(sim_time_);
     ledgersChangedOnHost(ISurfaceSolver::kLedgerAll | ISurfaceSolver::kHostTransport |
-                         ISurfaceSolver::kHostEdgeFlux);
+                         ISurfaceSolver::kHostEdgeFlux | ISurfaceSolver::kHostInfilRate);
+    if (amr_dynamic_) { // the restore wrote the run state (hotstartState): republish from it
+        if (!amr_infil_rate_.empty())
+            amr_infil_rate_ = state_.infil_rate;
+        published_stale_ = true;
+    }
     ctx.mass_balance_2d.init_storage = totalVolume();
     ctx.mass_balance_2d.final_storage = ctx.mass_balance_2d.init_storage;
     render_dirty_ = true;
@@ -5187,27 +4882,38 @@ const std::vector<double>& SurfaceRouter2D::couplingExchangeVolumes() const noex
 }
 
 double SurfaceRouter2D::couplingFlux(int cell) const noexcept {
-    double rate = state_.coupling_flux[static_cast<std::size_t>(cell)];
+    // Under AMR DYNAMIC `cell` is an authored cell and the rate comes from the publication; a
+    // live exchange point sits on a pinned run cell, which is one authored cell.
+    const SurfaceStateData& st = state();
+    const MeshData& msh = mesh();
+    double rate = st.coupling_flux[static_cast<std::size_t>(cell)];
     if (!solver_ || !(solver_->last_coupling_interval() > 0))
         return rate;
     const auto& exchange = solver_->last_coupling_exchange();
-    const double scale = mesh_.tri_area[cell] * solver_->last_coupling_interval();
+    const double scale = msh.tri_area[cell] * solver_->last_coupling_interval();
     if (!(scale > 0))
         return rate;
-    for (std::size_t k = 0; k < std::min(exchange.size(), node_coupling_points_.size()); ++k)
-        if (node_coupling_points_[k].cell_idx == cell)
+    for (std::size_t k = 0; k < std::min(exchange.size(), node_coupling_points_.size()); ++k) {
+        const int c = node_coupling_points_[k].cell_idx;
+        if ((amr_dynamic_ ? authoredOfRunCell(c) : c) == cell)
             rate -= exchange[k] / scale; // Receipts are positive from surface to node.
+    }
     return rate;
 }
 
 void SurfaceRouter2D::copyCouplingFluxes(double* values) const noexcept {
-    std::copy(state_.coupling_flux.begin(), state_.coupling_flux.end(), values);
+    const SurfaceStateData& st = state();
+    const MeshData& msh = mesh();
+    std::copy(st.coupling_flux.begin(), st.coupling_flux.end(), values);
     if (!solver_ || !(solver_->last_coupling_interval() > 0))
         return;
     const auto& exchange = solver_->last_coupling_exchange();
     for (std::size_t k = 0; k < std::min(exchange.size(), node_coupling_points_.size()); ++k) {
-        const int cell = node_coupling_points_[k].cell_idx;
-        const double scale = mesh_.tri_area[cell] * solver_->last_coupling_interval();
+        const int c = node_coupling_points_[k].cell_idx;
+        const int cell = amr_dynamic_ ? authoredOfRunCell(c) : c;
+        if (cell < 0)
+            continue;
+        const double scale = msh.tri_area[cell] * solver_->last_coupling_interval();
         if (scale > 0)
             values[cell] -= exchange[k] / scale;
     }
@@ -5216,13 +4922,16 @@ void SurfaceRouter2D::copyCouplingFluxes(double* values) const noexcept {
 double SurfaceRouter2D::netSource(int cell) const noexcept {
     // Retain the solver's other source diagnostics and add only the native
     // exchange that is absent from its prescribed coupling RHS.
-    return state_.net_source[cell] + (couplingFlux(cell) - state_.coupling_flux[cell]);
+    const SurfaceStateData& st = state();
+    return st.net_source[cell] + (couplingFlux(cell) - st.coupling_flux[cell]);
 }
 
 void SurfaceRouter2D::copyNetSources(double* values) const noexcept {
     copyCouplingFluxes(values);
-    for (int i = 0; i < mesh_.n_cells(); ++i)
-        values[i] = state_.net_source[i] + (values[i] - state_.coupling_flux[i]);
+    const SurfaceStateData& st = state();
+    const MeshData& msh = mesh();
+    for (int i = 0; i < msh.n_cells(); ++i)
+        values[i] = st.net_source[i] + (values[i] - st.coupling_flux[i]);
 }
 
 double SurfaceRouter2D::totalExchangeFlow() const {
@@ -5271,12 +4980,17 @@ void SurfaceRouter2D::updateRainfall(SimulationContext& ctx) {
  * resized first.
  */
 void SurfaceRouter2D::gageRatesToCells(const SimulationContext& ctx,
-                                       const std::vector<double>& rates,
-                                       std::vector<double>& out) const {
+                                       const std::vector<double>& rates, std::vector<double>& out,
+                                       bool authored_view) const {
     const int n_gages = ctx.n_gages();
-    out.resize(static_cast<std::size_t>(mesh_.n_triangles()));
+    // AMR DYNAMIC: the report's rainfall is per authored cell, through the weights built on
+    // the authored centroids; the run's own field goes through interp_ on the run cells.
+    const bool authored = authored_view && amr_dynamic_;
+    const MeshData& msh = authored ? authored_mesh_ : mesh_;
+    const RainfallInterpolator& interp = authored ? authored_interp_ : interp_;
+    out.resize(static_cast<std::size_t>(msh.n_triangles()));
 
-    if (n_gages <= 0 || options_.rainfall_mode == RainfallMode::NONE) {
+    if (n_gages <= 0) {
         std::fill(out.begin(), out.end(), 0.0);
         return;
     }
@@ -5291,12 +5005,14 @@ void SurfaceRouter2D::gageRatesToCells(const SimulationContext& ctx,
     for (int g = 0; g < n_gages; ++g)
         rain_si[static_cast<std::size_t>(g)] = rates[static_cast<std::size_t>(g)] * to_ms;
 
-    if ((options_.rainfall_mode == RainfallMode::NATURAL_NEIGHBOUR ||
-         options_.rainfall_mode == RainfallMode::NEAREST_NEIGHBOUR) &&
-        interp_.ready()) {
+    if (options_.rainfall_mode == RainfallMode::NONE) {
+        std::fill(out.begin(), out.end(), 0.0);
+    } else if ((options_.rainfall_mode == RainfallMode::NATURAL_NEIGHBOUR ||
+                options_.rainfall_mode == RainfallMode::NEAREST_NEIGHBOUR) &&
+               interp.ready()) {
         // Natural-neighbour (Laplace) interpolation inside the gage hull, IDW
         // outside — applied as the precomputed per-cell sparse weighted sum.
-        interp_.apply(rain_si, out);
+        interp.apply(rain_si, out);
     } else {
         // SYSTEM mode (or no located gages): uniform = mean of all gages.
         double mean = 0.0;
@@ -5305,6 +5021,32 @@ void SurfaceRouter2D::gageRatesToCells(const SimulationContext& ctx,
         mean /= static_cast<double>(n_gages);
         std::fill(out.begin(), out.end(), mean);
     }
+
+    // [2D_RAINFALL]: the tagged cells take their own gage.
+    const TagRain& tagged = authored ? authored_tag_rain_ : tag_rain_;
+    for (std::size_t k = 0; k < tagged.cell.size(); ++k)
+        out[static_cast<std::size_t>(tagged.cell[k])] =
+            rain_si[static_cast<std::size_t>(tagged.gage[k])] * tagged.factor[k];
+}
+
+SurfaceRouter2D::TagRain SurfaceRouter2D::resolveTagRain(const SimulationContext& ctx,
+                                                         const MeshData& mesh) {
+    TagRain out;
+    if (ctx.rainfall_2d.empty())
+        return out;
+    std::unordered_map<std::string, const Rainfall2DRow*> row_of;
+    for (const auto& row : ctx.rainfall_2d)
+        row_of.emplace(row.tag, &row);
+    const int n = std::min(mesh.n_triangles(), static_cast<int>(mesh.tri_tag.size()));
+    for (int i = 0; i < n; ++i) {
+        const auto it = row_of.find(mesh.tri_tag[static_cast<std::size_t>(i)]);
+        if (it == row_of.end())
+            continue;
+        out.cell.push_back(i);
+        out.gage.push_back(it->second->gage);
+        out.factor.push_back(it->second->factor);
+    }
+    return out;
 }
 
 /**
@@ -5351,7 +5093,7 @@ void SurfaceRouter2D::reportRainfall(const SimulationContext& ctx, double report
     std::vector<double> rates(static_cast<std::size_t>(std::max(n_gages, 0)), 0.0);
     for (int g = 0; g < n_gages; ++g)
         rates[static_cast<std::size_t>(g)] = gage::getReportRainfallFromSeries(ctx, g, report_date);
-    gageRatesToCells(ctx, rates, out);
+    gageRatesToCells(ctx, rates, out, /*authored_view=*/true);
     for (std::size_t i = 0; i < out.size() && i < state_.rainfall_forced.size(); ++i) {
         if (state_.rainfall_forced[i] == 1)
             out[i] = state_.rainfall_force_val[i];
@@ -5568,6 +5310,47 @@ void SurfaceRouter2D::resolveBoundaryValues(SimulationContext& ctx, double t) {
 }
 
 /**
+ * @brief True when each cell's held rates are the whole of its rainfall and infiltration.
+ * @details Snow, a staged groundwater coupling, the RK2 rain receipts, frozen ground, an aquifer
+ * and an adapting mesh each add a host-side share or a per-cell rule; those runs keep the host
+ * passes. Every condition is fixed at initialize().
+ */
+bool SurfaceRouter2D::cellRatesAreWholeSource() const noexcept {
+    return !amr_dynamic_ && !common_stage_ && !subsurface_.active() && !state_.snow.active() &&
+           state_.rk2_rain_pending.empty() && state_.frost_open.empty();
+}
+
+/**
+ * @brief Offer the infiltration refresh to the solver's backend (ISurfaceSolver).
+ * @return false when the host commits and refreshes the rates itself.
+ */
+bool SurfaceRouter2D::refreshInfiltrationOnDevice(surface::InfilBank::Factors factors) {
+    if (!solver_ || !cellRatesAreWholeSource())
+        return false;
+    ISurfaceSolver::InfiltrationRefresh refresh;
+    refresh.export_history = [this](InfiltrationHistory& out) { infil_.exportHistory(out); };
+    refresh.dt = infil_elapsed_;
+    refresh.applied_memory = infil_.appliedMemory();
+    refresh.commit_span =
+        infil_.appliedMemory() && !infil_applied_since_.empty() ? infil_span_since_ : 0.0;
+    refresh.infil_factor = factors.infiltration;
+    refresh.recovery_factor = factors.recovery;
+    refresh.metres_per_foot = ucf::FT_TO_M;
+    refresh.feet_per_metre = 1.0 / ucf::FT_TO_M;
+    if (!infil_on_device_ && infil_offered_since_.size() == state_.infil_rate.size())
+        refresh.offered_since = &infil_offered_since_;
+    if (!solver_->refreshInfiltration(refresh)) {
+        if (infil_on_device_)
+            throw std::runtime_error("The 2D backend gave up the infiltration histories mid-run.");
+        return false;
+    }
+    infil_on_device_ = true;
+    if (refresh.commit_span > 0.0)
+        infil_span_since_ = 0.0;
+    return true;
+}
+
+/**
  * @brief Consume one completed surface batch's accepted receipts into SI water/report ledgers.
  * @param[in,out] ctx Matching mass_balance_2d and current native coupling_volume before queue
  * handoff.
@@ -5591,17 +5374,28 @@ void SurfaceRouter2D::accumulateMassBalance(SimulationContext& ctx, double dt) {
     // Each term is summed in ascending cell order. Applied evaporation is
     // already accumulated by the solver and needs no cell pass here.
     const bool do_infil = infil_.active() || common_stage_;
-    const bool track_cum = do_infil && infil_cum_applied_.size() == static_cast<std::size_t>(nt);
+    // Under AMR DYNAMIC on a coarse run mesh the infiltration ledgers are per authored cell (A5'
+    // D4): the pass keeps each run cell's applied depth and amrBookInfiltration() books it.
+    const bool amr_coarse = amr_dynamic_ && !run_.identity;
+    const bool track_cum =
+        do_infil && !amr_coarse && infil_cum_applied_.size() == static_cast<std::size_t>(nt);
     double rain_vol = 0.0, infil_vol = 0.0, storage = 0.0;
     const bool split_snow = subsurface_.active() && options_.rk2Stages() && state_.snow.active();
     double snow_rain_total = 0;
-    const bool route_aq = do_infil && cell_subcatch_.size() == static_cast<std::size_t>(nt) &&
+    const bool route_aq = do_infil && !amr_coarse &&
+                          cell_subcatch_.size() == static_cast<std::size_t>(nt) &&
                           !subcatch_recharge_.empty();
-    const bool track_coupling = coupling_cum_applied_.size() == static_cast<std::size_t>(nt);
+    // Under AMR DYNAMIC the coupling ledger is per authored cell (booked through the overlaps
+    // below), so it is sized by the authored mesh, not by the run.
+    const bool track_coupling =
+        coupling_cum_applied_.size() ==
+        static_cast<std::size_t>(amr_dynamic_ ? authored_mesh_.n_triangles() : nt);
     const bool track_memory =
-        do_infil && infil_applied_since_.size() == static_cast<std::size_t>(nt);
-    if (track_memory)
+        do_infil && !amr_coarse && infil_applied_since_.size() == static_cast<std::size_t>(nt);
+    if (track_memory || (amr_coarse && do_infil && !infil_applied_since_.empty()))
         infil_span_since_ += dt;
+    if (amr_coarse && do_infil)
+        amr_applied_run_.assign(static_cast<std::size_t>(nt), 0.0);
     // Track 3D (2026-11-27): the cells are visited in fixed blocks. Each cell writes only its
     // own rows, so the blocks run in parallel; the four domain totals are formed as block
     // partials summed in cell order, then added in block order, so the result does not depend
@@ -5618,14 +5412,19 @@ void SurfaceRouter2D::accumulateMassBalance(SimulationContext& ctx, double dt) {
     device_fold_request.block_partials = partials;
     device_fold_request.nblocks = nblocks;
     device_fold_request.infiltration = do_infil;
+    device_fold_request.dt = dt;
+    device_fold_request.rainfall = cellRatesAreWholeSource();
     const bool device_fold = solver_ && solver_->foldLedgers(device_fold_request);
     if (!device_fold)
         ensureHostSurface(ISurfaceSolver::kHostVolume); // the storage term reads every cell
+    // Nothing is left for the host when the device booked the rainfall and holds the offers.
+    const bool host_pass =
+        !(device_fold && device_fold_request.rainfall && (infil_on_device_ || !track_memory));
     const int mb_threads = route_aq ? 1 : std::max(1, std::min(options_.num_threads, nblocks));
 #if defined(SWMM_USE_OPENMP)
 #pragma omp parallel for schedule(static) num_threads(mb_threads) if (mb_threads > 1)
 #endif
-    for (int b = 0; b < nblocks; ++b) {
+    for (int b = 0; b < (host_pass ? nblocks : 0); ++b) {
         double rain_b = 0.0, infil_b = 0.0, storage_b = 0.0, snow_b = 0.0;
         const int i_end = std::min(nt, (b + 1) * kMassBalanceBlock);
         for (int i = b * kMassBalanceBlock; i < i_end; ++i) {
@@ -5636,7 +5435,9 @@ void SurfaceRouter2D::accumulateMassBalance(SimulationContext& ctx, double dt) {
                 common_stage_
                     ? std::max(0.0, state_.runtime_forcings.rate(1, i, state_.rainfall[ui]))
                     : state_.rainfall[ui];
-            if (split_snow) {
+            if (device_fold && device_fold_request.rainfall) {
+                // booked on the device
+            } else if (split_snow) {
                 rain_cum_[ui] += rain_rate * weather_area * dt;
                 snow_b += state_.snow.owns(i) ? state_.snow.ledgers()[ui].liquid : rain_cum_[ui];
             } else if (!state_.rk2_rain_pending.empty()) {
@@ -5647,11 +5448,12 @@ void SurfaceRouter2D::accumulateMassBalance(SimulationContext& ctx, double dt) {
             } else {
                 rain_b +=
                     (state_.snow.owns(i) ? state_.liquidRainfall(i) : rain_rate) * weather_area;
-                rain_cum_[ui] += rain_rate * weather_area * dt;
+                if (!amr_dynamic_)
+                    rain_cum_[ui] += rain_rate * weather_area * dt;
             }
             // The offered infiltration of the memory reads host arrays only, so it stays here
             // whichever side folds the applied ledgers.
-            if (do_infil && track_memory)
+            if (do_infil && track_memory && !infil_on_device_)
                 infil_offered_since_[ui] += state_.infil_rate[ui] * dt;
             if (device_fold)
                 continue; // the backend consumed the applied ledgers and summed the storage
@@ -5669,6 +5471,8 @@ void SurfaceRouter2D::accumulateMassBalance(SimulationContext& ctx, double dt) {
                     infil_b += applied * area;
                     if (track_cum)
                         infil_cum_applied_[ui] += applied;
+                    if (amr_coarse)
+                        amr_applied_run_[ui] = applied;
                     // U3: the SUBCATCH_AQUIFER share is booked to its subcatchment
                     // here, from the same applied depth, so the recharge and the
                     // 2D ledger can never disagree.
@@ -5688,13 +5492,24 @@ void SurfaceRouter2D::accumulateMassBalance(SimulationContext& ctx, double dt) {
             // accumulators that cancel a flip-flopping point to nothing.
             if (track_coupling) {
                 // Managed returns have their own aquifer ledger, not a 1D spill.
-                if (!common_stage_)
+                if (amr_dynamic_) {
+                    // Per authored cell. A coupling cell is pinned, so it is one authored cell;
+                    // the shares cover a run cell that is not.
+                    if (state_.coupling_applied[ui] != 0.0)
+                        for (int p = run_.overlaps.offset[ui]; p < run_.overlaps.offset[ui + 1];
+                             ++p)
+                            coupling_cum_applied_[static_cast<std::size_t>(
+                                run_.overlaps.authored[static_cast<std::size_t>(p)])] +=
+                                state_.coupling_applied[ui] *
+                                run_.overlaps.fraction[static_cast<std::size_t>(p)];
+                } else if (!common_stage_)
                     coupling_cum_applied_[ui] += state_.coupling_applied[ui];
                 state_.coupling_applied[ui] = 0.0;
             }
             storage_b += state_.volume[ui];
         }
-        partials[4 * b] = rain_b;
+        if (!(device_fold && device_fold_request.rainfall))
+            partials[4 * b] = rain_b;
         if (!device_fold) {
             partials[4 * b + 1] = infil_b;
             partials[4 * b + 2] = storage_b;
@@ -5707,6 +5522,16 @@ void SurfaceRouter2D::accumulateMassBalance(SimulationContext& ctx, double dt) {
         storage += partials[4 * b + 2];
         snow_rain_total += partials[4 * b + 3];
     }
+    if (amr_dynamic_) {
+        // rain_cum_ is per authored cell (plan §3.3): each authored cell takes the rate of the
+        // run cell holding it over its own area, so the sum is still the ledger's rainfall_in.
+        const auto na = static_cast<std::size_t>(authored_mesh_.n_triangles());
+        for (std::size_t a = 0; a < na; ++a)
+            rain_cum_[a] += state_.rainfall[static_cast<std::size_t>(run_.run_of_authored[a])] *
+                            authored_mesh_.tri_area[a] * dt;
+    }
+    if (amr_coarse && do_infil)
+        amrBookInfiltration(dt);
 
     // Rainfall inflow (m³): rainfall is m/s after forcings are applied.
     if (split_snow)
@@ -5868,6 +5693,1132 @@ void SurfaceRouter2D::renameLandUse(const std::string& from, const std::string& 
         for (auto& use : r.uses)
             if (sameName(use.first, from))
                 use.first = to;
+}
+
+/**
+ * @brief Construct the time integrator when there is none, then initialize it on mesh_ and
+ * state_: the pins of the outfall and lid cells, the host reader cells and the ledger
+ * bindings. initialize() calls it once; an AMR DYNAMIC adapt resets solver_ and calls it
+ * again on the new run mesh, so the backend messages are issued only the first time.
+ */
+void SurfaceRouter2D::attachSolver(SimulationContext& ctx) {
+    const bool porous_heat_requested =
+        ctx.options.heat_transport && options_.groundwater != 0 && !aquifer_cfg_.empty() &&
+        gw_.options.thermal_model == "POROUS_EQUILIBRIUM" && gw_.options.transport_temperature;
+    const bool gw_wanted =
+        options_.groundwater < 0 ? !aquifer_cfg_.empty() : options_.groundwater > 0;
+    const bool groundwater_requested = gw_wanted && !aquifer_cfg_.empty();
+    const bool announce = !solver_announced_;
+    solver_announced_ = true;
+    if (!solver_) {
+        // What this model needs of a plugin solver. Anything the Kokkos
+        // marcher lacks (SurfaceCapabilities.hpp) runs on the CPU marcher,
+        // loudly, rather than silently losing a process or a transport row.
+        // The condition initializeMeshHeat() enables surface heat exchange on.
+        const bool surface_heat_requested =
+            options_.coupled_heat && ctx.options.heat_transport && state_.transport.temp_row >= 0;
+        // AMR DYNAMIC (A5'): the transfer carries the water, the momentum and the species
+        // mass; the temperature row, surface heat and 2D groundwater stay outside it.
+        if (amr_dynamic_ &&
+            (state_.transport.temp_row >= 0 || surface_heat_requested || groundwater_requested ||
+             porous_heat_requested || (options_.coupled_heat && ctx.options.heat_transport)))
+            throw std::runtime_error("[2D_OPTIONS] AMR DYNAMIC does not run with the overland "
+                                     "temperature row, surface heat or 2D groundwater in this "
+                                     "release.");
+        const std::uint64_t required =
+            requiredSurfaceCapabilities(options_, mesh_.n_quads() != 0, state_.transport.active(),
+                                        groundwater_requested, porous_heat_requested,
+                                        surface_heat_requested) |
+            (ctx.coupled_lid_nodes.empty() ? 0 : OPENSWMM_GPU_CAP_SEALED_LIDS);
+        std::vector<std::string> plugin_notes;
+        solver_ = makeSurfaceSolver(options_, &backend_name_, mesh_.n_triangles(), required,
+                                    &plugin_notes);
+        // A plugin the search found but could not use was visible on stderr only;
+        // a GUI user saw the run go to the next candidate without a word.
+        for (const auto& note : plugin_notes)
+            if (announce)
+                thread_warnings_.emplace_back("2D solver: " + note + "; " + backend_name_ +
+                                              " used");
+        // Say which solver this run is on. Rides the advisory-warning path
+        // (code 0) with the thread notices, so it reaches the .rpt and the
+        // GUI's warning callback — the backend choice used to be visible on
+        // stderr only, and not at all when AUTO refused the plugin.
+        const char* closure = options_.momentum == Momentum2D::FULL_SWE         ? "FULL_SWE"
+                              : options_.momentum == Momentum2D::DIFFUSIVE_WAVE ? "DIFFUSIVE_WAVE"
+                                                                                : "LOCAL_INERTIAL";
+        const std::uint64_t lacking = required & ~kKokkosSurfaceCapabilities;
+        const std::string reason =
+            !lacking ? std::string()
+            : porous_heat_requested && !state_.transport.active()
+                ? std::string(" — porous-ground heat requires the CPU marcher")
+            : groundwater_requested ? std::string(" — 2D groundwater requires the CPU marcher")
+                                    : " — the GPU/Kokkos plugin does not implement " +
+                                          surfaceCapabilityNames(lacking) + "; CPU marcher used";
+        char buf[640];
+        std::snprintf(buf, sizeof buf,
+                      "2D solver: %s; MOMENTUM_EQUATION %s; LTS_TIERS %d; %d cells "
+                      "(%d quads)%s",
+                      backend_name_.c_str(), closure, options_.lts_tiers, mesh_.n_triangles(),
+                      mesh_.n_quads(), reason.c_str());
+        if (announce)
+            thread_warnings_.emplace_back(buf);
+        if (announce && options_.flux_precision == 1) {
+            const bool applied =
+                options_.momentum == Momentum2D::FULL_SWE && options_.reconstruction_order == 1 &&
+                (backend_name_.rfind("omp", 0) == 0 || backend_name_.rfind("cuda", 0) == 0 ||
+                 backend_name_.rfind("hip", 0) == 0 || backend_name_.rfind("sycl", 0) == 0);
+            thread_warnings_.emplace_back(
+                applied ? "2D solver: FLUX_PRECISION SINGLE: face fluxes are solved in single "
+                          "precision; results differ slightly from DOUBLE."
+                        : "2D solver: FLUX_PRECISION SINGLE has no effect here: it applies to "
+                          "MOMENTUM_EQUATION FULL_SWE with RECONSTRUCTION_ORDER 1 on the OMP, "
+                          "CUDA, HIP and SYCL backends.");
+        }
+        if (announce && options_.momentumPhysics()) {
+            std::snprintf(
+                buf, sizeof buf,
+                "2D optional momentum: f=%.17g s^-1; turbulence=%s; Cs=%.17g; mixing-length c=%.17g; "
+                "background nu=%.17g m2/s; interior eddy-viscosity stress; selected quadratic wall traction; "
+                "accepted cell velocities.",
+                options_.coriolisParameter(), turbulenceName(options_.turbulence),
+                options_.smagorinsky_cs, options_.mixing_length_coefficient,
+                options_.eddy_viscosity_background);
+            thread_warnings_.emplace_back(buf);
+        }
+        if (announce && options_.wind_stress) {
+            std::snprintf(buf, sizeof buf,
+                          "2D wind stress: wind from [TIMESERIES] %s (speed, %s) and %s "
+                          "(from-bearing, deg); drag %s (Cd %.4g, cap %.4g); rho_air/rho_water "
+                          "%.5g/%.5g; full stress from %.4g m depth.",
+                          options_.wind_speed_series.c_str(), options_.wind_speed_units.c_str(),
+                          options_.wind_direction_series.c_str(),
+                          options_.wind_drag == WindDrag2D::CONSTANT ? "CONSTANT" : "WU1982",
+                          options_.wind_cd, options_.wind_cd_max, options_.wind_air_density,
+                          options_.wind_water_density, options_.wind_min_depth);
+            thread_warnings_.emplace_back(buf);
+        }
+    }
+    options_.water_heat_capacity =
+        ctx.options.heat_transport && ((options_.coupled_heat && state_.transport.temp_row >= 0) ||
+                                       (options_.groundwater != 0 && !aquifer_cfg_.empty() &&
+                                        gw_.options.thermal_model == "POROUS_EQUILIBRIUM" &&
+                                        gw_.options.transport_temperature))
+            ? ctx.options.water_density * ctx.options.water_specific_heat
+            : runtimeWaterHeatCapacity;
+    if (!(options_.water_heat_capacity > 0) || !std::isfinite(options_.water_heat_capacity))
+        throw std::runtime_error(
+            "[2D heat] Water density and specific heat must give a finite positive capacity.");
+    if (amr_adopt_edges_) {
+        amr_adopt_edges_ = false;
+        if (auto* m = dynamic_cast<ExplicitInertialSolver*>(solver_.get()))
+            m->adoptEdges(std::move(amr_spare_edges_));
+    }
+    solver_->initialize(mesh_, state_, options_);
+    // Outfall transfers land in these cells between advances; every backend
+    // keeps them active on tier zero. The GPU backend used to miss the pins,
+    // which put Bellinge's outfall and drain flows percent apart from the CPU.
+    {
+        std::vector<int> cells;
+        for (const auto& cp : coupling_points_) {
+            if (!cp.is_outfall)
+                continue;
+            if (cp.vertex_idx < 0)
+                cells.push_back(cp.cell_idx);
+            else
+                for (int p = mesh_.vert_stencil_ptr[cp.vertex_idx];
+                     p < mesh_.vert_stencil_ptr[cp.vertex_idx + 1]; ++p)
+                    cells.push_back(mesh_.vert_stencil_idx[p]);
+        }
+        // So do the ponds of capped lids (applyLidReleases).
+        cells.insert(cells.end(), lid_release_cell_.begin(), lid_release_cell_.end());
+        solver_->pinExternalSourceCells(cells);
+        // Plan S4: the cells host readers touch between windows (the sparse gather of section
+        // 6.5): every coupling point's cell or vertex stencil, the outfall cells above included.
+        std::vector<int> readers = cells;
+        for (const auto& cp : coupling_points_) {
+            if (cp.vertex_idx < 0)
+                readers.push_back(cp.cell_idx);
+            else
+                for (int p = mesh_.vert_stencil_ptr[cp.vertex_idx];
+                     p < mesh_.vert_stencil_ptr[cp.vertex_idx + 1]; ++p)
+                    readers.push_back(mesh_.vert_stencil_idx[p]);
+        }
+        solver_->registerHostCells(readers);
+    }
+    // Plan S3: a backend that keeps the ledgers on the device mirrors these vectors from here on
+    // and folds the applied ledgers into them at every mass-balance read. The vectors are
+    // members, so binding them before they are sized is sound.
+    ISurfaceSolver::LedgerBindings ledgers;
+    ledgers.infil_cumulative = &infil_cum_applied_;
+    ledgers.infil_applied_since = &infil_applied_since_;
+    ledgers.coupling_cumulative = &coupling_cum_applied_;
+    ledgers.subcatch_recharge = &subcatch_recharge_;
+    ledgers.cell_subcatch = &cell_subcatch_;
+    ledgers.rain_cumulative = &rain_cum_;
+    solver_->bindLedgers(ledgers);
+}
+
+/**
+ * @brief Build the coupling points on the current mesh_ and resolve them: the COUPLING_CD
+ * default, the map rows of nodes that do not couple (dropped), each junction's exchange
+ * structure, an outfall's SPREAD and TAILWATER_RELAX, and the COUPLING_AREA AUTO exchange area.
+ * initialize() calls it once with the warnings; an AMR DYNAMIC adapt calls it again on the new
+ * run mesh without them, so the points an adapt rebuilds carry the same resolved values.
+ */
+void SurfaceRouter2D::resolveCouplingPoints(SimulationContext& ctx, bool announce) {
+    const std::size_t n_warnings = ctx.warnings.size();
+    const double mesh_to_si =
+        ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units)) == 0 ? ucf::FT_TO_M : 1.0;
+
+    // Build coupling point descriptors. A point whose map row did not author
+    // a CD takes [2D_OPTIONS] COUPLING_CD (resolved here, after every input
+    // section and API edit has landed, so section order does not matter).
+    // COUPLING_CD <= 0 would shut every such row; until the option was
+    // applied those rows ran at 0.65 (and the GUI could write a 0), so a
+    // non-positive value keeps 0.65 with a warning.
+    coupling_points_ = buildCouplingPoints(mesh_, ctx);
+    const double cd_default = options_.coupling_cd > 0.0 ? options_.coupling_cd : 0.65;
+    std::size_t cd_fallbacks = 0;
+    for (auto& cp : coupling_points_)
+        if (!cp.cd_authored) {
+            cp.cd = cd_default;
+            ++cd_fallbacks;
+        }
+    if (!(options_.coupling_cd > 0.0) && cd_fallbacks > 0) {
+        char buf[200];
+        std::snprintf(buf, sizeof(buf),
+                      "2D_OPTIONS COUPLING_CD %g is not a discharge coefficient; "
+                      "%zu coupling point(s) without a CD use 0.65.",
+                      options_.coupling_cd, cd_fallbacks);
+        ctx.warnings.push_back(buf);
+    }
+
+    // [2D_NODE_COUPLING]: a node's coupling type decides whether its map rows
+    // couple at all. Rows are checked against the node class here (a node's
+    // type can change after the row was read), map rows naming a NONE node
+    // are dropped with one warning, and a node AUTHORED as coupleable that no
+    // map row names is reported — a stale mapping — without failing the run.
+    {
+        const auto& rows = ctx.node_coupling_2d;
+        std::vector<int> row_of_node(static_cast<std::size_t>(ctx.n_nodes()), -1);
+        for (int r = 0; r < rows.count(); ++r) {
+            const int n = rows.node[static_cast<std::size_t>(r)];
+            const auto why =
+                nodecoupling2d::checkType(ctx, n, rows.type[static_cast<std::size_t>(r)]);
+            if (!why.empty())
+                throw std::runtime_error("[2D_NODE_COUPLING] node '" + ctx.node_names.name_of(n) +
+                                         "': " + why);
+            row_of_node[static_cast<std::size_t>(n)] = r;
+        }
+        auto type_of = [&](int n) {
+            const int r = row_of_node[static_cast<std::size_t>(n)];
+            return r >= 0 ? rows.type[static_cast<std::size_t>(r)]
+                          : nodecoupling2d::defaultType(ctx, n);
+        };
+        auto first_names = [&](const std::vector<int>& nodes) {
+            std::string s;
+            for (std::size_t i = 0; i < nodes.size() && i < 8; ++i)
+                s += (i ? ", " : "") + ctx.node_names.name_of(nodes[i]);
+            return nodes.size() > 8 ? s + ", ..." : s;
+        };
+
+        std::vector<int> ignored;
+        std::vector<std::uint8_t> mapped(static_cast<std::size_t>(ctx.n_nodes()), 0);
+        coupling_points_.erase(
+            std::remove_if(coupling_points_.begin(), coupling_points_.end(),
+                           [&](const CouplingPoint& cp) {
+                               if (type_of(cp.node_idx) != NodeCoupling2DType::NONE) {
+                                   mapped[static_cast<std::size_t>(cp.node_idx)] = 1;
+                                   return false;
+                               }
+                               if (std::find(ignored.begin(), ignored.end(), cp.node_idx) ==
+                                   ignored.end())
+                                   ignored.push_back(cp.node_idx);
+                               return true;
+                           }),
+            coupling_points_.end());
+        if (!ignored.empty())
+            ctx.warnings.push_back(
+                "WARNING: 2D map rows ignored for " + std::to_string(ignored.size()) +
+                " node(s) that are not coupleable ([2D_NODE_COUPLING] type NONE, "
+                "explicit or the inlet/virtual-junction default): " +
+                first_names(ignored));
+
+        std::vector<int> unmapped;
+        for (int r = 0; r < rows.count(); ++r) {
+            const int n = rows.node[static_cast<std::size_t>(r)];
+            if (rows.type[static_cast<std::size_t>(r)] != NodeCoupling2DType::NONE &&
+                !mapped[static_cast<std::size_t>(n)])
+                unmapped.push_back(n);
+        }
+        if (!unmapped.empty())
+            ctx.warnings.push_back("WARNING: " + std::to_string(unmapped.size()) +
+                                   " node(s) authored as coupleable in [2D_NODE_COUPLING] have no "
+                                   "[2D_VERTEX_NODE_MAP] / [2D_TRIANGLE_NODE_MAP] row and do not "
+                                   "couple: " +
+                                   first_names(unmapped));
+
+        // Exchange law, structure and coefficients of every junction point
+        // (the ORIFICE law keeps its map-row cd/area and returns early); an
+        // outfall's SPREAD (project length → m) and TAILWATER_RELAX (s).
+        for (auto& cp : coupling_points_) {
+            const int row = row_of_node[static_cast<std::size_t>(cp.node_idx)];
+            if (cp.is_outfall) {
+                if (row < 0)
+                    continue;
+                const auto& p = rows.params[static_cast<std::size_t>(row)];
+                const double spread = p[static_cast<std::size_t>(NodeCoupling2DKey::SPREAD)];
+                const double relax =
+                    p[static_cast<std::size_t>(NodeCoupling2DKey::TAILWATER_RELAX)];
+                if (spread > 0.0)
+                    cp.spread = spread * mesh_to_si;
+                if (relax > 0.0)
+                    cp.tw_relax = relax;
+                continue;
+            }
+            resolveExchangeStructure(cp, mesh_, ctx, options_, row, type_of(cp.node_idx),
+                                     mesh_to_si);
+        }
+    }
+
+    // An outfall with no incident hydraulic link cannot exchange through the
+    // network, but it can still be fed: a subcatchment whose outlet it is, an
+    // [INFLOWS] or [DWF] row, RDII, groundwater, an LID drain or an API lateral
+    // inflow. Such an outfall couples one way (plan
+    // LINKLESS_OUTFALL_2D_DISCHARGE_2026-12-21): its net inflow discharges onto
+    // its mapped cells, while the surface is not its tailwater and cannot drain
+    // into it (no link could carry the water). Mark it, without rewriting input.
+    std::vector<unsigned char> has_link(static_cast<std::size_t>(ctx.n_nodes()), 0);
+    for (int j = 0; j < ctx.n_links(); ++j) {
+        if (ctx.links.node1[j] >= 0)
+            has_link[ctx.links.node1[j]] = 1;
+        if (ctx.links.node2[j] >= 0)
+            has_link[ctx.links.node2[j]] = 1;
+    }
+    std::unordered_set<int> warned_outfalls;
+    for (auto& cp : coupling_points_) {
+        if (!cp.is_outfall || has_link[cp.node_idx])
+            continue;
+        cp.discharge_only = true;
+        if (warned_outfalls.insert(cp.node_idx).second)
+            ctx.warnings.push_back(
+                "WARNING: outfall '" + ctx.node_names.name_of(cp.node_idx) +
+                "' has no incident hydraulic link; its 2D coupling is one-way: the node's "
+                "inflow discharges onto its mapped cells, the surface is not its tailwater "
+                "and cannot drain into it.");
+    }
+
+    // COUPLING_AREA AUTO: derive the exchange area from the largest
+    // connected conduit. Applies to EVERY junction point — the option
+    // is the escape hatch for files that baked in a constant default
+    // (GUI mappers wrote 2.0 m², 10–300× above the pipes on real
+    // models, driving the fill-and-spill churn the warning below
+    // describes), and those tokens are indistinguishable from intent.
+    // Authored values govern whenever AUTO is not requested.
+    // WEIR_ORIFICE points size from their structure instead.
+    const std::vector<double> a_pipe_max_m2 = largestConduitAreaM2(ctx, options_);
+    for (auto& cp : coupling_points_) {
+        if (cp.is_outfall)
+            continue;
+        const double a_pipe_max = a_pipe_max_m2[static_cast<std::size_t>(cp.node_idx)];
+        if (options_.coupling_area_auto && a_pipe_max > 0.0 &&
+            cp.law == static_cast<int8_t>(CouplingLaw2D::ORIFICE))
+            cp.area = std::clamp(1.25 * a_pipe_max, 0.05, 2.0);
+    }
+    if (!announce)
+        ctx.warnings.resize(n_warnings); // said once, at initialize()
+}
+
+/**
+ * @brief The node side of the coupling on the current mesh_ and coupling_points_: the
+ * above-rim pond mode of the coupled junctions, the live in-marcher exchange points (one cell
+ * each), the COUPLING_HEAD sampling cells, and the cells a capped lid's pond lands on.
+ * initialize() calls it once with the warnings; an AMR DYNAMIC adapt calls it again on the
+ * new run mesh without them. Everything it writes is rebuilt from scratch, so a repeated call
+ * is sound; ctx.nodes.ponded_area, which the footprint pass above it accumulates, is not
+ * touched here.
+ */
+void SurfaceRouter2D::buildNodeCoupling(SimulationContext& ctx, bool announce) {
+    const double area_2d_to_1d = options_.len_2d_to_1d * options_.len_2d_to_1d;
+    ctx.coupled_pond_area.clear();
+    ctx.coupled_pond_band.clear();
+    pond_track_ptr_.clear();
+    pond_track_cell_.clear();
+    pond_track_share_.clear();
+    pond_chamber_ft2_.clear();
+    {
+        const auto mode = options_.coupling_pond_mode;
+        const double band_m = options_.coupling_rim_band >= 0.0
+                                  ? options_.coupling_rim_band
+                                  : (mode == CouplingPondMode2D::FOOTPRINT ? 0.0 : 0.05);
+        const bool configured = mode != CouplingPondMode2D::FOOTPRINT || band_m > 0.0;
+        if (configured && ctx.options.routing_model != RoutingModel::DYNWAVE) {
+            if (announce)
+                ctx.warnings.push_back(
+                    "WARNING: COUPLING_POND_MODE / COUPLING_RIM_BAND apply to dynamic "
+                    "wave routing; coupled junctions keep the footprint step.");
+        } else if (configured) {
+            const auto n = static_cast<std::size_t>(ctx.n_nodes());
+            std::vector<double> chamber_m2(n, 0.0);
+            for (const auto& cp : coupling_points_)
+                if (!cp.is_outfall) {
+                    auto& c = chamber_m2[static_cast<std::size_t>(cp.node_idx)];
+                    c = std::max(c, cp.chamber_area);
+                }
+            ctx.coupled_pond_area.assign(n, 0.0);
+            ctx.coupled_pond_band.assign(n, band_m * options_.len_2d_to_1d);
+            pond_chamber_ft2_.assign(n, 0.0);
+            for (std::size_t i = 0; i < n; ++i) {
+                if (!ctx.coupled_node[i])
+                    continue;
+                const double chamber =
+                    chamber_m2[i] > 0.0 ? chamber_m2[i] * area_2d_to_1d : ctx.nodes.ponded_area[i];
+                pond_chamber_ft2_[i] = chamber;
+                ctx.coupled_pond_area[i] =
+                    (mode == CouplingPondMode2D::FOOTPRINT) ? ctx.nodes.ponded_area[i] : chamber;
+            }
+            if (mode == CouplingPondMode2D::TRACKING) {
+                // Each coupled node tracks the median-dual share of the cells
+                // around its coupling points (the footprint, cell by cell).
+                std::vector<std::vector<std::pair<int, double>>> cells(n);
+                for (const auto& cp : coupling_points_) {
+                    if (cp.is_outfall)
+                        continue;
+                    auto& list = cells[static_cast<std::size_t>(cp.node_idx)];
+                    if (cp.vertex_idx >= 0) {
+                        for (int k = mesh_.vert_stencil_ptr[cp.vertex_idx];
+                             k < mesh_.vert_stencil_ptr[cp.vertex_idx + 1]; ++k) {
+                            const int c = mesh_.vert_stencil_idx[k];
+                            list.emplace_back(c, mesh_.tri_area[c] / mesh_.cell_vertex_count(c));
+                        }
+                    } else {
+                        list.emplace_back(cp.cell_idx, mesh_.tri_area[cp.cell_idx]);
+                    }
+                }
+                pond_track_ptr_.assign(n + 1, 0);
+                for (std::size_t i = 0; i < n; ++i) {
+                    for (const auto& [c, share] : cells[i]) {
+                        pond_track_cell_.push_back(c);
+                        pond_track_share_.push_back(share);
+                    }
+                    pond_track_ptr_[i + 1] = static_cast<int>(pond_track_cell_.size());
+                }
+            }
+        }
+    }
+
+    // Live in-marcher exchange points: the marcher evaluates the orifice law
+    // per 2D substep against live surface heads, so every non-outfall coupling
+    // point becomes a SINGLE-CELL point (the lowest-bed incident cell, where
+    // water pools — the wet/dry ramp then reflects the real pond, not an
+    // incidentally-dry neighbour). Copied AFTER the COUPLING_AREA AUTO pass
+    // above so the live exchange sees the derived areas, and published on the
+    // state BEFORE solver_->initialize(). Outfall coupling stays on the
+    // batch-accumulated injection path.
+    {
+        node_coupling_points_.clear();
+        coupling_head_cells_.clear();
+        // COUPLING_HEAD sampling cells. VERTEX: the cells around the mapped
+        // vertex. STENCIL_WET_MEAN: the cells whose centroid lies within
+        // max(structure diameter, cell size) of the point (a manhole-area
+        // average), gathered outward from the point's own cells.
+        std::vector<char> seen(static_cast<std::size_t>(mesh_.n_cells()), 0);
+        auto add_head_cells = [&](const CouplingPoint& cp, int cell) {
+            std::vector<int> start;
+            if (cp.vertex_idx >= 0)
+                for (int k = mesh_.vert_stencil_ptr[cp.vertex_idx];
+                     k < mesh_.vert_stencil_ptr[cp.vertex_idx + 1]; ++k)
+                    start.push_back(mesh_.vert_stencil_idx[k]);
+            else
+                start.push_back(cell);
+            if (options_.coupling_head == CouplingHead2D::VERTEX) {
+                if (cp.vertex_idx >= 0)
+                    coupling_head_cells_.insert(coupling_head_cells_.end(), start.begin(),
+                                                start.end());
+                return;
+            }
+            const double cx = cp.vertex_idx >= 0 ? mesh_.vx[cp.vertex_idx] : mesh_.tri_cx[cell];
+            const double cy = cp.vertex_idx >= 0 ? mesh_.vy[cp.vertex_idx] : mesh_.tri_cy[cell];
+            const double d_struct = cp.law == static_cast<int8_t>(CouplingLaw2D::WEIR_ORIFICE)
+                                        ? cp.geo.l_weir / constants::PI_EXACT
+                                        : 2.0 * std::sqrt(cp.area / constants::PI_EXACT);
+            const double r = std::max(d_struct, std::sqrt(mesh_.tri_area[cell]));
+            constexpr std::size_t kMaxCells = 256;
+            std::vector<int> queue = start, marked = start;
+            for (int c : start)
+                seen[static_cast<std::size_t>(c)] = 1;
+            for (std::size_t q = 0; q < queue.size() && q < kMaxCells; ++q) {
+                const int c = queue[q];
+                for (int k = 0; k < mesh_.cell_vertex_count(c); ++k) {
+                    const int nb = mesh_.cell_neighbour(c, k);
+                    if (nb < 0 || seen[static_cast<std::size_t>(nb)])
+                        continue;
+                    seen[static_cast<std::size_t>(nb)] = 1;
+                    marked.push_back(nb);
+                    const double dx = mesh_.tri_cx[nb] - cx, dy = mesh_.tri_cy[nb] - cy;
+                    if (dx * dx + dy * dy <= r * r)
+                        queue.push_back(nb);
+                }
+            }
+            for (int c : marked)
+                seen[static_cast<std::size_t>(c)] = 0;
+            if (queue.size() > kMaxCells)
+                queue.resize(kMaxCells);
+            coupling_head_cells_.insert(coupling_head_cells_.end(), queue.begin(), queue.end());
+        };
+        for (auto& cp : coupling_points_) {
+            if (cp.is_outfall) {
+                // An outfall's tailwater samples the same way (plan §6 O3). A
+                // discharge-only outfall has no tailwater to sample.
+                if (!cp.discharge_only && options_.coupling_head != CouplingHead2D::CELL) {
+                    cp.head_begin = static_cast<int>(coupling_head_cells_.size());
+                    add_head_cells(cp, cp.cell_idx);
+                    cp.head_end = static_cast<int>(coupling_head_cells_.size());
+                }
+                continue;
+            }
+            CouplingPoint sc = cp;
+            if (options_.coupling_head != CouplingHead2D::CELL) {
+                sc.head_begin = static_cast<int>(coupling_head_cells_.size());
+                add_head_cells(cp, cp.cell_idx);
+                sc.head_end = static_cast<int>(coupling_head_cells_.size());
+            }
+            if (cp.vertex_idx >= 0) {
+                const int v = cp.vertex_idx;
+                const int s = mesh_.vert_stencil_ptr[v];
+                const int e = mesh_.vert_stencil_ptr[v + 1];
+                int lo = cp.cell_idx;
+                double zlo = (lo >= 0) ? mesh_.tri_cz[lo] : 1.0e300;
+                for (int k = s; k < e; ++k) {
+                    const int t = mesh_.vert_stencil_idx[k];
+                    if (mesh_.tri_cz[t] < zlo) {
+                        zlo = mesh_.tri_cz[t];
+                        lo = t;
+                    }
+                }
+                sc.cell_idx = lo;
+                sc.vertex_idx = -1;
+            }
+            node_coupling_points_.push_back(sc);
+        }
+        state_.coupling_head_cells = coupling_head_cells_.empty() ? nullptr : &coupling_head_cells_;
+        if (!node_coupling_points_.empty()) {
+            state_.node_coupling = &node_coupling_points_;
+            state_.nodes_1d = &ctx.nodes;
+            state_.node_pond_base = (ctx.options.routing_model == RoutingModel::DYNWAVE)
+                                        ? &ctx.nodes.rpt_full_volume
+                                        : &ctx.nodes.full_volume;
+            state_.node_spill_volume = nullptr;
+            if (ctx.options.routing_model == RoutingModel::DYNWAVE) {
+                node_spill_volume_.assign(static_cast<std::size_t>(ctx.n_nodes()), 0.0);
+                state_.node_spill_volume = &node_spill_volume_;
+            }
+        }
+    }
+    auto& lid_nodes = ctx.coupled_lid_nodes;
+    std::sort(lid_nodes.begin(), lid_nodes.end());
+    state_.node_lid_sealed = lid_nodes.empty() ? nullptr : &ctx.coupled_lid_sealed;
+    // The cells a capped lid's pond lands on: its node's coupling cells, for every lid that
+    // can be capped (a finite blowout duration). Pinned with the outfall cells below.
+    lid_release_node_.clear();
+    lid_release_ptr_.assign(1, 0);
+    lid_release_cell_.clear();
+    for (const int n : lid_nodes) {
+        if (!(ctx.coupled_blowout_duration[static_cast<std::size_t>(n)] > 0.0))
+            continue;
+        const auto begin = lid_release_cell_.size();
+        for (const auto& cp : node_coupling_points_)
+            if (cp.node_idx == n && cp.cell_idx >= 0 &&
+                std::find(lid_release_cell_.begin() + static_cast<std::ptrdiff_t>(begin),
+                          lid_release_cell_.end(), cp.cell_idx) == lid_release_cell_.end())
+                lid_release_cell_.push_back(cp.cell_idx);
+        if (lid_release_cell_.size() == begin)
+            continue;
+        lid_release_node_.push_back(n);
+        lid_release_ptr_.push_back(static_cast<int>(lid_release_cell_.size()));
+    }
+    lid_node_names_.clear();
+    for (const int n : lid_nodes)
+        lid_node_names_.push_back(ctx.node_names.name_of(n));
+    if (announce && !lid_nodes.empty()) {
+        std::string names;
+        for (std::size_t k = 0; k < lid_nodes.size() && k < 5; ++k)
+            names += (k ? ", " : "") + ctx.node_names.name_of(lid_nodes[k]);
+        if (lid_nodes.size() > 5)
+            names += ", ...";
+        ctx.warnings.push_back(
+            "NOTE: " + std::to_string(lid_nodes.size()) +
+            " 2D-coupled node(s) have SurDepth > 0 and start with a sealed lid (" + names +
+            "): no ponding or exchange with the mesh until the head reaches rim + SurDepth; "
+            "then the lid blows out and the node ponds and exchanges at the rim for its "
+            "BLOWOUT_DURATION (COUPLING_BLOWOUT_DURATION by default), after which it is "
+            "capped again.");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// AMR DYNAMIC (plans/2D_AMR_COARSENING_REFRAME_PLAN_2026-12-19.md §3.2–3.3, §4; A3')
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * @brief Attach the [2D_REFINEMENT] forest to the authored mesh and start on the identity run
+ * mesh. Called from initialize() after every authored column, row and boundary slot has
+ * landed and before the water is seeded; mesh_ stays the authored mesh until the first adapt.
+ */
+void SurfaceRouter2D::amrAttach(SimulationContext& ctx, double mesh_to_si) {
+    forest_ = std::make_unique<RefinementForest>(attachForest(mesh_));
+    authored_mesh_ = mesh_;
+    pinned_authored_ = pinnedAuthoredCells(authored_mesh_, &boundary_, {});
+    authored_run_ = buildRunMesh(*forest_, authored_mesh_, pinned_authored_);
+    if (!authored_run_.identity)
+        throw std::logic_error("AMR DYNAMIC: the attached forest's run mesh is not the authored "
+                               "mesh");
+    run_ = authored_run_;
+    (void)forest_->takeChangedNodes(); // the record of changed nodes starts with this run mesh
+    amr_dynamic_ = true;
+    amrRefreshLevels();
+    amr_streak_.assign(static_cast<std::size_t>(forest_->nodeCount()), 0);
+    amr_gage_to_si_ = mesh_to_si;
+    authored_interp_ = interp_;
+    authored_tag_rain_ = tag_rain_;
+    published_ = state_;
+    published_stale_ = true;
+    const int n = mesh_.n_cells();
+    amr_stats_.cells_min = amr_stats_.cells_max = amr_stats_.cells_now = n;
+    if (const char* force = std::getenv("OPENSWMM_2D_AMR_FORCE")) {
+        amr_force_alternate_ = std::strcmp(force, "ALTERNATE") == 0;
+        amr_force_coarsen_ = std::strcmp(force, "COARSEN") == 0;
+    }
+    std::size_t pinned = 0;
+    for (const auto p : pinned_authored_)
+        pinned += p;
+    char buf[400];
+    std::snprintf(buf, sizeof buf,
+                  "[2D_OPTIONS] AMR DYNAMIC: %d authored cells, %d tree nodes, %zu pinned "
+                  "cells; AMR_TERRAIN_TOL %g m, AMR_TERRAIN_RATIO %g, AMR_SURFACE_TOL %g m, "
+                  "AMR_INTERVAL %d, AMR_MIN_LEVEL %d%s",
+                  n, forest_->nodeCount(), pinned, options_.amr_terrain_tol,
+                  options_.amr_terrain_ratio, options_.amr_surface_tol, options_.amr_interval,
+                  options_.amr_min_level,
+                  amr_force_alternate_ ? "; OPENSWMM_2D_AMR_FORCE=ALTERNATE"
+                  : amr_force_coarsen_ ? "; OPENSWMM_2D_AMR_FORCE=COARSEN"
+                                       : "");
+    ctx.warnings.push_back(buf);
+}
+
+void SurfaceRouter2D::amrRefreshLevels() {
+    const auto na = static_cast<std::size_t>(authored_mesh_.n_triangles());
+    amr_level_authored_.resize(na);
+    for (std::size_t a = 0; a < na; ++a)
+        amr_level_authored_[a] = run_.level[static_cast<std::size_t>(run_.run_of_authored[a])];
+}
+
+int SurfaceRouter2D::authoredOfRunCell(int run_cell) const noexcept {
+    if (run_cell < 0 || static_cast<std::size_t>(run_cell) + 1 >= run_.overlaps.offset.size())
+        return -1;
+    const int b = run_.overlaps.offset[static_cast<std::size_t>(run_cell)];
+    const int e = run_.overlaps.offset[static_cast<std::size_t>(run_cell) + 1];
+    return e - b == 1 ? run_.overlaps.authored[static_cast<std::size_t>(b)] : -1;
+}
+
+/**
+ * @brief Publish the run state onto the authored mesh (plan §3.3), when a batch or an adapt
+ * left the publication stale. On the identity run mesh the fields are copied; otherwise they
+ * are transferred to the authored cells (volumes exact; η from each authored cell's closure)
+ * and the vertex and gradient fields are reconstructed on the authored mesh. The published
+ * statistics, pointers and scalars are left as they are. noexcept for the const readers: a
+ * failure is recorded and raised by the next batch.
+ */
+void SurfaceRouter2D::publishIfStale() const noexcept {
+    if (!amr_dynamic_ || !published_stale_)
+        return;
+    published_stale_ = false;
+    try {
+        if (run_.identity) {
+            assignTransferredFields(published_, state_);
+            return;
+        }
+        MomentumFields none, out;
+        transferRunState(*forest_, run_, state_, none, authored_run_, publish_scratch_, out,
+                         options_);
+        assignTransferredFields(published_, publish_scratch_);
+        if (!amr_infil_rate_.empty())
+            published_.infil_rate = amr_infil_rate_; // A5' D4: the authored cells' own rates
+        reconstructVertexHeads(authored_mesh_, published_, options_.num_threads);
+        refreshOutputGradients(authored_mesh_, published_, options_);
+        reconstructVertexRenderDepths(authored_mesh_, published_, options_.dry_depth,
+                                      options_.num_threads, publish_eta_);
+    } catch (const std::exception& e) {
+        amr_publish_error_ = e.what();
+    }
+}
+
+/**
+ * @brief A5' D4: the run cells' held infiltration rates from the authored cells' rates: each run
+ * cell takes the area-weighted sum over the authored area it holds, so it offers what its
+ * authored cells offer.
+ */
+void SurfaceRouter2D::amrInfilRatesToRun() {
+    if (run_.identity) {
+        state_.infil_rate = amr_infil_rate_;
+    } else {
+        const auto& ov = run_.overlaps;
+        for (int c = 0; c < mesh_.n_cells(); ++c) {
+            const auto uc = static_cast<std::size_t>(c);
+            double offered = 0.0;
+            for (int p = ov.offset[uc]; p < ov.offset[uc + 1]; ++p) {
+                const auto up = static_cast<std::size_t>(p);
+                const auto a = static_cast<std::size_t>(ov.authored[up]);
+                offered += amr_infil_rate_[a] * ov.fraction[up] * authored_mesh_.tri_area[a];
+            }
+            state_.infil_rate[uc] = offered / mesh_.tri_area[uc];
+        }
+    }
+    ++state_.infil_epoch;
+}
+
+/**
+ * @brief A5' D4: book a routing step's infiltration per authored cell on a coarse run mesh. Each
+ * run cell's applied volume goes to its authored cells in proportion to what each offered there
+ * (by area where none offered), into the cumulative ledger, the INFIL_MEMORY ledgers and the
+ * SUBCATCH_AQUIFER recharge; the offer of the memory is each authored cell's own held rate.
+ * @param[in] dt The routing step, s.
+ */
+void SurfaceRouter2D::amrBookInfiltration(double dt) {
+    const auto na = static_cast<std::size_t>(authored_mesh_.n_triangles());
+    const bool cum = infil_cum_applied_.size() == na;
+    const bool memory = infil_applied_since_.size() == na && infil_offered_since_.size() == na;
+    const bool to_aquifer = cell_subcatch_.size() == na && !subcatch_recharge_.empty();
+    if (memory)
+        for (std::size_t a = 0; a < na; ++a)
+            infil_offered_since_[a] += amr_infil_rate_[a] * dt;
+    const auto& ov = run_.overlaps;
+    for (int c = 0; c < mesh_.n_cells(); ++c) {
+        const auto uc = static_cast<std::size_t>(c);
+        const double applied = amr_applied_run_[uc];
+        if (applied == 0.0)
+            continue;
+        const double volume = applied * mesh_.tri_area[uc];
+        double offered = 0.0;
+        for (int p = ov.offset[uc]; p < ov.offset[uc + 1]; ++p) {
+            const auto up = static_cast<std::size_t>(p);
+            const auto a = static_cast<std::size_t>(ov.authored[up]);
+            offered += amr_infil_rate_[a] * ov.fraction[up] * authored_mesh_.tri_area[a];
+        }
+        for (int p = ov.offset[uc]; p < ov.offset[uc + 1]; ++p) {
+            const auto up = static_cast<std::size_t>(p);
+            const auto a = static_cast<std::size_t>(ov.authored[up]);
+            const double held = ov.fraction[up] * authored_mesh_.tri_area[a];
+            const double v = volume * (offered > 0.0 ? amr_infil_rate_[a] * held / offered
+                                                     : held / mesh_.tri_area[uc]);
+            const double depth = v / authored_mesh_.tri_area[a];
+            if (cum)
+                infil_cum_applied_[a] += depth;
+            if (memory)
+                infil_applied_since_[a] += depth;
+            if (to_aquifer && cell_subcatch_[a] >= 0 &&
+                static_cast<std::size_t>(cell_subcatch_[a]) < subcatch_recharge_.size())
+                subcatch_recharge_[static_cast<std::size_t>(cell_subcatch_[a])] += v;
+        }
+    }
+}
+
+void SurfaceRouter2D::stepSurfaceQuality(const SimulationContext& ctx, double dt_runoff,
+                                         double abs_time, bool is_raining) {
+    if (!amr_dynamic_) {
+        surface_quality_.step(ctx, mesh_, state_, dt_runoff, abs_time, is_raining);
+        return;
+    }
+    // A5' D3: the step adds to the species rows and the washoff ledger and never reads them, so
+    // on a fresh publication with both zeroed it leaves exactly what it washed off.
+    published_stale_ = true;
+    publishIfStale();
+    if (!amr_publish_error_.empty())
+        throw std::runtime_error("AMR DYNAMIC publication failed: " + amr_publish_error_);
+    auto& pub = published_.transport;
+    std::fill(pub.cell_mass.begin(), pub.cell_mass.end(), 0.0);
+    std::fill(pub.gained_washoff.begin(), pub.gained_washoff.end(), 0.0);
+    surface_quality_.step(ctx, authored_mesh_, published_, dt_runoff, abs_time, is_raining);
+    auto& tr = state_.transport;
+    for (std::size_t s = 0; s < pub.gained_washoff.size() && s < tr.gained_washoff.size(); ++s)
+        tr.gained_washoff[s] += pub.gained_washoff[s];
+    const auto& ov = run_.overlaps;
+    for (int s = 0; s < tr.n_species; ++s)
+        for (int c = 0; c < mesh_.n_cells(); ++c) {
+            const auto uc = static_cast<std::size_t>(c);
+            for (int p = ov.offset[uc]; p < ov.offset[uc + 1]; ++p) {
+                const auto up = static_cast<std::size_t>(p);
+                const double washed = pub.cell_mass[pub.idx(s, ov.authored[up])];
+                if (washed != 0.0)
+                    tr.cell_mass[tr.idx(s, c)] += washed * ov.fraction[up];
+            }
+        }
+    std::fill(tr.cell_runoff_vol.begin(), tr.cell_runoff_vol.end(), 0.0);
+    published_stale_ = true; // the next reader publishes the run state again
+}
+
+void SurfaceRouter2D::amrAdaptIfDue(SimulationContext& ctx, double dt, bool final_batch) {
+    ++amr_batches_;
+    if (final_batch)
+        return;
+    const int interval = std::max(1, options_.amr_interval);
+    if (amr_batches_ % interval != 0)
+        return;
+    const auto t0 = std::chrono::steady_clock::now();
+    std::vector<int> to_join, to_split;
+    {
+        perf::ProcessTimer t_mark(perf::ProcessPhase::surface_amr_mark);
+        amrMark(dt * interval, to_join, to_split);
+    }
+    if (!to_join.empty() || !to_split.empty())
+        amrApply(ctx, to_join, to_split);
+    amr_stats_.adapt_seconds +=
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+}
+
+/**
+ * @brief Mark the families to coarsen and the coarse leaves to refine (plan §4.1, §4.2).
+ * @details The front is every wet cell with a dry neighbor and every dry cell with a wet one;
+ * the halo is every cell a wave can reach from it in one adapt interval (each front cell's own
+ * wave: max |u| + 2√(gh) over it and the wet cells within two rings of it, the dam-break front
+ * over a dry bed; each cell crossed counts for its own length) and the front's first ring. A coarse
+ * leaf refines in the halo, or wet with a free surface its neighbors disagree with by more than
+ * AMR_SURFACE_TOL, or with hidden terrain above AMR_TERRAIN_TOL or AMR_TERRAIN_RATIO of its
+ * depth. A family coarsens when the forest can join it, familyMayCoarsen() allows it (the pins
+ * and the homogeneity of §4.1 item 1), the result stays at or above AMR_MIN_LEVEL, no child is
+ * in the halo, the children are all dry, or all wet with the free surface within
+ * AMR_SURFACE_TOL, every wet neighbor's within AMR_SURFACE_TOL of every child's (so the coarse
+ * leaf does not refine at the next check) and the hidden terrain within both tolerances, and it
+ * has been eligible at two consecutive checks (the thrash guard of §4.1 item 5). The forced
+ * modes of the test hook and of OPENSWMM_2D_AMR_FORCE=ALTERNATE mark every allowed family or
+ * every coarse leaf; OPENSWMM_2D_AMR_FORCE=COARSEN marks every allowed family at every check.
+ */
+void SurfaceRouter2D::amrMark(double dt_interval, std::vector<int>& to_join,
+                              std::vector<int>& to_split) {
+    to_join.clear();
+    to_split.clear();
+    const RefinementForest& f = *forest_;
+    const int nc = mesh_.n_cells();
+    int force = amr_force_;
+    amr_force_ = 0;
+    if (amr_force_alternate_) {
+        force = amr_alternate_next_coarsen_ ? 1 : 2;
+        amr_alternate_next_coarsen_ = !amr_alternate_next_coarsen_;
+    } else if (amr_force_coarsen_) {
+        force = 1;
+    }
+    if (force == 2) {
+        for (int c = 0; c < nc; ++c) {
+            const int n = run_.leaf.node[static_cast<std::size_t>(c)];
+            if (!f.authoredLeaf(n) && (to_split.empty() || to_split.back() != n))
+                to_split.push_back(n);
+        }
+        return;
+    }
+    if (force == 1) {
+        for (const int p : f.coarsenableParents())
+            if (f.level(p) >= options_.amr_min_level &&
+                familyMayCoarsen(f, run_, authored_mesh_, p, options_.amr_min_level))
+                to_join.push_back(p);
+        return;
+    }
+
+    // Wet cells, the front and the halo (plan §4.2; A4' D2: the halo is the distance a wave
+    // crosses in one interval, each cell counting for its own size, plus the front's first
+    // ring, so a sliver somewhere in the mesh does not set the reach everywhere).
+    const double dry = options_.dry_depth;
+    auto& wet = amr_wet_;
+    auto& front = amr_front_;
+    wet.assign(static_cast<std::size_t>(nc), 0);
+    front.assign(static_cast<std::size_t>(nc), 0);
+    for (int c = 0; c < nc; ++c)
+        if (state_.depth[static_cast<std::size_t>(c)] > dry)
+            wet[static_cast<std::size_t>(c)] = 1;
+    for (int c = 0; c < nc; ++c) {
+        const auto uc = static_cast<std::size_t>(c);
+        for (int k = 0; k < mesh_.cell_vertex_count(c) && !front[uc]; ++k) {
+            const int nb = mesh_.cell_neighbour(c, k);
+            if (nb >= 0 && wet[static_cast<std::size_t>(nb)] != wet[uc])
+                front[uc] = 1;
+        }
+    }
+    // Each front cell's reach is its own wave's: the fastest the water within two rings of it
+    // can arrive, |u| + 2√(gh) (the dam-break front over a dry bed), over one interval. The
+    // jet at an inlet or a spill no longer sets the reach at a calm pool's shore.
+    auto& reach = amr_reach_;
+    reach.assign(static_cast<std::size_t>(nc), 0.0);
+    if (dt_interval > 0.0) {
+        const auto celerity = [&](int c) {
+            const auto uc = static_cast<std::size_t>(c);
+            if (!wet[uc])
+                return 0.0;
+            return std::hypot(state_.face_vx[uc], state_.face_vy[uc]) +
+                   2.0 * std::sqrt(constants::GRAVITY_SI * state_.depth[uc]);
+        };
+        for (int c = 0; c < nc; ++c) {
+            const auto uc = static_cast<std::size_t>(c);
+            if (!front[uc])
+                continue;
+            double speed = celerity(c);
+            for (int k = 0; k < mesh_.cell_vertex_count(c); ++k) {
+                const int nb = mesh_.cell_neighbour(c, k);
+                if (nb < 0)
+                    continue;
+                speed = std::max(speed, celerity(nb));
+                for (int j = 0; j < mesh_.cell_vertex_count(nb); ++j) {
+                    const int nb2 = mesh_.cell_neighbour(nb, j);
+                    if (nb2 >= 0)
+                        speed = std::max(speed, celerity(nb2));
+                }
+            }
+            reach[uc] = speed * dt_interval;
+        }
+    }
+    const std::vector<std::uint8_t> guard = haloByDistance(mesh_, front, reach);
+
+    // §4.2: coarse leaves that refine back.
+    for (int c = 0; c < nc; ++c) {
+        const auto uc = static_cast<std::size_t>(c);
+        const int n = run_.leaf.node[uc];
+        if (f.authoredLeaf(n) || (!to_split.empty() && to_split.back() == n))
+            continue;
+        bool split = guard[uc] != 0;
+        if (!split && wet[uc]) {
+            const double h = state_.depth[uc], e_t = f.terrainError(n);
+            split = e_t > options_.amr_terrain_tol || e_t > options_.amr_terrain_ratio * h;
+            for (int k = 0; k < mesh_.cell_vertex_count(c) && !split; ++k) {
+                const int nb = mesh_.cell_neighbour(c, k);
+                if (nb >= 0 && wet[static_cast<std::size_t>(nb)] &&
+                    std::abs(state_.head[uc] - state_.head[static_cast<std::size_t>(nb)]) >
+                        options_.amr_surface_tol)
+                    split = true;
+            }
+        }
+        if (split)
+            to_split.push_back(n);
+    }
+
+    // §4.1: families that coarsen.
+    for (const int p : f.coarsenableParents()) {
+        const auto up = static_cast<std::size_t>(p);
+        bool eligible = f.level(p) >= options_.amr_min_level &&
+                        familyMayCoarsen(f, run_, authored_mesh_, p, options_.amr_min_level);
+        if (eligible) {
+            int n_wet = 0, n_cells = 0;
+            double eta_lo = std::numeric_limits<double>::infinity(), eta_hi = -eta_lo,
+                   h_min = eta_lo;
+            const int first = f.firstChild(p);
+            for (int ch = first; ch < first + 4 && eligible; ++ch)
+                for (const int c : run_.cells_of_node[static_cast<std::size_t>(ch)]) {
+                    if (c < 0)
+                        continue;
+                    const auto uc = static_cast<std::size_t>(c);
+                    if (guard[uc])
+                        eligible = false;
+                    ++n_cells;
+                    if (wet[uc]) {
+                        ++n_wet;
+                        eta_lo = std::min(eta_lo, state_.head[uc]);
+                        eta_hi = std::max(eta_hi, state_.head[uc]);
+                        h_min = std::min(h_min, state_.depth[uc]);
+                    }
+                }
+            if (eligible && n_wet != 0) {
+                const double e_t = f.terrainError(p);
+                eligible = n_wet == n_cells && eta_hi - eta_lo <= options_.amr_surface_tol &&
+                           e_t <= options_.amr_terrain_tol &&
+                           e_t <= options_.amr_terrain_ratio * h_min;
+            }
+            // A wet neighbor outside the family must also agree with every family cell: the
+            // joined cell's free surface lies between the family's lowest and highest, so it
+            // then passes the split test above instead of refining at the next check.
+            if (eligible && n_wet != 0)
+                for (int ch = first; ch < first + 4 && eligible; ++ch)
+                    for (const int c : run_.cells_of_node[static_cast<std::size_t>(ch)]) {
+                        if (c < 0)
+                            continue;
+                        for (int k = 0; k < mesh_.cell_vertex_count(c) && eligible; ++k) {
+                            const int nb = mesh_.cell_neighbour(c, k);
+                            if (nb < 0 || !wet[static_cast<std::size_t>(nb)])
+                                continue;
+                            const int node = run_.leaf.node[static_cast<std::size_t>(nb)];
+                            if (node >= first && node < first + 4)
+                                continue;
+                            const double eta = state_.head[static_cast<std::size_t>(nb)];
+                            eligible = eta_hi - eta <= options_.amr_surface_tol &&
+                                       eta - eta_lo <= options_.amr_surface_tol;
+                        }
+                    }
+        }
+        if (!eligible) {
+            amr_streak_[up] = 0;
+            continue;
+        }
+        if (amr_streak_[up] < 2)
+            ++amr_streak_[up];
+        if (amr_streak_[up] >= 2)
+            to_join.push_back(p);
+    }
+}
+
+/**
+ * @brief Change the run mesh: refine the marked leaves, coarsen the marked families (the
+ * forest's answer is taken: what the closure refuses is counted), build the new run mesh,
+ * transfer the water and momentum (plan §4.3), re-slot the boundary conditions, rebuild the
+ * coupling, the outfall exchange, the subcatchment deliveries and the rainfall weights on the
+ * new cells, and re-initialize the marcher on it with the transferred momentum.
+ */
+void SurfaceRouter2D::amrApply(SimulationContext& ctx, const std::vector<int>& to_join,
+                               const std::vector<int>& to_split) {
+    perf::ProcessTimer t_forest(perf::ProcessPhase::surface_amr_forest);
+    int split = 0, joined = 0;
+    if (!to_split.empty())
+        split = forest_->refine(to_split);
+    if (!to_join.empty())
+        joined = forest_->coarsen(to_join);
+    amr_stats_.refused += static_cast<long>(to_join.size()) - joined;
+    if (split == 0 && joined == 0)
+        return; // the settled state
+    for (const int p : to_join)
+        amr_streak_[static_cast<std::size_t>(p)] = 0;
+
+    RunMeshDelta delta = runMeshDelta(*forest_, run_, forest_->takeChangedNodes());
+    const std::vector<int> old_of_new = delta.old_of_new, new_of_old = delta.new_of_old;
+    RunMesh next = updateRunMesh(run_, *forest_, authored_mesh_, pinned_authored_, std::move(delta),
+                                 amr_update_scratch_);
+    t_forest.stop();
+    perf::ProcessTimer t_transfer(perf::ProcessPhase::surface_amr_transfer);
+    auto* marcher = dynamic_cast<ExplicitInertialSolver*>(solver_.get());
+    if (marcher == nullptr)
+        throw std::logic_error("AMR DYNAMIC runs on the CPU explicit marcher only");
+    ensureHostSurface(ISurfaceSolver::kHostAll);
+    MomentumFields from, to;
+    from.q_out = marcher->faceDischargeBySlot();
+    from.qcx = marcher->cellDischargeX();
+    from.qcy = marcher->cellDischargeY();
+    // The scalars, pointers and sub-objects carry over; the per-cell arrays are resized by the
+    // transfer, so they stay out of the copy.
+    // The buffer is the state the previous adapt replaced: its arrays keep their capacity, and
+    // the copy below leaves it (a vector assigned from an empty one keeps its storage).
+    SurfaceStateData transferred = std::move(amr_spare_state_);
+    {
+        SurfaceStateData cells;
+        cells.swapCellArrays(state_);
+        transferred = state_;
+        cells.swapCellArrays(state_);
+    }
+    const TransferReport rep = transferRunState(*forest_, run_, state_, from, next, transferred, to,
+                                                options_, old_of_new, new_of_old);
+    t_transfer.stop();
+    perf::ProcessTimer t_rebuild(perf::ProcessPhase::surface_amr_rebuild);
+
+    // Boundary slots: a cell with a boundary edge is pinned, so it is the same triangle in
+    // both meshes; its edges are matched by their vertex ids (the run mesh keeps the authored
+    // vertex ids).
+    const auto na = static_cast<std::size_t>(authored_mesh_.n_triangles());
+    std::vector<int> new_slot_of_old(static_cast<std::size_t>(mesh_.n_edge_slots()), -1);
+    for (std::size_t a = 0; a < na; ++a) {
+        const int co = run_.run_of_authored[a], cn = next.run_of_authored[a];
+        if (co < 0 || cn < 0 || authoredOfRunCell(co) != static_cast<int>(a))
+            continue;
+        const auto ucn = static_cast<std::size_t>(cn);
+        if (next.overlaps.offset[ucn + 1] - next.overlaps.offset[ucn] != 1)
+            continue;
+        for (int k = 0; k < mesh_.cell_vertex_count(co); ++k) {
+            int va, vb;
+            mesh_.cell_edge_vertices(co, k, va, vb);
+            for (int j = 0; j < next.mesh.cell_vertex_count(cn); ++j) {
+                int wa, wb;
+                next.mesh.cell_edge_vertices(cn, j, wa, wb);
+                if ((va == wa && vb == wb) || (va == wb && vb == wa))
+                    new_slot_of_old[static_cast<std::size_t>(MeshData::slot(co, k))] =
+                        MeshData::slot(cn, j);
+            }
+        }
+    }
+    boundary_.remapSlots(new_slot_of_old, next.mesh.n_edge_slots());
+    bc_nonwall_dirty_ = true;
+    // The [2D_BOUNDARY_QUALITY] rows follow their edges the same way (A5' D5); the marcher
+    // resolves them against its boundary edges when it attaches. Runtime boundary concentrations
+    // are refused under AMR DYNAMIC, so there are none to move.
+    if (!transferred.transport.runtime_bc_conc.empty())
+        throw std::logic_error("AMR DYNAMIC: runtime boundary concentrations are set");
+    for (auto& row : transferred.transport.bc_quality_rows) {
+        const int slot =
+            row.slot >= 0 && static_cast<std::size_t>(row.slot) < new_slot_of_old.size()
+                ? new_slot_of_old[static_cast<std::size_t>(row.slot)]
+                : -1;
+        if (slot < 0)
+            throw std::logic_error("AMR DYNAMIC: a [2D_BOUNDARY_QUALITY] edge is not on a "
+                                   "pinned cell");
+        row.slot = slot;
+    }
+
+    // Swap in the new run mesh and state.
+    run_ = std::move(next);
+    mesh_ = run_.identity ? authored_mesh_ : run_.mesh;
+    std::swap(state_, transferred);
+    amr_spare_state_ = std::move(transferred); // the replaced state: the next adapt's buffer
+    state_.boundary = &boundary_;
+    amrRefreshLevels();
+    if (!amr_infil_rate_.empty())
+        amrInfilRatesToRun(); // the held rates on the new run cells, from the authored cells
+
+    // Everything built on the cells.
+    resolveCouplingPoints(ctx, /*announce=*/false);
+    buildNodeCoupling(ctx, /*announce=*/false);
+    window_outfall_accum_.assign(coupling_points_.size(), 0.0);
+    outfall_exchange_.initialize(mesh_, coupling_points_, ctx);
+    if (auto error = subcatch_cells_.build(ctx, mesh_, options_.mesh_to_si_factor); !error.empty())
+        throw std::runtime_error(error);
+    // build() turns the washoff off; it held nothing (each batch begins by injecting it).
+    if (subcatch_cells_.active() && ctx.n_pollutants() > 0 && !ctx.options.ignore_quality)
+        subcatch_cells_.enableWashoff(state_.transport.n_pollut);
+    interp_.build(mesh_.tri_cx, mesh_.tri_cy, ctx.spatial.gage_x, ctx.spatial.gage_y, ctx.n_gages(),
+                  amr_gage_to_si_,
+                  options_.rainfall_mode == RainfallMode::NEAREST_NEIGHBOUR
+                      ? RainfallInterpolator::Method::NearestNeighbour
+                      : RainfallInterpolator::Method::NaturalNeighbour);
+    tag_rain_ = resolveTagRain(ctx, mesh_);
+    rain_gage_last_.clear(); // the next batch maps the gage rates onto the new cells
+    reconstructVertexHeads(mesh_, state_, options_.num_threads);
+    refreshOutputGradients(mesh_, state_, options_);
+    t_rebuild.stop();
+
+    // The marcher: a fresh initialize on the new mesh (edges, tiers, pins, readers), then the
+    // transferred momentum and the volumes it reconstructs from.
+    perf::ProcessTimer t_attach(perf::ProcessPhase::surface_amr_attach);
+    // The fresh marcher's edge table, from the old one through the cell maps (what a build on the
+    // new mesh gives); the old table becomes the next adapt's buffer.
+    amr_spare_edges_.update(mesh_, marcher->inertialEdges(), old_of_new);
+    amr_adopt_edges_ = true;
+    amr_prior_stats_ = foldRunStats(amr_prior_stats_, solver_->run_stats());
+    InertialEdges reuse = marcher->takeEdges();
+    solver_.reset();
+    attachSolver(ctx);
+    amr_spare_edges_ = std::move(reuse);
+    marcher = dynamic_cast<ExplicitInertialSolver*>(solver_.get());
+    if (marcher == nullptr)
+        throw std::logic_error("AMR DYNAMIC runs on the CPU explicit marcher only");
+    marcher->startClocksAt(sim_time_);
+    if (!to.q_out.empty())
+        marcher->setFaceDischargeBySlot(to.q_out);
+    if (!to.qcx.empty())
+        marcher->setCellDischarge(to.qcx, to.qcy);
+    marcher->resyncFromVolumes(sim_time_);
+    t_attach.stop();
+    render_dirty_ = true;
+    published_stale_ = true;
+
+    ++amr_stats_.adapts;
+    amr_stats_.families_joined += joined;
+    amr_stats_.families_split += split;
+    amr_stats_.cells_now = mesh_.n_cells();
+    amr_stats_.cells_min = std::min(amr_stats_.cells_min, amr_stats_.cells_now);
+    amr_stats_.cells_max = std::max(amr_stats_.cells_max, amr_stats_.cells_now);
+    amr_stats_.max_eta_shift = std::max(amr_stats_.max_eta_shift, rep.max_eta_shift);
+    amr_stats_.volume_drift =
+        std::max(amr_stats_.volume_drift, std::abs(rep.volume_after - rep.volume_before));
 }
 
 } // namespace openswmm::twoD

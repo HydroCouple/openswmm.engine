@@ -135,6 +135,16 @@ public:
     void requestLazyLanding() noexcept override { lazy_landing_requested_ = true; }
     void landLazySources() noexcept override;
     /**
+     * @brief Start the source clock at an elapsed time (AMR DYNAMIC, plan §3.2): a marcher
+     * attached in the middle of a run owes the lazy tier nothing for the span before it
+     * existed, which a clock at zero would land as rain over the whole run so far.
+     * @param[in] t Elapsed time of the attach (s).
+     */
+    void startClocksAt(double t) noexcept {
+        t_last_sync_ = t;
+        last_advance_end_ = t;
+    }
+    /**
      * @brief Read the finest accepted source synchronization horizon.
      * @return t_last_sync_ in elapsed s while initialized, otherwise -1. Does not flush pending
      * lazy sources or advance a provider; stable owner access is required.
@@ -745,6 +755,8 @@ private:
 
     void refreshConveyance(); ///< Synchronize runtime LI factors and reconstructed cell discharge.
     InertialEdges edges_;
+    InertialEdges adopted_edges_; ///< AMR: the table initialize() adopts instead of building one
+    bool edges_adopted_ = false;  ///< adopted_edges_ is for the mesh initialize() will receive
     /// Per unique interior face (m²/s). LOCAL_INERTIAL: the prognostic face
     /// discharge per open width; transported flux is q * xi * conveyance.
     /// FULL_SWE / DIFFUSIVE_WAVE: the last evaluated face mass
@@ -1315,6 +1327,24 @@ public:
      */
     void setExchangeHeadSlopes(std::vector<double> slopes) { exch_head_slope_ = std::move(slopes); }
 
+    /**
+     * @brief The face discharge as an outward unit discharge per edge slot
+     * [n_cells * kMaxCellVerts] (m²/s): +q on the cL side of each interior face, -q on the cR
+     * side, 0 on exterior edges. For the AMR state transfer (plan A3').
+     */
+    std::vector<double> faceDischargeBySlot() const;
+    /**
+     * @brief Set the face discharge from outward unit discharges per edge slot: each interior
+     * face takes the mean of its two sides (the cR side negated).
+     * @throws std::invalid_argument when the size is not n_cells * kMaxCellVerts.
+     */
+    void setFaceDischargeBySlot(const std::vector<double>& q_out);
+    /// The cell unit discharge (h·u, h·v): prognostic under FULL_SWE, Perot otherwise.
+    const std::vector<double>& cellDischargeX() const noexcept { return qcx_; }
+    const std::vector<double>& cellDischargeY() const noexcept { return qcy_; }
+    /// Set the cell unit discharge (both components, n_cells each).
+    void setCellDischarge(const std::vector<double>& qx, const std::vector<double>& qy);
+
 private:
     std::vector<double> exch_head_slope_;
     double exch_tau_ = 0.0; ///< time into current advance (s)
@@ -1453,6 +1483,20 @@ public:
      * owner access.
      */
     const InertialEdges& inertialEdges() const noexcept { return edges_; }
+
+    /**
+     * @brief AMR: hand the marcher the edge table of the mesh its initialize() will receive,
+     * computed by InertialEdges::update() from the previous marcher's table with the same needs;
+     * initialize() adopts it instead of building one.
+     * @throws std::invalid_argument at initialize() if the table is not that mesh's.
+     */
+    void adoptEdges(InertialEdges&& edges) {
+        adopted_edges_ = std::move(edges);
+        edges_adopted_ = true;
+    }
+    /// AMR: take the edge table out, for reuse as the next adapt's buffer; the marcher is then
+    /// only fit to be destroyed.
+    InertialEdges takeEdges() noexcept { return std::move(edges_); }
 };
 
 } // namespace openswmm::twoD

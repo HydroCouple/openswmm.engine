@@ -531,8 +531,9 @@ TEST(FvCoupledPonding, ARunEndingWhilePondedReportsOnlyThePond) {
 namespace {
 /**
  * @brief A pond its inflow refills every substep: J0 -> 0.15 m C0 (entering J1 0.3 m up) -> J1
- *        (rim 3.16 m, Aponded 10 m2) -> 0.25 m C1 -> FREE O1. A 0.15 m3/s pulse at J1 surcharges
- *        both junctions to their rims; steady 0.004 m3/s at J1 and 0.003 m3/s at J0 follow.
+ *        (rim 3.16 m, Aponded 10 m2) -> 0.25 m C1 -> FREE O1. A 0.2 m3/s pulse at J1 surcharges
+ *        both junctions to their rims and ponds J1; steady 0.004 m3/s at J1 and 0.003 m3/s at J0
+ *        follow.
  * @param[in] routing FLOW_ROUTING token.
  * @return Owned one-hour CMS deck.
  */
@@ -546,7 +547,7 @@ std::string refilledPondDeck(const char* routing) {
          "[XSECTIONS]\nC0 CIRCULAR 0.15 0 0 0 1\nC1 CIRCULAR 0.25 0 0 0 1\n\n"
          "[INFLOWS]\nJ0 FLOW UP_TS FLOW 1.0 1.0\nJ1 FLOW LAT_TS FLOW 1.0 1.0\n\n"
          "[TIMESERIES]\nUP_TS 0:00 0.003\nUP_TS 1:00 0.003\n"
-         "LAT_TS 0:00 0.0\nLAT_TS 0:05 0.0\nLAT_TS 0:06 0.15\nLAT_TS 0:08 0.15\n"
+         "LAT_TS 0:00 0.0\nLAT_TS 0:05 0.0\nLAT_TS 0:06 0.2\nLAT_TS 0:08 0.2\n"
          "LAT_TS 0:09 0.004\nLAT_TS 1:00 0.004\n\n"
          "[REPORT]\nCONTINUITY YES\n";
     return m.str();
@@ -612,6 +613,12 @@ RefilledPond refilledPond(const char* routing) {
 // pulse; dynamic wave 0.06 m and 0.09 m. Once the junctions drained, C0's end
 // cell stood at a slot head of 11 m as the pipe unloaded and was published as
 // J1's depth; a junction's published head stops at its own ceiling.
+// The pulse was 0.15 m3/s until 2026-12-22. FV's head for it sat on J1's rim,
+// so small differences between platforms decided whether J1 reached it: 3.162 m
+// on Apple silicon, 3.136 m on Linux and 3.125 m on Intel macOS, which never
+// ponded. At 0.2 m3/s J1 ponds to 3.46 m under FV and 3.38 m under dynamic wave
+// at every routing step from 1 to 3 s, and the builds from before the fix still
+// hold both junctions on their rims after the pulse.
 TEST(FvCoupledPonding, APondRefilledEverySubstepStillDrains) {
     const RefilledPond fv = refilledPond("FV");
     const RefilledPond dw = refilledPond("DYNWAVE");

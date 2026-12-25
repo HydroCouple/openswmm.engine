@@ -49,6 +49,7 @@
 
 #include <vector>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <algorithm>
 
@@ -144,6 +145,14 @@ struct NodeData {
      * @see Legacy: Node[i].fullDepth
      */
     std::vector<double> full_depth;
+
+    /**
+     * @brief The full depth the model states, for a node whose full_depth the open raised to a
+     *        connected link's crown (legacy link_validate); NaN where full_depth is as stated.
+     *        Internal units. Saves write it, so a save keeps what was authored; a depth stated
+     *        after the open (set_full_depth()) clears it.
+     */
+    std::vector<double> full_depth_authored;
 
     /**
      * @brief Initial water depth (project length units).
@@ -348,6 +357,21 @@ struct NodeData {
      *          spill. In-memory only (not serialized to hotstart).
      */
     std::vector<double> coupling_queue;
+
+    /**
+     * @brief Head response of a 2D-coupled junction to a held inflow, for COUPLING_EQUALIZE.
+     *
+     * @details The dynamic wave node update moves a junction's head by Q·T / (A + θ·T·K) for an
+     *          inflow Q held over T: A is the surface area the update divides by, K the
+     *          connected links' Σdq/dh (without the 2D exchange's own sensitivity) and θ runs
+     *          from ½ at a free surface to 1 at a sealed, surcharged junction. equalize_area
+     *          (ft²) is A and equalize_rate (ft²/s) is θ·K, as of the last iteration of the last
+     *          routing step. SurfaceRouter2D::publishEqualizeAreas sizes the cap with them.
+     *          Zero on every other node and until the first dynamic wave step, where the cap
+     *          keeps its pond-area floor.
+     */
+    std::vector<double> equalize_area;
+    std::vector<double> equalize_rate;
 
     /**
      * @brief S3 — species MASS queue for the 2D→1D junction drain, per
@@ -813,6 +837,7 @@ struct NodeData {
         type.assign(un, NodeType::JUNCTION);
         invert_elev.assign(un, 0.0);
         full_depth.assign(un, 0.0);
+        full_depth_authored.assign(un, std::numeric_limits<double>::quiet_NaN());
         init_depth.assign(un, 0.0);
         sur_depth.assign(un, 0.0);
         ponded_area.assign(un, 0.0);
@@ -837,6 +862,8 @@ struct NodeData {
         coupling_inflow.assign(un, 0.0);
         coupling_volume.assign(un, 0.0);
         coupling_queue.assign(un, 0.0);
+        equalize_area.assign(un, 0.0);
+        equalize_rate.assign(un, 0.0);
         coupling_age_vol_queue.assign(un, 0.0);
         coupling_temp_vol_queue.assign(un, 0.0);
         coupling_age_vol_inflow.assign(un, 0.0);
@@ -922,6 +949,7 @@ struct NodeData {
         g(type, NodeType::JUNCTION);
         g(invert_elev, 0.0);
         g(full_depth, 0.0);
+        g(full_depth_authored, std::numeric_limits<double>::quiet_NaN());
         g(init_depth, 0.0);
         g(sur_depth, 0.0);
         g(ponded_area, 0.0);
@@ -945,6 +973,8 @@ struct NodeData {
         g(coupling_inflow, 0.0);
         g(coupling_volume, 0.0);
         g(coupling_queue, 0.0);
+        g(equalize_area, 0.0);
+        g(equalize_rate, 0.0);
         g(coupling_age_vol_queue, 0.0);
         g(coupling_temp_vol_queue, 0.0);
         g(coupling_age_vol_inflow, 0.0);
@@ -1035,6 +1065,7 @@ struct NodeData {
         r(type);
         r(invert_elev);
         r(full_depth);
+        r(full_depth_authored);
         r(init_depth);
         r(sur_depth);
         r(ponded_area);
@@ -1057,6 +1088,8 @@ struct NodeData {
         r(coupling_inflow);
         r(coupling_volume);
         r(coupling_queue);
+        r(equalize_area);
+        r(equalize_rate);
         r(inflow);
         r(outflow);
         r(overflow);
@@ -1125,6 +1158,7 @@ struct NodeData {
         f(&NodeData::type);
         f(&NodeData::invert_elev);
         f(&NodeData::full_depth);
+        f(&NodeData::full_depth_authored);
         f(&NodeData::init_depth);
         f(&NodeData::sur_depth);
         f(&NodeData::ponded_area);
@@ -1148,6 +1182,8 @@ struct NodeData {
         f(&NodeData::coupling_volume);
         f(&NodeData::aquifer2d_bed);
         f(&NodeData::coupling_queue);
+        f(&NodeData::equalize_area);
+        f(&NodeData::equalize_rate);
         f(&NodeData::coupling_age_vol_queue);
         f(&NodeData::coupling_temp_vol_queue);
         f(&NodeData::coupling_age_vol_inflow);
@@ -1215,6 +1251,19 @@ struct NodeData {
      * @param[in] idx Caller-validated existing row index.
      */
     void erase_at(int idx) { (void)take_row(idx); }
+
+    /**
+     * @brief State a node's full depth after the open: the depth the open raised it from no longer
+     *        applies, so a save writes @p depth.
+     * @param[in] idx Caller-validated existing row index.
+     * @param[in] depth Full depth, internal units.
+     */
+    void set_full_depth(int idx, double depth) {
+        const auto u = static_cast<std::size_t>(idx);
+        full_depth[u] = depth;
+        if (u < full_depth_authored.size())
+            full_depth_authored[u] = std::numeric_limits<double>::quiet_NaN();
+    }
 
     /**
      * @brief Remove a node's cells from every column, chunks included, and return them as a
@@ -1307,6 +1356,7 @@ struct NodeData {
         type.shrink_to_fit();
         invert_elev.shrink_to_fit();
         full_depth.shrink_to_fit();
+        full_depth_authored.shrink_to_fit();
         init_depth.shrink_to_fit();
         sur_depth.shrink_to_fit();
         ponded_area.shrink_to_fit();
@@ -1331,6 +1381,8 @@ struct NodeData {
         coupling_inflow.shrink_to_fit();
         coupling_volume.shrink_to_fit();
         coupling_queue.shrink_to_fit();
+        equalize_area.shrink_to_fit();
+        equalize_rate.shrink_to_fit();
         coupling_age_vol_queue.shrink_to_fit();
         coupling_temp_vol_queue.shrink_to_fit();
         coupling_age_vol_inflow.shrink_to_fit();

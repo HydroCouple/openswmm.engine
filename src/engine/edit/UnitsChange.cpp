@@ -36,6 +36,7 @@
 
 #include "../controls/Controls.hpp"
 #include "../core/Constants.hpp"
+#include "../core/FileIO.hpp"
 #include "../core/InpWriter.hpp"
 #include "../core/SWMMEngine.hpp"
 #include "../core/SimulationContext.hpp"
@@ -1290,7 +1291,7 @@ const std::vector<FieldRow>& fieldTable() {
          "REPORT_SIGNED_HEADS VIRTUAL_JUNCTION_MOMENTUM XSECT_GEOMETRY WRITE_ABSOLUTE_PATHS ANDERSON_ACCEL CRS TEMPDIR "
          "FV_RIEMANN FV_ORDER FV_LIMITER FV_SCALAR_SCHEME FV_TIME_INTEGRATION FV_BACKEND FV_LTS FV_JUNCTION_MODEL "
          "FV_NODE_COUPLING FV_NODE_CELL_COUPLING FV_NODE_PICARD FV_PRESSURE_CLOSURE FV_PRESSURIZED_IMPLICIT "
-         "FV_STRUCTURE_COUPLING FV_COMPACTION",
+         "FV_STRUCTURE_COUPLING FV_COMPACTION RECORD_MODULATED_CONTROLS",
          Q::None, S::None, R::None, "switches, methods, names and paths", nullptr},
         {"OPTIONS",
          "START_DATE START_TIME REPORT_START_DATE REPORT_START_TIME END_DATE END_TIME SWEEP_START SWEEP_END DRY_DAYS "
@@ -1299,7 +1300,8 @@ const std::vector<FieldRow>& fieldTable() {
          Q::None, S::None, R::None, "dates, times and steps", nullptr},
         {"OPTIONS",
          "MIN_SLOPE VARIABLE_STEP MAX_TRIALS SYS_FLOW_TOL LAT_FLOW_TOL THREADS UF_K3 DPS_ALPHA FV_MIN_CELLS FV_CFL "
-         "FV_MIN_PARALLEL_CELLS FV_LTS_MAX_TIERS FV_LTS_CROWN_TIER MAX_SEGMENTS_PER_LINK RWPT_SEED PRESSURE_RATIO",
+         "FV_MIN_PARALLEL_CELLS FV_LTS_MAX_TIERS FV_LTS_CROWN_TIER MAX_SEGMENTS_PER_LINK RWPT_SEED PRESSURE_RATIO "
+         "MODULATED_CONTROL_TOLERANCE",
          Q::None, S::None, R::None, "counts, percents, fractions and dimensionless factors",
          nullptr},
         {"OPTIONS",
@@ -1589,7 +1591,7 @@ const std::vector<FieldRow>& fieldTable() {
         {"2D_AQUIFER_OPTIONS", "WILTING_SUCTION", Q::Length, S::Raw, R::Linear,
          "convert2D when authored (AUTO is 150 m)", nullptr},
         {"2D_AQUIFER_OPTIONS",
-         "GW_CLOCK GW_BASE_STEP GW_MAX_STEP GW_BINDS_SURFACE_DT GW_BUDGET_FRACTION GW_HEAD_TOLERANCE SOIL_CHAR CLOSURE M_LAYERS GW_FACE_CAP CAPILLARY_DIFF FORCE_CLOSED_FORM DUNNE C_GW C_COL MODE NODE_ENROLMENT LINK_SEEPAGE GW_ET",
+         "GW_CLOCK GW_BASE_STEP GW_MAX_STEP GW_CHECK_MARGIN GW_BINDS_SURFACE_DT GW_BUDGET_FRACTION GW_HEAD_TOLERANCE SOIL_CHAR CLOSURE M_LAYERS GW_FACE_CAP CAPILLARY_DIFF FORCE_CLOSED_FORM DUNNE C_GW C_COL MODE NODE_ENROLMENT LINK_SEEPAGE GW_ET",
          Q::None, S::Raw, R::None, "seconds, fractions, switches and safety factors", nullptr},
         {"2D_AQUIFER_NODE", "KC", Q::Rainfall, S::Raw, R::Linear,
          "convert2D: GwUnitFactors rate (SubsurfaceSolver.cpp:472)", nullptr},
@@ -1672,6 +1674,7 @@ const std::vector<SectionNote>& unitlessSections() {
         {"2D_EDGE_CONVEYANCE", "fractions"},
         {"2D_INFILTRATION_OPTIONS", "seconds"},
         {"2D_COVERAGES", "percents"},
+        {"2D_RAINFALL", "tag and gage names, dimensionless factors"},
         {"2D_INITIAL_QUALITY", "concentrations, hours, deg C"},
         {"2D_INITIAL_BED_QUALITY", "concentrations"},
         {"2D_BOUNDARY_QUALITY", "concentrations"},
@@ -1861,7 +1864,7 @@ int keepValues(SWMMEngine& engine, int fn, bool dry_run, bool declare_mesh, Summ
     if (!replaceFlowUnitsLine(text, fn))
         return fail(SWMM_ERR_IO);
     {
-        std::FILE* f = std::fopen(rewrite.c_str(), "wb");
+        std::FILE* f = openswmm::io::fopen_write(rewrite.c_str(), "wb");
         if (!f)
             return fail(SWMM_ERR_IO);
         const bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();

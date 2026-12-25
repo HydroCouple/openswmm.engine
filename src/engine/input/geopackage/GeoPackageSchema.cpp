@@ -868,13 +868,16 @@ CREATE TABLE IF NOT EXISTS simulations (
     restart_source             TEXT   -- file the restart record was read from
 );
 
--- Variable catalog
+-- Variable catalog. A time series is stored in its run's display units: units names them for
+-- an SI run, units_us for a US one (FLOW_UNITS: the model's flow units). A summary (STAT) is
+-- stored in internal units, the same in both columns.
 CREATE TABLE IF NOT EXISTS variables (
     variable_id    INTEGER PRIMARY KEY AUTOINCREMENT,
     name           TEXT NOT NULL,
     object_type    TEXT NOT NULL,
     category       TEXT NOT NULL,
     units          TEXT,
+    units_us       TEXT,
     description    TEXT,
     UNIQUE(name, object_type)
 );
@@ -885,7 +888,7 @@ CREATE TABLE IF NOT EXISTS result_timeseries (
     object_type    TEXT NOT NULL,
     object_id      TEXT NOT NULL,
     variable_id    INTEGER NOT NULL,
-    elapsed_time   REAL NOT NULL,
+    elapsed_time   REAL NOT NULL,  -- report date: days since 12/30/1899, not elapsed seconds
     value          REAL NOT NULL
 );
 
@@ -897,6 +900,36 @@ CREATE TABLE IF NOT EXISTS result_summary (
     variable_id    INTEGER NOT NULL,
     value          REAL NOT NULL,
     PRIMARY KEY (simulation_id, object_type, object_id, variable_id)
+);
+
+-- What controls did during a run, in the order they did it: rule actions and settings made
+-- through the API (#399). Times are seconds from the start date and the date in days since
+-- 12/30/1899. A status set through the API is 1 open, 0 closed.
+CREATE TABLE IF NOT EXISTS result_control_actions (
+    simulation_id   TEXT NOT NULL REFERENCES simulations(simulation_id) ON DELETE CASCADE,
+    seq             INTEGER NOT NULL,
+    elapsed_seconds REAL NOT NULL,
+    date_time       REAL NOT NULL,
+    link_id         TEXT,
+    source          TEXT NOT NULL CHECK(source IN ('rule','api')),
+    rule_name       TEXT,
+    action_kind     TEXT NOT NULL,
+    setting_before  REAL NOT NULL,
+    setting_after   REAL NOT NULL,
+    PRIMARY KEY (simulation_id, seq)
+);
+
+-- Rules added, replaced or removed while a run was going (#399).
+CREATE TABLE IF NOT EXISTS result_run_events (
+    simulation_id    TEXT NOT NULL REFERENCES simulations(simulation_id) ON DELETE CASCADE,
+    seq              INTEGER NOT NULL,
+    elapsed_seconds  REAL NOT NULL,
+    date_time        REAL NOT NULL,
+    api_call         TEXT NOT NULL,
+    rule_name        TEXT,
+    rule_text_before TEXT,
+    rule_text_after  TEXT,
+    PRIMARY KEY (simulation_id, seq)
 );
 )SQL";
 static_assert(sizeof(PART_B_DDL) <= 16380, "MSVC C2026: split this DDL chunk");
@@ -1487,6 +1520,16 @@ void create_schema(sqlite3* db) {
     exec(db, "PRAGMA journal_mode=WAL");
     exec(db, "PRAGMA foreign_keys=ON");
     exec(db, "PRAGMA application_id=0x47504B47"); // 'GPKG'
+    // GeoPackage 1.2 and later name their version in user_version; a file without one makes
+    // GDAL warn on every open (#410). A file that names a version already keeps it.
+    {
+        auto version = prepare(db, "PRAGMA user_version");
+        const bool unset =
+            sqlite3_step(version.get()) == SQLITE_ROW && sqlite3_column_int(version.get(), 0) == 0;
+        version.reset();
+        if (unset)
+            exec(db, "PRAGMA user_version=10200"); // GeoPackage 1.2
+    }
 
     exec(db, GPKG_METADATA_DDL);
     exec(db, PART_A1_DDL);
@@ -1576,6 +1619,8 @@ void create_schema(sqlite3* db) {
                  "simulation_id, object_type, object_id, variable_id, elapsed_time)");
     add_missing("input_timeseries", "is_relative", "INTEGER");
     add_missing("input_timeseries", "rel_anchor", "REAL");
+    // US labels of the variable catalog; populate_default_variables() fills them.
+    add_missing("variables", "units_us", "TEXT");
     exec(db, MESH_2D_DDL);
     // Older databases lack the initial water-surface elevation column.
     add_missing("mesh_2d_triangles", "init_hgl", "REAL");
@@ -1718,62 +1763,70 @@ void register_current_views(sqlite3* db, int srs_id, double min_x, double min_y,
 }
 
 void populate_default_variables(sqlite3* db) {
+    // A file written with other labels gets these: each row keeps its ID, and a row whose labels
+    // already match is not written.
     auto stmt = prepare(
-        db, "INSERT OR IGNORE INTO variables (name, object_type, category, units, description) "
-            "VALUES (?, ?, ?, ?, ?)");
+        db, "INSERT INTO variables (name, object_type, category, units, units_us, description) "
+            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(name, object_type) DO UPDATE SET "
+            "units = excluded.units, units_us = excluded.units_us "
+            "WHERE units IS NOT excluded.units OR units_us IS NOT excluded.units_us");
 
+    // Time series: SI label, US label; FLOW_UNITS is the model's flow units. Summaries (STAT):
+    // internal units, the same in both.
     struct VarDef {
-        const char *name, *obj, *cat, *units, *desc;
+        const char *name, *obj, *cat, *units, *units_us, *desc;
     };
     static const VarDef defs[] = {
         // --- NODE ---
-        {"depth", "NODE", "STATE", "m", "Water depth above invert"},
-        {"head", "NODE", "STATE", "m", "Hydraulic head"},
-        {"volume", "NODE", "STATE", "m3", "Stored water volume"},
-        {"lateral_inflow", "NODE", "STATE", "CMS", "Lateral inflow rate"},
-        {"total_inflow", "NODE", "STATE", "CMS", "Total inflow rate"},
-        {"overflow", "NODE", "STATE", "CMS", "Overflow rate"},
-        {"max_depth", "NODE", "STAT", "m", "Maximum water depth"},
-        {"max_overflow", "NODE", "STAT", "CMS", "Maximum overflow rate"},
-        {"time_flooded", "NODE", "STAT", "hours", "Duration of flooding"},
+        {"depth", "NODE", "STATE", "m", "ft", "Water depth above invert"},
+        {"head", "NODE", "STATE", "m", "ft", "Hydraulic head"},
+        {"volume", "NODE", "STATE", "m3", "ft3", "Stored water volume"},
+        {"lateral_inflow", "NODE", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Lateral inflow rate"},
+        {"total_inflow", "NODE", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Total inflow rate"},
+        {"overflow", "NODE", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Overflow rate"},
+        {"max_depth", "NODE", "STAT", "ft", "ft", "Maximum water depth"},
+        {"max_overflow", "NODE", "STAT", "cfs", "cfs", "Maximum overflow rate"},
+        {"time_flooded", "NODE", "STAT", "s", "s", "Duration of flooding"},
         // --- LINK ---
-        {"flow", "LINK", "STATE", "CMS", "Flow rate"},
-        {"depth", "LINK", "STATE", "m", "Flow depth"},
-        {"velocity", "LINK", "STATE", "m/s", "Flow velocity"},
-        {"volume", "LINK", "STATE", "m3", "Stored volume"},
-        {"capacity", "LINK", "STATE", "-", "Full-flow capacity fraction"},
-        {"froude", "LINK", "STATE", "-", "Froude number"},
-        {"max_flow", "LINK", "STAT", "CMS", "Maximum flow rate"},
-        {"max_velocity", "LINK", "STAT", "m/s", "Maximum flow velocity"},
-        {"max_filling", "LINK", "STAT", "frac", "Maximum depth/full depth"},
-        {"time_surcharged", "LINK", "STAT", "hours", "Duration of surcharge"},
+        {"flow", "LINK", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Flow rate"},
+        {"depth", "LINK", "STATE", "m", "ft", "Flow depth"},
+        {"velocity", "LINK", "STATE", "m/s", "ft/s", "Flow velocity"},
+        {"volume", "LINK", "STATE", "m3", "ft3", "Stored volume"},
+        {"capacity", "LINK", "STATE", "-", "-", "Full-flow capacity fraction"},
+        {"froude", "LINK", "STATE", "-", "-", "Froude number"},
+        {"max_flow", "LINK", "STAT", "cfs", "cfs", "Maximum flow rate"},
+        {"max_velocity", "LINK", "STAT", "ft/s", "ft/s", "Maximum flow velocity"},
+        {"max_filling", "LINK", "STAT", "frac", "frac", "Maximum depth/full depth"},
+        {"time_surcharged", "LINK", "STAT", "s", "s", "Duration of surcharge"},
         // --- SUBCATCH ---
-        {"rainfall", "SUBCATCH", "STATE", "mm/hr", "Rainfall intensity"},
-        {"snow_depth", "SUBCATCH", "STATE", "mm", "Snow depth"},
-        {"evap_loss", "SUBCATCH", "STATE", "mm", "Evaporation loss"},
-        {"infil_loss", "SUBCATCH", "STATE", "mm", "Infiltration loss"},
-        {"runoff", "SUBCATCH", "STATE", "CMS", "Runoff flow rate"},
-        {"gw_flow", "SUBCATCH", "STATE", "CMS", "Groundwater outflow"},
-        {"gw_elev", "SUBCATCH", "STATE", "m", "Groundwater elevation"},
-        {"soil_moist", "SUBCATCH", "STATE", "-", "Soil moisture"},
-        {"precip_volume", "SUBCATCH", "STAT", "m3", "Total precipitation volume"},
-        {"runoff_volume", "SUBCATCH", "STAT", "m3", "Total runoff volume"},
+        {"rainfall", "SUBCATCH", "STATE", "mm/hr", "in/hr", "Rainfall intensity"},
+        {"snow_depth", "SUBCATCH", "STATE", "mm", "in", "Snow depth"},
+        {"evap_loss", "SUBCATCH", "STATE", "mm/day", "in/day", "Evaporation loss"},
+        {"infil_loss", "SUBCATCH", "STATE", "mm/hr", "in/hr", "Infiltration loss"},
+        {"runoff", "SUBCATCH", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Runoff flow rate"},
+        {"gw_flow", "SUBCATCH", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Groundwater outflow"},
+        {"gw_elev", "SUBCATCH", "STATE", "m", "ft", "Groundwater elevation"},
+        {"soil_moist", "SUBCATCH", "STATE", "-", "-", "Soil moisture"},
+        {"precip_volume", "SUBCATCH", "STAT", "ft3", "ft3", "Total precipitation volume"},
+        {"runoff_volume", "SUBCATCH", "STAT", "ft3", "ft3", "Total runoff volume"},
         // --- SYSTEM ---
-        {"air_temp", "SYSTEM", "CLIMATE", "C", "Air temperature"},
-        {"rainfall", "SYSTEM", "CLIMATE", "mm/hr", "System rainfall"},
-        {"snow_depth", "SYSTEM", "CLIMATE", "mm", "System snow depth"},
-        {"infil", "SYSTEM", "STATE", "mm/hr", "Total infiltration rate"},
-        {"runoff", "SYSTEM", "STATE", "CMS", "Total runoff flow"},
-        {"dw_inflow", "SYSTEM", "STATE", "CMS", "Total dry weather inflow"},
-        {"gw_inflow", "SYSTEM", "STATE", "CMS", "Total groundwater inflow"},
-        {"ii_inflow", "SYSTEM", "STATE", "CMS", "Total RDII inflow"},
-        {"ext_inflow", "SYSTEM", "STATE", "CMS", "Total external inflow"},
-        {"total_inflow", "SYSTEM", "STATE", "CMS", "Total lateral inflow"},
-        {"flooding", "SYSTEM", "STATE", "CMS", "Total flooding"},
-        {"outflow", "SYSTEM", "STATE", "CMS", "Total outflow"},
-        {"storage", "SYSTEM", "STATE", "m3", "Total storage volume"},
-        {"evap", "SYSTEM", "STATE", "mm/day", "Total evaporation rate"},
-        {"pet", "SYSTEM", "STATE", "mm/day", "Potential evapotranspiration"},
+        {"air_temp", "SYSTEM", "CLIMATE", "C", "F", "Air temperature"},
+        {"rainfall", "SYSTEM", "CLIMATE", "mm/hr", "in/hr", "System rainfall"},
+        {"snow_depth", "SYSTEM", "CLIMATE", "mm", "in", "System snow depth"},
+        {"infil", "SYSTEM", "STATE", "mm/hr", "in/hr", "Total infiltration rate"},
+        {"runoff", "SYSTEM", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Total runoff flow"},
+        {"dw_inflow", "SYSTEM", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Total dry weather inflow"},
+        {"gw_inflow", "SYSTEM", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Total groundwater inflow"},
+        {"ii_inflow", "SYSTEM", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Total RDII inflow"},
+        {"ext_inflow", "SYSTEM", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Total external inflow"},
+        {"total_inflow", "SYSTEM", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Total lateral inflow"},
+        {"flooding", "SYSTEM", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Total flooding"},
+        {"outflow", "SYSTEM", "STATE", "FLOW_UNITS", "FLOW_UNITS", "Total outflow"},
+        {"storage", "SYSTEM", "STATE", "m3", "ft3", "Total storage volume"},
+        {"evap", "SYSTEM", "STATE", "mm/day", "in/day", "Total evaporation rate"},
+        {"pet", "SYSTEM", "STATE", "mm/day", "in/day", "Potential evapotranspiration"},
+        // Added after the list above, so the IDs it gives a new file stay as they were.
+        {"volume_flooded", "NODE", "STAT", "ft3", "ft3", "Volume of flooding"},
     };
 
     for (const auto& v : defs) {
@@ -1783,7 +1836,8 @@ void populate_default_variables(sqlite3* db) {
         bind_text(stmt.get(), 2, v.obj);
         bind_text(stmt.get(), 3, v.cat);
         bind_text(stmt.get(), 4, v.units);
-        bind_text(stmt.get(), 5, v.desc);
+        bind_text(stmt.get(), 5, v.units_us);
+        bind_text(stmt.get(), 6, v.desc);
         sqlite3_step(stmt.get());
     }
 }

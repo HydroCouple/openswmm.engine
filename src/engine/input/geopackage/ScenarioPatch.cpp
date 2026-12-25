@@ -31,6 +31,7 @@
 #include "ScenarioDetail.hpp"
 #include "ScenarioRegistry.hpp"
 #include "ScenarioRows.hpp"
+#include "core/FileIO.hpp"
 #include "core/SimulationOptions.hpp"
 
 #include <algorithm>
@@ -878,6 +879,8 @@ Patch createPatch(sqlite3* db, const std::string& from_ref, const std::string& t
     };
     const RevisionInfo older = revision(from);
     const RevisionInfo newer = to.empty() ? RevisionInfo{} : revision(to);
+    requireStored(db, older.snapshot_id);
+    requireStored(db, newer.snapshot_id);
     const std::string from_part = older.snapshot_id;
     const std::string to_part = to.empty() ? std::string(kWorkingCopy) : newer.snapshot_id;
 
@@ -891,10 +894,11 @@ Patch createPatch(sqlite3* db, const std::string& from_ref, const std::string& t
     h.hash_version = gpkg::kHashVersion;
     h.created = scalarText(db, "SELECT strftime('%Y-%m-%dT%H:%M:%SZ','now')");
     const char* file = sqlite3_db_filename(db, "main");
-    h.source = file && *file ? std::filesystem::path(file).filename().string() : std::string();
+    h.source = file && *file ? io::path_utf8(io::utf8_path(file).filename()) : std::string();
     // The store keeps FLOW_UNITS as the FlowUnits enum value; CMS, LPS and MLD are SI.
-    const std::string flow_units = scalarText(
-        db, "SELECT value FROM options WHERE simulation_id = ?1 AND key = 'FLOW_UNITS'", to_part);
+    const std::string flow_units =
+        scalarText(db, "SELECT value FROM options WHERE simulation_id = ?1 AND key = 'FLOW_UNITS'",
+                   heldBy(db, to_part, "options"));
     const int flow = std::atoi(flow_units.c_str());
     h.units = (flow == static_cast<int>(FlowUnits::CMS) ||
                flow == static_cast<int>(FlowUnits::LPS) || flow == static_cast<int>(FlowUnits::MLD))
@@ -990,6 +994,7 @@ Patch createPatch(sqlite3* db, const std::string& from_ref, const std::string& t
             continue;
         PatchBlock block;
         block.kind = o.kind;
+        std::string location; // The object's geometry in the from state, as WKT.
         const bool added = o.changes.count("added") > 0, removed = o.changes.count("removed") > 0;
         const std::string old_id = o.renamed_from.empty() ? o.id : o.renamed_from;
         block.id = old_id;
@@ -1033,13 +1038,17 @@ Patch createPatch(sqlite3* db, const std::string& from_ref, const std::string& t
                 const std::string kind = literalKind(*t.spec);
                 if (!kind.empty() && kind != o.kind)
                     continue;
-                if (added)
+                if (added) {
                     wholeRows(t, t.read(to_part, o.kind, o.id), true, block);
-                else if (removed)
+                } else if (removed) {
                     wholeRows(t, t.read(from_part, o.kind, old_id), false, block);
-                else
-                    changedRows(t, t.read(from_part, o.kind, old_id), t.read(to_part, o.kind, o.id),
-                                rename_of, block);
+                } else {
+                    const Rows before = t.read(from_part, o.kind, old_id);
+                    if (t.spec->feature && !before.geoms.empty() &&
+                        before.geoms.front().type == PatchValue::Type::Geometry)
+                        location = before.geoms.front().text;
+                    changedRows(t, before, t.read(to_part, o.kind, o.id), rename_of, block);
+                }
             }
         }
         if (block.change == "modify" && !block.lines.empty() &&
@@ -1067,6 +1076,14 @@ Patch createPatch(sqlite3* db, const std::string& from_ref, const std::string& t
                 }
             }
         }
+        // Where a node or link is, for an apply that matches by location: a modify, rename or
+        // replace block carries no geometry of its own, unless it changes the geometry.
+        const bool moves = std::any_of(block.lines.begin(), block.lines.end(), [](const auto& l) {
+            return l.kind == PatchLine::Kind::Value && l.column == "geom";
+        });
+        if ((o.kind == "node" || o.kind == "link") && !location.empty() && !moves &&
+            (block.change == "modify" || block.change == "rename" || block.change == "replace"))
+            block.comments.insert(block.comments.begin(), std::string(kAtComment) + location);
         patch.blocks.push_back(std::move(block));
     }
     h.changes = static_cast<int>(patch.blocks.size());

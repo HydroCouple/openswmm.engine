@@ -38,6 +38,13 @@ from ._solver import (
     Solver as Solver,
     abi_tag as abi_tag,
     backend_info as backend_info,
+    BackendInfo as BackendInfo,
+    InputError as InputError,
+    GpuDevice as GpuDevice,
+    gpu_set_device as gpu_set_device,
+    gpu_device as gpu_device,
+    gpu_devices as gpu_devices,
+    gpu_active_device as gpu_active_device,
     run as run,
     run_with_callback as run_with_callback,
 )
@@ -140,6 +147,8 @@ from ._spatial import Spatial as Spatial
 from ._2d import Surface2D as Surface2D
 from ._2d import Infiltration2DView as Infiltration2DView
 from ._2d import Infil2DDefaults as Infil2DDefaults
+from ._2d import Rainfall2DRow as Rainfall2DRow
+from ._2d import Rainfall2DTags as Rainfall2DTags
 from ._2d import Infil2DRow as Infil2DRow
 from ._2d import Infil2DCell as Infil2DCell
 
@@ -151,6 +160,22 @@ from ._geopackage import History as History
 from ._geopackage import HistoryError as HistoryError
 from ._geopackage import inspect_patch as inspect_patch
 from ._geopackage import apply_patch_to_inp as apply_patch_to_inp
+from ._geopackage import HistoryStatus as HistoryStatus
+from ._geopackage import HistoryRef as HistoryRef
+from ._geopackage import HistoryChange as HistoryChange
+from ._geopackage import DirtyObject as DirtyObject
+from ._geopackage import PrunedRevision as PrunedRevision
+from ._geopackage import PruneRun as PruneRun
+from ._geopackage import PruneReport as PruneReport
+from ._geopackage import ExportFile as ExportFile
+from ._geopackage import ExportReport as ExportReport
+from ._geopackage import Revision as Revision
+from ._geopackage import PatchInfo as PatchInfo
+from ._geopackage import PatchChange as PatchChange
+from ._geopackage import MatchCandidate as MatchCandidate
+from ._geopackage import PatchReport as PatchReport
+from ._geopackage import SeriesPatch as SeriesPatch
+from ._geopackage import SeriesReport as SeriesReport
 
 # =============================================================================
 # DateTime conversion (SWMM DateTime double <-> Python datetime / calendar parts)
@@ -303,3 +328,28 @@ from ._statistics import (
     ReportTable as ReportTable, SummaryColumn as SummaryColumn, SummaryRow as SummaryRow,
 )
 from ._enums import SummaryTable as SummaryTable, SummaryObject as SummaryObject
+
+# Particle tracking on saved 2D results (post-processor over a results file).
+from ._particle_tracking import (
+    ParticleTracker as ParticleTracker,
+    ParticleTrace as ParticleTrace,
+    ParticleSettings as ParticleSettings,
+    ParticleSchedule as ParticleSchedule,
+    ParticleSource as ParticleSource,
+    ArrivalTarget as ArrivalTarget,
+    ParticleResultsInfo as ParticleResultsInfo,
+    ParticleBalance as ParticleBalance,
+    ReleaseTotal as ReleaseTotal,
+    BoundaryExit as BoundaryExit,
+    CouplingExit as CouplingExit,
+    ParticleRunInfo as ParticleRunInfo,
+    ParticleTraceInfo as ParticleTraceInfo,
+    ParticleFrame as ParticleFrame,
+)
+from ._enums import (
+    ParticleDispersion as ParticleDispersion,
+    ParticleRelease as ParticleRelease,
+    ParticleSourceKind as ParticleSourceKind,
+    ParticleState as ParticleState,
+    ParticleBalanceTerm as ParticleBalanceTerm,
+)

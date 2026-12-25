@@ -10,6 +10,8 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -21,6 +23,7 @@
 #include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_geopackage.h>
 #include <openswmm/engine/openswmm_model.h>
+#include <openswmm/engine/openswmm_nodes.h>
 #include <openswmm/engine/openswmm_scenario.h>
 
 #include "ScenarioTestSupport.hpp"
@@ -763,4 +766,342 @@ TEST(GeoPackageRunLifecycle, CurrentViewsShowTheSavedModelOnce) {
     EXPECT_EQ(db.scalar("SELECT count(*) FROM nodes"), "6") << "two snapshots hold copies";
     EXPECT_EQ(db.scalar("SELECT invert_elev FROM nodes_current WHERE node_id = 'J1'"), "9.0");
     EXPECT_EQ(db.scalar("PRAGMA foreign_key_check"), "");
+}
+
+// ---- Run summaries (#375) ---------------------------------------------------
+
+namespace {
+
+/// A model whose junction floods: 10 cfs into a 0.5 ft pipe (10 cms into a 0.5 m pipe when
+/// @p flowUnits is CMS), results and report into @p gpkg.
+fs::path writeFloodingModel(const fs::path& dir, const fs::path& gpkg,
+                            const char* flowUnits = "CFS") {
+    const fs::path inp = dir / "flooding.inp";
+    std::ofstream o(inp);
+    o << "[TITLE]\nflooding junction\n\n"
+         "[OPTIONS]\nFLOW_UNITS "
+      << flowUnits
+      << "\nINFILTRATION HORTON\nFLOW_ROUTING DYNWAVE\n"
+         "START_DATE 01/01/2020\nSTART_TIME 00:00:00\nREPORT_START_DATE 01/01/2020\n"
+         "REPORT_START_TIME 00:00:00\nEND_DATE 01/01/2020\nEND_TIME 01:00:00\n"
+         "REPORT_STEP 00:05:00\nWET_STEP 00:05:00\nDRY_STEP 01:00:00\nROUTING_STEP 10\n"
+         "IO_OUTPUT_WRITER "
+      << kGeoPackagePlugin << "\nIO_REPORT_WRITER " << kGeoPackagePlugin
+      << "\nIO_SINGLE_CONTAINER YES\nIO_OUTPUT_PATH " << gpkg.string()
+      << "\n\n[JUNCTIONS]\nJ1 10 1 0 0 0\n\n[OUTFALLS]\nO1 0 FREE\n\n"
+         "[CONDUITS]\nC1 J1 O1 400 0.013 0 0 0 0\n\n[XSECTIONS]\nC1 CIRCULAR 0.5 0 0 0 1\n\n"
+         "[INFLOWS]\nJ1 FLOW \"\" FLOW 1.0 1.0 10.0\n\n[REPORT]\nNODES ALL\nLINKS ALL\n\n"
+         "[COORDINATES]\nJ1 0 0\nO1 400 0\n";
+    return inp;
+}
+
+/**
+ * @brief Run @p input through its report, as SWMMVis does, and read J1's flood volume from the
+ *        engine before it closes.
+ * @param writersTo When given, the run also writes its results and report there
+ *        (swmm_engine_set_run_writers with the GeoPackage plugin).
+ * @return The first nonzero lifecycle code.
+ */
+int runWithReport(const fs::path& input, const char* plugin, double* j1Volume, std::string* why,
+                  const fs::path* writersTo = nullptr) {
+    SWMM_Engine e = swmm_engine_create();
+    const std::string rpt = (input.parent_path() / "flooding.rpt").string();
+    const std::string out = (input.parent_path() / "flooding.out").string();
+    int rc = swmm_engine_open(e, input.string().c_str(), rpt.c_str(), out.c_str(), plugin);
+    if (rc == SWMM_OK && writersTo)
+        rc = swmm_engine_set_run_writers(e, kGeoPackagePlugin, kGeoPackagePlugin,
+                                         writersTo->string().c_str());
+    if (rc == SWMM_OK)
+        rc = swmm_engine_initialize(e);
+    if (rc == SWMM_OK)
+        rc = swmm_engine_start(e, 1);
+    double elapsed = 0.0;
+    while (rc == SWMM_OK) {
+        rc = swmm_engine_step(e, &elapsed);
+        if (rc != SWMM_OK || elapsed <= 0.0)
+            break;
+    }
+    if (rc == SWMM_OK)
+        rc = swmm_engine_end(e);
+    if (rc == SWMM_OK)
+        rc = swmm_engine_report(e);
+    if (rc == SWMM_OK)
+        rc = swmm_node_get_stat_vol_flooded(e, swmm_node_index(e, "J1"), j1Volume);
+    if (rc != SWMM_OK) {
+        const char* msg = swmm_get_last_error_msg(e);
+        *why = msg ? msg : "";
+    }
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+    return rc;
+}
+
+/// The newest run's summary value; NaN when it has none.
+double summaryOf(const fs::path& gpkg, const char* type, const char* id, const char* variable) {
+    SWMM_Gpkg db = swmm_gpkg_open(gpkg.string().c_str());
+    double value = std::nan("");
+    char run[128] = {};
+    const int n = db ? swmm_gpkg_simulation_count(db) : 0;
+    if (n > 0 && swmm_gpkg_simulation_id(db, n - 1, run, sizeof run) == SWMM_GPKG_OK &&
+        swmm_gpkg_read_summary(db, run, type, id, variable, &value) != SWMM_GPKG_OK)
+        value = std::nan("");
+    if (db)
+        swmm_gpkg_close(db);
+    return value;
+}
+
+} // namespace
+
+// A run's report stores each node's flood volume next to its flooding hours, as the engine
+// counted it (internal units, as the other summary values; a CFS model's volume is in ft3).
+TEST(GeoPackageRunLifecycle, AReportStoresEachNodesFloodVolume) {
+    const fs::path dir = caseDir("flood_volume");
+    const fs::path gpkg = dir / "results.gpkg";
+    const fs::path inp = writeFloodingModel(dir, gpkg);
+    double engineVolume = 0.0;
+    std::string why;
+    ASSERT_EQ(runWithReport(inp, nullptr, &engineVolume, &why), SWMM_OK) << why;
+
+    ASSERT_GT(engineVolume, 1000.0) << "the junction should flood";
+    EXPECT_GT(summaryOf(gpkg, "NODE", "J1", "time_flooded"), 0.0);
+    EXPECT_NEAR(summaryOf(gpkg, "NODE", "J1", "volume_flooded"), engineVolume, 1e-9 * engineVolume);
+    EXPECT_EQ(summaryOf(gpkg, "NODE", "O1", "volume_flooded"), 0.0);
+    EXPECT_EQ(scalar(gpkg, "SELECT count(*) FROM variables WHERE name = 'volume_flooded' AND "
+                           "object_type = 'NODE' AND category = 'STAT'"),
+              1);
+}
+
+// A file written before the catalog had the flood volume gains it at its next run, and that run
+// stores the volume.
+TEST(GeoPackageRunLifecycle, AnOlderFileGainsTheFloodVolumeAtItsNextRun) {
+    const fs::path dir = caseDir("flood_volume_older_file");
+    const fs::path gpkg = dir / "project.gpkg";
+    const fs::path inp = writeFloodingModel(dir, gpkg);
+    ASSERT_EQ(openswmm::scn_test::saveAsGeoPackage(inp, gpkg, false), "");
+    {
+        Db db(gpkg);
+        openswmm::scn_test::exec(db.get(), "DELETE FROM variables WHERE name = 'volume_flooded'");
+    }
+    ASSERT_EQ(scalar(gpkg, "SELECT count(*) FROM variables WHERE name = 'volume_flooded'"), 0);
+
+    double engineVolume = 0.0;
+    std::string why;
+    ASSERT_EQ(runWithReport(gpkg, kGeoPackagePlugin, &engineVolume, &why), SWMM_OK) << why;
+    ASSERT_GT(engineVolume, 1000.0);
+    EXPECT_NEAR(summaryOf(gpkg, "NODE", "J1", "volume_flooded"), engineVolume, 1e-9 * engineVolume);
+}
+
+namespace {
+
+/// The variable catalog, one "id | object type | name | units | units_us" row per variable.
+std::vector<std::string> catalogOf(const fs::path& gpkg) {
+    Db db(gpkg);
+    return openswmm::scn_test::rows(db.get(), "SELECT variable_id, object_type, name, units, "
+                                              "units_us FROM variables ORDER BY variable_id");
+}
+
+/// The catalog of a file without species. A time series is stored in its run's display units:
+/// units names them for an SI run, units_us for a US one, and a flow is in the model's
+/// FLOW_UNITS. A summary is stored in internal units, whatever the run's.
+const std::vector<std::string> kCatalog = {
+    "1 | NODE | depth | m | ft",
+    "2 | NODE | head | m | ft",
+    "3 | NODE | volume | m3 | ft3",
+    "4 | NODE | lateral_inflow | FLOW_UNITS | FLOW_UNITS",
+    "5 | NODE | total_inflow | FLOW_UNITS | FLOW_UNITS",
+    "6 | NODE | overflow | FLOW_UNITS | FLOW_UNITS",
+    "7 | NODE | max_depth | ft | ft",
+    "8 | NODE | max_overflow | cfs | cfs",
+    "9 | NODE | time_flooded | s | s",
+    "10 | LINK | flow | FLOW_UNITS | FLOW_UNITS",
+    "11 | LINK | depth | m | ft",
+    "12 | LINK | velocity | m/s | ft/s",
+    "13 | LINK | volume | m3 | ft3",
+    "14 | LINK | capacity | - | -",
+    "15 | LINK | froude | - | -",
+    "16 | LINK | max_flow | cfs | cfs",
+    "17 | LINK | max_velocity | ft/s | ft/s",
+    "18 | LINK | max_filling | frac | frac",
+    "19 | LINK | time_surcharged | s | s",
+    "20 | SUBCATCH | rainfall | mm/hr | in/hr",
+    "21 | SUBCATCH | snow_depth | mm | in",
+    "22 | SUBCATCH | evap_loss | mm/day | in/day",
+    "23 | SUBCATCH | infil_loss | mm/hr | in/hr",
+    "24 | SUBCATCH | runoff | FLOW_UNITS | FLOW_UNITS",
+    "25 | SUBCATCH | gw_flow | FLOW_UNITS | FLOW_UNITS",
+    "26 | SUBCATCH | gw_elev | m | ft",
+    "27 | SUBCATCH | soil_moist | - | -",
+    "28 | SUBCATCH | precip_volume | ft3 | ft3",
+    "29 | SUBCATCH | runoff_volume | ft3 | ft3",
+    "30 | SYSTEM | air_temp | C | F",
+    "31 | SYSTEM | rainfall | mm/hr | in/hr",
+    "32 | SYSTEM | snow_depth | mm | in",
+    "33 | SYSTEM | infil | mm/hr | in/hr",
+    "34 | SYSTEM | runoff | FLOW_UNITS | FLOW_UNITS",
+    "35 | SYSTEM | dw_inflow | FLOW_UNITS | FLOW_UNITS",
+    "36 | SYSTEM | gw_inflow | FLOW_UNITS | FLOW_UNITS",
+    "37 | SYSTEM | ii_inflow | FLOW_UNITS | FLOW_UNITS",
+    "38 | SYSTEM | ext_inflow | FLOW_UNITS | FLOW_UNITS",
+    "39 | SYSTEM | total_inflow | FLOW_UNITS | FLOW_UNITS",
+    "40 | SYSTEM | flooding | FLOW_UNITS | FLOW_UNITS",
+    "41 | SYSTEM | outflow | FLOW_UNITS | FLOW_UNITS",
+    "42 | SYSTEM | storage | m3 | ft3",
+    "43 | SYSTEM | evap | mm/day | in/day",
+    "44 | SYSTEM | pet | mm/day | in/day",
+    "45 | NODE | volume_flooded | ft3 | ft3",
+};
+
+} // namespace
+
+// Each variable's label names the units its values are stored in. In a CMS run J1 floods, so it
+// stands full: 1 m in its time series, the same 1 m in feet in its summary. Its inflow is the
+// 10 cms the model states. Times are report dates in days since 12/30/1899, not seconds.
+TEST(GeoPackageRunLifecycle, ResultLabelsNameTheUnitsOfTheStoredValues) {
+    const fs::path dir = caseDir("result_labels");
+    const fs::path gpkg = dir / "results.gpkg";
+    const fs::path inp = writeFloodingModel(dir, gpkg, "CMS");
+    double engineVolume = 0.0;
+    std::string why;
+    ASSERT_EQ(runWithReport(inp, nullptr, &engineVolume, &why), SWMM_OK) << why;
+    EXPECT_EQ(catalogOf(gpkg), kCatalog);
+
+    SWMM_Gpkg db = swmm_gpkg_open(gpkg.string().c_str());
+    ASSERT_NE(db, nullptr);
+    char run[128] = {};
+    ASSERT_EQ(swmm_gpkg_simulation_id(db, swmm_gpkg_simulation_count(db) - 1, run, sizeof run),
+              SWMM_GPKG_OK);
+    std::vector<double> times(64), depth(64), inflowTimes(64), inflow(64);
+    const int n =
+        swmm_gpkg_read_result_ts(db, run, "NODE", "J1", "depth", times.data(), depth.data(), 64);
+    const int m = swmm_gpkg_read_result_ts(db, run, "NODE", "J1", "lateral_inflow",
+                                           inflowTimes.data(), inflow.data(), 64);
+    swmm_gpkg_close(db);
+    ASSERT_GT(n, 2);
+    ASSERT_GT(m, 0);
+    EXPECT_NEAR(*std::max_element(depth.begin(), depth.begin() + n), 1.0, 1e-9);
+    EXPECT_NEAR(summaryOf(gpkg, "NODE", "J1", "max_depth"), 1.0 / 0.3048, 1e-9);
+    EXPECT_NEAR(inflow[static_cast<std::size_t>(m - 1)], 10.0, 1e-9);
+    const double jan1st2020 = 43831.0;
+    EXPECT_GE(times[0], jan1st2020);
+    EXPECT_LT(times[0], jan1st2020 + 1.0 / 24.0);
+    EXPECT_NEAR(times[1] - times[0], 300.0 / 86400.0, 1e-9);
+}
+
+// A file written before the catalog had units_us, with the labels it then had, gets the labels
+// above at its next run. Each variable keeps its ID, so earlier runs' rows still find theirs.
+TEST(GeoPackageRunLifecycle, AnOlderFilesResultLabelsAreCorrectedAtItsNextRun) {
+    const fs::path dir = caseDir("result_labels_older_file");
+    const fs::path gpkg = dir / "project.gpkg";
+    const fs::path inp = writeFloodingModel(dir, gpkg);
+    ASSERT_EQ(openswmm::scn_test::saveAsGeoPackage(inp, gpkg, false), "");
+    {
+        Db db(gpkg);
+        using openswmm::scn_test::exec;
+        exec(db.get(), "ALTER TABLE variables DROP COLUMN units_us");
+        exec(db.get(), "UPDATE variables SET units = 'hours' WHERE category = 'STAT' AND "
+                       "name IN ('time_flooded', 'time_surcharged')");
+        exec(db.get(), "UPDATE variables SET units = 'm' WHERE name = 'max_depth'");
+        exec(db.get(), "UPDATE variables SET units = 'CMS' WHERE units = 'FLOW_UNITS' OR "
+                       "name IN ('max_flow', 'max_overflow')");
+        exec(db.get(), "UPDATE variables SET units = 'mm' WHERE name = 'evap_loss'");
+    }
+    ASSERT_EQ(scalar(gpkg, "SELECT count(*) FROM variables WHERE units = 'hours'"), 2);
+
+    double engineVolume = 0.0;
+    std::string why;
+    ASSERT_EQ(runWithReport(gpkg, kGeoPackagePlugin, &engineVolume, &why), SWMM_OK) << why;
+    EXPECT_EQ(catalogOf(gpkg), kCatalog);
+}
+
+// ---- Run writers (swmm_engine_set_run_writers) -------------------------------
+
+// A client names writers for one run of a project that chooses none: the run is kept in the
+// project, linked to the revision it ran, and the model (its options, its hash) is unchanged.
+// The .out given to open is written too.
+TEST(GeoPackageRunLifecycle, RunWritersKeepARunWithoutChangingTheModel) {
+    const fs::path dir = caseDir("run_writers");
+    const fs::path gpkg = dir / "project.gpkg";
+    ASSERT_EQ(openswmm::scn_test::saveAsGeoPackage(writeModel(dir, "", ""), gpkg, false), "");
+    std::string base;
+    {
+        Db db(gpkg);
+        base = scn::commit(db.get(), "Base", kAda).revision_id;
+    }
+    double volume = 0.0;
+    std::string why;
+    ASSERT_EQ(runWithReport(gpkg, kGeoPackagePlugin, &volume, &why, &gpkg), SWMM_OK) << why;
+
+    Db db(gpkg);
+    const auto runs = runsOf(db);
+    ASSERT_EQ(runs.size(), 1u);
+    const std::string run = "simulation_id = '" + runs[0] + "'";
+    EXPECT_EQ(db.scalar("SELECT status FROM simulations WHERE " + run), "completed");
+    EXPECT_EQ(db.scalar("SELECT revision_id FROM simulations WHERE " + run), base)
+        << "the run used the committed model";
+    EXPECT_NE(db.scalar("SELECT count(*) FROM result_summary WHERE " + run), "0");
+    EXPECT_NE(db.scalar("SELECT count(*) FROM result_timeseries WHERE " + run), "0");
+    EXPECT_EQ(db.scalar("SELECT count(*) FROM options WHERE key LIKE 'IO\\_%' ESCAPE '\\'"), "0");
+    EXPECT_EQ(db.scalar("SELECT count(*) FROM prov_revisions"), "1") << "no run-snapshot";
+    std::error_code ec;
+    EXPECT_GT(fs::file_size(dir / "flooding.out", ec), 0u) << ec.message();
+}
+
+// Run writers are refused before open, after start and for an unknown plugin, which leaves the
+// engine usable; a role the model already gives a writer keeps it, so the results are written
+// once; the next open forgets them.
+TEST(GeoPackageRunLifecycle, RunWritersBelongToOneOpen) {
+    EXPECT_EQ(swmm_engine_set_run_writers(nullptr, kGeoPackagePlugin, nullptr, nullptr),
+              SWMM_ERR_BADHANDLE);
+
+    const fs::path dir = caseDir("run_writers_lifecycle");
+    const fs::path gpkg = dir / "results.gpkg";
+    const fs::path inp = writeModel(dir,
+                                    "IO_OUTPUT_WRITER " + std::string(kGeoPackagePlugin) +
+                                        "\nIO_OUTPUT_PATH " + gpkg.string(),
+                                    "");
+    SWMM_Engine e = swmm_engine_create();
+    EXPECT_EQ(swmm_engine_set_run_writers(e, kGeoPackagePlugin, nullptr, nullptr),
+              SWMM_ERR_LIFECYCLE);
+    const std::string rpt = (dir / "model.rpt").string();
+    const std::string out = (dir / "model.out").string();
+    ASSERT_EQ(swmm_engine_open(e, inp.string().c_str(), rpt.c_str(), out.c_str(), nullptr),
+              SWMM_OK);
+    EXPECT_EQ(swmm_engine_set_run_writers(e, "no.such.writer", nullptr, nullptr), SWMM_ERR_PLUGIN);
+    EXPECT_NE(std::string(swmm_get_last_error_msg(e)).find("no.such.writer"), std::string::npos);
+    // A refusal leaves the engine as it was. The model writes its results to results.gpkg
+    // already: naming the same writer adds nothing.
+    EXPECT_EQ(swmm_engine_set_run_writers(e, kGeoPackagePlugin, nullptr, gpkg.string().c_str()),
+              SWMM_OK);
+    ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(e, 1), SWMM_OK);
+    EXPECT_EQ(swmm_engine_set_run_writers(e, kGeoPackagePlugin, nullptr, nullptr),
+              SWMM_ERR_LIFECYCLE);
+    double elapsed = 0.0;
+    int rc = SWMM_OK;
+    do
+        rc = swmm_engine_step(e, &elapsed);
+    while (rc == SWMM_OK && elapsed > 0.0);
+    EXPECT_EQ(rc, SWMM_OK);
+    EXPECT_EQ(swmm_engine_end(e), SWMM_OK);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+
+    EXPECT_EQ(scalar(gpkg, "SELECT count(DISTINCT simulation_id) FROM result_timeseries"), 1);
+    EXPECT_EQ(scalar(gpkg, "SELECT count(*) FROM (SELECT 1 FROM result_timeseries GROUP BY "
+                           "simulation_id, object_type, object_id, variable_id, elapsed_time "
+                           "HAVING count(*) > 1)"),
+              0);
+
+    // A run of a model that chooses no writer, without the call, keeps nothing in the project.
+    const fs::path plainDir = dir / "plain";
+    fs::create_directories(plainDir);
+    const fs::path project = plainDir / "project.gpkg";
+    ASSERT_EQ(openswmm::scn_test::saveAsGeoPackage(writeModel(plainDir, "", ""), project, false),
+              "");
+    double volume = 0.0;
+    std::string why;
+    ASSERT_EQ(runWithReport(project, kGeoPackagePlugin, &volume, &why, &project), SWMM_OK) << why;
+    ASSERT_EQ(runWithReport(project, kGeoPackagePlugin, &volume, &why), SWMM_OK) << why;
+    Db db(project);
+    EXPECT_EQ(runsOf(db).size(), 1u) << "only the run that named writers is kept";
 }

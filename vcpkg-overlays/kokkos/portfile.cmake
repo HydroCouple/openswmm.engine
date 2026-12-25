@@ -8,7 +8,8 @@
 # backend — requires the CUDA toolkit and the target GPU architecture, supplied
 # via the OPENSWMM_KOKKOS_CUDA_ARCH env var (a Kokkos_ARCH_* suffix, e.g.
 # AMPERE80, HOPPER90). The cuda feature CANNOT build on macOS/Apple Silicon
-# (no nvcc); build it on a CUDA host/CI with nvcc_wrapper as the C++ compiler.
+# (no nvcc); build it on a CUDA host/CI. Device code is compiled by nvcc through
+# CMake's CUDA language, on Windows and Linux alike; the host C++ compiler is unchanged.
 
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
@@ -30,6 +31,10 @@ vcpkg_from_github(
         # accepts one Kokkos_ARCH_* and builds for that architecture alone, and
         # its relocatable device code does not run on another GPU generation.
         cuda-multi-architecture.patch
+        # MSVC 14.52 behind nvcc rejects a ViewCtorProp constructor with "C3520:
+        # 'P': parameter pack must be expanded in this context". Upstream fix
+        # c61b9c7b6, in Kokkos 5.3.0. Drop when the port moves to 5.3 or later.
+        msvc-cuda-view-ctor-prop.patch
 )
 
 # Kokkos' shared (DLL) build is broken on MSVC: kokkoscore.dll exports no
@@ -82,10 +87,11 @@ if("cuda" IN_LIST FEATURES)
         -DKokkos_ENABLE_CUDA_LAMBDA=ON
         -DKokkos_ENABLE_CUDA_CONSTEXPR=ON
         -DKokkos_ENABLE_CUDA_RELOCATABLE_DEVICE_CODE=ON)
-    # nvcc and its release, on Windows. CUDA_PATH (the installer points it at the
-    # newest toolkit; vcpkg passes it through) picks the toolkit; without it, the
-    # newest installed v<major>.<minor> is used. The release decides which GPU
-    # architectures the default build below can target.
+    # nvcc and its release. CUDA_PATH (on Windows the installer points it at the
+    # newest toolkit; vcpkg passes it through) picks the toolkit. Without it,
+    # Windows takes the newest installed v<major>.<minor>, and Linux the nvcc on
+    # PATH or in /usr/local/cuda. The release decides which GPU architectures the
+    # default build below can target.
     set(_kokkos_nvcc "")
     set(_kokkos_cuda_version "")
     if(VCPKG_TARGET_IS_WINDOWS)
@@ -108,6 +114,22 @@ if("cuda" IN_LIST FEATURES)
                 "Install the CUDA Toolkit and set CUDA_PATH, or install to the "
                 "default path (C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v<ver>).")
         endif()
+    else()
+        if(DEFINED ENV{CUDA_PATH} AND EXISTS "$ENV{CUDA_PATH}/bin/nvcc")
+            set(_kokkos_nvcc "$ENV{CUDA_PATH}/bin/nvcc")
+        else()
+            find_program(_kokkos_nvcc_program nvcc PATHS /usr/local/cuda/bin)
+            if(_kokkos_nvcc_program)
+                set(_kokkos_nvcc "${_kokkos_nvcc_program}")
+            endif()
+        endif()
+        if(NOT _kokkos_nvcc)
+            message(FATAL_ERROR
+                "kokkos[cuda]: nvcc not found. Install the CUDA Toolkit and set "
+                "CUDA_PATH to it, or put its bin directory on PATH.")
+        endif()
+    endif()
+    if(_kokkos_nvcc)
         execute_process(COMMAND "${_kokkos_nvcc}" --version
             OUTPUT_VARIABLE _nvcc_out RESULT_VARIABLE _nvcc_rc)
         if(NOT _nvcc_rc EQUAL 0 OR NOT _nvcc_out MATCHES "release ([0-9]+\\.[0-9]+)")
@@ -133,8 +155,8 @@ if("cuda" IN_LIST FEATURES)
     endif()
     if(_kokkos_cuda_arch)
         list(APPEND BACKEND_OPTIONS "-DKokkos_ARCH_${_kokkos_cuda_arch}=ON")
-    elseif(VCPKG_TARGET_IS_WINDOWS)
-        # Default on Windows: one device binary for each GPU generation from
+    else()
+        # Default: one device binary for each GPU generation from
         # Turing (RTX 20) to Blackwell (RTX 50), so a build made on one card
         # runs on another. A binary for X.y runs on X.z with z >= y, hence one
         # entry per major revision plus 8.9. Kokkos_ARCH_* names the lowest so
@@ -148,35 +170,34 @@ if("cuda" IN_LIST FEATURES)
             "-DKokkos_ARCH_TURING75=ON"
             "-DOPENSWMM_KOKKOS_CUDA_ARCHITECTURES=${_kokkos_cuda_archs}")
         message(STATUS "kokkos[cuda]: CUDA ${_kokkos_cuda_version}, building for CUDA architectures ${_kokkos_cuda_archs}")
-    else()
-        # nvcc_wrapper takes one architecture. Default to Ada (8.9); the plugin
-        # then refuses GPUs of other generations and the CPU solver runs.
-        list(APPEND BACKEND_OPTIONS "-DKokkos_ARCH_ADA89=ON")
-        message(STATUS
-            "kokkos[cuda]: OPENSWMM_KOKKOS_CUDA_ARCH not in vcpkg env -- "
-            "defaulting to ADA89 (Ada Lovelace SM 8.9, RTX 2000 Ada).")
     endif()
-    # On Windows, neither nvcc_wrapper (bash script) nor Clang (separate install)
-    # may be available. Kokkos 4.7 offers a built-in path: set
+    # nvcc_wrapper is a bash script (absent on Windows), builds for one GPU
+    # architecture, and would have to compile every consumer's C++ as well, so
+    # no platform uses it here. Kokkos 4.7 offers a built-in path: set
     # Kokkos_ENABLE_COMPILE_AS_CMAKE_LANGUAGE=ON (cmake/kokkos_enable_options.cmake:87).
     # This tells Kokkos to check CMAKE_CUDA_COMPILER (nvcc) instead of
     # CMAKE_CXX_COMPILER (cl.exe) when identifying the compiler, which sets
     # KOKKOS_CXX_COMPILER_ID=NVIDIA and satisfies kokkos_test_cxx_std.cmake:140
     # without requiring nvcc_wrapper or Clang. cmake's native CUDA language then
-    # compiles device code with nvcc and host C++ with MSVC; MSVC flags (e.g.
-    # -std:c++20 with MSVC colon syntax) are never forwarded to nvcc.
+    # compiles device code with nvcc and host C++ with the host compiler (MSVC,
+    # GCC); its flags (e.g. -std:c++20 with MSVC colon syntax) are never forwarded to nvcc.
+    message(STATUS "kokkos[cuda]: CUDA language mode, nvcc=${_kokkos_nvcc}")
+    list(APPEND BACKEND_OPTIONS
+        "-DKokkos_ENABLE_COMPILE_AS_CMAKE_LANGUAGE=ON"
+        "-DCMAKE_CUDA_COMPILER=${_kokkos_nvcc}"
+        "-DCMAKE_CUDA_STANDARD=20"
+        "-DCMAKE_CUDA_STANDARD_REQUIRED=ON")
     if(VCPKG_TARGET_IS_WINDOWS)
-        message(STATUS "kokkos[cuda] Windows: CUDA language mode (MSVC+nvcc), nvcc=${_kokkos_nvcc}")
         list(APPEND BACKEND_OPTIONS
-            "-DKokkos_ENABLE_COMPILE_AS_CMAKE_LANGUAGE=ON"
-            "-DCMAKE_CUDA_COMPILER=${_kokkos_nvcc}"
-            "-DCMAKE_CUDA_STANDARD=20"
-            "-DCMAKE_CUDA_STANDARD_REQUIRED=ON"
             # CUDA 13.x CCCL headers require MSVC standard-conforming preprocessor.
             # cmake's CUDA language does NOT auto-wrap CMAKE_CXX_FLAGS into -Xcompiler
             # for nvcc, so the flag must be injected directly via CMAKE_CUDA_FLAGS.
             # VCPKG_CXX_FLAGS (below) covers regular CXX-only translation units.
             "-DCMAKE_CUDA_FLAGS=-Xcompiler=/Zc:preprocessor")
+    else()
+        # The static Kokkos libraries are linked into the plugin, a shared
+        # library. vcpkg's toolchain adds -fPIC for C and C++ only.
+        list(APPEND BACKEND_OPTIONS "-DCMAKE_POSITION_INDEPENDENT_CODE=ON")
     endif()
     set(OPENMP_HINTS)  # no libomp needed for the device build
 elseif("rocm" IN_LIST FEATURES)
@@ -273,17 +294,12 @@ file(REMOVE_RECURSE
 
 # Kokkos installs helper scripts (hpcbind, nvcc_wrapper, kokkos_launch_compiler)
 # into bin/. For a host build these are unused and trip vcpkg's static-lib bin/
-# policy, so drop them. For CUDA on Linux: nvcc_wrapper is the compiler consumers
-# need, so keep it. For CUDA on Windows: we use cmake's native CUDA language mode
-# (KOKKOS_COMPILER_IS_KOKKOS_LAUNCH_COMPILER=ON), so consumers use cmake's CUDA
-# language directly instead of kokkos_launch_compiler -- drop bin/ entirely.
-# The rocm/sycl backends drop bin/ like the host build.
-if("cuda" IN_LIST FEATURES AND NOT VCPKG_TARGET_IS_WINDOWS)
-    vcpkg_copy_tools(TOOL_NAMES nvcc_wrapper AUTO_CLEAN)
-else()
-    file(REMOVE_RECURSE
-        "${CURRENT_PACKAGES_DIR}/bin"
-        "${CURRENT_PACKAGES_DIR}/debug/bin")
-endif()
+# policy, so drop them. The CUDA build uses cmake's native CUDA language mode
+# (Kokkos_ENABLE_COMPILE_AS_CMAKE_LANGUAGE=ON), so consumers use cmake's CUDA
+# language directly instead of nvcc_wrapper or kokkos_launch_compiler -- drop
+# bin/ there too. The rocm/sycl backends drop bin/ like the host build.
+file(REMOVE_RECURSE
+    "${CURRENT_PACKAGES_DIR}/bin"
+    "${CURRENT_PACKAGES_DIR}/debug/bin")
 
 vcpkg_install_copyright(FILE_LIST "${SOURCE_PATH}/LICENSE")

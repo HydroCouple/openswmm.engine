@@ -29,6 +29,7 @@
 #include "ScenarioHistory.hpp"
 #include "ScenarioRegistry.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <functional>
 #include <limits>
@@ -228,16 +229,17 @@ bool scanWkb(std::string_view wkb, std::size_t& at, Extent& extent) {
 /// Reads the extents of objects with map geometry, one statement a feature table.
 class ExtentReader {
 public:
-    explicit ExtentReader(sqlite3* db) {
+    explicit ExtentReader(sqlite3* db) : db_(db) {
         const auto tables = existingTables(db);
         for (const auto& spec : registry()) {
             if (!spec.feature || !tables.count(spec.table) || !isLiteral(spec.kind_expr))
                 continue;
             std::string kind = spec.kind_expr;
             kind = kind.substr(1, kind.size() - 2);
-            by_kind_[kind].push_back(prepare(db, std::string("SELECT geom FROM ") + spec.source +
-                                                     " WHERE simulation_id = ?1 AND (" +
-                                                     spec.id_expr + ") = ?2"));
+            by_kind_[kind].emplace_back(spec.table,
+                                        prepare(db, std::string("SELECT geom FROM ") + spec.source +
+                                                        " WHERE simulation_id = ?1 AND (" +
+                                                        spec.id_expr + ") = ?2"));
         }
     }
 
@@ -247,9 +249,9 @@ public:
         const auto found = by_kind_.find(kind);
         if (found == by_kind_.end())
             return;
-        for (auto& s : found->second) {
+        for (auto& [table, s] : found->second) {
             sqlite3_reset(s.get());
-            bind_text(s.get(), 1, partition);
+            bind_text(s.get(), 1, heldBy(db_, partition, table));
             bind_text(s.get(), 2, id);
             while (sqlite3_step(s.get()) == SQLITE_ROW) {
                 if (sqlite3_column_type(s.get(), 0) != SQLITE_BLOB)
@@ -268,7 +270,9 @@ public:
     }
 
 private:
-    std::map<std::string, std::vector<gpkg::StmtPtr>> by_kind_;
+    sqlite3* db_ = nullptr;
+    /// Per object kind, each feature table's statement.
+    std::map<std::string, std::vector<std::pair<std::string, gpkg::StmtPtr>>> by_kind_;
 };
 
 std::vector<std::string> linesOf(const std::string& text) {
@@ -282,28 +286,10 @@ std::vector<std::string> linesOf(const std::string& text) {
     return out;
 }
 
-/// The tables whose rows are a list of points.
-bool isPointList(const std::string& table) {
-    return table == "curves" || table == "input_timeseries" || table == "patterns" ||
-           table == "transects";
-}
-
-int changeRank(const std::string& change) {
-    static const char* const order[] = {"renamed", "added", "removed", "moved", "modified"};
-    for (int i = 0; i < 5; ++i)
-        if (change == order[i])
-            return i;
-    return 5;
-}
-
-} // namespace
-
-bool storedInDisplayUnits(const std::string& table, const std::string& column) {
-    return table == "links" && column.rfind("xsect_geom", 0) == 0;
-}
-
-std::string lineDiff(const std::string& old_text, const std::string& new_text, int context) {
-    const std::vector<std::string> a = linesOf(old_text), b = linesOf(new_text);
+/// Myers' edit script from @p a to @p b: ' ' keeps a line of both, '-' drops a line of @p a and
+/// '+' adds one of @p b. Past 2000 edits, every line between the common head and tail goes and
+/// comes again.
+std::vector<char> editScript(const std::vector<std::string>& a, const std::vector<std::string>& b) {
     // Lines both texts start and end with need no search.
     std::size_t head = 0;
     while (head < a.size() && head < b.size() && a[head] == b[head])
@@ -314,8 +300,6 @@ std::string lineDiff(const std::string& old_text, const std::string& new_text, i
         ++tail;
     const int n = static_cast<int>(a.size() - head - tail),
               m = static_cast<int>(b.size() - head - tail);
-    if (n == 0 && m == 0)
-        return {};
 
     // Myers: v[k] is the furthest x on diagonal k = x - y after d edits; trace keeps each
     // round's v for the walk back.
@@ -365,10 +349,78 @@ std::string lineDiff(const std::string& old_text, const std::string& new_text, i
         std::reverse(ops.begin(), ops.end());
     }
 
-    // The whole edit script, then hunks with their context.
     std::vector<char> script(head, ' ');
     script.insert(script.end(), ops.begin(), ops.end());
     script.insert(script.end(), tail, ' ');
+    return script;
+}
+
+/// A text cut at each line end: joined with "\n", the pieces give the text back.
+std::vector<std::string> pieces(const std::string& text) {
+    std::vector<std::string> out;
+    std::size_t at = 0;
+    for (std::size_t eol; (eol = text.find('\n', at)) != std::string::npos; at = eol + 1)
+        out.push_back(text.substr(at, eol - at));
+    out.push_back(text.substr(at));
+    return out;
+}
+
+/// Lines begin to end of a base text that one side replaced with its own lines.
+struct Hunk {
+    std::size_t begin = 0, end = 0;
+    std::vector<std::string> lines;
+    bool ours = false;
+};
+
+std::vector<Hunk> hunksOf(const std::vector<char>& script, const std::vector<std::string>& side,
+                          bool ours) {
+    std::vector<Hunk> out;
+    std::size_t i = 0, j = 0; // Lines of the base and of the side.
+    for (std::size_t k = 0; k < script.size();) {
+        if (script[k] == ' ') {
+            ++i, ++j, ++k;
+            continue;
+        }
+        Hunk h;
+        h.begin = i;
+        h.ours = ours;
+        for (; k < script.size() && script[k] != ' '; ++k) {
+            if (script[k] == '-')
+                ++i;
+            else
+                h.lines.push_back(side[j++]);
+        }
+        h.end = i;
+        out.push_back(std::move(h));
+    }
+    return out;
+}
+
+/// The tables whose rows are a list of points.
+bool isPointList(const std::string& table) {
+    return table == "curves" || table == "input_timeseries" || table == "patterns" ||
+           table == "transects";
+}
+
+int changeRank(const std::string& change) {
+    static const char* const order[] = {"renamed", "added", "removed", "moved", "modified"};
+    for (int i = 0; i < 5; ++i)
+        if (change == order[i])
+            return i;
+    return 5;
+}
+
+} // namespace
+
+bool storedInDisplayUnits(const std::string& table, const std::string& column) {
+    return table == "links" && column.rfind("xsect_geom", 0) == 0;
+}
+
+std::string lineDiff(const std::string& old_text, const std::string& new_text, int context) {
+    const std::vector<std::string> a = linesOf(old_text), b = linesOf(new_text);
+    const std::vector<char> script = editScript(a, b);
+
+    // Hunks with their context.
     std::string out;
     const std::size_t keep = static_cast<std::size_t>(std::max(context, 0));
     std::size_t i = 0, old_line = 0, new_line = 0, done = 0;
@@ -410,6 +462,61 @@ std::string lineDiff(const std::string& old_text, const std::string& new_text, i
     return out;
 }
 
+std::optional<std::string> mergeLines(const std::string& base, const std::string& ours,
+                                      const std::string& theirs) {
+    if (ours == theirs || theirs == base)
+        return ours;
+    if (ours == base)
+        return theirs;
+    const std::vector<std::string> b = pieces(base), o = pieces(ours), t = pieces(theirs);
+    std::vector<Hunk> all = hunksOf(editScript(b, o), o, true);
+    for (auto& h : hunksOf(editScript(b, t), t, false))
+        all.push_back(std::move(h));
+    std::stable_sort(all.begin(), all.end(),
+                     [](const Hunk& x, const Hunk& y) { return x.begin < y.begin; });
+
+    std::vector<std::string> out;
+    std::size_t at = 0; // The next base line to keep.
+    for (std::size_t c = 0; c < all.size();) {
+        // Hunks whose base lines overlap or touch are combined, or conflict, together.
+        std::size_t lo = all[c].begin, hi = all[c].end, e = c;
+        bool by_ours = false, by_theirs = false;
+        for (; e < all.size() && (e == c || all[e].begin <= hi); ++e) {
+            hi = std::max(hi, all[e].end);
+            (all[e].ours ? by_ours : by_theirs) = true;
+        }
+        // One side's lines for base lines lo to hi.
+        auto side = [&](bool ours_side) {
+            std::vector<std::string> v;
+            std::size_t p = lo;
+            for (std::size_t k = c; k < e; ++k) {
+                if (all[k].ours != ours_side)
+                    continue;
+                v.insert(v.end(), b.begin() + static_cast<std::ptrdiff_t>(p),
+                         b.begin() + static_cast<std::ptrdiff_t>(all[k].begin));
+                v.insert(v.end(), all[k].lines.begin(), all[k].lines.end());
+                p = all[k].end;
+            }
+            v.insert(v.end(), b.begin() + static_cast<std::ptrdiff_t>(p),
+                     b.begin() + static_cast<std::ptrdiff_t>(hi));
+            return v;
+        };
+        const std::vector<std::string> mine = side(by_ours);
+        if (by_ours && by_theirs && side(false) != mine)
+            return std::nullopt;
+        out.insert(out.end(), b.begin() + static_cast<std::ptrdiff_t>(at),
+                   b.begin() + static_cast<std::ptrdiff_t>(lo));
+        out.insert(out.end(), mine.begin(), mine.end());
+        at = hi;
+        c = e;
+    }
+    out.insert(out.end(), b.begin() + static_cast<std::ptrdiff_t>(at), b.end());
+    std::string text;
+    for (std::size_t i = 0; i < out.size(); ++i)
+        text += (i ? "\n" : "") + out[i];
+    return text;
+}
+
 ChangeCounts countChanges(const ObjectHashes& from, const ObjectHashes& to) {
     const Delta delta = classify(from, to, {});
     ChangeCounts counts;
@@ -419,6 +526,32 @@ ChangeCounts countChanges(const ObjectHashes& from, const ObjectHashes& to) {
     counts.moved = static_cast<int>(delta.moved.size());
     counts.renamed = static_cast<int>(delta.renamed.size());
     return counts;
+}
+
+std::vector<Change> objectChanges(const ObjectHashes& from, const ObjectHashes& to,
+                                  const std::vector<Rename>& renames) {
+    const Delta delta = classify(from, to, renames);
+    std::map<Key, Change> out;
+    auto mark = [&](const Key& key, const char* change) {
+        Change& c = out[key];
+        c.kind = key.first, c.id = key.second, c.change = change;
+        return &c;
+    };
+    for (const auto& key : delta.removed)
+        mark(key, "removed");
+    for (const auto& key : delta.added)
+        mark(key, "added");
+    for (const auto& key : delta.moved)
+        mark(key, "moved");
+    for (const auto& key : delta.modified)
+        mark(key, "modified");
+    for (const auto& [key, old_id] : delta.renamed)
+        mark(key, "renamed")->renamed_from = old_id;
+    std::vector<Change> changes;
+    changes.reserve(out.size());
+    for (auto& [key, c] : out)
+        changes.push_back(std::move(c));
+    return changes;
 }
 
 std::vector<Change> comparePartitions(sqlite3* db, const std::string& from_id,
@@ -490,14 +623,31 @@ std::vector<Change> comparePartitions(sqlite3* db, const std::string& from_id,
     for (const auto& spec : registry()) {
         if (delta.modified.empty() || !tables.count(spec.table))
             continue;
-        const TableQuery q = tableQuery(db, spec);
+        TableQuery q = tableQuery(db, spec);
         const std::set<std::string> sub_key = splitList(spec.order_by);
+        // A list whose row text leaves its order out (the order of the rules) is compared by
+        // position too: rows put in another order would otherwise pair with themselves.
+        if (std::string(spec.compare) == "ordered")
+            for (const auto& c : splitList(spec.exclude))
+                if (sub_key.count(c))
+                    q.columns.push_back(c);
+        // A list kept in the order its rows were written (fid order, as the LID units of a
+        // subcatchment) is compared by each row's place in its object: fid differs between
+        // partitions.
+        std::string source = spec.source;
+        if (std::string(spec.compare) == "ordered" && std::string(spec.order_by) == "fid" &&
+            source == spec.table) {
+            source = std::string("(SELECT *, ROW_NUMBER() OVER (PARTITION BY simulation_id, (") +
+                     spec.kind_expr + "), (" + spec.id_expr + ") ORDER BY fid) AS scn_pos FROM " +
+                     spec.table + ") AS x";
+            q.columns.push_back("scn_pos");
+        }
         std::string columns;
         for (const auto& c : q.columns)
             columns += ", \"" + c + "\"";
         // Rows of the modified objects that the other side does not hold. The older side is
         // read by the old ID of a renamed object and listed under its new one.
-        const std::string head = "SELECT scn_kind, scn_id" + columns + " FROM " + spec.source +
+        const std::string head = "SELECT scn_kind, scn_id" + columns + " FROM " + source +
                                  ", temp.scn_mod WHERE scn_kind = (" + spec.kind_expr + ") AND ";
         const std::string old_side =
                               head + "simulation_id = ?1 AND scn_old = (" + spec.id_expr + ")",
@@ -510,8 +660,8 @@ std::vector<Change> comparePartitions(sqlite3* db, const std::string& from_id,
         }
         auto differing = [&](const std::string& mine, const std::string& theirs, bool older) {
             auto s = prepare(db, mine + " EXCEPT " + theirs);
-            bind_text(s.get(), 1, from_id);
-            bind_text(s.get(), 2, to_id);
+            bind_text(s.get(), 1, heldBy(db, from_id, spec.table));
+            bind_text(s.get(), 2, heldBy(db, to_id, spec.table));
             std::vector<Row> rows;
             while (sqlite3_step(s.get()) == SQLITE_ROW) {
                 Row row{{textOf(s.get(), 0), textOf(s.get(), 1)}, "", {}};
@@ -594,7 +744,7 @@ std::vector<Change> comparePartitions(sqlite3* db, const std::string& from_id,
                                          ") = ?2 AND (" + spec.id_expr + ") = ?3");
             auto rowsOf = [&](const std::string& partition, const Key& key, const std::string& id) {
                 sqlite3_reset(count.get());
-                bind_text(count.get(), 1, partition);
+                bind_text(count.get(), 1, heldBy(db, partition, spec.table));
                 bind_text(count.get(), 2, key.first);
                 bind_text(count.get(), 3, id);
                 sqlite3_step(count.get());
@@ -795,7 +945,10 @@ std::vector<Change> compare(sqlite3* db, const std::string& from_ref, const std:
     auto snapshotOf = [&](const std::string& revision) {
         auto s = prepare(db, "SELECT snapshot_id FROM prov_revisions WHERE revision_id = ?1");
         bind_text(s.get(), 1, revision);
-        return sqlite3_step(s.get()) == SQLITE_ROW ? textOf(s.get(), 0) : std::string();
+        const std::string snapshot =
+            sqlite3_step(s.get()) == SQLITE_ROW ? textOf(s.get(), 0) : std::string();
+        requireStored(db, snapshot);
+        return snapshot;
     };
     if (to_ref.empty())
         return comparePartitions(db, snapshotOf(from), kWorkingCopy, journalRenames(db));

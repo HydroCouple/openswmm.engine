@@ -36,6 +36,11 @@
  *          | `table (column ...)` | The columns of the list that follows |
  *          | `- (value ...) ...` | The rows of a list before; `+` after |
  *          | `# text` | A journal entry that changed the object |
+ *          | `# at WKT` | Where a node or link of a modify, rename or replace block is in the
+ *          patch's from state, at full precision; first among the block's comments |
+ *
+ *          A `# at` line is a comment to every reader, so older engines read these patches and
+ *          match by ID; an apply that matches by location takes it as the object's location.
  *
  *          Values: `null`; integers; REALs with the fewest digits that read back exactly,
  *          always with a ".", "e", "inf" or "nan"; WKT; `blob:<sha256>:<base64>`; and text, in
@@ -65,6 +70,9 @@ namespace openswmm::scn {
 
 /// The first line of every patch.
 inline constexpr const char* kPatchMagic = "SWMMPATCH 1";
+
+/// How the comment that carries a node's or link's location starts: `# at <WKT>`.
+inline constexpr std::string_view kAtComment = "at ";
 
 /// One value of a patch.
 struct PatchValue {

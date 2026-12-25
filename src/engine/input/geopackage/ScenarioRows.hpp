@@ -34,6 +34,7 @@
 #include "ScenarioRegistry.hpp"
 
 #include <algorithm>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -55,11 +56,17 @@ struct TableReader {
     int geom = -1;                ///< Position of the object's geometry, or -1.
     std::vector<std::string> key; ///< Columns that name a row within its object.
     gpkg::StmtPtr select;
+    std::map<std::string, std::string> held; ///< Partition read -> the one holding the table.
 
     Rows read(const std::string& partition, const std::string& kind, const std::string& id) {
         Rows out;
+        auto holder = held.find(partition);
+        if (holder == held.end())
+            holder = held.emplace(partition,
+                                  heldBy(sqlite3_db_handle(select.get()), partition, spec->table))
+                         .first;
         sqlite3_reset(select.get());
-        gpkg::bind_text(select.get(), 1, partition);
+        gpkg::bind_text(select.get(), 1, holder->second);
         gpkg::bind_text(select.get(), 2, kind);
         gpkg::bind_text(select.get(), 3, id);
         while (sqlite3_step(select.get()) == SQLITE_ROW) {

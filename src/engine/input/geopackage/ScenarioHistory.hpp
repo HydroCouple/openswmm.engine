@@ -40,6 +40,7 @@
 
 #include <sqlite3.h>
 
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -65,6 +66,8 @@ enum class Error {
     Exists,        ///< A scenario or milestone of that name exists.
     Invalid,       ///< An argument is missing or malformed.
     Corrupt,       ///< A snapshot no longer has the hash it is named for.
+    Conflict,      ///< A merge has a conflict without an answer, or a combined model not written.
+    Pruned,        ///< The revision's model was pruned (phase 4, E24); its row stays.
 };
 
 /// A refused or failed history operation.
@@ -99,9 +102,10 @@ struct Status {
     std::string base_model_hash;  ///< That revision's model hash.
     std::string model_hash;       ///< The working copy's hash now; empty without a working copy.
     bool has_working_copy = false;
-    bool dirty = false;   ///< The working copy differs from its base, or has no base.
-    int objects = 0;      ///< Objects in the working copy.
-    ChangeCounts changes; ///< Objects that differ from the base, from their hashes.
+    bool dirty = false;    ///< The working copy differs from its base, or has no base.
+    int objects = 0;       ///< Objects in the working copy.
+    ChangeCounts changes;  ///< Objects that differ from the base, from their hashes.
+    bool recorded = false; ///< From the edit record: only the objects it lists were hashed.
 };
 
 /// One revision with what points at it.
@@ -112,11 +116,15 @@ struct RevisionInfo {
     std::vector<std::string> scenarios;  ///< Scenarios whose head this is.
     std::vector<std::string> milestones; ///< Milestones on this revision.
     std::vector<std::string> runs;       ///< Runs that used this revision.
+    /// The author of the patch the revision applied, as the patch names them; empty when it
+    /// applied none, or before the column was kept (phase 4, P4-3).
+    std::string patch_author;
 };
 
 /// A scenario or milestone.
 struct RefInfo {
     std::string name, kind, revision_id, description, created_at, updated_at;
+    std::string follows; ///< The scenario it follows (Follow Baseline); empty for none.
 };
 
 /// The result of a commit.
@@ -135,8 +143,39 @@ struct CommitResult {
  * @param[in] from Partition to copy.
  * @param[in] to Partition to copy into; it should hold no model rows.
  * @return Rows copied.
+ * @throws HistoryError Pruned when @p from is a snapshot whose model was pruned.
  */
 long long copyPartition(sqlite3* db, const std::string& from, const std::string& to);
+
+/**
+ * @brief Copy one model table's rows of a partition into another, in stored order.
+ * @param[in] db Open database, inside the caller's transaction.
+ * @param[in] table The model table.
+ * @param[in] from Partition whose rows are copied; a snapshot's shared table is read from the
+ *     snapshot that holds it.
+ * @param[in] to Partition to copy into.
+ * @return Rows copied.
+ */
+long long copyTable(sqlite3* db, const std::string& table, const std::string& from,
+                    const std::string& to);
+
+/**
+ * @brief The tables a model table's rows need in their own partition: its foreign-key parents,
+ *        and for the input files and their references each other (a reference's registry source
+ *        reads the file it names in the same partition).
+ * @param[in] db Open database.
+ * @param[in] table The model table.
+ * @return The tables it needs.
+ */
+std::set<std::string> neededBy(sqlite3* db, const std::string& table);
+
+/**
+ * @brief Refuse a snapshot whose model rows were freed by prune (phase 4, E24).
+ * @param[in] db Open database.
+ * @param[in] snapshot_id A snapshot, or any other partition (never refused).
+ * @throws HistoryError Pruned, "This revision's model was pruned on <date>".
+ */
+void requireStored(sqlite3* db, const std::string& snapshot_id);
 
 /**
  * @brief Delete every model row of one partition.
@@ -176,25 +215,65 @@ Status status(sqlite3* db);
  * @details Nothing is written when the working copy equals its base. A model that is stored
  *          already is not copied again. The first commit of a project starts the scenario
  *          kFirstScenario. Journal entries not yet committed are stamped with the revision.
+ *          During a merge the revision has kind `merge` and theirs as its second parent, even
+ *          when the model equals the base; its message defaults to "Combine <theirs> into
+ *          <scenario>", and the merge ends.
  *
  * @param[in,out] db Open writable database.
  * @param[in] message Commit message; may be empty.
  * @param[in] who Author (required), agent session and app.
  * @param[in] kind Revision kind; `edit` unless another operation made the change.
  * @return The revision and what was stored.
- * @throws HistoryError NoWorkingCopy, Invalid.
+ * @throws HistoryError NoWorkingCopy, Invalid; Conflict while a merge has a conflict open or
+ *     its combined model is not written.
  */
 CommitResult commit(sqlite3* db, const std::string& message, const Actor& who,
                     const std::string& kind = "edit");
 
 /**
  * @brief Store one partition as a content-addressed snapshot, inside the caller's transaction.
+ * @details A model whose snapshot was pruned is stored again, and the snapshot is no longer
+ *          pruned.
  * @param[in,out] db Open writable database, in a transaction with deferred foreign keys.
  * @param[in] partition Partition to store.
  * @param[in] objects Its object hashes.
  * @return snapshot_id, model_hash, snapshot_reused and rows are set.
  */
 CommitResult storeSnapshot(sqlite3* db, const std::string& partition, const ObjectHashes& objects);
+
+/**
+ * @brief Write a revision of a stored snapshot with the given parents, inside the caller's
+ *        transaction. No scenario moves and the working copy is not touched.
+ * @param[in,out] db Open writable database, in a transaction with deferred foreign keys.
+ * @param[in] snapshot From storeSnapshot().
+ * @param[in] kind Revision kind, such as `rebase`, `merge` or `patch`.
+ * @param[in] message Its message; may be empty.
+ * @param[in] who Author (required), agent session and app.
+ * @param[in] parents Parent revision IDs; the first is the line the revision continues.
+ * @param[in] rebased_from The head a rebased revision replaces; empty for none.
+ * @return The revision ID; a revision with that ID already is kept as it is.
+ * @throws HistoryError Invalid without an author.
+ */
+std::string writeRevisionOf(sqlite3* db, const CommitResult& snapshot, const std::string& kind,
+                            const std::string& message, const Actor& who,
+                            const std::vector<std::string>& parents,
+                            const std::string& rebased_from = {});
+
+/**
+ * @brief Point a scenario at a revision and record the move in a batch of prov_ref_moves,
+ *        inside the caller's transaction.
+ * @details When the scenario is the open one, the working copy is replaced with the revision's
+ *          model and becomes based on it: the caller checks first that it has no uncommitted
+ *          changes, and reloads its engine afterwards.
+ * @param[in,out] db Open writable database, in a transaction with deferred foreign keys.
+ * @param[in] name The scenario.
+ * @param[in] to The revision it moves to.
+ * @param[in] batch The batch the move belongs to.
+ * @param[in] actor Who moved it.
+ * @throws HistoryError NotFound for no such scenario or revision.
+ */
+void moveScenario(sqlite3* db, const std::string& name, const std::string& to,
+                  const std::string& batch, const std::string& actor);
 
 /// One entry of the intent journal.
 struct JournalEntry {
@@ -317,6 +396,33 @@ int adoptHistory(sqlite3* db);
 std::string modelPartition(sqlite3* db, const std::string& simulation_id);
 
 /**
+ * @brief Present a snapshot's shared tables as its own on one connection, for one read.
+ *
+ * @details A snapshot that shares a table with an earlier one holds none of its rows: they are
+ *          the rows of the snapshot that holds them (prov_snapshot_tables). While this object
+ *          lives, a TEMP view named like each shared table shows those rows under the
+ *          snapshot's name, so a reader whose statements each read one table by simulation_id
+ *          reads the snapshot unchanged. The views hide the tables themselves on this
+ *          connection: read only this snapshot, and write nothing, until it is destroyed.
+ *          Nothing is created for any other partition or in a file without shared tables.
+ */
+class SharedTableViews {
+public:
+    /**
+     * @param[in] db Open database; a read-only connection will do.
+     * @param[in] partition The partition about to be read.
+     */
+    SharedTableViews(sqlite3* db, const std::string& partition);
+    ~SharedTableViews();
+    SharedTableViews(const SharedTableViews&) = delete;
+    SharedTableViews& operator=(const SharedTableViews&) = delete;
+
+private:
+    sqlite3* db_;
+    std::vector<std::string> views_;
+};
+
+/**
  * @brief Name a new scenario at a revision. No model rows are copied and nothing is switched.
  * @param[in,out] db Open writable database.
  * @param[in] name New scenario name.
@@ -327,6 +433,25 @@ std::string modelPartition(sqlite3* db, const std::string& simulation_id);
  */
 void createScenario(sqlite3* db, const std::string& name, const std::string& from_ref,
                     const std::string& description = {});
+
+/**
+ * @brief Give a scenario another name: the working copy, its recorded moves and the scenarios
+ *        that follow it take the new one.
+ * @param[in,out] db Open writable database.
+ * @param[in] name The scenario; not kFirstScenario, a name commits, updates and follows use.
+ * @param[in] new_name Its new name.
+ * @throws HistoryError Exists, NotFound, Invalid.
+ */
+void renameScenario(sqlite3* db, const std::string& name, const std::string& new_name);
+
+/**
+ * @brief Remove a scenario's name and its recorded moves. Its revisions and runs stay, and the
+ *        scenarios that follow it follow none.
+ * @param[in,out] db Open writable database.
+ * @param[in] name The scenario; neither kFirstScenario nor the open one.
+ * @throws HistoryError NotFound, Invalid.
+ */
+void deleteScenario(sqlite3* db, const std::string& name);
 
 /**
  * @brief Put a milestone on a revision.
@@ -342,7 +467,9 @@ void tag(sqlite3* db, const std::string& name, const std::string& ref, const std
  * @brief Copy a revision into the working copy and make it the base.
  *
  * @details Switching to a scenario makes it current; any other reference leaves the working
- *          copy detached. When the reference names the revision the working copy is based on,
+ *          copy detached. A switch that copies a revision ends a merge in progress; so does a
+ *          switch to the merge's own base with OnDirty::Discard, which puts the base back. When
+ *          the reference names the revision the working copy is based on,
  *          only the current scenario changes and uncommitted changes stay. Otherwise the copied
  *          model is hashed and the switch is undone when the hash is not the revision's.
  *          Uncommitted journal entries belong to the parked revision, or are flagged undone when
@@ -389,6 +516,38 @@ std::vector<RefInfo> refs(sqlite3* db);
  * @throws HistoryError NotFound when there is no such run.
  */
 std::string runRevision(sqlite3* db, const std::string& simulation_id);
+
+/// Content a client keeps with a revision under a kind, such as SWMMVis's map view.
+struct Attachment {
+    std::string revision_id; ///< The revision it belongs to.
+    std::string kind;        ///< What the content is, in the client's words.
+    std::string content;     ///< The content, as it was attached.
+    std::string created_at;  ///< UTC, ISO 8601.
+    std::string actor;       ///< Who attached it.
+};
+
+/**
+ * @brief Keep content with a revision under a kind, replacing what it had under that kind.
+ * @details The content is not part of the model: the revision's ID and model hash stay.
+ * @param[in,out] db Open writable database.
+ * @param[in] ref Revision, scenario, milestone or run; empty for the working copy's base.
+ * @param[in] kind What the content is; not empty.
+ * @param[in] content The content.
+ * @param[in] who Who attaches it; the author is required.
+ * @throws HistoryError Invalid, NotFound, Ambiguous.
+ */
+void attach(sqlite3* db, const std::string& ref, const std::string& kind,
+            const std::string& content, const Actor& who);
+
+/**
+ * @brief A revision's attachments, by kind.
+ * @param[in] db Open database with the provenance tables.
+ * @param[in] ref Revision, scenario, milestone or run; empty for the working copy's base.
+ * @param[in] kind Only this kind; empty for every kind.
+ * @return The attachments; empty when the revision has none.
+ * @throws HistoryError NotFound, Ambiguous.
+ */
+std::vector<Attachment> attachments(sqlite3* db, const std::string& ref, const std::string& kind);
 
 } // namespace openswmm::scn
 

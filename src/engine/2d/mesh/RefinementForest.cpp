@@ -173,6 +173,7 @@ bool RefinementForest::anyUsedBelow(int a, int b) const noexcept {
 }
 
 void RefinementForest::addEdges(int n) {
+    markChanged(n);
     const auto t = nodeVertices(n);
     for (int k = 0; k < 3; ++k) {
         auto [it, fresh] = edge_.try_emplace(key(t[k], t[(k + 1) % 3]), std::array<int, 2>{n, -1});
@@ -187,6 +188,7 @@ void RefinementForest::addEdges(int n) {
 }
 
 void RefinementForest::removeEdges(int n) {
+    markChanged(n);
     const auto t = nodeVertices(n);
     for (int k = 0; k < 3; ++k) {
         const auto it = edge_.find(key(t[k], t[(k + 1) % 3]));
@@ -411,6 +413,28 @@ int RefinementForest::coarsen(std::span<const int> parents) {
     return static_cast<int>(std::count(joined.begin(), joined.end(), std::uint8_t{1}));
 }
 
+int RefinementForest::leafAcross(int n, int k) const noexcept {
+    const auto t = nodeVertices(n);
+    const auto it =
+        edge_.find(key(t[static_cast<std::size_t>(k)], t[static_cast<std::size_t>((k + 1) % 3)]));
+    if (it == edge_.end())
+        return -1;
+    const auto& s = it->second;
+    return s[0] == n ? s[1] : s[0];
+}
+
+std::vector<int> RefinementForest::coarsenableParents() const {
+    std::vector<int> count(static_cast<std::size_t>(nodeCount()), 0);
+    std::vector<int> out;
+    for (const int n : leaves()) {
+        const int p = parent(n);
+        if (p >= 0 && ++count[static_cast<std::size_t>(p)] == 4)
+            out.push_back(p);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 std::string RefinementForest::invariantBreach() const {
     for (const int n : leaves()) {
         if (splitEdges(n) >= 2)
@@ -430,35 +454,129 @@ std::string RefinementForest::invariantBreach() const {
     return {};
 }
 
-LeafMesh RefinementForest::leafMesh() const {
-    LeafMesh out;
-    const auto order = leaves();
-    out.tri.reserve(order.size() * 3 + 3);
-    const auto emit = [&](int a, int b, int c, int n, bool green) {
+void RefinementForest::emitLeaf(int n, int split_edge, LeafMesh& out) const {
+    const auto emit = [&](int a, int b, int c, bool green) {
         out.tri.insert(out.tri.end(), {a, b, c});
         out.base_cell.push_back(baseCell(n));
         out.node.push_back(n);
         out.level.push_back(static_cast<std::int8_t>(level(n)));
         out.green.push_back(green ? 1 : 0);
     };
+    const auto t = nodeVertices(n);
+    if (split_edge < 0) {
+        emit(t[0], t[1], t[2], false);
+        return;
+    }
+    // Halve from the split edge's midpoint to the opposite vertex.
+    const int p = t[static_cast<std::size_t>(split_edge)];
+    const int q = t[static_cast<std::size_t>((split_edge + 1) % 3)];
+    const int o = t[static_cast<std::size_t>((split_edge + 2) % 3)];
+    const int m = findMidpoint(p, q);
+    emit(p, m, o, true);
+    emit(m, q, o, true);
+}
+
+void RefinementForest::appendLeafCells(int n, LeafMesh& out) const {
+    int k = -1;
+    const int count = splitEdges(n, &k);
+    if (count >= 2)
+        throw std::logic_error("RefinementForest: leaf " + std::to_string(n) +
+                               " has two split edges");
+    emitLeaf(n, count == 0 ? -1 : k, out);
+}
+
+void RefinementForest::markChanged(int n) {
+    const auto un = static_cast<std::size_t>(n);
+    if (un >= changed_flag_.size())
+        changed_flag_.resize(static_cast<std::size_t>(nodeCount()), 0);
+    if (changed_flag_[un])
+        return;
+    changed_flag_[un] = 1;
+    changed_.push_back(n);
+}
+
+std::vector<int> RefinementForest::takeChangedNodes() {
+    if (changed_flag_.size() < static_cast<std::size_t>(nodeCount()))
+        changed_flag_.resize(static_cast<std::size_t>(nodeCount()), 0);
+    std::vector<int> out = std::move(changed_);
+    changed_.clear();
+    // The leaves across: a leaf whose edge is the parent of one of a changed node's edges reads
+    // used() of that edge's halves, which the change may have flipped.
+    const std::size_t recorded = out.size();
+    for (std::size_t i = 0; i < recorded; ++i) {
+        const auto t = nodeVertices(out[i]);
+        for (int k = 0; k < 3; ++k) {
+            const int p = t[static_cast<std::size_t>(k)];
+            const int q = t[static_cast<std::size_t>((k + 1) % 3)];
+            for (const int m : {p, q}) {
+                const int a = mid_a_[static_cast<std::size_t>(m)];
+                if (a < 0)
+                    continue;
+                const int b = mid_b_[static_cast<std::size_t>(m)];
+                const int other = m == p ? q : p;
+                if (other != a && other != b)
+                    continue;
+                const auto it = edge_.find(key(a, b));
+                if (it == edge_.end())
+                    continue;
+                for (const int leaf : it->second)
+                    if (leaf >= 0 && !changed_flag_[static_cast<std::size_t>(leaf)]) {
+                        changed_flag_[static_cast<std::size_t>(leaf)] = 1;
+                        out.push_back(leaf);
+                    }
+            }
+        }
+    }
+    for (const int n : out)
+        changed_flag_[static_cast<std::size_t>(n)] = 0;
+    return out;
+}
+
+LeafMesh RefinementForest::leafMesh() const {
+    LeafMesh out;
+    const auto order = leaves();
+    out.tri.reserve(order.size() * 3 + 3);
+    // The split edge of every leaf at once, from the midpoints in use: a leaf's edge is split
+    // when a finer leaf across it uses a half of the edge, and that leaf's half has the
+    // midpoint as a vertex. The same answer as splitEdges(n) for each leaf, at a few lookups
+    // per midpoint in use instead of nine per leaf.
+    std::vector<std::uint8_t> touched(vx_.size(), 0);
+    for (const int n : order)
+        for (const int v : nodeVertices(n))
+            touched[static_cast<std::size_t>(v)] = 1;
+    // Local edge of the split edge; -1 for none, -2 for two or more. Every vertex is a candidate:
+    // an attached forest's midpoints are authored vertices, below n_base_v_.
+    std::vector<std::int8_t> split_edge(static_cast<std::size_t>(nodeCount()), -1);
+    for (int m = 0; m < vertexCount(); ++m) {
+        const int a = mid_a_[static_cast<std::size_t>(m)];
+        if (a < 0 || !touched[static_cast<std::size_t>(m)])
+            continue;
+        const int b = mid_b_[static_cast<std::size_t>(m)];
+        if (!used(a, m) && !used(m, b))
+            continue;
+        const auto it = edge_.find(key(a, b));
+        if (it == edge_.end())
+            continue;
+        for (const int n : it->second) {
+            if (n < 0)
+                continue;
+            const auto t = nodeVertices(n);
+            for (int k = 0; k < 3; ++k) {
+                const int p = t[static_cast<std::size_t>(k)];
+                const int q = t[static_cast<std::size_t>((k + 1) % 3)];
+                if ((p == a && q == b) || (p == b && q == a)) {
+                    auto& s = split_edge[static_cast<std::size_t>(n)];
+                    s = s == -1 ? static_cast<std::int8_t>(k) : static_cast<std::int8_t>(-2);
+                }
+            }
+        }
+    }
     for (const int n : order) {
-        const auto t = nodeVertices(n);
-        int k = -1;
-        const int s = splitEdges(n, &k);
-        if (s >= 2)
+        const int k = split_edge[static_cast<std::size_t>(n)];
+        if (k == -2)
             throw std::logic_error("RefinementForest: leaf " + std::to_string(n) +
                                    " has two split edges");
-        if (s == 0) {
-            emit(t[0], t[1], t[2], n, false);
-            continue;
-        }
-        // Halve from the split edge's midpoint to the opposite vertex.
-        const int p = t[static_cast<std::size_t>(k)];
-        const int q = t[static_cast<std::size_t>((k + 1) % 3)];
-        const int o = t[static_cast<std::size_t>((k + 2) % 3)];
-        const int m = findMidpoint(p, q);
-        emit(p, m, o, n, true);
-        emit(m, q, o, n, true);
+        emitLeaf(n, k, out);
     }
 
     out.leaf_vertex.assign(vx_.size(), -1);
@@ -531,46 +649,53 @@ double RefinementForest::terrainError(int n) const {
         const double l2 = (ux * (y - y0) - (x - x0) * uy) / det;
         return z0 + l1 * uz + l2 * wz;
     };
+    // The tree below n is a few levels deep: walked by recursion, no stack to allocate per call.
     double worst = 0.0;
-    std::vector<int> stack{n};
-    while (!stack.empty()) {
-        const int k = stack.back();
-        stack.pop_back();
+    const auto visit = [&](auto&& self, int k) -> void {
         const int first = child_[static_cast<std::size_t>(k)];
         if (first < 0)
-            continue;
+            return;
         for (const int v : nodeVertices(first + 3)) {
             const auto vi = static_cast<std::size_t>(v);
             worst = std::max(worst, std::abs(vz_[vi] - plane(vx_[vi], vy_[vi])));
         }
         for (int c = 0; c < 4; ++c)
-            stack.push_back(first + c);
-    }
+            self(self, first + c);
+    };
+    visit(visit, n);
     return worst;
 }
 
 namespace {
 
 /// Area of the triangle (a, b, c) clipped to the side of the line through P and Q that holds S.
+/// Everything is computed relative to P: on a projected mesh (coordinates of 1e5–1e7 m) the
+/// shoelace sum and the clip intersections in absolute coordinates round at 1e-3 m², which on a
+/// cell of 1e-4 m² is noise, and the share of an authored cell under its own green half must come
+/// out as exactly 1 (see `overlaps`).
 double clippedArea(const double* ax, const double* ay, const int* abc, double px, double py,
                    double qx, double qy, double sx, double sy) {
     const double dx = qx - px, dy = qy - py;
     const double sign = (dx * (sy - py) - dy * (sx - px)) >= 0.0 ? 1.0 : -1.0;
-    const auto side = [&](double x, double y) { return sign * (dx * (y - py) - dy * (x - px)); };
+    const auto side = [&](double x, double y) { return sign * (dx * y - dy * x); };
+    double tx[3], ty[3];
+    for (int k = 0; k < 3; ++k) {
+        tx[k] = ax[static_cast<std::size_t>(abc[k])] - px;
+        ty[k] = ay[static_cast<std::size_t>(abc[k])] - py;
+    }
     double ox[4], oy[4];
     int n = 0;
     for (int k = 0; k < 3; ++k) {
-        const auto i = static_cast<std::size_t>(abc[k]),
-                   j = static_cast<std::size_t>(abc[(k + 1) % 3]);
-        const double si = side(ax[i], ay[i]), sj = side(ax[j], ay[j]);
+        const int i = k, j = (k + 1) % 3;
+        const double si = side(tx[i], ty[i]), sj = side(tx[j], ty[j]);
         if (si >= 0.0) {
-            ox[n] = ax[i];
-            oy[n++] = ay[i];
+            ox[n] = tx[i];
+            oy[n++] = ty[i];
         }
         if ((si >= 0.0) != (sj >= 0.0)) {
             const double f = si / (si - sj);
-            ox[n] = ax[i] + f * (ax[j] - ax[i]);
-            oy[n++] = ay[i] + f * (ay[j] - ay[i]);
+            ox[n] = tx[i] + f * (tx[j] - tx[i]);
+            oy[n++] = ty[i] + f * (ty[j] - ty[i]);
         }
     }
     double twice = 0.0;

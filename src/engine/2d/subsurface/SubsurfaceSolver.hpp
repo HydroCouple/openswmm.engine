@@ -1539,6 +1539,10 @@ private:
     double producer_end_ = 0.0;
     double clock_cutoff_ = -1.0;
     void refreshCellBound(int cell, const MeshData&, const InertialEdges&);
+    /// refreshCellBound's SIGMA column bound, reused while the cell's inputs are unchanged.
+    double columnBound(int cell, const soil::Params&, double L, double Ldot);
+    /// columnBound's last value per cell and the inputs it came from. A cache, not state.
+    std::vector<double> column_bound_, column_bound_key_;
     void fireGwFaceList(std::span<const int>, double dt, std::span<const double> elapsed);
     /**
      * @brief GW_FACE_CAP RATIO face pass (F-5): every face of a donor is scaled by one ratio.
@@ -1573,6 +1577,7 @@ private:
     }
     double takeDatedAmount(int cell, GwSlot slot, std::vector<double>& field, std::size_t index,
                            bool peek);
+    double columnStorageDeficit(int cell) const noexcept;
     double infiltrationStorageDeficit(int cell) const noexcept;
     double infiltrationHeadroom(int cell, double deficit) const noexcept;
     /**
@@ -1939,7 +1944,17 @@ private:
     void clockBudgets(int cell, double through, std::vector<ClockBudget>& result) const;
     double clockAmount(int cell, GwSlot field, const std::vector<double>& values, std::size_t index,
                        double through) const;
-    double clockAccuracyLimit(int cell) const;
+    // `largest`, if given, receives the GwClockTelemetry part of the largest
+    // term on the side that set the head rate. Diagnostic only.
+    double clockAccuracyLimit(int cell, unsigned char* largest = nullptr) const;
+    // True for a node-bed cell whose clock budgets tell the bed's water from surface intake:
+    // an implicit (SIGMA) column without layered transport. Its last budget, the saturated
+    // zone's, is its bed side (GwClock); the column's budgets and the head rate are its
+    // surface side. Every other bed cell keeps one limit under the bed rules.
+    bool clockBedSplit(int cell) const noexcept {
+        return !cell_beds_[cell].empty() && tr_.n_layers == 0 &&
+               state_.closure[cell] == static_cast<int>(GwClosure::SIGMA);
+    }
     std::vector<std::vector<std::size_t>> cell_beds_;
     RuntimeSources runtime_sources_;
     std::vector<GwResolvedBoundary> boundaries_;

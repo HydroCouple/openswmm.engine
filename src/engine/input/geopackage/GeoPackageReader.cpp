@@ -168,9 +168,6 @@ static DividerType parse_divider_type(const std::string& s) {
  *
  * No error is recorded for an unknown token. DUMMY is not a recognized branch and therefore also
  * falls back to CIRCULAR.
- *
- * @param[in] s Borrowed uppercase schema token; no case folding or whitespace trimming.
- * @return Recognized internal enum, otherwise CIRCULAR.
  */
 XsectShape parse_xsect_shape(const std::string& s) {
     if (s == "CIRCULAR")
@@ -462,6 +459,10 @@ static void read_options(sqlite3* db, SimulationContext& ctx, const std::string&
             ctx.options.lat_flow_tol = std::stod(val);
         else if (key == "THREADS")
             ctx.options.num_threads = std::stoi(val);
+        else if (key == "RECORD_MODULATED_CONTROLS")
+            ctx.options.record_modulated_controls = (val == "YES");
+        else if (key == "MODULATED_CONTROL_TOLERANCE")
+            ctx.options.modulated_control_tolerance = std::stod(val);
         else if (key == "DRY_DAYS")
             ctx.options.dry_days = std::stod(val);
         else if (key == "IGNORE_RDII")
@@ -842,6 +843,10 @@ static void read_links(sqlite3* db, SimulationContext& ctx, const std::string& s
         std::string to_name = column_text(stmt.get(), 4);
         int n1 = ctx.node_names.find(from_name);
         int n2 = ctx.node_names.find(to_name);
+        // An end node the model does not hold is ERROR 209, as the .inp reader gives it.
+        for (const auto& [n, node] : {std::pair{n1, &from_name}, std::pair{n2, &to_name}})
+            if (n < 0)
+                ctx.errors.push_back(format_error(ERR_NAME, *node));
         ctx.links.node1[idx] = n1;
         ctx.links.node2[idx] = n2;
 
@@ -997,6 +1002,9 @@ static void read_links(sqlite3* db, SimulationContext& ctx, const std::string& s
                 ctx.links.pump_curve_name[idx] = column_text(ps.get(), 1);
             const auto u = (size_t)pr;
             PD.init_state[u] = (column_double(ps.get(), 2) > 0.5) ? uint8_t{1} : uint8_t{0};
+            // The run starts from the settings, as the [PUMPS] handler leaves them.
+            ctx.links.setting[idx] = PD.init_state[u];
+            ctx.links.target_setting[idx] = PD.init_state[u];
             PD.startup[u] = column_double(ps.get(), 3);
             PD.shutoff[u] = column_double(ps.get(), 4);
         }
@@ -3152,7 +3160,7 @@ static void read_mesh_2d(sqlite3* db, SimulationContext& ctx, const std::string&
 // ============================================================================
 
 int read_model(sqlite3* db, SimulationContext& ctx, const std::string& simulation_id,
-               const std::string& scratch_dir) {
+               const std::string& scratch_dir, const std::string& resources_dir) {
     try {
         // Hard schema-version gate (no backward compatibility). The relational
         // node schema carries storages/outfalls/dividers child tables; a
@@ -3314,6 +3322,8 @@ int read_model(sqlite3* db, SimulationContext& ctx, const std::string& simulatio
                 auto folder =
                     openswmm::io::utf8_path(source && *source ? source : ctx.inp_file_path);
                 folder += ".resources";
+                if (!resources_dir.empty())
+                    folder = openswmm::io::utf8_path(resources_dir);
                 const auto inputs = read_external_inputs(db, simulation_id);
                 if (!inputs.files.empty())
                     folder = container_folder::unpackInto(ctx, folder);

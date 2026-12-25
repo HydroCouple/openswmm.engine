@@ -97,6 +97,7 @@ class EngineSourceResultStream;
 #endif
 
 #include <array>
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <string>
@@ -230,6 +231,21 @@ public:
              bool skip_2d_mesh = false) noexcept;
 
     /**
+     * @brief Add result and report writers for this run only (swmm_engine_set_run_writers).
+     *
+     * A role the model already gives a writer (IO_OUTPUT_WRITER / IO_REPORT_WRITER), or an
+     * earlier call gave one, keeps it. Nothing is stored in the model's options.
+     *
+     * @param output_writer Plugin ID for the results; NULL or "" adds none.
+     * @param report_writer Plugin ID for the report; NULL or "" adds none.
+     * @param path Destination of both, relative to the input's folder; NULL or "" uses the
+     *             input's name with the writer's extension.
+     * @returns SWMM_OK, SWMM_ERR_LIFECYCLE outside OPENED / INITIALIZED, or SWMM_ERR_PLUGIN.
+     */
+    int setRunWriters(const char* output_writer, const char* report_writer,
+                      const char* path) noexcept;
+
+    /**
      * @brief Apply initial conditions and prepare the engine for stepping.
      *
      * @details Initializes state variables to initial depths and flows from
@@ -258,6 +274,13 @@ public:
      * @returns SWMM_OK or an error code.
      */
     int step(double* elapsed_time) noexcept;
+    /**
+     * @brief Ask the next step() to return SWMM_ERR_CANCELLED before advancing, and clear the request.
+     *
+     * Changes neither the lifecycle nor the error state. The one engine call another thread may make
+     * while the owning thread is inside step(); see swmm_engine_request_cancel().
+     */
+    void request_cancel() noexcept { cancel_requested_.store(true, std::memory_order_relaxed); }
     /// Private settled-output mode is native-only and unavailable to packet schemas 1-9.
     int configureSplit(int role, bool settled_reports = false) noexcept;
     /// Opt-in no-link passive-material pair.
@@ -1214,9 +1237,18 @@ private:
     bool checkpoint_enabled_ = false, checkpoint_ready_ = false;
     bool checkpoint_output_ = false;
     DefaultOutputPlugin* binary_output_plugin_ = nullptr; // owned by PluginFactory
+    /// Results [0] and report [1] have a selected plugin writer for this open.
+    bool selected_writer_[2] = {false, false};
+    /// Register plugin @p id as the results or report writer of this open, writing to @p target
+    /// (relative to @p inp_path's folder; empty: @p inp_path with the writer's extension). False
+    /// when the plugin is unknown, cannot write that role, or would overwrite a native input.
+    bool addSelectedWriter(bool report, const std::string& id, std::string target,
+                           const std::string& inp_path);
     std::string checkpoint_model_;
     std::string pending_hotstart_checkpoint_;
     std::string hotstart_checkpoint_error_;
+    /// #386: true while startCheckpointSession() initializes, so AMR DYNAMIC stands down.
+    bool checkpoint_session_initializing_ = false;
 
     // End-of-run saves that need the engine checkpoint are written once per run.
     bool end_checkpoint_saves_done_ = false;
@@ -1572,7 +1604,8 @@ private:
     bool has_runoff_ = false; ///< Prev step generated runoff (legacy HasRunoff)
     bool has_snow_ = false;   ///< Prev step had snow cover   (legacy HasSnow)
 
-    EngineCallbacks callbacks_; ///< Registered callback bundle
+    EngineCallbacks callbacks_;                 ///< Registered callback bundle
+    std::atomic<bool> cancel_requested_{false}; ///< Set by request_cancel()
     void tracePhase(int phase, double start, double duration) noexcept;
     std::unique_ptr<components::ProcessComponentHost> process_component_host_;
     int save_results_ = 0; ///< Whether to save binary results

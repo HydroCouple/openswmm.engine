@@ -323,9 +323,11 @@ SWMM_ENGINE_API int swmm_gpkg_variable_count(SWMM_Gpkg gpkg);
  * @param[in] object_id Non-null NUL-terminated object ID as stored.
  * @param[in] variable_name Non-null NUL-terminated variable name resolved with object_type in the
  *     variable catalogue.
- * @param[out] times Non-null caller-owned max_count-double array for elapsed seconds.
- * @param[out] values Non-null caller-owned max_count-double array for stored values; units follow
- *     the database variable metadata, with no conversion here.
+ * @param[out] times Non-null caller-owned max_count-double array for report dates: days since
+ *     12/30/1899 (the elapsed_time column holds the date, not elapsed seconds).
+ * @param[out] values Non-null caller-owned max_count-double array for stored values, in the run's
+ *     display units: the catalog's units label for an SI run, units_us for a US run, and a flow in
+ *     the model's FLOW_UNITS. No conversion here.
  * @param[in] max_count Positive array capacity/SQL row limit.
  * @return Number of rows copied (>=0), or SWMM_GPKG_ERR for null required arguments/nonpositive
  *     capacity/caught query error. An unknown variable sets a diagnostic and returns 0.
@@ -373,14 +375,121 @@ SWMM_ENGINE_API int swmm_gpkg_result_ts_count(SWMM_Gpkg gpkg, const char* simula
  * @param[in] object_id Non-null NUL-terminated object ID as stored.
  * @param[in] variable_name Non-null NUL-terminated variable name resolved with object_type in the
  *     variable catalogue.
- * @param[out] value Non-null stored-value destination; unchanged when no row is found. Units are
- *     those recorded by the summary writer; no conversion is applied.
+ * @param[out] value Non-null stored-value destination; unchanged when no row is found. Internal
+ *     units whatever the run's: ft, ft/s, cfs, ft3 and seconds (max_filling is a fraction); the
+ *     catalog labels them. No conversion is applied.
  * @return SWMM_GPKG_OK for a row, SWMM_GPKG_ERR for null required arguments, unknown variable, no
  *     summary match or a caught query error.
  */
 SWMM_ENGINE_API int swmm_gpkg_read_summary(SWMM_Gpkg gpkg, const char* simulation_id,
                                            const char* object_type, const char* object_id,
                                            const char* variable_name, double* value);
+
+/* =========================================================================
+ * Read: What controls did during a run
+ * ========================================================================= */
+
+/** @brief Opaque list of a run's control actions; free with swmm_gpkg_control_actions_free(). */
+typedef void* SWMM_GpkgControlActions;
+
+/**
+ * @brief One control action, shaped as a result_control_actions row.
+ *
+ * Strings are owned by the list and stay valid until swmm_gpkg_control_actions_free(). A member
+ * that does not apply is NULL.
+ */
+typedef struct SWMM_GpkgControlAction {
+    long long seq;          /**< 1, 2, ... in the order the actions were taken. */
+    double elapsed_seconds; /**< Seconds from the start date. */
+    double date;            /**< Simulation date: days since 12/30/1899. */
+    const char* link_id;    /**< The link set; NULL when unknown. */
+    const char* source;     /**< "rule" or "api". */
+    const char* rule_name;  /**< The rule that set it; NULL for the API. */
+    const char* kind;       /**< numeric, curve, timeseries or pid for a rule; setting,
+                                 target_setting or status for the API. */
+    double before;          /**< The setting before; a status is 1 open, 0 closed. */
+    double after;           /**< The setting after. */
+} SWMM_GpkgControlAction;
+
+/**
+ * @brief Read what rules and API calls set during a run, in order.
+ *
+ * Rule actions with a numeric setting are always recorded; curve, time-series and PID actions only
+ * when the model set RECORD_MODULATED_CONTROLS. API calls are recorded when they changed a value.
+ * A file written before runs recorded them gives an empty list.
+ *
+ * @param[in] gpkg Non-null live GeoPackage handle; caller serializes access.
+ * @param[in] simulation_id Non-null run ID; an unknown one gives an empty list.
+ * @param[out] out Non-null; the list on success, NULL otherwise.
+ * @return SWMM_GPKG_OK, or SWMM_GPKG_ERR for null arguments or a caught database error.
+ */
+SWMM_ENGINE_API int swmm_gpkg_control_actions(SWMM_Gpkg gpkg, const char* simulation_id,
+                                              SWMM_GpkgControlActions* out);
+
+/** @brief Number of actions; -1 for a NULL list. */
+SWMM_ENGINE_API int swmm_gpkg_control_action_count(SWMM_GpkgControlActions actions);
+
+/**
+ * @brief Read one action.
+ * @param[in] actions List from swmm_gpkg_control_actions().
+ * @param[in] index 0 to count - 1.
+ * @param[out] out Filled on success.
+ * @return SWMM_GPKG_OK, or SWMM_GPKG_ERR for a NULL argument or an index out of range.
+ */
+SWMM_ENGINE_API int swmm_gpkg_control_action_get(SWMM_GpkgControlActions actions, int index,
+                                                 SWMM_GpkgControlAction* out);
+
+/** @brief Free a list from swmm_gpkg_control_actions(); NULL is ignored. */
+SWMM_ENGINE_API void swmm_gpkg_control_actions_free(SWMM_GpkgControlActions actions);
+
+/** @brief Opaque list of a run's run events; free with swmm_gpkg_run_events_free(). */
+typedef void* SWMM_GpkgRunEvents;
+
+/**
+ * @brief One rule change made while a run was going, shaped as a result_run_events row.
+ *
+ * Strings are owned by the list and stay valid until swmm_gpkg_run_events_free(). A member that
+ * does not apply is NULL.
+ */
+typedef struct SWMM_GpkgRunEvent {
+    long long seq;                /**< 1, 2, ... in the order the calls were made. */
+    double elapsed_seconds;       /**< Seconds from the start date. */
+    double date;                  /**< Simulation date: days since 12/30/1899. */
+    const char* call;             /**< The API call, e.g. swmm_control_add_rule. */
+    const char* rule_name;        /**< The rule's name; NULL when it has none. */
+    const char* rule_text_before; /**< The rule's text before; NULL for a new rule. */
+    const char* rule_text_after;  /**< The rule's text after; NULL for a removed rule. */
+} SWMM_GpkgRunEvent;
+
+/**
+ * @brief Read the rule changes made during a run, in order.
+ *
+ * A run with any has had its model changed at run time; a file written before runs recorded them
+ * gives an empty list.
+ *
+ * @param[in] gpkg Non-null live GeoPackage handle; caller serializes access.
+ * @param[in] simulation_id Non-null run ID; an unknown one gives an empty list.
+ * @param[out] out Non-null; the list on success, NULL otherwise.
+ * @return SWMM_GPKG_OK, or SWMM_GPKG_ERR for null arguments or a caught database error.
+ */
+SWMM_ENGINE_API int swmm_gpkg_run_events(SWMM_Gpkg gpkg, const char* simulation_id,
+                                         SWMM_GpkgRunEvents* out);
+
+/** @brief Number of events; -1 for a NULL list. */
+SWMM_ENGINE_API int swmm_gpkg_run_event_count(SWMM_GpkgRunEvents events);
+
+/**
+ * @brief Read one event.
+ * @param[in] events List from swmm_gpkg_run_events().
+ * @param[in] index 0 to count - 1.
+ * @param[out] out Filled on success.
+ * @return SWMM_GPKG_OK, or SWMM_GPKG_ERR for a NULL argument or an index out of range.
+ */
+SWMM_ENGINE_API int swmm_gpkg_run_event_get(SWMM_GpkgRunEvents events, int index,
+                                            SWMM_GpkgRunEvent* out);
+
+/** @brief Free a list from swmm_gpkg_run_events(); NULL is ignored. */
+SWMM_ENGINE_API void swmm_gpkg_run_events_free(SWMM_GpkgRunEvents events);
 
 /* =========================================================================
  * Write: Observed / sensor timeseries
@@ -535,6 +644,24 @@ SWMM_ENGINE_API int swmm_gpkg_query_int(SWMM_Gpkg gpkg, const char* sql);
  *     caught database error.
  */
 SWMM_ENGINE_API int swmm_gpkg_query_double(SWMM_Gpkg gpkg, const char* sql, double* result);
+
+/**
+ * @brief Execute supplied SQL and copy the first row/column as text.
+ *
+ * Uses SQLite text conversion; a NULL value reads as "". Prepares/steps one statement. Call with
+ * a NULL buffer to learn the length, then again with a buffer one byte longer.
+ *
+ * @param[in] gpkg Non-null live GeoPackage handle; caller serializes access and retains ownership
+ *     until swmm_gpkg_close().
+ * @param[in] sql Non-null borrowed SQL text; callers requiring read-only access must supply a
+ *     read-only query because this wrapper does not enforce it.
+ * @param[out] buf Caller-owned destination, NUL-terminated and truncated to bufsz-1 bytes; may be
+ *     NULL.
+ * @param[in] bufsz Byte capacity of @p buf including NUL; positive when @p buf is given.
+ * @return The length of the whole value without its terminator, or SWMM_GPKG_ERR (-1) for null
+ *     required arguments, no row or caught database error.
+ */
+SWMM_ENGINE_API int swmm_gpkg_query_text(SWMM_Gpkg gpkg, const char* sql, char* buf, int bufsz);
 
 #ifdef __cplusplus
 }

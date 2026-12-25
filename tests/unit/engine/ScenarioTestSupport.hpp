@@ -205,6 +205,21 @@ inline std::vector<std::string> tablesOf(sqlite3* db) {
     return names;
 }
 
+/// The schema and every row of every table as one text, to show that a call wrote nothing.
+/// sqlite_sequence is left out: opening a project runs INSERT OR IGNORE into an AUTOINCREMENT
+/// table, which moves its sequence though no row changes.
+inline std::string contentOf(const fs::path& gpkg) {
+    Db db(gpkg);
+    std::string out;
+    for (const auto& line : rows(db.get(), "SELECT type || ' ' || name || ' ' || coalesce(sql, "
+                                           "'') FROM sqlite_master ORDER BY type, name"))
+        out += line + "\n";
+    for (const auto& table : tablesOf(db.get()))
+        for (const auto& row : tableRows(db.get(), table))
+            out += table + ": " + row + "\n";
+    return out;
+}
+
 /// Wall-clock seconds taken by @p work.
 template <class F> double seconds(F&& work) {
     const auto start = std::chrono::steady_clock::now();
@@ -225,9 +240,11 @@ struct Edit {
     std::string pattern, replacement;
 };
 
-/// A model's text with the edits applied in order; each edit must match.
+/// A model's text with the edits applied in order; each edit must match. Line ends become "\n",
+/// which the patterns expect: Git may check a model out with "\r\n" on Windows.
 inline std::string editedModel(const fs::path& model, const std::vector<Edit>& edits) {
     std::string text = readFile(model);
+    text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
     for (const auto& edit : edits) {
         const std::regex pattern(edit.pattern, std::regex::ECMAScript | std::regex::multiline);
         if (!std::regex_search(text, pattern))

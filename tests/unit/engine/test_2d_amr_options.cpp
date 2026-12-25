@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * @file test_2d_amr_options.cpp
- * @brief [2D_OPTIONS] AMR and AMR_TERRAIN_TOL: the keys, their writers, and the refusal of
- * AMR DYNAMIC while adaptive coarsening is not built (plan
- * 2D_AMR_COARSENING_REFRAME_PLAN_2026-12-19, phase A0').
+ * @brief [2D_OPTIONS] AMR, AMR_TERRAIN_TOL, AMR_TERRAIN_RATIO, AMR_SURFACE_TOL, AMR_INTERVAL
+ * and AMR_MIN_LEVEL: the keys, their writers, and the refusal of AMR DYNAMIC while adaptive
+ * coarsening is not built (plan 2D_AMR_COARSENING_REFRAME_PLAN_2026-12-19, phases A0' and A3').
  *
  * The working directory is tests/unit/engine/data; files go to ./amr_options_out/.
  */
@@ -135,10 +135,12 @@ TEST(AmrOptions, WritersKeepTheKeysOnlyWhenSet) {
         std::vector<std::pair<std::string, std::string>> want; ///< key, value read back
     };
     const std::vector<Case> cases = {
-        {"defaults", "", {{"AMR", "OFF"}, {"AMR_TERRAIN_TOL", "0.05"}}},
+        {"defaults",
+         "",
+         {{"AMR", "OFF"}, {"AMR_TERRAIN_TOL", "0.05"}, {"FLUX_PRECISION", "DOUBLE"}}},
         {"set",
-         "AMR DYNAMIC\nAMR_TERRAIN_TOL 0.2\n",
-         {{"AMR", "DYNAMIC"}, {"AMR_TERRAIN_TOL", "0.2"}}},
+         "AMR DYNAMIC\nAMR_TERRAIN_TOL 0.2\nFLUX_PRECISION SINGLE\n",
+         {{"AMR", "DYNAMIC"}, {"AMR_TERRAIN_TOL", "0.2"}, {"FLUX_PRECISION", "SINGLE"}}},
     };
     const char* kGpkgId = "org.hydrocouple.openswmm.plugins.geopackage";
     for (const auto& c : cases) {
@@ -151,6 +153,7 @@ TEST(AmrOptions, WritersKeepTheKeysOnlyWhenSet) {
         const auto text = slurp(saved);
         if (c.extra.empty()) {
             EXPECT_EQ(text.find("\nAMR"), std::string::npos) << text;
+            EXPECT_EQ(text.find("FLUX_PRECISION"), std::string::npos) << text;
         } else {
             EXPECT_NE(text.find("AMR                    DYNAMIC\n"), std::string::npos) << text;
             EXPECT_NE(text.find("AMR_TERRAIN_TOL        0.20000000000000001\n"), std::string::npos)
@@ -208,7 +211,8 @@ TEST(AmrOptions, DynamicIsRefusedUntilBuilt) {
             EXPECT_EQ(rc, SWMM_OK) << why;
         } else {
             EXPECT_NE(rc, SWMM_OK);
-            EXPECT_NE(why.find("AMR DYNAMIC is not available yet"), std::string::npos) << why;
+            EXPECT_NE(why.find("AMR DYNAMIC needs a [2D_REFINEMENT] tree"), std::string::npos)
+                << why;
         }
     }
 }

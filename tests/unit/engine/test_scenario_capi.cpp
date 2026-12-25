@@ -33,6 +33,7 @@
 
 #include "ScenarioTestSupport.hpp"
 
+#include <fstream>
 #include <functional>
 #include <set>
 #include <string>
@@ -255,6 +256,52 @@ TEST(ScenarioCApi, Switch) {
     ASSERT_EQ(swmm_scn_status(p.g(), &s), SWMM_SCN_OK);
     EXPECT_STREQ(s.scenario, "");
     EXPECT_EQ(s.base_revision_id, r1);
+}
+
+TEST(ScenarioCApi, SwitchAs) {
+    Project p("switch_as");
+    p.commit("Base");
+    ASSERT_EQ(swmm_scn_create(p.g(), "Alt A", nullptr, nullptr), SWMM_SCN_OK);
+    p.edit(flipPonding);
+    p.commit("Allow ponding");
+    SWMM_ScnStatus s;
+
+    // An author given parks the changes as that author's, as a commit would; the journal
+    // entries they hold keep their own authors.
+    p.edit([](sqlite3* db) { moveNode(db, "J1", 3.0, 4.0); });
+    const SWMM_ScnActor ben = {"Ben Reviewer", "agent-7", nullptr};
+    ASSERT_EQ(swmm_scn_journal_append(p.g(), "s1", "Moved J1", nullptr, &ben), SWMM_SCN_OK);
+    const SWMM_ScnActor nobody = {"", nullptr, nullptr};
+    EXPECT_EQ(swmm_scn_switch_as(p.g(), "Alt A", SWMM_SCN_PARK, &nobody), SWMM_SCN_ERR_INVALID)
+        << "parked changes need an author";
+    EXPECT_EQ(swmm_scn_switch_as(p.g(), "Alt A", 7, &kAda), SWMM_SCN_ERR_INVALID);
+    ASSERT_EQ(swmm_scn_status(p.g(), &s), SWMM_SCN_OK);
+    EXPECT_STREQ(s.scenario, "Baseline");
+    EXPECT_EQ(s.dirty, 1);
+    ASSERT_EQ(swmm_scn_switch_as(p.g(), "Alt A", SWMM_SCN_PARK, &kAda), SWMM_SCN_OK)
+        << swmm_gpkg_last_error(p.g());
+    ASSERT_EQ(swmm_scn_status(p.g(), &s), SWMM_SCN_OK);
+    EXPECT_STREQ(s.scenario, "Alt A");
+    EXPECT_EQ(s.dirty, 0);
+    EXPECT_EQ(swmm_gpkg_query_int(p.g(), "SELECT count(*) FROM prov_revisions WHERE author = "
+                                         "'Ada Modeler' AND app = 'test_scenario_capi' AND "
+                                         "agent_session IS NULL AND message LIKE 'Parked%'"),
+              1);
+    EXPECT_EQ(swmm_gpkg_query_int(p.g(), "SELECT count(*) FROM prov_journal j JOIN "
+                                         "prov_revisions r ON r.revision_id = j.revision_id "
+                                         "WHERE j.actor = 'Ben Reviewer' AND j.agent_session = "
+                                         "'agent-7' AND r.message LIKE 'Parked%'"),
+              1)
+        << "the parked revision holds Ben's entry";
+
+    // No author: the rule of swmm_scn_switch, here the engine for an edit the journal never saw.
+    p.edit([](sqlite3* db) { moveNode(db, "J2", 1.0, 1.0); });
+    ASSERT_EQ(swmm_scn_switch_as(p.g(), "Baseline", SWMM_SCN_PARK, nullptr), SWMM_SCN_OK)
+        << swmm_gpkg_last_error(p.g());
+    EXPECT_EQ(swmm_gpkg_query_int(p.g(), "SELECT count(*) FROM prov_revisions WHERE author = "
+                                         "'openswmm.engine' AND message = 'Parked changes of "
+                                         "Alt A'"),
+              1);
 }
 
 TEST(ScenarioCApi, Revert) {
@@ -526,6 +573,103 @@ TEST(ScenarioCApi, Journal) {
     EXPECT_EQ(swmm_scn_journal_undo(p.g(), "s1"), 0) << "committed entries are not flagged";
 }
 
+// Each entry comes back whole, even one whose text holds the draft's "; ", with who made it,
+// when, and whether it was undone. A revision lists the entries it committed.
+TEST(ScenarioCApi, JournalEntries) {
+    Project p("journal_entries");
+    p.commit("Base");
+    const SWMM_ScnActor agent = {"Ada Modeler", "mcp-session-9", "openswmm.mcp"};
+    ASSERT_EQ(swmm_scn_journal_append(p.g(), "s1", "Raised J1; lowered J2",
+                                      "[{\"kind\": \"node\", \"id\": \"J1\"}]", &kAda),
+              SWMM_SCN_OK);
+    ASSERT_EQ(swmm_scn_journal_append(p.g(), "s1", "Allowed ponding", nullptr, &agent),
+              SWMM_SCN_OK);
+    ASSERT_EQ(swmm_scn_journal_append(p.g(), "s1", "Moved J1", nullptr, &kAda), SWMM_SCN_OK);
+    ASSERT_EQ(swmm_scn_journal_undo(p.g(), "s1"), 3);
+
+    // The draft runs them together: three pieces between "; " for two standing entries.
+    char draft[64] = "";
+    EXPECT_EQ(swmm_scn_journal_draft(p.g(), draft, sizeof(draft)), 38);
+    EXPECT_STREQ(draft, "Raised J1; lowered J2; Allowed ponding");
+
+    SWMM_ScnJournal j = nullptr;
+    ASSERT_EQ(swmm_scn_journal(p.g(), nullptr, &j), SWMM_SCN_OK) << swmm_gpkg_last_error(p.g());
+    ASSERT_EQ(swmm_scn_journal_count(j), 3);
+    SWMM_ScnJournalEntry e{};
+    ASSERT_EQ(swmm_scn_journal_get(j, 0, &e), SWMM_SCN_OK);
+    EXPECT_STREQ(e.description, "Raised J1; lowered J2") << "one entry, not two";
+    EXPECT_STREQ(e.session_id, "s1");
+    EXPECT_EQ(e.seq, 1);
+    EXPECT_STREQ(e.actor, "Ada Modeler");
+    EXPECT_EQ(e.agent_session, nullptr);
+    EXPECT_NE(str(e.object_refs).find("\"J1\""), std::string::npos) << str(e.object_refs);
+    EXPECT_EQ(str(e.at).size(), 20u) << "UTC, as 2026-12-20T05:00:00Z: " << str(e.at);
+    EXPECT_EQ(e.undone, 0);
+    EXPECT_EQ(e.revision_id, nullptr);
+    ASSERT_EQ(swmm_scn_journal_get(j, 1, &e), SWMM_SCN_OK);
+    EXPECT_STREQ(e.description, "Allowed ponding");
+    EXPECT_EQ(str(e.agent_session), "mcp-session-9");
+    EXPECT_EQ(e.object_refs, nullptr);
+    ASSERT_EQ(swmm_scn_journal_get(j, 2, &e), SWMM_SCN_OK);
+    EXPECT_STREQ(e.description, "Moved J1");
+    EXPECT_EQ(e.undone, 1);
+    EXPECT_EQ(swmm_scn_journal_get(j, 3, &e), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_journal_get(j, -1, &e), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_journal_get(j, 0, nullptr), SWMM_SCN_ERR_INVALID);
+    swmm_scn_journal_free(j);
+
+    p.edit(flipPonding);
+    const std::string r2 = p.commit("Ponding");
+    ASSERT_EQ(swmm_scn_journal(p.g(), r2.c_str(), &j), SWMM_SCN_OK);
+    EXPECT_EQ(swmm_scn_journal_count(j), 2) << "the undone entry is in no revision";
+    ASSERT_EQ(swmm_scn_journal_get(j, 1, &e), SWMM_SCN_OK);
+    EXPECT_EQ(str(e.revision_id), r2);
+    swmm_scn_journal_free(j);
+    ASSERT_EQ(swmm_scn_journal(p.g(), "", &j), SWMM_SCN_OK);
+    EXPECT_EQ(swmm_scn_journal_count(j), 1) << "only the undone entry is left uncommitted";
+    swmm_scn_journal_free(j);
+
+    EXPECT_EQ(swmm_scn_journal(p.g(), nullptr, nullptr), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_journal_count(nullptr), -1);
+    swmm_scn_journal_free(nullptr);
+}
+
+// The engine version a run used, read as text: the whole length comes back whatever the buffer.
+TEST(ScenarioCApi, QueryTextReadsARunsEngineVersion) {
+    const fs::path dir = kOut / "query_text";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const fs::path gpkg = dir / "pre_provenance.gpkg";
+    fs::copy_file(fs::path("provenance") / "pre_provenance.gpkg", gpkg);
+    SWMM_Gpkg g = swmm_gpkg_open(gpkg.string().c_str());
+    ASSERT_NE(g, nullptr);
+    char run[128] = "";
+    ASSERT_EQ(swmm_gpkg_simulation_id(g, 0, run, sizeof(run)), SWMM_GPKG_OK);
+    const std::string sql =
+        std::string("SELECT engine_version FROM simulations WHERE simulation_id = '") + run + "'";
+
+    char version[32] = "";
+    EXPECT_EQ(swmm_gpkg_query_text(g, sql.c_str(), version, sizeof(version)), 13);
+    EXPECT_STREQ(version, "6.0.0-alpha.4");
+    EXPECT_EQ(swmm_gpkg_query_text(g, sql.c_str(), nullptr, 0), 13) << "the length alone";
+    char cut[6] = "";
+    EXPECT_EQ(swmm_gpkg_query_text(g, sql.c_str(), cut, sizeof(cut)), 13);
+    EXPECT_STREQ(cut, "6.0.0");
+
+    EXPECT_EQ(swmm_gpkg_query_text(g, "SELECT NULL", version, sizeof(version)), 0);
+    EXPECT_STREQ(version, "") << "a NULL value reads as empty";
+    EXPECT_EQ(swmm_gpkg_query_text(g, "SELECT 1 WHERE 0", version, sizeof(version)), SWMM_GPKG_ERR)
+        << "no row";
+    EXPECT_EQ(swmm_gpkg_query_text(g, "SELECT nothing FROM nowhere", version, sizeof(version)),
+              SWMM_GPKG_ERR);
+    EXPECT_NE(std::string(swmm_gpkg_last_error(g)), "");
+    EXPECT_EQ(swmm_gpkg_query_text(g, sql.c_str(), version, 0), SWMM_GPKG_ERR);
+    EXPECT_EQ(swmm_gpkg_query_text(g, nullptr, version, sizeof(version)), SWMM_GPKG_ERR);
+    EXPECT_EQ(swmm_gpkg_query_text(nullptr, sql.c_str(), version, sizeof(version)), SWMM_GPKG_ERR);
+    swmm_gpkg_close(g);
+}
+
 TEST(ScenarioCApi, Patches) {
     Project p("patches");
     const std::string r1 = p.commit("Base");
@@ -687,6 +831,66 @@ TEST(ScenarioCApi, ExportInp) {
     EXPECT_NE(readFile(dir / "baseline.inp"), readFile(dir / "working.inp"));
 }
 
+// Exporting a revision as .inp reads that revision's input files, not into the working copy's
+// folder (scenario provenance, phase 2 finding 9): they were restored into
+// <project>.resources/inputs, where the working copy's files are, until it was opened again.
+TEST(ScenarioCApi, ExportInpLeavesTheWorkingCopysInputFiles) {
+    const fs::path dir = kOut / "export_inp_inputs";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir / "source", ec);
+    fs::create_directories(dir / "export", ec);
+    const std::string rainA = "01/01/2026 00:00 0.5\n01/01/2026 01:00 0.0\n";
+    const std::string rainB = "01/01/2026 00:00 2.5\n01/01/2026 01:00 0.0\n";
+    auto write = [](const fs::path& file, const std::string& text) {
+        std::ofstream(file, std::ios::binary) << text;
+    };
+    write(dir / "source" / "rain.dat", rainA);
+    write(dir / "source" / "model.inp",
+          "[OPTIONS]\nFLOW_UNITS CFS\nFLOW_ROUTING KINWAVE\nSTART_DATE 01/01/2026\n"
+          "START_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 01:00:00\nROUTING_STEP 5\n"
+          "REPORT_STEP 00:05:00\n\n"
+          "[RAINGAGES]\nG1 INTENSITY 1:00 1.0 TIMESERIES RAIN\n\n"
+          "[JUNCTIONS]\nJ0 10.0 10 0.5 0 0\n\n[OUTFALLS]\nOUT 7.0 FREE NO\n\n"
+          "[CONDUITS]\nC1 J0 OUT 400 0.013 0 0 0\n\n[XSECTIONS]\nC1 CIRCULAR 1.5 0 0 0\n\n"
+          "[TIMESERIES]\nRAIN FILE \"rain.dat\"\n");
+    const fs::path gpkg = dir / "project.gpkg";
+    ASSERT_EQ(saveAsGeoPackage(dir / "source" / "model.inp", gpkg, false), "");
+
+    char r1[SWMM_SCN_ID_SIZE] = "";
+    {
+        SWMM_Gpkg g = swmm_gpkg_open(gpkg.string().c_str());
+        ASSERT_NE(g, nullptr);
+        ASSERT_EQ(swmm_scn_commit(g, "Rain A", &kAda, r1, sizeof(r1)), SWMM_SCN_OK)
+            << swmm_gpkg_last_error(g);
+        swmm_gpkg_close(g);
+    }
+    // The working copy's rain file changes; opening it restores that file.
+    {
+        Db db(gpkg);
+        exec(db.get(), "UPDATE external_input_files SET content = CAST('" + rainB +
+                           "' AS BLOB) WHERE simulation_id = 'default'");
+    }
+    ASSERT_EQ(openAndWrite(gpkg, dir / "working.inp"), "");
+    const fs::path restored = fs::path(gpkg.string() + ".resources") / "inputs" / "rain.dat";
+    ASSERT_EQ(readFile(restored), rainB);
+
+    {
+        SWMM_Gpkg g = swmm_gpkg_open(gpkg.string().c_str());
+        ASSERT_NE(g, nullptr);
+        ASSERT_EQ(swmm_scn_export_inp(g, r1, (dir / "export" / "r1.inp").string().c_str()),
+                  SWMM_SCN_OK)
+            << swmm_gpkg_last_error(g);
+        swmm_gpkg_close(g);
+    }
+    EXPECT_EQ(readFile(restored), rainB) << "the working copy's file is as it was";
+    EXPECT_EQ(readFile(dir / "export" / "rain.dat"), rainA) << "the export has the revision's";
+    std::set<std::string> beside;
+    for (const auto& entry : fs::directory_iterator(dir / "export"))
+        beside.insert(entry.path().filename().string());
+    EXPECT_EQ(beside, (std::set<std::string>{"r1.inp", "rain.dat"})) << "nothing else is left";
+}
+
 // A run ID exports the model that run used.
 TEST(ScenarioCApi, ExportInpOfARun) {
     const fs::path dir = kOut / "export_inp_run";
@@ -719,4 +923,88 @@ TEST(ScenarioCApi, ExportInpOfARun) {
     }
     EXPECT_EQ(files.size(), revisions.size()) << "one file a model";
     swmm_gpkg_close(g);
+}
+
+// Content kept with a revision (#409): one per kind, replaced under the same kind, kept across a
+// reopen, outside the model and its hash, and refused without an author, a kind or a revision.
+TEST(ScenarioCApi, Attachments) {
+    Project p("attachments");
+    const std::string r1 = p.commit("Base");
+    p.edit([](sqlite3* db) { flipPonding(db); });
+    const std::string r2 = p.commit("Flip ponding");
+    SWMM_ScnStatus before;
+    ASSERT_EQ(swmm_scn_status(p.g(), &before), SWMM_SCN_OK);
+
+    using Rows = std::vector<std::vector<std::string>>;
+    const auto list = [&p](const char* ref, const char* kind) {
+        Rows rows;
+        SWMM_ScnAttachments a = nullptr;
+        EXPECT_EQ(swmm_scn_attachments(p.g(), ref, kind, &a), SWMM_SCN_OK)
+            << swmm_gpkg_last_error(p.g());
+        for (int i = 0; i < swmm_scn_attachments_count(a); ++i) {
+            SWMM_ScnAttachment row;
+            EXPECT_EQ(swmm_scn_attachments_get(a, i, &row), SWMM_SCN_OK);
+            rows.push_back({str(row.revision_id), str(row.kind), str(row.content), str(row.actor),
+                            std::to_string(str(row.created_at).size())});
+        }
+        swmm_scn_attachments_free(a);
+        return rows;
+    };
+
+    const std::string view = R"({"layers":["Junctions","Conduits"],"extent":[0,0,10,10]})";
+    EXPECT_EQ(swmm_scn_attach(p.g(), r1.c_str(), "view", view.c_str(), &kAda), SWMM_SCN_OK)
+        << swmm_gpkg_last_error(p.g());
+    EXPECT_EQ(swmm_scn_attach(p.g(), nullptr, "view", R"({"first":1})", &kAda), SWMM_SCN_OK);
+    EXPECT_EQ(swmm_scn_attach(p.g(), "", "note", "Calibrated", &kAda), SWMM_SCN_OK);
+    EXPECT_EQ(list(r1.c_str(), nullptr), (Rows{{r1, "view", view, "Ada Modeler", "20"}}));
+    EXPECT_EQ(list(r1.c_str(), "note"), Rows{});
+
+    // The same kind again replaces the content; the base is Baseline's head, R2.
+    const SWMM_ScnActor grace = {"Grace Hydro", nullptr, nullptr};
+    EXPECT_EQ(swmm_scn_attach(p.g(), "Baseline", "view", R"({"second":2})", &grace), SWMM_SCN_OK);
+    const Rows r2Rows = {{r2, "note", "Calibrated", "Ada Modeler", "20"},
+                         {r2, "view", R"({"second":2})", "Grace Hydro", "20"}};
+    EXPECT_EQ(list(nullptr, nullptr), r2Rows);
+    EXPECT_EQ(list(r2.c_str(), "view"), (Rows{r2Rows[1]}));
+
+    // Not part of the model: the head, its hash and the working copy stay as they were.
+    SWMM_ScnStatus after;
+    ASSERT_EQ(swmm_scn_status(p.g(), &after), SWMM_SCN_OK);
+    EXPECT_STREQ(after.base_revision_id, r2.c_str());
+    EXPECT_STREQ(after.base_model_hash, before.base_model_hash);
+    EXPECT_STREQ(after.model_hash, before.model_hash);
+    EXPECT_EQ(after.dirty, 0);
+    char id[SWMM_SCN_ID_SIZE] = "";
+    EXPECT_EQ(swmm_scn_commit(p.g(), "Nothing", &kAda, id, sizeof(id)), SWMM_SCN_NOTHING_TO_COMMIT);
+    EXPECT_EQ(id, r2);
+
+    // Kept in the file.
+    p.edit([](sqlite3*) {});
+    EXPECT_EQ(list(nullptr, nullptr), r2Rows);
+
+    // Refused: no author, no kind, no content, no such revision.
+    const SWMM_ScnActor nobody = {"", nullptr, nullptr};
+    EXPECT_EQ(swmm_scn_attach(p.g(), nullptr, "view", "{}", nullptr), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_attach(p.g(), nullptr, "view", "{}", &nobody), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_attach(p.g(), nullptr, "", "{}", &kAda), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_attach(p.g(), nullptr, nullptr, "{}", &kAda), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_attach(p.g(), nullptr, "view", nullptr, &kAda), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_attach(p.g(), "Nowhere", "view", "{}", &kAda), SWMM_SCN_ERR_NOT_FOUND);
+    EXPECT_EQ(swmm_scn_attach(nullptr, nullptr, "view", "{}", &kAda), SWMM_SCN_ERR_INVALID);
+    SWMM_ScnAttachments missing = nullptr;
+    EXPECT_EQ(swmm_scn_attachments(p.g(), "Nowhere", nullptr, &missing), SWMM_SCN_ERR_NOT_FOUND);
+    EXPECT_EQ(missing, nullptr);
+    EXPECT_EQ(swmm_scn_attachments(p.g(), nullptr, nullptr, nullptr), SWMM_SCN_ERR_INVALID);
+    EXPECT_EQ(swmm_scn_attachments_count(nullptr), -1);
+    SWMM_ScnAttachment row;
+    EXPECT_EQ(swmm_scn_attachments_get(nullptr, 0, &row), SWMM_SCN_ERR_INVALID);
+    swmm_scn_attachments_free(nullptr);
+    EXPECT_EQ(list(nullptr, nullptr), r2Rows) << "a refused call changes nothing";
+
+    // A file written before attachments gains the table when it is used.
+    p.edit([](sqlite3* db) { exec(db, "DROP TABLE prov_attachments"); });
+    EXPECT_EQ(list(nullptr, nullptr), Rows{});
+    EXPECT_EQ(swmm_scn_attach(p.g(), r1.c_str(), "view", view.c_str(), &kAda), SWMM_SCN_OK)
+        << swmm_gpkg_last_error(p.g());
+    EXPECT_EQ(list(r1.c_str(), "view").size(), 1u);
 }

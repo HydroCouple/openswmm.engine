@@ -9,6 +9,7 @@
     <name>manual_interface</name>
     <title>02 — The Interface</title>
     <filename>d0/d85/manual_interface.html</filename>
+    <docanchor file="d0/d85/manual_interface.html" title="Changing flow units or the offset mode">manual_units_change</docanchor>
   </compound>
   <compound kind="page">
     <name>manual_projects</name>
@@ -24,6 +25,11 @@
     <name>manual_map_navigation</name>
     <title>05 — The Map Canvas</title>
     <filename>d3/dfe/manual_map_navigation.html</filename>
+  </compound>
+  <compound kind="page">
+    <name>manual_3d_view</name>
+    <title>05A — The 3D View</title>
+    <filename>d6/d1b/manual_3d_view.html</filename>
   </compound>
   <compound kind="page">
     <name>manual_crs</name>
@@ -77,6 +83,7 @@
     <filename>d2/d7e/manual_hydraulics.html</filename>
     <docanchor file="d2/d7e/manual_hydraulics.html" title="Node coupling to a 2D mesh">manual_node_2d_coupling</docanchor>
     <docanchor file="d2/d7e/manual_hydraulics.html" title="Sealed lids and blowouts">manual_sealed_lids</docanchor>
+    <docanchor file="d2/d7e/manual_hydraulics.html" title="The section geometry editor">manual_section_geometry_editor</docanchor>
   </compound>
   <compound kind="page">
     <name>manual_climate</name>
@@ -102,11 +109,13 @@
     <title>18 — Simulation Options</title>
     <filename>d6/d35/manual_simulation_options.html</filename>
     <docanchor file="d6/d35/manual_simulation_options.html" title="Processes">manual_2d_processes</docanchor>
+    <docanchor file="d6/d35/manual_simulation_options.html" title="Transport">manual_2d_transport</docanchor>
   </compound>
   <compound kind="page">
     <name>manual_2d_mesh</name>
     <title>19 — 2D Overland Flow: Meshes, Cell Parameters, Boundary Conditions and 1D–2D Coupling</title>
     <filename>d5/d72/manual_2d_mesh.html</filename>
+    <docanchor file="d5/d72/manual_2d_mesh.html" title="Saving online terrain for a rough mesh">manual_save_online_terrain</docanchor>
     <docanchor file="d5/d72/manual_2d_mesh.html" title="Friction on selected wall edges">manual_wall_friction</docanchor>
     <docanchor file="d5/d72/manual_2d_mesh.html" title="Choosing a node structure">manual_node_coupling_settings</docanchor>
     <docanchor file="d5/d72/manual_2d_mesh.html" title="Blown-out lids">manual_blown_out_lids</docanchor>

@@ -130,6 +130,7 @@ template <typename F> void rkck(OdeWorkspace& ws_, double x, int n, double h, F&
  * committed on acceptance.
  * @param[in,out] x Non-null current coordinate; advanced only on acceptance.
  * @param[in] n Positive equation count covered by thread-local workspace.
+ * @param[in] n_err Leading equations the error test covers; at most n.
  * @param[in] htry Initial attempted step, in x units.
  * @param[in] eps Positive dimensionless scaled-error tolerance.
  * @param[out] hdid Non-null slot for the accepted step; unchanged on underflow.

@@ -94,6 +94,23 @@ SWMM_ENGINE_API int swmm_engine_set_run_actor(SWMM_Engine engine, const char* au
     return SWMM_OK;
 }
 
+SWMM_ENGINE_API int swmm_engine_set_run_controller(SWMM_Engine engine, const char* name,
+                                                   const char* version, const char* digest,
+                                                   const char* uri) {
+    CHECK_HANDLE(engine);
+    auto& ctx = to_engine(engine)->context();
+    CHECK_INITIAL_COND(ctx);
+    const auto text = [](const char* s) { return std::string(s ? s : ""); };
+    ctx.run_controller = {text(name), text(version), text(digest), text(uri)};
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_engine_set_run_writers(SWMM_Engine engine, const char* output_writer,
+                                                const char* report_writer, const char* path) {
+    CHECK_HANDLE(engine);
+    return to_engine(engine)->setRunWriters(output_writer, report_writer, path);
+}
+
 SWMM_ENGINE_API int swmm_engine_get_elapsed_seconds(SWMM_Engine engine, double* seconds) {
     auto* eng = reinterpret_cast<openswmm::SWMMEngine*>(engine);
     if (!eng)
@@ -114,6 +131,12 @@ int swmm_engine_advance_to(SWMM_Engine engine, double target, double* actual) {
 int swmm_engine_step(SWMM_Engine engine, double* elapsed_time) {
     CHECK_HANDLE(engine);
     return to_engine(engine)->step(elapsed_time);
+}
+
+SWMM_ENGINE_API int swmm_engine_request_cancel(SWMM_Engine engine) {
+    CHECK_HANDLE(engine);
+    to_engine(engine)->request_cancel();
+    return SWMM_OK;
 }
 
 // Gap #50: swmm_stride equivalent — advance up to n_steps routing steps.

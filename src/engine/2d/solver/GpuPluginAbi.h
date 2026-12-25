@@ -119,7 +119,10 @@ extern "C" {
 /* v23: SurfaceStateData adds the forcing change epochs (rain_epoch, coupling_epoch, evap_epoch,
  * infil_epoch) and MeshData adds edge_conveyance_epoch (the WebGPU host's prep epochs), so both
  * layouts change. Rebuild surface plugins. */
-#define OPENSWMM_GPU_ABI_VERSION 23
+/* v24: ISurfaceSolver adds refreshInfiltration (the infiltration kernels on the device), and
+ * LedgerBindings and LedgerFold gain the rainfall share, so the vtable and both layouts change.
+ * Rebuild surface plugins. */
+#define OPENSWMM_GPU_ABI_VERSION 24
 
 /**
  * @name Surface solver capabilities (OpenSwmmGpuProbe::capabilities)
@@ -145,6 +148,8 @@ extern "C" {
 #define OPENSWMM_GPU_CAP_SEALED_LIDS (1ull << 14)     /**< coupled nodes with a sealed lid */
 #define OPENSWMM_GPU_CAP_SWE_HANCOCK (1ull << 15)     /**< ORDER2_TIME_SCHEME HANCOCK */
 #define OPENSWMM_GPU_CAP_WINDOW_ALIGN (1ull << 16)    /**< LTS_WINDOW_ALIGN YES */
+#define OPENSWMM_GPU_CAP_AMR_DYNAMIC                                                               \
+    (1ull << 17) /**< AMR DYNAMIC: the run mesh changes between advances */
 /** @} */
 
 /** GPU vendor / backend identifier reported by a plugin. */

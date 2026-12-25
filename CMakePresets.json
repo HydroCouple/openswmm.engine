@@ -202,6 +202,23 @@
             }
         },
         {
+            "name": "Linux-cuda",
+            "inherits": "Linux",
+            "description": "Linux Release — Kokkos CUDA backend for NVIDIA GPUs from Turing (7.5) to Blackwell (12.0); the architecture list is set in vcpkg-overlays/kokkos/portfile.cmake. Requires CUDA Toolkit 12.8 or later (CUDA_PATH set to it, or nvcc on PATH) and GCC. GPU plugin output: libopenswmm_gpu_cuda.so.",
+            "binaryDir": "${sourceDir}/build/linux-cuda",
+            "cacheVariables": {
+                "VCPKG_MANIFEST_NO_DEFAULT_FEATURES": "ON",
+                "VCPKG_MANIFEST_FEATURES": "2d;gpu-cuda",
+                "OPENSWMM_GPU_BACKEND": "cuda",
+                "CMAKE_INSTALL_PREFIX": "${sourceDir}/install/Linux"
+            },
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            }
+        },
+        {
             "name": "Windows-cuda-debug",
             "inherits": "Windows-debug",
             "description": "Windows Debug — Kokkos CUDA backend for NVIDIA GPUs from Turing (7.5) to Blackwell (12.0). Requires CUDA Toolkit 12.8 or later (nvcc on PATH) and MSVC.",
@@ -383,6 +400,11 @@
             "name": "Windows-cuda-debug",
             "description": "Build the CUDA GPU plugin in Debug mode",
             "configurePreset": "Windows-cuda-debug"
+        },
+        {
+            "name": "Linux-cuda",
+            "description": "Build the CUDA GPU plugin and install",
+            "configurePreset": "Linux-cuda"
         },
         {
             "name": "Windows-tests",

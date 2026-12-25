@@ -409,7 +409,7 @@ public:
     /**
      * @brief Capture a native hot start with an optional complete engine-session checkpoint.
      *
-     * Chooses feature-dependent versions through V19; nonempty engine payload promotes at least V15 and
+     * Chooses feature-dependent versions through V20; nonempty engine payload promotes at least V15 and
      * is limited to 512 MiB. Payload must come from the matching initialized model and qualified
      * session snapshot, not arbitrary bytes. Empty payload refuses configurations needing full restart
      * state. The file is written through a staged temporary file and replaced on commit. Allocation/other
@@ -695,7 +695,7 @@ private:
     /**
      * @brief Read and check a native hot-start file into an existing representation.
      *
-     * Reads entire file into memory, supports versions 1..19 and native numeric representation. String
+     * Reads entire file into memory, supports versions 1..20 and native numeric representation. String
      * lengths are bounded at 4096 bytes including stored NUL; embedded engine payload bounded at 512
      * MiB. Checks serialized shape bounds where implemented, without proving model compatibility or
      * opaque payload semantics. Allocation exceptions can propagate.

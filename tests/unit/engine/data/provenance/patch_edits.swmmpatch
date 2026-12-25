@@ -1,14 +1,14 @@
 SWMMPATCH 1
-patch-id:  9e0fea33105c2bc0d11a2b359a57c811ae02ac0ba7e75fbc3987687944b587c8
+patch-id:  9c1a6f05b670a51588ec2771c0f493d647e44540834fd6d580935f161b51cbdd
 title:     Second phase layout
 author:    Ada Modeler
 created:   2026-12-18T00:00:00Z
 source:    project.gpkg
-from:      rev <from>  model 2c0ede1043c72f28a611abb5285cb794247a95f32d9003e1634b0275db589cbc
-to:        rev <to>  model 342086fa4289033e71c40a85ab6193ff201290444593a917d2b66b3019e442ba
+from:      rev <from>  model 18ef20fb1544536109289ab2af5e3f09895e796ebe08639d3d056770d59f2e70
+to:        rev <to>  model 55c369fb915b4a8ed601334ad7c6ac76553a2676b8fb52cb6ea506d453dfadac
 schema:    1.3.0  hash-version 1
 units:     US  crs null
-changes:   13
+changes:   12
 
 @ curve PC1 replace
   curves (curve_type x_value y_value bulge)
@@ -21,6 +21,7 @@ changes:   13
 
 @ link C2 modify
   links.xsect_geom1    1.5 -> 2.0
+# at LINESTRING (500 0, 1000 0)
 # Upsized C2 to 2 ft
 
 @ link C3 add
@@ -36,9 +37,6 @@ changes:   13
 @ node J3 add
   nodes  node_type=JUNCTION invert_elev=8.8 max_depth=5.0 init_depth=0.0 surcharge_depth=0.0 ponded_area=0.0 storage_area=0.0 tag=null is_virtual=0 rim_depth=0.0 is_inlet=0
   geom   POINT (750 120)
-
-@ node O1 modify
-  nodes.max_depth      1.5 -> 2.0
 
 @ option REPORT_STEP modify
   options.value        "900" -> "300"

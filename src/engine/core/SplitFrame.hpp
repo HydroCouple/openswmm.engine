@@ -106,7 +106,10 @@ struct SplitFrame {
     struct Columns {
         std::vector<double> head, depth, volume, rpt_full_volume, coupling_queue, coupling_volume;
         std::vector<double> ponded_area, inflow, outflow, lat_flow;
+        std::vector<double> equalize_area, equalize_rate;
         void capture(const NodeData& source) {
+            equalize_area = source.equalize_area;
+            equalize_rate = source.equalize_rate;
             inflow = source.inflow;
             outflow = source.outflow;
             head = source.head;
