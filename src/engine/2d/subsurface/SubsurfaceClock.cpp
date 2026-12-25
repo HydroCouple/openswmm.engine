@@ -7,6 +7,10 @@
 #include "core/ProcessPerf.hpp"
 #include <atomic>
 #include <cstdlib>
+#include <exception>
+#if defined(SWMM_USE_OPENMP)
+#include <omp.h>
+#endif
 
 namespace openswmm::twoD {
 
@@ -255,8 +259,8 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
         if (groups.empty() || !crossed(0))
             return;
         perf::ProcessTimer timer(perf::ProcessPhase::gw_clock_scan);
-        static thread_local std::vector<unsigned char> scheduled;
-        static thread_local std::vector<ClockBudget> budgets;
+        static thread_local std::vector<unsigned char> scheduled_scratch;
+        auto& scheduled = scheduled_scratch; // this thread's, for every worker below
         scheduled.assign(state.cells.size(), 0);
         for (int id : due)
             scheduled[id] = 1;
@@ -266,8 +270,14 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
         const bool may_idle = gw.tr_.n_layers == 0 && !gw.lid_receipts_enabled_ &&
                               !gw.heat_.active() && !(gw.opts_ && gw.opts_->rk2Stages());
         static const bool verify = std::getenv("OPENSWMM_GW_SCAN_VERIFY") != nullptr;
+        struct Spent {
+            int cell;
+            double excess_in, excess_out, ratio;
+        };
+        // One cell's look. It writes only that cell's rows and, for a spent budget, `spent`.
         // bed_only: look at the cell's bed side alone, between checks of its own floor.
-        const auto look = [&](int id, bool bed_only) {
+        const auto look = [&](int id, bool bed_only, std::vector<Spent>& spent) {
+            static thread_local std::vector<ClockBudget> budgets;
             const int cell = state.cells[id];
             if (scheduled[id] || state.schedule->completed(id) == end)
                 return;
@@ -300,7 +310,7 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
                 state.scan_idle[cell] = final_amounts;
                 return;
             }
-            due.push_back(state.dense[cell]); // GwClock sorts/deduplicates in O(N log N)
+            spent.push_back({cell, excess_in, excess_out, ratio});
             state.budget_active[cell] = 1;
             if (gw.clock_telemetry_.active())
                 for (std::size_t k = budgets.size(); k-- > first;) {
@@ -312,26 +322,67 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
                     if (b.in > 0 && b.in >= b.room_in)
                         wake = budgetPart(k, budgets.size(), true);
                 }
-            const auto k = gw.state_.closure[cell];
-            state.excess_in[k] = std::max(state.excess_in[k], excess_in);
-            state.excess_out[k] = std::max(state.excess_out[k], excess_out);
-            const int bin = ratio == 0     ? 0
-                            : ratio <= .25 ? 1
-                            : ratio <= .5  ? 2
-                            : ratio <= 1   ? 3
-                                           : 4;
-            ++state.budget_exceedance[k][bin];
         };
+        const auto wake = [&](const std::vector<Spent>& spent) {
+            for (const auto& s : spent) {
+                due.push_back(state.dense[s.cell]); // GwClock sorts/deduplicates in O(N log N)
+                const auto k = gw.state_.closure[s.cell];
+                state.excess_in[k] = std::max(state.excess_in[k], s.excess_in);
+                state.excess_out[k] = std::max(state.excess_out[k], s.excess_out);
+                const int bin = s.ratio == 0     ? 0
+                                : s.ratio <= .25 ? 1
+                                : s.ratio <= .5  ? 2
+                                : s.ratio <= 1   ? 3
+                                                 : 4;
+                ++state.budget_exceedance[k][bin];
+            }
+        };
+        std::vector<Spent> found;
         for (std::size_t rung = 0; rung < groups.size(); ++rung) {
-            if (groups[rung].empty() || !crossed(rung))
+            const auto& group = groups[rung];
+            if (group.empty() || !crossed(rung))
                 continue;
-            for (int id : groups[rung])
-                look(id, false);
+#if defined(SWMM_USE_OPENMP)
+            const int threads = gw.opts_ ? gw.opts_->num_threads : 1;
+            if (threads > 1 && group.size() >= kParallelScanCells) {
+                // schedule(static) gives each thread one contiguous block, in thread order, so
+                // the spent cells are taken in the serial loop's order.
+                std::vector<std::vector<Spent>> spent(static_cast<std::size_t>(threads));
+                std::vector<std::exception_ptr> errors(static_cast<std::size_t>(threads));
+#pragma omp parallel num_threads(threads)
+                {
+                    const auto tid = static_cast<std::size_t>(omp_get_thread_num());
+#pragma omp for schedule(static)
+                    for (int j = 0; j < static_cast<int>(group.size()); ++j) {
+                        if (errors[tid])
+                            continue;
+                        try {
+                            look(group[static_cast<std::size_t>(j)], false, spent[tid]);
+                        } catch (...) {
+                            errors[tid] = std::current_exception();
+                        }
+                    }
+                }
+                for (const auto& error : errors)
+                    if (error)
+                        std::rethrow_exception(error);
+                for (const auto& part : spent)
+                    wake(part);
+                ++gw.parallel_budget_scans_;
+                continue;
+            }
+#endif
+            for (int id : group)
+                look(id, false, found);
+            wake(found);
+            found.clear();
         }
         for (int id : state.bed_ids)
             if (!crossed(std::size_t(state.schedule->floorRung(id))))
-                look(id, true);
+                look(id, true, found);
+        wake(found);
     }
+    static constexpr std::size_t kParallelScanCells = 512; // as a cell sweep's batch
 };
 
 void SubsurfaceSolver::advanceClock(double end, SurfaceStateData& surface, bool gw_only,
@@ -648,7 +699,9 @@ double SubsurfaceSolver::takeDatedAmount(int cell, GwSlot type, std::vector<doub
         if (!peek) {
             if (stop == packets.end()) {
                 row.erase(slot);
-                --clock_state_->pending_slots; // GW gathers run serially
+                // A parallel sweep's workers each gather from their own cells' rows.
+                std::atomic_ref(clock_state_->pending_slots)
+                    .fetch_sub(1, std::memory_order_relaxed);
             } else
                 packets.erase(packets.begin(), stop);
         }

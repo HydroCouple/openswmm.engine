@@ -78,6 +78,8 @@
 #include "../../core/SimulationContext.hpp"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -2456,25 +2458,27 @@ double SubsurfaceSolver::infiltrationStorageDeficit(int cell) const noexcept {
     return deficit;
 }
 
-double SubsurfaceSolver::infiltrationHeadroom(int cell, double deficit) const noexcept {
+template <class Add> void SubsurfaceSolver::addPendingInflow(int cell, Add&& add) const noexcept {
     const auto u = static_cast<std::size_t>(cell);
-    double pending =
-        std::max(0.0, state_.xacc_from_surface[u]) +
-        (tr_.n_layers > 0
-             ? std::max(0., state_.lacc[u] + tr_.contact_link_out[u])
-             : std::max(0.0, state_.lacc[u] + (clock_state_ ? clock_state_->link_out[u] : 0.))) +
-        pendingLidDown(cell);
+    add(tr_.n_layers > 0
+            ? std::max(0., state_.lacc[u] + tr_.contact_link_out[u])
+            : std::max(0.0, state_.lacc[u] + (clock_state_ ? clock_state_->link_out[u] : 0.)));
+    add(pendingLidDown(cell));
     // PER_SUBCATCH sizes no lateral accumulators: there is no lateral flow.
     if (!state_.eacc_L.empty())
         for (int p = edges_->cell_ptr[u]; p < edges_->cell_ptr[u + 1]; ++p) {
             const auto e = static_cast<std::size_t>(edges_->cell_edge[p]);
-            pending +=
-                std::max(0.0, edges_->cell_sign[p] > 0 ? state_.eacc_L[e] : state_.eacc_R[e]);
+            add(std::max(0.0, edges_->cell_sign[p] > 0 ? state_.eacc_L[e] : state_.eacc_R[e]));
         }
     if (!lid_receipts_enabled_ && !clock_state_)
         for (const auto b : cell_beds_[u])
-            pending += tr_.n_layers > 0 ? std::max(0., tr_.contact_node_out[b] - state_.nacc[b])
-                                        : std::max(0.0, -state_.nacc[b]);
+            add(tr_.n_layers > 0 ? std::max(0., tr_.contact_node_out[b] - state_.nacc[b])
+                                 : std::max(0.0, -state_.nacc[b]));
+}
+
+double SubsurfaceSolver::infiltrationHeadroom(int cell, double deficit) const noexcept {
+    double pending = std::max(0.0, state_.xacc_from_surface[static_cast<std::size_t>(cell)]);
+    addPendingInflow(cell, [&](double inflow) { pending += inflow; });
     return std::max(0.0, deficit - pending);
 }
 
@@ -2545,7 +2549,8 @@ void SubsurfaceSolver::publishCellInfiltration(int i, SurfaceStateData& surf, do
     // infiltration kernel keeps the rate the kernel refresh just published.
     if (covers(i) && u < surf.infil_rate.size()) {
         surf.infil_rate[u] = rate;
-        ++surf.infil_epoch;
+        // Cells publish from several threads.
+        std::atomic_ref(surf.infil_epoch).fetch_add(1, std::memory_order_relaxed);
     }
 }
 
@@ -2605,10 +2610,34 @@ double SubsurfaceSolver::acceptSurfaceInfiltration(int cell, double requested, b
         return 0.0;
     // Booking changes pending receipts, but not this firing's physical storage.
     const double deficit = infiltrationStorageDeficit(cell);
-    const double take = std::min(requested, intakeHeadroom(cell, deficit));
+    const bool through = passesIntakeToTable(cell);
+    // The room after the booking differs only in the surface intake, so the other pending
+    // inflows are read once. Zeros are left out: adding them changes no bit of the sum.
+    std::array<double, 8> inflows;
+    std::size_t count = 0;
+    double room = 0.0;
+    if (through) {
+        room = intakeHeadroom(cell, deficit);
+    } else {
+        double pending = std::max(0.0, state_.xacc_from_surface[u]);
+        addPendingInflow(cell, [&](double inflow) {
+            pending += inflow;
+            if (inflow != 0.0 && count++ < inflows.size())
+                inflows[count - 1] = inflow;
+        });
+        room = std::max(0.0, deficit - pending);
+    }
+    const double take = std::min(requested, room);
     bookClockAmount(cell, GwSlot::surface, state_.xacc_from_surface, u, take);
     state_.wetting_front[u] += take / state_.area[u];
-    state_.infil_remaining[u] = intakeHeadroom(cell, deficit);
+    if (through || count > inflows.size()) {
+        state_.infil_remaining[u] = intakeHeadroom(cell, deficit);
+    } else {
+        double pending = std::max(0.0, state_.xacc_from_surface[u]);
+        for (std::size_t k = 0; k < count; ++k)
+            pending += inflows[k];
+        state_.infil_remaining[u] = std::max(0.0, deficit - pending);
+    }
     return take;
 }
 
@@ -2816,7 +2845,8 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
 
     // Verify the paired queue before any cell/face gather. Unpaired or future
     // receipts cannot be consumed by an owned cell's groundwater firing.
-    if (clock_state_)
+    // A parallel sweep sets its batch's one cutoff before the workers start; they only read it.
+    if (clock_state_ && clock_cutoff_ != intake_through)
         clock_cutoff_ = intake_through;
     const bool paired = source_owned_[u];
     // A producer horizon is supplied only by the independent bulk-intake
@@ -3877,8 +3907,20 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
     }
     if (state_.infil_interval[u] > 0.0)
         publishCellInfiltration(i, surf, state_.infil_interval[u], time + dt);
+    const double return_depth = (physical_return + reject_vol - paired_refund) / A;
+    if (journal_) {
+        if (clock_state_ || clock_telemetry_.active())
+            journal_->fired.push_back({i, time, dt, return_depth});
+    } else {
+        countFiring(i, time, dt, return_depth, origin);
+    }
+}
+
+void SubsurfaceSolver::countFiring(int i, double time, double dt, double return_depth,
+                                   GwFiringOrigin origin) {
+    const auto u = static_cast<std::size_t>(i);
     if (clock_state_) {
-        const auto k = static_cast<std::size_t>(cl);
+        const auto k = static_cast<std::size_t>(state_.closure[u]);
         ++clock_state_->firings[k];
         if (clock_state_->budget_active[u])
             ++clock_state_->budget_firings[k];
@@ -3886,15 +3928,10 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
             ++clock_state_->subcycles[k];
         clock_state_->elapsed[k] += dt;
         clock_state_->maximum[k] = std::max(clock_state_->maximum[k], dt);
-        clock_state_->max_return_depth[k] = std::max(
-            clock_state_->max_return_depth[k], (physical_return + reject_vol - paired_refund) / A);
+        clock_state_->max_return_depth[k] =
+            std::max(clock_state_->max_return_depth[k], return_depth);
     }
-    if (journal_) {
-        if (clock_telemetry_.active())
-            journal_->fired.push_back({i, time, dt});
-    } else {
-        clock_telemetry_.fired(i, static_cast<int>(cl), time, dt, state_.dt_cell[u], origin);
-    }
+    clock_telemetry_.fired(i, state_.closure[u], time, dt, state_.dt_cell[u], origin);
 }
 
 // ---------------------------------------------------------------------------
@@ -5309,9 +5346,10 @@ bool SubsurfaceSolver::fireGwCellsParallel(const std::vector<int>& cells, double
 #if defined(SWMM_USE_OPENMP)
     // Eligible only where a cell's firing touches its own cell, bed and edge-side
     // slots plus the journaled run-wide accumulators. Every other profile keeps
-    // the serial loop: heat and layered transport, the independent clock and
-    // LID receipts (dated shared queues), runtime source rows, RK2 stages and
-    // reaction laws (one shared workspace). Cells with sources, boundaries or
+    // the serial loop: heat and layered transport, LID receipts (dated shared
+    // queues), runtime source rows, RK2 stages and reaction laws (one shared
+    // workspace). The independent clock's dated receipts are one row per cell.
+    // Cells with sources, boundaries or
     // paired receipts touch shared receipts and the shared gather fraction, so
     // they fire serially after the parallel part, journaled like the rest.
     // Self-timed (OPENSWMM_PERF): the scan below runs for every batch, admitted or not.
@@ -5322,7 +5360,7 @@ bool SubsurfaceSolver::fireGwCellsParallel(const std::vector<int>& cells, double
         OPENSWMM_RUNOFF_PROFILE_COUNT(gw2d_cells_serial_small);
         return false;
     }
-    if (heat_.active() || tr_.n_layers > 0 || clock_state_ || independentClock() ||
+    if (heat_.active() || tr_.n_layers > 0 || (independentClock() && !clock_state_) ||
         lid_receipts_enabled_ || (opts_ && opts_->rk2Stages()) ||
         (reactions_ && !reactors_.empty()) || !runtime_sources_.rows.empty()) {
         OPENSWMM_RUNOFF_PROFILE_COUNT(gw2d_cells_serial_profile);
@@ -5366,6 +5404,8 @@ bool SubsurfaceSolver::fireGwCellsParallel(const std::vector<int>& cells, double
     }
     std::vector<std::exception_ptr> errors(static_cast<std::size_t>(threads));
     std::vector<int> error_at(static_cast<std::size_t>(threads), count);
+    if (clock_state_)
+        clock_cutoff_ = intake_through; // read by every worker, written by none
     // schedule(static) without a chunk size hands each thread at most one
     // contiguous block, in thread-number order, so the journals concatenated in
     // thread order are in cell-list order.
@@ -5379,8 +5419,8 @@ bool SubsurfaceSolver::fireGwCellsParallel(const std::vector<int>& cells, double
                 continue;
             try {
                 journal_->mark(k);
-                fireCell(cells[static_cast<std::size_t>(k)], dt, surf, time, origin,
-                         intake_through);
+                fireListedCell(cells[static_cast<std::size_t>(k)], dt, surf, time, accepted_end,
+                               origin, intake_through);
             } catch (...) {
                 errors[tid] = std::current_exception();
                 error_at[tid] = k;
@@ -5408,6 +5448,8 @@ bool SubsurfaceSolver::fireGwCellsParallel(const std::vector<int>& cells, double
         }
     }
     journal_ = nullptr;
+    if (clock_state_ && !is_serial.back())
+        clock_cutoff_ = intake_through; // as the serial loop's last cell leaves it
     // Self-timed (OPENSWMM_PERF), through the bed scratch settlement below.
     perf::ProcessTimer replay_timer(perf::ProcessPhase::gw_journal_replay);
     // Replay in list order. The thread journals, concatenated in thread order,
@@ -5425,8 +5467,7 @@ bool SubsurfaceSolver::fireGwCellsParallel(const std::vector<int>& cells, double
                                 j.pending_surface.begin() + static_cast<std::ptrdiff_t>(b.pending));
         for (std::size_t e = a.fired; e < b.fired; ++e) {
             const auto& f = j.fired[e];
-            clock_telemetry_.fired(f.cell, state_.closure[static_cast<std::size_t>(f.cell)], f.time,
-                                   f.dt, state_.dt_cell[static_cast<std::size_t>(f.cell)], origin);
+            countFiring(f.cell, f.time, f.dt, f.return_depth, origin);
         }
     };
     std::size_t s_mark = 0;

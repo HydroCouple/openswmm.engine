@@ -841,6 +841,12 @@ on that rung's grid, which keeps the bed's exchange on the finer step for
 longer. The clock statistics count the budget-triggered
 updates and the largest budget exceedances.
 
+**Threads.** When at least 512 cells are due together, their updates run on
+`THREADS` workers, and so does the look at the budgets. Ledger entries are kept
+per worker and added in cell order, so results do not depend on the thread
+count. Models with porous heat, layered transport, LID bed receipts, runtime
+sources, second-order stepping or reactions update their cells on one thread.
+
 Figure 9-6 schedules three cells by these rules and sets them against the
 shared ladder. Cell C waits on a 32 s period until a burst of receipts fills
 its budget, fires early at the next whole second, steps down to 8 s while the

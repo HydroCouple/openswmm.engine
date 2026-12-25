@@ -1373,6 +1373,8 @@ public:
     void checkpoint(detail::CompletedSourceArchive&, bool model); // internal accepted-boundary IO
     /// Cell sweeps fired concurrently so far (diagnostic; never saved).
     long parallelCellSweeps() const noexcept { return parallel_cell_sweeps_; }
+    /// Independent-clock budget scans run on several threads so far (diagnostic; never saved).
+    long parallelBudgetScans() const noexcept { return parallel_budget_scans_; }
     /// Diagnostic count of GW_FACE_CAP RATIO face passes run on more than one thread.
     long parallelRatioFacePasses() const noexcept { return parallel_ratio_face_passes_; }
     /// True when this build can fire a cell sweep concurrently (compiled with OpenMP).
@@ -1580,6 +1582,9 @@ private:
     double columnStorageDeficit(int cell) const noexcept;
     double infiltrationStorageDeficit(int cell) const noexcept;
     double infiltrationHeadroom(int cell, double deficit) const noexcept;
+    /// Pass each pending inflow that infiltrationHeadroom() subtracts, the surface intake
+    /// excepted, to `add`, in the order it sums them.
+    template <class Add> void addPendingInflow(int cell, Add&& add) const noexcept;
     /**
      * @brief Test whether a cell passes surface intake straight to its table.
      * @param[in] cell Zero-based mesh cell.
@@ -2151,8 +2156,9 @@ private:
         struct Fired {
             int cell;
             double time, dt; ///< this firing's own interval (source cells split at knots)
+            double return_depth; ///< water it sent to the surface, m
         };
-        std::vector<Fired> fired; ///< firings to report to clock telemetry
+        std::vector<Fired> fired; ///< firings to report to countFiring()
         /// Where each list position's entries start, so journals replay in list order.
         struct Mark {
             int position;
@@ -2183,10 +2189,13 @@ private:
     bool fireGwCellsParallel(const std::vector<int>& cells, double dt, SurfaceStateData& surf,
                              double time, double accepted_end, GwFiringOrigin origin,
                              double intake_through);
+    /// Add one finished firing to the independent clock's counters and the telemetry.
+    void countFiring(int cell, double time, double dt, double return_depth, GwFiringOrigin origin);
     /// One cell of fireGwCellList: its exact horizon, then source/boundary knots.
     void fireListedCell(int cell, double dt, SurfaceStateData& surf, double time,
                         double accepted_end, GwFiringOrigin origin, double intake_through);
     long parallel_cell_sweeps_ = 0;       ///< diagnostic count of sweeps fired in parallel
+    long parallel_budget_scans_ = 0;      ///< diagnostic count of budget scans run in parallel
     long parallel_ratio_face_passes_ = 0; ///< RATIO face passes run on more than one thread
     // Per-thread journals; transient within one sweep, never copied or saved.
     struct JournalScratch {

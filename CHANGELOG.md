@@ -108,6 +108,12 @@ retroactive.
 - **`[2D_AQUIFER_OPTIONS] GW_CHECK_MARGIN` (`AUTO` or seconds).** Under `GW_CLOCK INDEPENDENT`, how
   late a check may come after a deadline set by a cell's accuracy limit. `AUTO` is the surface
   `MAX_TIMESTEP`; a larger value is reduced to it. A smaller value lets cells take longer steps.
+- **Groundwater under `GW_CLOCK INDEPENDENT` uses the model's threads.** The cell updates, and the
+  check for cells that must update early, run on `[OPTIONS] THREADS` workers when at least 512 cells
+  are due. Models with porous heat, layered transport, LID bed receipts, runtime sources, RK2 or
+  reactions update their cells on one thread as before. Booking infiltration also reads a cell's
+  pending inflows once instead of twice. Results are identical at any thread count. On a 7.5 h
+  window of a 25,600-cell model with 4 threads, one timed run fell from 162 to 121 s.
 - **Roofs that drain to 2D cells can be set through the API.** `swmm_2d_subcatch_cells_set/clear/
   count/get/rows` author a subcatchment's `[2D_SUBCATCHMENT_CELL_MAP]` rows together with its `*` outlet,
   and `swmm_2d_hole_cells` finds the cells an automatic row would give, on any mesh, with the run's

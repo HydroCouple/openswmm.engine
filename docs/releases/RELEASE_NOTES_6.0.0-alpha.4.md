@@ -56,6 +56,8 @@ The Windows and Linux x64 archives and Python wheels include the CUDA backend. T
 
 A Lagrangian transport solver (LARD), multispecies reactions, water age, heat transport, and groundwater on the 2D mesh. The roadmap marks which parts are still experimental.
 
+With the experimental `GW_CLOCK INDEPENDENT`, each groundwater cell keeps its own time step, and the work is shared across `THREADS`. `GW_CHECK_MARGIN` sets how readily cells take longer steps.
+
 ### Saving, restarting and interfaces
 
 - GeoPackage and HDF5 model files carry copies of the files the model reads.
