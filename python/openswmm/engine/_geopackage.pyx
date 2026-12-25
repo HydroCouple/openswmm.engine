@@ -1205,6 +1205,27 @@ cdef extern from "openswmm_scenario.h":
         int runs
     int swmm_scn_export_project(SWMM_Gpkg g, const char* path,
                                 const SWMM_ScnExportOptions* opt) nogil
+    ctypedef void* SWMM_ScnExportReport
+    ctypedef struct SWMM_ScnExportSummary:
+        int scenarios
+        int milestones
+        int revisions
+        int runs
+        int newest_runs
+        long long model_bytes
+        long long history_bytes
+        long long run_bytes
+        long long newest_run_bytes
+    ctypedef struct SWMM_ScnExportFile:
+        const char* name
+        int stored
+        long long bytes
+    int swmm_scn_export_project_check(SWMM_Gpkg g, SWMM_ScnExportReport* out) nogil
+    int swmm_scn_export_project_summary(SWMM_ScnExportReport report, SWMM_ScnExportSummary* out)
+    int swmm_scn_export_project_file_count(SWMM_ScnExportReport report)
+    int swmm_scn_export_project_file_get(SWMM_ScnExportReport report, int index,
+                                         SWMM_ScnExportFile* out)
+    void swmm_scn_export_project_free(SWMM_ScnExportReport report)
     ctypedef struct SWMM_ScnPruneOptions:
         double runs_older_than_days
         int keep_latest_run
@@ -1384,6 +1405,27 @@ class PruneReport(NamedTuple):
     compacted_bytes: Optional[int]
     model_bytes: int = 0  # about how much of the file the freed model rows take
     kept: Optional[dict] = None  # why the other revisions keep their model: reason to count
+
+
+class ExportFile(NamedTuple):
+    """An input file the working copy names; from :meth:`History.export_project_check`."""
+    name: str
+    stored: bool  # the project holds a copy, which every export carries
+    bytes: int
+
+
+class ExportReport(NamedTuple):
+    """What a project holds, by the parts an export can leave out. Byte counts are estimates."""
+    scenarios: int
+    milestones: int
+    revisions: int
+    runs: int
+    newest_runs: int
+    model_bytes: int
+    history_bytes: int
+    run_bytes: int
+    newest_run_bytes: int
+    files: list
 
 
 class Revision(NamedTuple):
@@ -2120,6 +2162,40 @@ cdef class History:
         with nogil:
             rc = swmm_scn_export_prov(g, c_run, c_path)
         self._check(rc, f"Writing provenance {path} failed")
+
+    def export_project_check(self):
+        """What L{export_project} would write, writing nothing.
+
+        @return: An L{ExportReport}: the counts of C{scenarios}, C{milestones},
+            C{revisions}, C{runs} and C{newest_runs} (the runs C{runs="newest"}
+            keeps); the estimated sizes C{model_bytes} (always written),
+            C{history_bytes}, C{run_bytes} and C{newest_run_bytes}; and
+            C{files}, one L{ExportFile} per input file the working copy names.
+            A file that is not C{stored} did not exist when the model was
+            saved, so no export carries it.
+        @rtype: ExportReport
+        """
+        cdef SWMM_ScnExportReport report = NULL
+        cdef SWMM_ScnExportSummary s
+        cdef SWMM_ScnExportFile f
+        cdef SWMM_Gpkg g = self._gpkg._h()
+        cdef int rc
+        with nogil:
+            rc = swmm_scn_export_project_check(g, &report)
+        self._check(rc, "Checking the export failed")
+        try:
+            swmm_scn_export_project_summary(report, &s)
+            files = []
+            for i in range(swmm_scn_export_project_file_count(report)):
+                swmm_scn_export_project_file_get(report, i, &f)
+                files.append(ExportFile(name=_dec(f.name), stored=bool(f.stored), bytes=f.bytes))
+            return ExportReport(scenarios=s.scenarios, milestones=s.milestones,
+                                revisions=s.revisions, runs=s.runs, newest_runs=s.newest_runs,
+                                model_bytes=s.model_bytes, history_bytes=s.history_bytes,
+                                run_bytes=s.run_bytes, newest_run_bytes=s.newest_run_bytes,
+                                files=files)
+        finally:
+            swmm_scn_export_project_free(report)
 
     def export_project(self, str path, bint history=True, runs="all"):
         """Write a copy of the project to one self-contained GeoPackage.

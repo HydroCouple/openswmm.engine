@@ -18,8 +18,8 @@ import unittest
 from openswmm.engine import HAS_GEOPACKAGE
 
 if HAS_GEOPACKAGE:
-    from openswmm.engine import (GeoPackage, History, HistoryError, GeoPackageError,
-                                 apply_patch_to_inp, inspect_patch)
+    from openswmm.engine import (ExportFile, ExportReport, GeoPackage, History, HistoryError,
+                                 GeoPackageError, Solver, apply_patch_to_inp, inspect_patch)
 
 from tests._paths import SITE_DRAINAGE_INP, TESTS_DIR, artifact_dir
 from tests.engine._solver_cases import EngineSolverCase
@@ -972,6 +972,39 @@ class TestExport(HistoryCase):
         with self.assertRaises(HistoryError) as caught:
             history.export_project(path)
         self.assertEqual(caught.exception.reason, "invalid")
+
+    def test_export_project_check(self):
+        folder = artifact_dir(self)
+        rain = "RG1 2026 1 1 0 0 0.5\nRG1 2026 1 1 1 0 0.0\n"
+        with open(os.path.join(folder, "rain.dat"), "w", newline="\n") as f:
+            f.write(rain)
+        model = os.path.join(folder, "model.inp")
+        with open(model, "w") as f:
+            f.write("[OPTIONS]\nFLOW_UNITS CFS\nSTART_DATE 01/01/2026\nEND_DATE 01/02/2026\n\n"
+                    "[RAINGAGES]\nG1 INTENSITY 1:00 1.0 FILE \"rain.dat\" RG1 IN\n\n"
+                    "[JUNCTIONS]\nJ1 0 5\n\n[OUTFALLS]\nO1 0 FREE\n\n"
+                    "[CONDUITS]\nC1 J1 O1 100 0.013 0 0\n\n[XSECTIONS]\nC1 CIRCULAR 1 0 0 0\n")
+        path = os.path.join(folder, "project.gpkg")
+        if os.path.exists(path):
+            os.remove(path)
+        solver = Solver(model, os.path.join(folder, "model.rpt"), os.path.join(folder, "model.out"))
+        solver.open()
+        self.addCleanup(self._close_destroy, solver)
+        solver.write_geopackage(path)
+        _, history = self.open(path)
+        before = history.export_project_check()
+        self.assertEqual((before.scenarios, before.revisions, before.runs), (0, 0, 0))
+        self.assertEqual(before.files, [ExportFile(name="rain.dat", stored=True, bytes=len(rain))])
+        first = history.commit("Imported", author="Ada Modeler")
+        history.tag("Issued", ref=first)
+        report = history.export_project_check()
+        self.assertIsInstance(report, ExportReport)
+        self.assertEqual((report.scenarios, report.milestones, report.revisions), (1, 1, 1))
+        self.assertEqual((report.runs, report.newest_runs), (0, 0))
+        self.assertGreater(report.model_bytes, 0)
+        self.assertGreater(report.history_bytes, 0)
+        self.assertEqual((report.run_bytes, report.newest_run_bytes), (0, 0))
+
 
 class TestAttachments(HistoryCase):
 

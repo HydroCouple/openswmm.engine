@@ -167,6 +167,8 @@ from ._geopackage import DirtyObject as DirtyObject
 from ._geopackage import PrunedRevision as PrunedRevision
 from ._geopackage import PruneRun as PruneRun
 from ._geopackage import PruneReport as PruneReport
+from ._geopackage import ExportFile as ExportFile
+from ._geopackage import ExportReport as ExportReport
 from ._geopackage import Revision as Revision
 from ._geopackage import PatchInfo as PatchInfo
 from ._geopackage import PatchChange as PatchChange

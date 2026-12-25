@@ -617,6 +617,27 @@ class JournalEntry(NamedTuple):
     revision_id: Optional[str]
 
 
+class ExportFile(NamedTuple):
+    """An input file the working copy names; from ``History.export_project_check()``."""
+    name: str
+    stored: bool
+    bytes: int
+
+
+class ExportReport(NamedTuple):
+    """What a project holds, by the parts an export can leave out. Byte counts are estimates."""
+    scenarios: int
+    milestones: int
+    revisions: int
+    runs: int
+    newest_runs: int
+    model_bytes: int
+    history_bytes: int
+    run_bytes: int
+    newest_run_bytes: int
+    files: List[ExportFile]
+
+
 class Attachment(NamedTuple):
     """Content kept with a revision under a kind; from ``History.attachments()``."""
     revision_id: str
@@ -911,6 +932,10 @@ class History:
 
     def export_prov(self, path: str, simulation_id: Optional[str] = None) -> None:
         """Write a W3C PROV-JSON document: a run's, or the head revision's lineage."""
+        ...
+
+    def export_project_check(self) -> ExportReport:
+        """What an export of the project would hold, writing nothing."""
         ...
 
     def export_project(self, path: str, history: bool = True, runs: str = "all") -> None:
