@@ -130,7 +130,7 @@ If you use openswmm.engine in published research, teaching materials, or enginee
 Until a formal publication is available, please cite the version you used, as [CITATION.cff](./CITATION.cff) describes. GitHub's **Cite this repository** button gives the same citation in APA and BibTeX:
 
 ```
-Buahin, C. (2026). OpenSWMM Engine (Version X.Y.Z) [Computer software]. https://github.com/HydroCouple/openswmm.engine
+Buahin, C., & Wiesner-Friedman, C. (2026). Open-Source SWMM6: The Next Generation Stormwater Management Model (Version X.Y.Z) [Computer software]. https://github.com/HydroCouple/openswmm.engine
 ```
 
 ### DOI & Archival
