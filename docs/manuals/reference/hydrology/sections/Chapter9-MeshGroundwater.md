@@ -554,8 +554,11 @@ head above table is exfiltration: one equation, no fitted coefficients.
 water per step, \f$\tfrac12 h_g S_y A / \Delta t\f$. A recharge
 (\f$Q < 0\f$) is guarded three ways: a column whose table is within
 \f$10^{-4} z_s\f$ of the ground takes nothing (it would come straight back as
-Dunne excess and ping-pong against the frozen node head); the saturated zone's
-headroom \f$(z_s - h_g)\, S_y A\f$ is taken in the same half-per-step share;
+Dunne excess and ping-pong against the frozen node head); the room left in the
+column above the table is taken in the same half-per-step share, whatever the
+top layer holds, because this water joins the saturated zone (with layered
+transport and a bed above the table, it enters the layer the bed touches, and
+that layer's room also bounds it);
 and the node cannot give more than it holds for the batch plus what flows
 through it — a junction stores nothing below its rim but can lose water at the
 rate it is fed.

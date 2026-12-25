@@ -1730,7 +1730,17 @@ void SubsurfaceSolver::sampleNodeExchange(const NodeData* nodes, double dt, doub
                 // Use the physical column deficit, including other pending
                 // receipts. The old residual-content slab overpromised
                 // storage when an equilibrium column approached saturation.
-                const double headroom = infiltrationHeadroom(bed.cell);
+                // Node water joins the saturated zone, or the layer the bed touches, so the
+                // surface's top-layer limit does not apply to it.
+                double room = columnStorageDeficit(bed.cell);
+                if (const int layer = contactLayer(bed.cell, contact); layer >= 0)
+                    room = std::min(
+                        room, std::max(0.0, state_.theta_s[ci] -
+                                                state_.theta_sigma[static_cast<std::size_t>(layer) *
+                                                                       state_.n_cells +
+                                                                   ci]) *
+                                  L / tr_.n_layers * state_.area[ci]);
+                const double headroom = infiltrationHeadroom(bed.cell, room);
                 double cap = kFaceShare * headroom / std::max(dt, kTiny);
                 const double v12 = opts_ ? opts_->vol_1d_to_2d : 1.0;
                 const double held =
@@ -2422,7 +2432,7 @@ double SubsurfaceSolver::infiltrationHeadroom(int cell) const noexcept {
     return infiltrationHeadroom(cell, infiltrationStorageDeficit(cell));
 }
 
-double SubsurfaceSolver::infiltrationStorageDeficit(int cell) const noexcept {
+double SubsurfaceSolver::columnStorageDeficit(int cell) const noexcept {
     const auto u = static_cast<std::size_t>(cell);
     const double L = std::max(0.0, state_.zs[u] - state_.hg[u]);
     double col = state_.hu[u];
@@ -2431,11 +2441,17 @@ double SubsurfaceSolver::infiltrationStorageDeficit(int cell) const noexcept {
         col = soil::equilibriumStorage(paramsOf(cell), L);
     if (cl == GwClosure::SIGMA)
         col = sigma::columnStorage(&state_.theta_sigma[u], state_.m_layers, state_.n_cells, L);
-    double deficit = std::max(0.0, (state_.theta_s[u] * L - col) * state_.area[u]);
+    return std::max(0.0, (state_.theta_s[u] * L - col) * state_.area[u]);
+}
+
+double SubsurfaceSolver::infiltrationStorageDeficit(int cell) const noexcept {
+    const auto u = static_cast<std::size_t>(cell);
+    double deficit = columnStorageDeficit(cell);
     // Do not promise future drainage from the explicit top layer. Its actual
     // headroom is renewed only after the column has advanced.
-    if (cl == GwClosure::SIGMA)
-        deficit = std::min(deficit, std::max(0.0, state_.theta_s[u] - state_.theta_sigma[u]) * L /
+    if (static_cast<GwClosure>(state_.closure[u]) == GwClosure::SIGMA)
+        deficit = std::min(deficit, std::max(0.0, state_.theta_s[u] - state_.theta_sigma[u]) *
+                                        std::max(0.0, state_.zs[u] - state_.hg[u]) /
                                         state_.m_layers * state_.area[u]);
     return deficit;
 }

@@ -72,6 +72,12 @@ retroactive.
   More water passes between the pipes and the surface, and flow routing continuity there is 0.75 to
   0.80 % against 0.59 to 0.64 %. Storage nodes, `COUPLING_EQUALIZE NO` and models with no coupled
   junction are unchanged. Hydraulic checkpoints are version 10; versions 5 to 9 still load.
+- **Results change for Richards columns (`CLOSURE SIGMA`) that take water from a manhole or other
+  node through its bed.** That inflow was held to the room in the top soil layer, which it does not
+  enter, so in a flooded cell it depended on when the cell was last updated. It is now held to the
+  room in the whole column or, with layered transport, in the layer the bed touches. On a 12 h
+  Bellinge storm the beds pass about 3 % more net water into the aquifer, and bed heads change by up
+  to 0.064 m. Surface infiltration, water leaving the aquifer and the other closures are unchanged.
 - **Results change under `GW_CLOCK INDEPENDENT`: fewer groundwater cell updates.** This clock is
   experimental and off by default; `SHARED`, the default, is unchanged. A cell that wants a longer
   step now takes it at its next deadline. A cell that holds a node bed (SIGMA column, no layered

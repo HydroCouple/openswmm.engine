@@ -1577,6 +1577,7 @@ private:
     }
     double takeDatedAmount(int cell, GwSlot slot, std::vector<double>& field, std::size_t index,
                            bool peek);
+    double columnStorageDeficit(int cell) const noexcept;
     double infiltrationStorageDeficit(int cell) const noexcept;
     double infiltrationHeadroom(int cell, double deficit) const noexcept;
     /**

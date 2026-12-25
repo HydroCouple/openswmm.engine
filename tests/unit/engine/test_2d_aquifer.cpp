@@ -4781,6 +4781,38 @@ TEST(Aquifer2D, DarcyVelocityCountsRuntimeFlowBoundaryEdges) {
     finish(r);
 }
 
+// Node water joins the saturated zone, so a full top layer over a column with room does not hold
+// it back, and it does not come back as saturation excess. A full column still takes nothing.
+TEST(AquiferReview, FullTopLayerDoesNotHoldBackNodeInflow) {
+    NodeTrialRig rig(1, GwClosure::SIGMA, 2, 1, 1, 1e-4, .1);
+    auto& s = rig.gw.state();
+    s.theta_sigma[0] = s.theta_s[0];
+    ASSERT_DOUBLE_EQ(rig.gw.infiltrationHeadroom(0), 0)
+        << "surface water still needs the top layer";
+    openswmm::NodeData nodes;
+    nodes.resize(1);
+    nodes.invert_elev[0] = -3; // under the table at -2; the ground is at 0
+    nodes.depth[0] = 3;
+    nodes.volume[0] = 100;
+    const double table = s.hg[0], expected = -(1e-4 / .1) * (s.zs[0] - table);
+    const double water = s.continuityResidual();
+    rig.gw.sampleNodeExchange(&nodes, 1);
+    EXPECT_NEAR(rig.gw.nodeExchangeVolumes()[0], expected, 1e-12);
+    SurfaceStateData surface;
+    surface.resize(1, 0);
+    rig.gw.assignTiers(1, 1);
+    rig.gw.fireGwCells(0, 1, surface);
+    EXPECT_GT(s.hg[0], table);
+    EXPECT_NEAR(s.continuityResidual(), water, 1e-10);
+    EXPECT_NEAR(s.led_dunne, 0, 1e-12);
+
+    for (int j = 0; j < s.m_layers; ++j)
+        s.theta_sigma[std::size_t(j) * s.n_cells] = s.theta_s[0];
+    rig.gw.resetNodeExchangeVolumes();
+    rig.gw.sampleNodeExchange(&nodes, 1);
+    EXPECT_NEAR(rig.gw.nodeExchangeVolumes()[0], 0, 1e-15);
+}
+
 TEST(AquiferReview, UnsaturatedNodeBedUsesDisconnectedHeadWithoutTransport) {
     NodeTrialRig water(1, GwClosure::CLOSED_FORM, 1, 10, 1, 1e-5, .1);
     openswmm::NodeData nodes;

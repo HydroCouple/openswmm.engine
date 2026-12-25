@@ -3582,6 +3582,34 @@ TEST(GwCompletion, AboveTableNodeBedReceivesItsQualityInTheIntersectedLayer) {
     finish(r);
 }
 
+// Above the table a bed's water enters the layer the bed touches, so that layer's room bounds it,
+// not the top layer's.
+TEST(GwCompletion, AboveTableNodeBedIsLimitedByTheLayerItTouches) {
+    auto body = layeredDeck("[2D_AQUIFER_NODE]\nJ1 1 KC 360 DC .05 AREA 1\n", Mesh::Quad);
+    const std::string junction = "J1 -2.0 4.0 0 0 0";
+    const auto at = body.find(junction);
+    ASSERT_NE(at, std::string::npos);
+    body.replace(at, junction.size(), "J1 -.6 4.0 .4 0 0");
+    Deck r = open("contact_node_room", body);
+    ASSERT_TRUE(r.opened);
+    ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK) << completionErrors(r);
+    auto& router = r.eng->surfaceRouter2D();
+    auto& gw = router.subsurface();
+    auto nodes = r.eng->context().nodes;
+    auto& w = gw.state();
+    nodes.depth[0] = .8 / router.options().len_1d_to_2d;
+    nodes.volume[0] = 1000 / router.options().vol_1d_to_2d;
+    const int layer = gw.contactLayer(0, -.65);
+    ASSERT_GT(layer, 0) << "the bed must sit below the top layer";
+    const auto at_layer = std::size_t(layer) * w.n_cells;
+    const double thickness = (w.zs[0] - w.hg[0]) / w.m_layers * w.area[0];
+    w.theta_sigma[0] = w.theta_s[0]; // no room on top
+    w.theta_sigma[at_layer] = w.theta_s[0] - 1e-6;
+    gw.sampleNodeExchange(&nodes, .1, .1);
+    EXPECT_NEAR(-w.nacc[0], .5 * 1e-6 * thickness, 1e-12);
+    finish(r);
+}
+
 TEST(GwCompletion, ConduitResolverRetainsClippedStationElevations) {
     auto body = layeredDeck("[LOSSES]\nC1 0 0 0 NO 100\n", Mesh::Quad);
     Deck r = open("contact_resolver", body);
