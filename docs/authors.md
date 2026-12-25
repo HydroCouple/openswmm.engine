@@ -46,13 +46,6 @@ The legacy SWMM documentation was reviewed by Michelle Simon, Katherine Ratliff,
 
 ---
 
-## Organizational Partners
-
-- [ASCE Environmental and Water Resources Institute (EWRI)](https://www.asce.org/communities/institutes-and-technical-groups/environmental-and-water-resources-institute)
-- [Water Environment Federation (WEF)](https://www.wef.org/)
-
----
-
 ## AI assistance
 
 Parts of the engine were written with AI coding assistants (Anthropic's Claude and the GitHub Copilot coding agent), recorded in commit trailers. The assistants are not authors or contributors: the people who directed and reviewed the work are credited here and are responsible for it.
