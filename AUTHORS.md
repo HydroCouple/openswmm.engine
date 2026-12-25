@@ -14,7 +14,7 @@ Being listed here doesn't by itself make someone an author of a paper about the 
 see [Publications and authorship](./CONTRIBUTING.md#publications-and-authorship).
 
 <!-- BEGIN GENERATED: roles -->
-## Technical Leader and Director
+## Architect and Director
 
 - <img src="https://github.com/cbuahin.png?size=48" width="24" height="24" alt=""/> Caleb Buahin ([@cbuahin](https://github.com/cbuahin)), architect and primary developer
 
