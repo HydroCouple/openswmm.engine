@@ -2762,9 +2762,8 @@ Implementation: the exchange law and its sensitivity are
 @ref openswmm::twoD::computeNodeCouplingQ and
 @ref openswmm::twoD::computeNodeCouplingDQdh1d
 (`src/engine/2d/coupling/NodeCoupling.cpp`, which also holds the
-file-local `orificePhi`, `effectiveArea`, `wetVertexEta`,
-`scatterCouplingFlux`, `budgetAvail`/`budgetDraw`/`budgetCredit`
-helpers); outfall accumulation and tailwater caching are
+file-local `orificePhi`, `effectiveArea`, `wetVertexEta` and
+`scatterCouplingFlux` helpers); outfall accumulation and tailwater caching are
 `OutfallExchange` and
 @ref openswmm::twoD::updateOutfallBoundaries; the in-marcher exchange
 loop is the tier-0 tail of

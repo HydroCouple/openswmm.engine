@@ -41,6 +41,11 @@ retroactive.
   coupling flow or wind on any 2D cell, the checkpoint was saved but refused at restore with
   "Checkpoint vector shape differs". The file format is unchanged, so checkpoints already saved this
   way restore too.
+- **An outfall's pollutants reach the 2D mesh with its water.** The water landed on the outfall's
+  cells before the 1D quality step and its pollutants after it, so a constant 100 mg/L discharge read
+  102.1 mg/L at its cell and 95.2 mg/L at the next one, although the mass balance closed. Both now
+  stay within 0.1 mg/L of 100. Models whose outfalls discharge pollutants onto the mesh change; water
+  results do not.
 - **`FV_ORDER 2` is carried across plain junctions.** The finite-volume reconstruction stopped at
   every ordinary junction, so the cells on both sides of it were first order. It now crosses a
   junction that joins two conduits of one section at one bed level, as it always crossed a virtual
