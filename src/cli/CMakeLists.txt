@@ -91,6 +91,10 @@ if(WIN32)
             $<TARGET_RUNTIME_DLLS:openswmm_legacy_engine>
             ${_openswmm_cli_gpu_plugin_file}
             $<TARGET_FILE_DIR:openswmm>
+        COMMAND ${CMAKE_COMMAND}
+            -DFROM=$<TARGET_FILE_DIR:openswmm_engine>
+            -DTO=$<TARGET_FILE_DIR:openswmm>
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/CopyEngineDlls.cmake
         COMMAND_EXPAND_LISTS
     )
     add_dependencies(openswmm_stage_runtime openswmm ${_openswmm_cli_gpu_plugin})

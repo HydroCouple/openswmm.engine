@@ -96,6 +96,9 @@ retroactive.
   identical on the OpenMP backend; not yet run on a CUDA device. The solver plugin ABI is 24.
 - **`[2D_OPTIONS] FLUX_PRECISION SINGLE` (#411).** Opt-in single-precision face fluxes for
   first-order FULL_SWE on the Kokkos backends, for cards that are slow in double precision.
+- **On Windows the command-line tool's build folder holds zlib's DLL.** HDF5 loads it, but the copy
+  step did not know its name, so `openswmm.exe` could not start from the build folder and the unit
+  tests that run it hung until the job's time limit. The packages already carried the DLL.
 - **Windows test builds no longer fail on a DLL that another test is copying.** Test programs
   that share an output directory each copied the same runtime DLLs into it after linking, in
   place. vcpkg's `z-applocal`, which runs on that directory after every link, stopped the
