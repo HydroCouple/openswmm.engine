@@ -105,7 +105,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # Not ubuntu-latest: from 26.04 its GCC targets x86-64-v3, so the archive would not run on
+          # a processor without AVX2 and FMA, nor on a Linux with an older glibc.
+          - os: ubuntu-24.04
             alias: Linux-x64
             cmake_preset: Linux
             cuda_preset: Linux-cuda
