@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <numeric>
 #include <unordered_map>
 #include <utility>
@@ -310,20 +311,15 @@ private:
 };
 
 /**
- * @brief A point inside the first ring of subcatchment s's polygon, in mesh coordinates.
+ * @brief A point inside the first ring of an outline, in the outline's coordinates.
  * @return Empty on success, else why there is none.
  * @details The area centroid when it lies inside the ring; otherwise (an L- or U-shaped roof)
  * the midpoint of the first pair of crossings of the horizontal line through the centroid.
  */
-std::string interiorPoint(const SimulationContext& ctx, int s, double scale, double& x, double& y) {
-    const auto us = static_cast<std::size_t>(s);
-    const auto& all_x = ctx.spatial.subcatch_polygon_x;
-    const auto& all_y = ctx.spatial.subcatch_polygon_y;
-    if (us >= all_x.size() || us >= all_y.size() || all_x[us].size() < 3 ||
-        all_x[us].size() != all_y[us].size())
+std::string interiorPoint(std::span<const double> px, std::span<const double> py, double& x,
+                          double& y) {
+    if (px.size() < 3 || px.size() != py.size())
         return "has no [POLYGONS] outline to find its mesh hole with";
-    const auto& px = all_x[us];
-    const auto& py = all_y[us];
     // The first ring ends where the first vertex repeats (rings are concatenated with
     // explicit closures; the last ring may be open).
     std::size_t m = 1;
@@ -367,9 +363,23 @@ std::string interiorPoint(const SimulationContext& ctx, int s, double scale, dou
             return "has a [POLYGONS] outline with no interior point";
         cx = 0.5 * (xs[0] + xs[1]);
     }
-    x = (ox + cx) * scale;
-    y = (oy + cy) * scale;
+    x = ox + cx;
+    y = oy + cy;
     return {};
+}
+
+/// Subcatchment s's outline coordinates on one axis; empty when it has none.
+std::span<const double> outline(const std::vector<std::vector<double>>& all, int s) {
+    const auto us = static_cast<std::size_t>(s);
+    return us < all.size() ? std::span<const double>(all[us]) : std::span<const double>();
+}
+
+/// Perimeter of hole h: the length of the cell edges on it.
+double holePerimeter(const Holes& holes, const MeshData& mesh, int h) {
+    double sum = 0.0;
+    for (int i = holes.begin(h); i < holes.end(h); ++i)
+        sum += mesh.edge_length[static_cast<std::size_t>(holes.slot(i))];
+    return sum;
 }
 
 } // namespace
@@ -486,16 +496,17 @@ std::string SubcatchCells::build(const SimulationContext& ctx, const MeshData& m
             if (!row.cell_token.empty())
                 continue;
             double x = 0.0, y = 0.0;
-            if (auto error = interiorPoint(ctx, row.subcatch, xy_to_mesh, x, y); !error.empty())
+            if (auto error = interiorPoint(outline(ctx.spatial.subcatch_polygon_x, row.subcatch),
+                                           outline(ctx.spatial.subcatch_polygon_y, row.subcatch), x,
+                                           y);
+                !error.empty())
                 return kSection + row.subcatch_name + " " + error;
-            const int h = holes.find(x, y);
+            const int h = holes.find(x * xy_to_mesh, y * xy_to_mesh);
             if (h < 0)
                 return kSection + row.subcatch_name +
                        "'s polygon lies in no mesh hole; a roof that is meshed, or that notches "
                        "the outer boundary, needs cell rows";
-            double perimeter = 0.0;
-            for (int i = holes.begin(h); i < holes.end(h); ++i)
-                perimeter += mesh.edge_length[static_cast<std::size_t>(holes.slot(i))];
+            const double perimeter = holePerimeter(holes, mesh, h);
             if (!(perimeter > 0.0))
                 return kSection + row.subcatch_name + "'s mesh hole has no perimeter";
             for (int i = holes.begin(h); i < holes.end(h); ++i) {
@@ -530,6 +541,33 @@ std::string SubcatchCells::build(const SimulationContext& ctx, const MeshData& m
     ptr_.push_back(static_cast<int>(sub_.size()));
     pending_.assign(cells_.size(), 0.0);
     return {};
+}
+
+std::vector<HoleCells> SubcatchCells::around(const MeshData& mesh,
+                                             std::span<const std::span<const double>> xs,
+                                             std::span<const std::span<const double>> ys) {
+    const Holes holes(mesh);
+    std::vector<HoleCells> out(xs.size());
+    for (std::size_t r = 0; r < xs.size(); ++r) {
+        HoleCells& roof = out[r];
+        double x = 0.0, y = 0.0;
+        if (!interiorPoint(xs[r], ys[r], x, y).empty()) {
+            roof.hole = HoleCells::kNoOutline;
+            continue;
+        }
+        const int h = holes.find(x, y);
+        const double perimeter = h < 0 ? 0.0 : holePerimeter(holes, mesh, h);
+        if (!(perimeter > 0.0))
+            continue;
+        roof.hole = h;
+        roof.perimeter = perimeter;
+        std::map<int, double> share; // ascending cells; a cell with two edges takes both
+        for (int i = holes.begin(h); i < holes.end(h); ++i)
+            share[holes.slot(i) / kMaxCellVerts] +=
+                mesh.edge_length[static_cast<std::size_t>(holes.slot(i))] / perimeter;
+        roof.cells.assign(share.begin(), share.end());
+    }
+    return out;
 }
 
 void SubcatchCells::enableWashoff(int n_pollut) {

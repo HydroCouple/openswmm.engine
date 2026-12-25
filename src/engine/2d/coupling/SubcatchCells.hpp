@@ -14,7 +14,9 @@
 #include "../data/MeshData.hpp"
 #include "../data/SurfaceTransportState.hpp"
 #include <cstdint>
+#include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace openswmm {
@@ -22,6 +24,15 @@ struct SimulationContext;
 }
 
 namespace openswmm::twoD {
+
+/// The cells around the mesh hole that holds one outline, as an AUTO row resolves them.
+struct HoleCells {
+    static constexpr int kNoHole = -1;    ///< The outline lies in no hole
+    static constexpr int kNoOutline = -2; ///< The outline has no interior point
+    int hole = kNoHole;                   ///< Hole number; equal for outlines in one hole
+    double perimeter = 0.0;               ///< Length of cell edges on the hole
+    std::vector<std::pair<int, double>> cells; ///< Cell and share of the runoff, ascending cells
+};
 
 /**
  * @brief The [2D_SUBCATCHMENT_CELL_MAP] subcatchments: runoff that lands on mesh cells instead
@@ -63,6 +74,16 @@ public:
      * first polygon ring; the cells along the hole's edges share the runoff by edge length.
      */
     std::string build(const SimulationContext& ctx, const MeshData& mesh, double xy_to_mesh);
+
+    /**
+     * @brief Resolve outlines as build() resolves AUTO rows, without a model.
+     * @param[in] mesh Mesh with its topology and geometry built.
+     * @param[in] xs,ys Each outline's coordinates, in the mesh's units; equal counts.
+     * @return One entry per outline.
+     */
+    static std::vector<HoleCells> around(const MeshData& mesh,
+                                         std::span<const std::span<const double>> xs,
+                                         std::span<const std::span<const double>> ys);
 
     /// True when at least one subcatchment delivers to cells.
     bool active() const noexcept { return !cells_.empty(); }

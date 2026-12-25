@@ -116,6 +116,9 @@ SWMM_ENGINE_API int swmm_subcatch_add(SWMM_Engine engine, const char* id);
  *     Target -1 clears this reference. A nonnegative node target must exist and clears the
  *     subcatchment-outlet reference. Names shared by a node and subcatchment are rejected
  *     because INP cannot preserve their target type. Validation failures leave both unchanged.
+ *     A subcatchment that delivers to 2D cells ([2D_SUBCATCHMENT_CELL_MAP]) stops doing so: its
+ *     rows are removed, also with target -1.
+ *     Use swmm_2d_subcatch_cells_set() to send the runoff to cells.
  */
 SWMM_ENGINE_API int swmm_subcatch_set_outlet(SWMM_Engine engine, int idx, int node_idx);
 
@@ -506,6 +509,8 @@ SWMM_ENGINE_API int swmm_subcatch_get_gage(SWMM_Engine engine, int idx, int* gag
  *     Target -1 clears this reference. A nonnegative target must exist, must not create a
  *     cascade cycle and clears the node-outlet reference. Names shared by a node and subcatchment
  *     are rejected because INP cannot preserve their target type. Validation failures leave both unchanged.
+ *     A subcatchment that delivers to 2D cells ([2D_SUBCATCHMENT_CELL_MAP]) stops doing so: its
+ *     rows are removed, also with target -1.
  */
 SWMM_ENGINE_API int swmm_subcatch_set_outlet_subcatch(SWMM_Engine engine, int idx, int sc_idx);
 

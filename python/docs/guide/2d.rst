@@ -264,6 +264,22 @@ uses the 2-D-specific enums:
 
 ----
 
+Roof runoff to cells
+--------------------
+
+A building is a hole in the mesh, and its roof a subcatchment that drains to the
+cells around the hole (``[2D_SUBCATCHMENT_CELL_MAP]``). Set the delivery before
+the solver initializes:
+
+.. code-block:: python
+
+    mesh = solver.surface2d
+    mesh.set_subcatch_cells("ROOF1")                       # cells around its hole
+    mesh.set_subcatch_cells("ROOF2", [415, 416], [0.6, 0.4])
+    mesh.get_subcatch_cells("ROOF2")                       # [(415, 0.6), (416, 0.4)]
+
+``Surface2D.hole_cells()`` previews the cells an outline would get.
+
 Rainfall by region
 ------------------
 

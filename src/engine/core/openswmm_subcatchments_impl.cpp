@@ -41,6 +41,22 @@
 #include <string>
 #include <vector>
 
+namespace {
+
+/// A subcatchment given an outlet, or cleared of one, no longer delivers to 2D cells: drop its
+/// [2D_SUBCATCHMENT_CELL_MAP] rows, which need the outlet `*`.
+void dropCellRows(openswmm::SimulationContext& ctx, int idx) {
+    if (ctx.subcatches.outlet_name[static_cast<std::size_t>(idx)] != "*")
+        return; // only a `*` outlet has rows; searching them all is slow with many roofs
+    if (auto* mesh = ctx.twod_io.mesh)
+        std::erase_if(mesh->subcatch_cells, [&name = ctx.subcatch_names.name_of(idx)](
+                                                const auto& row) {
+            return openswmm::ieq(row.subcatch_name, name);
+        });
+}
+
+} // namespace
+
 extern "C" {
 
 // ============================================================================
@@ -115,6 +131,7 @@ SWMM_ENGINE_API int swmm_subcatch_set_outlet(SWMM_Engine engine, int idx, int no
         return SWMM_ERR_BADPARAM;
     if (node_idx >= 0 && ctx.subcatch_names.find(ctx.node_names.name_of(node_idx)) >= 0)
         return SWMM_ERR_BADPARAM; // INP outlet tokens cannot distinguish these namespaces.
+    dropCellRows(ctx, idx);
     ctx.subcatches.outlet_node[static_cast<std::size_t>(idx)] = node_idx;
     if (node_idx >= 0)
         ctx.subcatches.outlet_subcatch[static_cast<std::size_t>(idx)] = -1;
@@ -418,6 +435,7 @@ SWMM_ENGINE_API int swmm_subcatch_set_outlet_subcatch(SWMM_Engine engine, int id
             return SWMM_ERR_BADPARAM;
         next = ctx.subcatches.outlet_subcatch[static_cast<std::size_t>(next)];
     }
+    dropCellRows(ctx, idx);
     ctx.subcatches.outlet_subcatch[static_cast<std::size_t>(idx)] = sc_idx;
     if (sc_idx >= 0)
         ctx.subcatches.outlet_node[static_cast<std::size_t>(idx)] = -1;

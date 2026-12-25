@@ -108,6 +108,13 @@ retroactive.
 - **`[2D_AQUIFER_OPTIONS] GW_CHECK_MARGIN` (`AUTO` or seconds).** Under `GW_CLOCK INDEPENDENT`, how
   late a check may come after a deadline set by a cell's accuracy limit. `AUTO` is the surface
   `MAX_TIMESTEP`; a larger value is reduced to it. A smaller value lets cells take longer steps.
+- **Roofs that drain to 2D cells can be set through the API.** `swmm_2d_subcatch_cells_set/clear/
+  count/get/rows` author a subcatchment's `[2D_SUBCATCHMENT_CELL_MAP]` rows together with its `*` outlet,
+  and `swmm_2d_hole_cells` finds the cells an automatic row would give, on any mesh, with the run's
+  own search. Python: `surface2d.set_subcatch_cells`, `clear_subcatch_cells`, `get_subcatch_cells`,
+  `subcatch_cell_rows` and `hole_cells`.
+- **Giving such a subcatchment a node or subcatchment outlet now drops its cell rows.** They stayed
+  behind, and the saved model then failed to open.
 - **Less fixed work per window on the 2D GPU solver (#411).** The Kokkos solver rebuilds its lists
   only when a cell changes activity or time-step tier, forms edge fluxes only when something reads
   them, and runs infiltration and its share of the mass balance on the device. Results are

@@ -2927,7 +2927,7 @@ Every subcatchment with OutID `*` must have rows here, and every subcatchment wi
 
 The runoff is weighted within each routing step exactly as node inflow is, gathered over the routing steps of one 2D batch ([2D_OPTIONS] COUPLING_SYNC) and held on the receiving cells as a constant source over that batch. The runoff continuity table books it as runoff, as for a node outlet; the 2D mass balance books it as 1D to 2D inflow. Pollutant washoff follows the runoff with the weighting node loads get: the runoff quality continuity table books it as surface runoff, and the receiving cells gain it as coupling inflow on the mesh's pollutant rows. Live and router checkpoints refuse models that use this section.
 
-Cell indices change when the mesh is regenerated; AUTO rows do not depend on them. Renaming a subcatchment renames its rows, and deleting it removes them.
+Cell indices change when the mesh is regenerated; AUTO rows do not depend on them. Renaming a subcatchment renames its rows, and deleting it or giving it a node or subcatchment outlet removes them. The C API sets the rows and the `*` outlet together with swmm_2d_subcatch_cells_set(), and swmm_2d_hole_cells() finds the cells an AUTO row would give.
 
 This section has no counterpart in SWMM 5.
 

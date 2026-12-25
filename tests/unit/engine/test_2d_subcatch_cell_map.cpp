@@ -1030,3 +1030,138 @@ TEST_F(SubcatchCellMapRun, RenameAndDeleteKeepTheRowsInStep) {
     if (e)
         closeModel(e);
 }
+
+// The API sends a node-outlet subcatchment to cells and back, and each written model opens. Giving
+// a roof an outlet drops its rows: left behind, they stopped the saved model from opening.
+TEST_F(SubcatchCellMapRun, ApiSetsReadsAndClearsTheDelivery) {
+    const fs::path source = dir_ / "roof_api.inp";
+    std::ofstream(source) << twoRoofDeck() << "\n[OUTFALLS]\nO1 1.0 FREE NO\n";
+    SWMM_Engine e = openModel(dir_, "roof_api", source);
+    ASSERT_NE(e, nullptr);
+    const int r1 = swmm_subcatch_index(e, "R1"), r2 = swmm_subcatch_index(e, "R2");
+    int n = -9, cells[4] = {-9, -9, -9, -9};
+    double f[4] = {};
+    ASSERT_EQ(swmm_2d_subcatch_cells_count(e, r1, &n), SWMM_OK);
+    EXPECT_EQ(n, 0) << "automatic";
+    ASSERT_EQ(swmm_2d_subcatch_cells_count(e, r2, &n), SWMM_OK);
+    EXPECT_EQ(n, 2);
+    EXPECT_EQ(swmm_2d_subcatch_cells_get(e, r2, cells, f, 1), SWMM_ERR_BADPARAM);
+    ASSERT_EQ(swmm_2d_subcatch_cells_get(e, r2, cells, f, 4), SWMM_OK);
+    EXPECT_EQ(cells[0], 3);
+    EXPECT_EQ(cells[1], 5);
+    EXPECT_DOUBLE_EQ(f[1], 0.75);
+    int all = 0, sub[4] = {-9, -9, -9, -9};
+    ASSERT_EQ(swmm_2d_subcatch_cells_rows(e, nullptr, nullptr, nullptr, 0, &all), SWMM_OK);
+    EXPECT_EQ(all, 3);
+    EXPECT_EQ(swmm_2d_subcatch_cells_rows(e, sub, cells, f, 2, &all), SWMM_ERR_BADPARAM);
+    ASSERT_EQ(swmm_2d_subcatch_cells_rows(e, sub, cells, f, 4, &all), SWMM_OK);
+    EXPECT_EQ((std::vector<int>{sub[0], sub[1], sub[2]}), (std::vector<int>{r1, r2, r2}));
+    EXPECT_EQ((std::vector<int>{cells[0], cells[1], cells[2]}), (std::vector<int>{-1, 3, 5}));
+    EXPECT_DOUBLE_EQ(f[2], 0.75);
+
+    // Every refusal leaves the rows alone.
+    const int two[] = {1, 2}, outside[] = {1, 9999};
+    const double short_sum[] = {0.5, 0.4}, zero[] = {1.0, 0.0};
+    EXPECT_EQ(swmm_2d_subcatch_cells_set(e, r2, 2, outside, nullptr), SWMM_ERR_BADINDEX);
+    EXPECT_EQ(swmm_2d_subcatch_cells_set(e, r2, 2, two, short_sum), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_2d_subcatch_cells_set(e, r2, 2, two, zero), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_2d_subcatch_cells_set(e, r2, 2, nullptr, nullptr), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_2d_subcatch_cells_set(e, 99, 0, nullptr, nullptr), SWMM_ERR_BADINDEX);
+    const auto written = [&](const std::string& name) {
+        const fs::path path = dir_ / (name + ".inp");
+        EXPECT_EQ(swmm_model_write(e, path.string().c_str()), SWMM_OK);
+        if (SWMM_Engine check = openModel(dir_, name, path))
+            closeModel(check);
+        return sectionRows(readText(path), "2D_SUBCATCHMENT_CELL_MAP");
+    };
+    using Rows = std::vector<std::string>;
+    EXPECT_EQ(written("roof_api_unchanged"), (Rows{"R1", "R2 3 0.25", "R2 5 0.75"}));
+
+    // R1 keeps its place in the file.
+    ASSERT_EQ(swmm_2d_subcatch_cells_set(e, r1, 2, two, nullptr), SWMM_OK);
+    ASSERT_EQ(swmm_2d_subcatch_cells_set(e, r2, 0, nullptr, nullptr), SWMM_OK);
+    // R2 shares R1's outline, so its automatic row has a hole to find.
+    EXPECT_EQ(written("roof_api_swapped"), (Rows{"R1 1 0.5", "R1 2 0.5", "R2"}));
+
+    // A node outlet, then another subcatchment, each end the delivery.
+    ASSERT_EQ(swmm_subcatch_set_outlet(e, r1, 0), SWMM_OK);
+    ASSERT_EQ(swmm_2d_subcatch_cells_count(e, r1, &n), SWMM_OK);
+    EXPECT_EQ(n, -1);
+    EXPECT_EQ(written("roof_api_node"), (Rows{"R2"}));
+    ASSERT_EQ(swmm_subcatch_set_outlet_subcatch(e, r2, r1), SWMM_OK);
+    EXPECT_EQ(written("roof_api_cascade"), Rows{});
+
+    // And the delivery ends either outlet.
+    ASSERT_EQ(swmm_2d_subcatch_cells_set(e, r1, 0, nullptr, nullptr), SWMM_OK);
+    int node = 0;
+    ASSERT_EQ(swmm_subcatch_get_outlet(e, r1, &node), SWMM_OK);
+    EXPECT_EQ(node, -1);
+    EXPECT_EQ(written("roof_api_again"), (Rows{"R1"}));
+    ASSERT_EQ(swmm_2d_subcatch_cells_clear(e, r1), SWMM_OK);
+    ASSERT_EQ(swmm_2d_subcatch_cells_count(e, r1, &n), SWMM_OK);
+    EXPECT_EQ(n, -1);
+    closeModel(e);
+}
+
+// The array preview gives an AUTO row's cells and shares: checked against the run's own map on the
+// L-shaped hole, and for outlines in no hole and with no shape.
+TEST(SubcatchCells, PreviewEqualsTheRunsMap) {
+    Grid g = makeGrid(6, 6, 10.0, {{1, 1}, {2, 1}, {1, 2}, {4, 4}}, 5.0e5, 4.2e6);
+    SimulationContext ctx;
+    addRoofs(ctx, 2);
+    const auto at = [](double x, double y) { return Point{5.0e5 + x, 4.2e6 + y}; };
+    setOutline(ctx, 0, {at(10, 10), at(30, 10), at(30, 20), at(20, 20), at(20, 30), at(10, 30)});
+    setOutline(ctx, 1, {at(41, 41), at(49, 41), at(49, 49), at(41, 49)});
+    MeshData mesh = g.mesh;
+    row(mesh, {"R0"});
+    row(mesh, {"R1"});
+    SubcatchCells run;
+    ASSERT_EQ(resolveAndBuild(ctx, mesh, run), "");
+
+    std::vector<int> ptr{0};
+    std::vector<double> x, y;
+    const auto add = [&](const std::vector<double>& px, const std::vector<double>& py) {
+        x.insert(x.end(), px.begin(), px.end());
+        y.insert(y.end(), py.begin(), py.end());
+        ptr.push_back(static_cast<int>(x.size()));
+    };
+    for (std::size_t s = 0; s < 2; ++s)
+        add(ctx.spatial.subcatch_polygon_x[s], ctx.spatial.subcatch_polygon_y[s]);
+    add({5.0e5 + 51, 5.0e5 + 54, 5.0e5 + 51}, {4.2e6 + 1, 4.2e6 + 1, 4.2e6 + 4}); // meshed over
+    add({}, {});
+
+    int hole[4], out_ptr[5];
+    double perimeter[4];
+    const auto call = [&](int* cells, double* f, int capacity) {
+        return swmm_2d_hole_cells(mesh.n_vertices(), mesh.vx.data(), mesh.vy.data(),
+                                  mesh.n_cells(), mesh.cell_v.data(), 4, ptr.data(), x.data(),
+                                  y.data(), hole, perimeter, out_ptr, cells, f, capacity);
+    };
+    ASSERT_EQ(call(nullptr, nullptr, 0), SWMM_OK);
+    std::vector<int> cells(static_cast<std::size_t>(out_ptr[4]));
+    std::vector<double> f(cells.size());
+    ASSERT_EQ(call(cells.data(), f.data(), static_cast<int>(cells.size())), SWMM_OK);
+    EXPECT_EQ(call(cells.data(), f.data(), 1), SWMM_ERR_BADPARAM);
+    EXPECT_NE(hole[0], hole[1]);
+    EXPECT_DOUBLE_EQ(perimeter[0], 80.0);
+    EXPECT_DOUBLE_EQ(perimeter[1], 40.0);
+    EXPECT_EQ(hole[2], -1);
+    EXPECT_EQ(hole[3], -2);
+    EXPECT_EQ(out_ptr[4], out_ptr[2]);
+
+    // One unit of runoff on a single roof lands on the cells by the run's own weights.
+    for (int s = 0; s < 2; ++s) {
+        ctx.subcatches.old_runoff = {s == 0 ? 1.0 : 0.0, s == 1 ? 1.0 : 0.0};
+        ctx.subcatches.runoff = ctx.subcatches.old_runoff;
+        run.accumulate(ctx, 1.0, 1.0, 1);
+        std::vector<double> rate(static_cast<std::size_t>(mesh.n_cells()), 0.0);
+        run.inject(rate, mesh, 1.0);
+        for (int i = out_ptr[s]; i < out_ptr[s + 1]; ++i) {
+            const auto c = static_cast<std::size_t>(cells[static_cast<std::size_t>(i)]);
+            EXPECT_NEAR(rate[c] * mesh.tri_area[c], f[static_cast<std::size_t>(i)], 1e-12);
+            rate[c] = 0.0;
+        }
+        for (const double left : rate)
+            EXPECT_EQ(left, 0.0) << "a cell the preview missed";
+    }
+}

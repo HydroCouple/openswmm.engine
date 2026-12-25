@@ -60,6 +60,19 @@ class InitialQuality2D(NamedTuple):
     species: str
     conc: float
 
+class HoleCells2D(NamedTuple):
+    """The cells around the mesh hole holding one outline.
+
+    C{hole} is equal for outlines in one hole, -1 for an outline in no hole
+    and -2 for one with no usable shape; C{cells} is empty for both.
+    """
+
+    hole: int
+    perimeter: float
+    cells: npt.NDArray[np.intc]
+    fractions: npt.NDArray[np.float64]
+
+
 class BoundaryQuality2D(NamedTuple):
     cell: int
     edge: int
@@ -454,6 +467,37 @@ class Surface2D:
     def clear_triangle_couplings(self) -> None:
         """Remove every authored node->cell coupling row; vertex couplings
         are untouched."""
+        ...
+
+    def set_subcatch_cells(
+        self,
+        subcatch: int | str,
+        cells: Sequence[int] | npt.NDArray[np.intc] | None = None,
+        fractions: Sequence[float] | npt.NDArray[np.float64] | None = None,
+    ) -> None:
+        """Send a subcatchment's runoff straight to mesh cells, replacing its outlet."""
+        ...
+
+    def clear_subcatch_cells(self, subcatch: int | str) -> None:
+        """Stop a subcatchment delivering to cells; it is left with no outlet."""
+        ...
+
+    def get_subcatch_cells(self, subcatch: int | str) -> list[tuple[int, float]] | None:
+        """C{None} when it does not deliver to cells, C{[]} for the automatic row, else the rows."""
+        ...
+
+    def subcatch_cell_rows(self) -> list[tuple[int, int | None, float]]:
+        """Every subcatchment's cell rows in one call: C{(subcatchment, cell or None, fraction)}."""
+        ...
+
+    @staticmethod
+    def hole_cells(
+        x: npt.ArrayLike,
+        y: npt.ArrayLike,
+        cells: npt.ArrayLike,
+        outlines: Sequence[npt.ArrayLike],
+    ) -> list[HoleCells2D]:
+        """The cells an automatic row would give each outline, on any mesh."""
         ...
 
     @property

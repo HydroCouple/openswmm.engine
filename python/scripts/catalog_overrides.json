@@ -98,7 +98,9 @@
   "builder.to_solver": "write",
   "heat.snapshot": "write",
   "particle_tracker.available": "read",
-  "particle_tracker.locate": "read"
+  "particle_tracker.locate": "read",
+  "surface2d.hole_cells": "read",
+  "surface2d.subcatch_cell_rows": "read"
  },
  "element_names": {
   "nodes": "node",

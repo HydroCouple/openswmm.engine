@@ -959,6 +959,123 @@ SWMM_ENGINE_API int swmm_2d_triangle_coupling_rows(SWMM_Engine engine, int* coun
 SWMM_ENGINE_API int swmm_2d_get_triangle_coupling_row(SWMM_Engine engine, int row_idx, int* tri_idx,
                                                       int* node_idx, double* cd, double* area);
 
+/* -------------------------------------------------------------------------
+ * Subcatchments that deliver to cells ([2D_SUBCATCHMENT_CELL_MAP])
+ * ------------------------------------------------------------------------- */
+
+/** @brief Send a subcatchment's runoff straight to 2D cells, replacing its outlet.
+ *
+ *  Sets the `[SUBCATCHMENTS]` outlet to `*` and replaces the subcatchment's
+ *  `[2D_SUBCATCHMENT_CELL_MAP]` rows. Built for roofs: a building is a hole in the mesh and its
+ *  roof's runoff lands on the cells around the hole.
+ *
+ *  @p count 0 writes the automatic row: the cells around the hole that holds the subcatchment's
+ *  polygon, shared by edge length and found when the model initializes. Otherwise the runoff goes
+ *  to the given cells, by fraction.
+ *
+ *  Rows may be set before the model has a mesh; the cells are then checked when it opens or
+ *  initializes, with the section's other rules (no LID units, for example).
+ *
+ *  @param[in] engine    Engine handle.
+ *  @param[in] subcatch  Subcatchment index.
+ *  @param[in] count     Number of cells, or 0 for automatic.
+ *  @param[in] cells     Unified cell indices, @p count of them; unused when @p count is 0.
+ *  @param[in] fractions Shares in (0, 1] that sum to 1 within 1e-6. NULL gives equal shares.
+ *  @returns `SWMM_OK`; `SWMM_ERR_BADHANDLE`; `SWMM_ERR_BADINDEX` for an unknown subcatchment, or a
+ *           cell outside a mesh that is present; `SWMM_ERR_BADPARAM` for a bad count, NULL cells or
+ *           bad fractions; `SWMM_ERR_LIFECYCLE` unless BUILDING or OPENED. A failure changes
+ *           nothing.
+ *  @ingroup engine_2d */
+SWMM_ENGINE_API int swmm_2d_subcatch_cells_set(SWMM_Engine engine, int subcatch, int count,
+                                               const int* cells, const double* fractions);
+
+/** @brief Stop a subcatchment delivering to 2D cells: drop its rows and its `*` outlet.
+ *
+ *  The subcatchment is left with no outlet. Does nothing to one that does not deliver to cells.
+ *
+ *  @param[in] engine   Engine handle.
+ *  @param[in] subcatch Subcatchment index.
+ *  @returns `SWMM_OK`; `SWMM_ERR_BADHANDLE`; `SWMM_ERR_BADINDEX`; `SWMM_ERR_LIFECYCLE` unless
+ *           BUILDING or OPENED.
+ *  @ingroup engine_2d */
+SWMM_ENGINE_API int swmm_2d_subcatch_cells_clear(SWMM_Engine engine, int subcatch);
+
+/** @brief How a subcatchment delivers to 2D cells.
+ *
+ *  @param[in] engine   Engine handle.
+ *  @param[in] subcatch Subcatchment index.
+ *  @param[out] count   -1 when it does not, 0 when its row is automatic, else its number of cell
+ *                      rows.
+ *  @returns `SWMM_OK`; `SWMM_ERR_BADHANDLE`; `SWMM_ERR_BADINDEX`; `SWMM_ERR_BADPARAM` on NULL
+ *           @p count; `SWMM_ERR_LIFECYCLE` before a model is open.
+ *  @ingroup engine_2d */
+SWMM_ENGINE_API int swmm_2d_subcatch_cells_count(SWMM_Engine engine, int subcatch, int* count);
+
+/** @brief Read a subcatchment's cell rows, in file order.
+ *
+ *  @param[in] engine     Engine handle.
+ *  @param[in] subcatch   Subcatchment index.
+ *  @param[out] cells     Unified cell indices; a row authored by tag gives the cell it resolved to,
+ *                        or -1 when it resolved to none.
+ *  @param[out] fractions Share of the runoff per cell.
+ *  @param[in] capacity   Entries each array holds; at least swmm_2d_subcatch_cells_count().
+ *  @returns `SWMM_OK` (writing nothing for an automatic row or no row); `SWMM_ERR_BADHANDLE`;
+ *           `SWMM_ERR_BADINDEX`; `SWMM_ERR_BADPARAM` on a NULL array or too small a capacity;
+ *           `SWMM_ERR_LIFECYCLE` before a model is open.
+ *  @ingroup engine_2d */
+SWMM_ENGINE_API int swmm_2d_subcatch_cells_get(SWMM_Engine engine, int subcatch, int* cells,
+                                               double* fractions, int capacity);
+
+/** @brief Read every subcatchment's cell rows in one call, in file order.
+ *
+ *  For a model with many roofs: reading them one by one searches all the rows each time.
+ *
+ *  @param[in] engine     Engine handle.
+ *  @param[out] subcatch  Subcatchment index per row.
+ *  @param[out] cells     Unified cell index per row; -1 for an automatic row, -2 for a tag that
+ *                        resolved to no cell.
+ *  @param[out] fractions Share of the runoff per row.
+ *  @param[in] capacity   Entries each array holds; 0 only counts, and the arrays may be NULL.
+ *  @param[out] count     Number of rows.
+ *  @returns `SWMM_OK`; `SWMM_ERR_BADHANDLE`; `SWMM_ERR_BADPARAM` on NULL @p count, NULL arrays or a
+ *           nonzero capacity that is too small; `SWMM_ERR_LIFECYCLE` before a model is open.
+ *  @ingroup engine_2d */
+SWMM_ENGINE_API int swmm_2d_subcatch_cells_rows(SWMM_Engine engine, int* subcatch, int* cells,
+                                                double* fractions, int capacity, int* count);
+
+/** @brief Find the cells an automatic row would give each outline, on a mesh passed as arrays.
+ *
+ *  Uses the run's own search, and needs no engine, so an editor can preview a mesh it has not
+ *  saved yet. Outlines and vertices share one coordinate system and unit.
+ *
+ *  Call with @p capacity 0 to size the cell arrays: @p roof_ptr, @p hole and @p perimeter are
+ *  filled either way, and `roof_ptr[n_roofs]` is the number of entries needed.
+ *
+ *  @param[in] n_vertices Number of mesh vertices.
+ *  @param[in] vx         Vertex X, @p n_vertices values.
+ *  @param[in] vy         Vertex Y, @p n_vertices values.
+ *  @param[in] n_cells    Number of cells.
+ *  @param[in] cell_verts Four vertex indices per cell in order; -1 in the fourth marks a triangle.
+ *  @param[in] n_roofs    Number of outlines.
+ *  @param[in] ring_ptr   `n_roofs + 1` offsets of the outlines in @p ring_x and @p ring_y.
+ *  @param[in] ring_x     Outline X; only an outline's first ring is used.
+ *  @param[in] ring_y     Outline Y.
+ *  @param[out] hole      Hole number per outline, the same for outlines in one hole; -1 when the
+ *                        outline lies in no hole, -2 when it has no usable shape.
+ *  @param[out] perimeter Length of cell edges on the hole per outline, 0 without one.
+ *  @param[out] roof_ptr  `n_roofs + 1` offsets of the outlines in @p cells and @p fractions.
+ *  @param[out] cells     Receiving cells, ascending per outline; may be NULL when @p capacity is 0.
+ *  @param[out] fractions Their shares of the runoff; may be NULL when @p capacity is 0.
+ *  @param[in] capacity   Entries @p cells and @p fractions hold.
+ *  @returns `SWMM_OK`; `SWMM_ERR_BADINDEX` for a vertex index out of range; `SWMM_ERR_BADPARAM` on
+ *           NULL arrays, bad counts or offsets, or a nonzero capacity that is too small.
+ *  @ingroup engine_2d */
+SWMM_ENGINE_API int swmm_2d_hole_cells(int n_vertices, const double* vx, const double* vy,
+                                       int n_cells, const int* cell_verts, int n_roofs,
+                                       const int* ring_ptr, const double* ring_x,
+                                       const double* ring_y, int* hole, double* perimeter,
+                                       int* roof_ptr, int* cells, double* fractions, int capacity);
+
 /**
  * @brief Get the coupling discharge coefficient of a vertex
  *         (`[2D_VERTEX_NODE_MAP]` CD column; default 0.65).

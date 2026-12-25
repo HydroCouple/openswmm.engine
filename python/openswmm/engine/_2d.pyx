@@ -46,12 +46,14 @@ from ._enums import (SurfaceForcingMode, ForcingPersist, SurfaceBoundaryType,
 
 from ._common cimport (_check, _read_engine_index_string, _TextBufs, _tb_open,
                        _tb_retry, _tb_str, _tb_close)
-from ._common cimport SWMM_Engine, swmm_gage_index, SWMM_NodeCoupling2DParam, swmm_node_validate_2d_coupling, swmm_node_replace_2d_coupling, swmm_node_count
+from ._common cimport SWMM_Engine, swmm_gage_index, swmm_subcatch_index, SWMM_NodeCoupling2DParam, swmm_node_validate_2d_coupling, swmm_node_replace_2d_coupling, swmm_node_count
 from ._access import resolve_owner
 from ._exceptions import StaleObjectError, raise_for_code
 
 #: An authored [2D_INITIAL_QUALITY] row; scope 0 = '*', 1 = TAG, 2 = CELL (0-based).
 InitialQuality2D = namedtuple('InitialQuality2D', 'scope tag cell species conc')
+#: The cells around the mesh hole holding one outline; hole -1 = in no hole, -2 = no usable shape.
+HoleCells2D = namedtuple('HoleCells2D', 'hole perimeter cells fractions')
 #: An authored [2D_BOUNDARY_QUALITY] row: inflow concentration through a boundary edge.
 BoundaryQuality2D = namedtuple('BoundaryQuality2D', 'cell edge species conc')
 
@@ -983,6 +985,154 @@ cdef class Surface2D:
         @raise EngineError: If the C API call fails.
         """
         _check(swmm_2d_clear_triangle_couplings(self._h()))
+
+    cdef int _subcatch(self, object subcatch) except -1:
+        """Index of a subcatchment given by index or ID."""
+        cdef bytes name
+        cdef int i
+        if not isinstance(subcatch, str):
+            return int(subcatch)
+        name = subcatch.encode("utf-8")
+        i = swmm_subcatch_index(self._h(), name)
+        if i < 0:
+            raise KeyError(subcatch)
+        return i
+
+    def set_subcatch_cells(self, subcatch, cells=None, fractions=None) -> None:
+        """Send a subcatchment's runoff straight to mesh cells, replacing its outlet.
+
+        Writes C{[2D_SUBCATCHMENT_CELL_MAP]} rows and the outlet C{*}. Built
+        for roofs: a building is a hole in the mesh and its roof drains to the
+        cells around the hole.
+
+        @param subcatch: Subcatchment index or ID.
+        @type subcatch: int | str
+        @param cells: Receiving cells, or C{None} for the automatic row: the
+            cells around the hole holding the subcatchment's polygon, shared
+            by edge length and found when the solver initializes.
+        @type cells: Sequence[int] | None
+        @param fractions: Share per cell, summing to 1; C{None} shares equally.
+        @type fractions: Sequence[float] | None
+        @raise EngineError: On a bad cell or fraction, or once initialized.
+        """
+        cdef void* eng = self._h()
+        cdef int index = self._subcatch(subcatch)
+        cdef np.ndarray[int, ndim=1, mode="c"] c
+        cdef np.ndarray[double, ndim=1, mode="c"] f
+        cdef const double* fp = NULL
+        if cells is None:
+            if fractions is not None:
+                raise ValueError("fractions need cells")
+            _check(swmm_2d_subcatch_cells_set(eng, index, 0, NULL, NULL))
+            return
+        c = np.ascontiguousarray(cells, dtype=np.intc)
+        if c.shape[0] == 0:
+            raise ValueError("cells is empty; pass None for the automatic row")
+        if fractions is not None:
+            f = np.ascontiguousarray(fractions, dtype=np.float64)
+            if f.shape[0] != c.shape[0]:
+                raise ValueError(f"{c.shape[0]} cells but {f.shape[0]} fractions")
+            fp = &f[0]
+        _check(swmm_2d_subcatch_cells_set(eng, index, <int>c.shape[0], &c[0], fp))
+
+    def clear_subcatch_cells(self, subcatch) -> None:
+        """Stop a subcatchment delivering to cells; it is left with no outlet.
+
+        @param subcatch: Subcatchment index or ID.
+        @type subcatch: int | str
+        """
+        _check(swmm_2d_subcatch_cells_clear(self._h(), self._subcatch(subcatch)))
+
+    def get_subcatch_cells(self, subcatch):
+        """How a subcatchment delivers to mesh cells.
+
+        @param subcatch: Subcatchment index or ID.
+        @type subcatch: int | str
+        @return: C{None} when it does not, C{[]} for the automatic row, else
+            C{(cell, fraction)} pairs in file order.
+        @rtype: list[tuple[int, float]] | None
+        """
+        cdef void* eng = self._h()
+        cdef int index = self._subcatch(subcatch)
+        cdef int n = 0
+        cdef np.ndarray[int, ndim=1, mode="c"] c
+        cdef np.ndarray[double, ndim=1, mode="c"] f
+        _check(swmm_2d_subcatch_cells_count(eng, index, &n))
+        if n < 0:
+            return None
+        if n == 0:
+            return []
+        c = np.empty(n, dtype=np.intc)
+        f = np.empty(n, dtype=np.float64)
+        _check(swmm_2d_subcatch_cells_get(eng, index, &c[0], &f[0], n))
+        return list(zip(c.tolist(), f.tolist()))
+
+    def subcatch_cell_rows(self) -> list:
+        """Every subcatchment's cell rows in one call, in file order.
+
+        @return: C{(subcatchment, cell, fraction)} per row; the cell is C{None}
+            for an automatic row and -2 for a tag that resolved to no cell.
+        @rtype: list[tuple[int, int | None, float]]
+        """
+        cdef void* eng = self._h()
+        cdef int n = 0
+        cdef np.ndarray[int, ndim=1, mode="c"] s
+        cdef np.ndarray[int, ndim=1, mode="c"] c
+        cdef np.ndarray[double, ndim=1, mode="c"] f
+        _check(swmm_2d_subcatch_cells_rows(eng, NULL, NULL, NULL, 0, &n))
+        if n == 0:
+            return []
+        s = np.empty(n, dtype=np.intc)
+        c = np.empty(n, dtype=np.intc)
+        f = np.empty(n, dtype=np.float64)
+        _check(swmm_2d_subcatch_cells_rows(eng, &s[0], &c[0], &f[0], n, &n))
+        return [(i, None if k == -1 else k, share)
+                for i, k, share in zip(s.tolist(), c.tolist(), f.tolist())]
+
+    @staticmethod
+    def hole_cells(x, y, cells, outlines):
+        """The cells an automatic row would give each outline, on any mesh.
+
+        Uses the run's own search and needs no model.
+
+        @param x: Vertex X.
+        @param y: Vertex Y.
+        @param cells: C{(n, 4)} vertex indices, -1 in the fourth column for a triangle.
+        @param outlines: One C{(m, 2)} array of coordinates per outline.
+        @return: One L{HoleCells2D} per outline.
+        @rtype: list[HoleCells2D]
+        """
+        cdef np.ndarray[double, ndim=1, mode="c"] vx = np.ascontiguousarray(x, dtype=np.float64)
+        cdef np.ndarray[double, ndim=1, mode="c"] vy = np.ascontiguousarray(y, dtype=np.float64)
+        cdef np.ndarray[int, ndim=2, mode="c"] cv = np.ascontiguousarray(cells, dtype=np.intc)
+        rings = [np.asarray(ring, dtype=np.float64).reshape(-1, 2) for ring in outlines]
+        if vx.shape[0] != vy.shape[0]:
+            raise ValueError("x and y differ in length")
+        if cv.shape[1] != 4:
+            raise ValueError("cells needs four columns")
+        if vx.shape[0] == 0 or cv.shape[0] == 0:
+            raise ValueError("the mesh is empty")
+        cdef int n = <int>len(rings)
+        cdef np.ndarray[int, ndim=1, mode="c"] ptr = np.concatenate(
+            ([0], np.cumsum([len(r) for r in rings], dtype=np.int64))).astype(np.intc)
+        # A trailing zero keeps every buffer non-empty.
+        xy = np.concatenate(rings + [np.zeros((1, 2))])
+        cdef np.ndarray[double, ndim=1, mode="c"] rx = xy[:, 0].copy()
+        cdef np.ndarray[double, ndim=1, mode="c"] ry = xy[:, 1].copy()
+        cdef np.ndarray[int, ndim=1, mode="c"] hole = np.empty(n + 1, dtype=np.intc)
+        cdef np.ndarray[double, ndim=1, mode="c"] perimeter = np.empty(n + 1, dtype=np.float64)
+        cdef np.ndarray[int, ndim=1, mode="c"] at = np.empty(n + 1, dtype=np.intc)
+        cdef np.ndarray[int, ndim=1, mode="c"] c
+        cdef np.ndarray[double, ndim=1, mode="c"] f
+        cdef int nv = <int>vx.shape[0], nc = <int>cv.shape[0]
+        _check(swmm_2d_hole_cells(nv, &vx[0], &vy[0], nc, &cv[0, 0], n, &ptr[0], &rx[0], &ry[0],
+                                  &hole[0], &perimeter[0], &at[0], NULL, NULL, 0))
+        c = np.empty(at[n] + 1, dtype=np.intc)
+        f = np.empty(at[n] + 1, dtype=np.float64)
+        _check(swmm_2d_hole_cells(nv, &vx[0], &vy[0], nc, &cv[0, 0], n, &ptr[0], &rx[0], &ry[0],
+                                  &hole[0], &perimeter[0], &at[0], &c[0], &f[0], at[n] + 1))
+        return [HoleCells2D(int(hole[r]), float(perimeter[r]), c[at[r]:at[r + 1]].copy(),
+                            f[at[r]:at[r + 1]].copy()) for r in range(n)]
 
     @property
     def triangle_coupling_rows(self) -> int:

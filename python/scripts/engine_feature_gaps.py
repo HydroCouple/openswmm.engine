@@ -163,7 +163,7 @@ SECTION_API: dict[str, list[str]] = {
     "2D_INITIAL_HGL": [r"^swmm_2d_.*init_hgl"],
     "2D_VERTEX_NODE_MAP": [r"^swmm_2d_.*vertex_coupl"],
     "2D_TRIANGLE_NODE_MAP": [r"^swmm_2d_.*(triangle|cell)_coupl"],
-    "2D_SUBCATCHMENT_CELL_MAP": [],  # no C function yet; justified in the allow-list
+    "2D_SUBCATCHMENT_CELL_MAP": [r"^swmm_2d_subcatch_cells_"],
     "2D_RAINFALL": [r"^swmm_2d_rainfall_tags_"],
     "2D_NODE_COUPLING": [r"^swmm_node_.*2d_coupling"],
     "2D_BOUNDARY_CONDITIONS": [r"^swmm_2d_.*edge_bc"],

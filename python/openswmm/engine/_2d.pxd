@@ -191,6 +191,20 @@ cdef extern from "openswmm_2d.h":
     int swmm_2d_force_wind_bulk(void* engine, const int* idx, const double* u10,
                                 const double* v10, int count, int mode,
                                 int persist) nogil
+    int swmm_2d_subcatch_cells_set(void* engine, int subcatch, int count,
+                                    const int* cells, const double* fractions)
+    int swmm_2d_subcatch_cells_clear(void* engine, int subcatch)
+    int swmm_2d_subcatch_cells_count(void* engine, int subcatch, int* count)
+    int swmm_2d_subcatch_cells_rows(void* engine, int* subcatch, int* cells,
+                                    double* fractions, int capacity, int* count)
+    int swmm_2d_subcatch_cells_get(void* engine, int subcatch, int* cells,
+                                    double* fractions, int capacity)
+    int swmm_2d_hole_cells(int n_vertices, const double* vx, const double* vy,
+                            int n_cells, const int* cell_verts, int n_roofs,
+                            const int* ring_ptr, const double* ring_x,
+                            const double* ring_y, int* hole, double* perimeter,
+                            int* roof_ptr, int* cells, double* fractions,
+                            int capacity) nogil
     int swmm_2d_rainfall_tags_count(void* engine, int* count)
     int swmm_2d_rainfall_tags_get_tag(void* engine, int row, char* buf, int buflen)
     int swmm_2d_rainfall_tags_get(void* engine, int row, int* gage_idx, double* factor)
