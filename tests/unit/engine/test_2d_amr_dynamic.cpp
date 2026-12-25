@@ -1111,6 +1111,68 @@ TEST(AmrDynamic, ACheckpointSessionRunsTheAuthoredMesh) {
     }
 }
 
+// The first per-cell forcing sizes the held 1D-2D exchange, which a fresh engine has empty. The
+// restored session takes its size from the checkpoint and finishes as the saving one does.
+TEST(AmrDynamic, ACheckpointRestoresAfterPerCellForcing) {
+    using openswmm::SWMMEngine;
+    fs::create_directories(kDir);
+    const Deck d = aquiferDeck("WIND_STRESS YES\n");
+    const auto stepped = [](SWMMEngine& e) {
+        double elapsed = 0.0;
+        return e.step(&elapsed) == SWMM_OK ? elapsed : -1.0;
+    };
+    SWMMEngine a, b;
+    for (SWMMEngine* e : {&a, &b}) {
+        const std::string name = e == &a ? "forced_session_a" : "forced_session_b";
+        const auto inp = kDir / (name + ".inp"), rpt = kDir / (name + ".rpt");
+        std::ofstream(inp) << d.text;
+        std::error_code ec;
+        fs::remove(rpt, ec); // a managed session wants a fresh report destination
+        ASSERT_EQ(e->open(inp.string().c_str(), rpt.string().c_str(), nullptr), SWMM_OK);
+        ASSERT_EQ(e->startCheckpointSession(SWMM_CHECKPOINT_OUTPUT_NONE, "", false, ""), "");
+    }
+    const int cells[] = {1, 4};
+    const double rain[] = {4e-5, 0.0};
+    ASSERT_GT(stepped(a), 0.0);
+    ASSERT_EQ(swmm_2d_force_rainfall_bulk(&a, cells, rain, 2, SWMM_FORCING_OVERRIDE,
+                                          SWMM_FORCING_PERSIST),
+              SWMM_OK);
+    const double u10[] = {12.0, -9.0}, v10[] = {5.0, 0.0};
+    ASSERT_EQ(swmm_2d_force_wind_bulk(&a, cells, u10, v10, 2, SWMM_FORCING_OVERRIDE,
+                                      SWMM_FORCING_PERSIST),
+              SWMM_OK);
+    double t = 0.0;
+    while ((t = stepped(a)) > 0.0 && t * 86400.0 < 300.0) {
+    }
+    ASSERT_GT(t, 0.0);
+    const auto &sa = a.surfaceRouter2D().state(), &sb = b.surfaceRouter2D().state();
+    ASSERT_EQ(sa.coupling_native.size(), sa.depth.size());
+    ASSERT_TRUE(sb.coupling_native.empty());
+    const auto bin = fs::absolute(kDir / "forced_session.bin");
+    ASSERT_EQ(a.saveCheckpoint(bin.string()), "");
+    ASSERT_EQ(b.loadCheckpoint(bin.string()), "");
+    for (;;) {
+        const double ta = stepped(a), tb = stepped(b);
+        ASSERT_EQ(ta, tb);
+        ASSERT_EQ(sa.depth, sb.depth);
+        ASSERT_EQ(sa.rainfall, sb.rainfall);
+        ASSERT_EQ(sa.coupling_native, sb.coupling_native);
+        ASSERT_EQ(sa.wind_kx, sb.wind_kx);
+        if (ta <= 0.0)
+            break;
+    }
+    EXPECT_EQ(sb.rainfall[1], 4e-5); // still forced
+    EXPECT_EQ(sb.rainfall[4], 0.0);
+    EXPECT_GT(sb.wind_kx[1], 0.0);
+    EXPECT_LT(sb.wind_kx[4], 0.0);
+    EXPECT_EQ(sb.wind_kx[0], 0.0); // no series: calm where it is not forced
+    EXPECT_EQ(a.context().mass_balance_2d.rainfall_in, b.context().mass_balance_2d.rainfall_in);
+    for (SWMMEngine* e : {&a, &b}) {
+        e->end();
+        e->close();
+    }
+}
+
 // A5': 1,000 forced adapts with species, for each infiltration method. Every species keeps its
 // mass (surface plus ledgers, against the start) to 1e-10 of what passed through; U, which
 // enters everywhere at 5 mg/L, stays at 5 mg/L on every wet authored cell; the washoff the land

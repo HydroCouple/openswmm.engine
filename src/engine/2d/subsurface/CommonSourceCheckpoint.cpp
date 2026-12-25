@@ -122,8 +122,13 @@ void meshStateImpl(Archive& a, SurfaceStateData& s) {
                s.edge_flux, s.rainfall, s.evap_rate, s.infil_rate, s.infil_applied, s.coupling_flux,
                s.coupling_applied, s.net_source, s.rainfall_forced, s.rainfall_persist,
                s.rainfall_force_val, s.evap_forced, s.evap_persist, s.evap_force_val,
-               s.coupling_forced, s.coupling_persist, s.coupling_force_val, s.coupling_native,
-               s.old_depth, s.old_volume, s.stat_max_depth, s.stat_max_velocity,
+               s.coupling_forced, s.coupling_persist, s.coupling_force_val);
+    // Empty until the first forced step, which a restoring engine has not taken: the size comes from
+    // the archive, in the encoding fixedSlots() gives it.
+    a(s.coupling_native);
+    if (!s.coupling_native.empty() && s.coupling_native.size() != s.depth.size())
+        throw std::runtime_error("Checkpoint held coupling shape differs.");
+    fixedSlots(a, s.old_depth, s.old_volume, s.stat_max_depth, s.stat_max_velocity,
                s.stat_max_cont_err, s.stat_cum_volume);
     a(s.forcing_dirty, s.forcing_ever_set, s.evap_loss_total);
     if (s.snow.active()) {
@@ -217,7 +222,8 @@ void meshStateImpl(Archive& a, SurfaceStateData& s) {
             for (double v : *values)
                 if (!std::isfinite(v))
                     throw std::runtime_error("Nonfinite s checkpoint state.");
-        for (const auto* values : {&s.rainfall_force_val, &s.evap_force_val, &s.coupling_force_val})
+        for (const auto* values : {&s.rainfall_force_val, &s.evap_force_val, &s.coupling_force_val,
+                                   &s.wind_force_u, &s.wind_force_v})
             for (std::size_t i = 0; values->allocated() && i < values->size(); ++i)
                 if (!std::isfinite((*values)[i]))
                     throw std::runtime_error("Nonfinite s checkpoint state.");

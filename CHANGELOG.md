@@ -37,6 +37,10 @@ retroactive.
   `tests/benchmarks/manufactured/2d-wind-setup-closed-basin`) matches the exact profile within
   0.2 %; models without the key are bit-identical. Equations, assumptions and limits: Hydraulics
   Reference Chapter 9, §9.2.5, §9.5.3, §9.10.3 and §9.12.
+- **A checkpoint saved after a 2D forcing restores.** Once a program had forced rain, evaporation,
+  coupling flow or wind on any 2D cell, the checkpoint was saved but refused at restore with
+  "Checkpoint vector shape differs". The file format is unchanged, so checkpoints already saved this
+  way restore too.
 - **`FV_ORDER 2` is carried across plain junctions.** The finite-volume reconstruction stopped at
   every ordinary junction, so the cells on both sides of it were first order. It now crosses a
   junction that joins two conduits of one section at one bed level, as it always crossed a virtual
