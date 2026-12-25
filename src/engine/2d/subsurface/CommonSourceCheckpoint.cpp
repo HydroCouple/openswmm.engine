@@ -147,6 +147,9 @@ void meshStateImpl(Archive& a, SurfaceStateData& s) {
                 !(s.frost_open[i] <= 1.0))
                 throw std::runtime_error("Invalid mesh frozen-ground checkpoint value.");
     }
+    // Only a WIND_STRESS model carries these, so every other checkpoint keeps its layout.
+    if (!s.wind_kx.empty())
+        fixedSlots(a, s.wind_forced, s.wind_persist, s.wind_force_u, s.wind_force_v);
     auto& t = s.transport;
     if (s.heat.enabled) {
         std::string profile =

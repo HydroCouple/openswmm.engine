@@ -559,6 +559,13 @@ class Surface2D:
         """
         ...
 
+    def get_wind_stress(self) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+        """Per-cell kinematic wind stress (kx, ky) in m²/s², mesh x/y frame,
+        after the drag law and before the depth ramp, from the last routed
+        step. Zeros when WIND_STRESS is off.
+        """
+        ...
+
     def get_coupling_fluxes(self) -> npt.NDArray[np.float64]:
         """Return coupling fluxes for all triangles as a NumPy array. GIL
         is released during the C call.
@@ -873,6 +880,21 @@ class Surface2D:
     ) -> None:
         """Force rainfall (m/s) on every triangle, or on the listed C{cells},
         in one call. A refused call changes nothing.
+        """
+        ...
+
+    def force_wind_bulk(
+        self,
+        u10: npt.ArrayLike,
+        v10: npt.ArrayLike,
+        cells: npt.ArrayLike | None = ...,
+        *,
+        mode: SurfaceForcingMode = ...,
+        persist: ForcingPersist = ...,
+    ) -> None:
+        """Force the 10 m wind (m/s, toward mesh +x and +y) on every cell, or
+        on the listed C{cells}, in one call. Needs ``WIND_STRESS YES``. A
+        refused call changes nothing.
         """
         ...
 

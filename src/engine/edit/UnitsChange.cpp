@@ -1093,6 +1093,13 @@ Uses consumers(Context& c, const std::vector<RuleRewrite>& rules) {
                 break;
             }
         }
+    // WIND_STRESS series carry their own units (WIND_SPEED_UNITS; direction in degrees).
+    if (io.options && io.options->wind_stress) {
+        addUse(c, uses, io.options->wind_speed_series, true, Quantity::None,
+               "2D_OPTIONS WIND_SPEED_SERIES");
+        addUse(c, uses, io.options->wind_direction_series, true, Quantity::None,
+               "2D_OPTIONS WIND_DIRECTION_SERIES");
+    }
     // Groundwater: a HEAD series is a project length (GwBoundaryForcing.cpp:130); FLOW series
     // are m3/s and quality series are concentrations, in either unit system.
     if (io.aquifer)

@@ -36,6 +36,7 @@
 #include "../core/Constants.hpp"
 #include "../core/PolygonRings.hpp"
 #include "../core/DateTime.hpp"
+#include "../math/PortableMathKernels.hpp"
 #include "../core/NodeCoupling2D.hpp"
 #include "coupling/PondModel.hpp"
 #include "../hydrology/LidNodeAquifer.hpp"
@@ -837,6 +838,8 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
 
     // Initialize surface state
     state_.resize(mesh_.n_triangles(), mesh_.n_vertices());
+    if (options_.wind_stress)
+        resolveWindSeries(ctx);
 
     // Drain pending [2D_BOUNDARY_CONDITIONS] / [2D_EDGE_CONVEYANCE] rows into
     // BoundaryData / mesh edge slots (sizes boundary_, flips the drained flag).
@@ -3017,6 +3020,8 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
                 tr.n_msx > 0 && transport::ardReactionsActive(ctx) ? &ctx.reactions : nullptr;
         }
     }
+    if (options_.wind_stress)
+        updateWindStress(ctx, sim_time_ + 0.5 * dt); // held over the step at its midpoint
     {
         perf::ScopedTimer tm_adv(perf::sec_2d_advance);
         if (live_passive_exchange_) {
@@ -5125,6 +5130,89 @@ void SurfaceRouter2D::invalidateBoundaryIndex() {
 }
 
 /**
+ * @brief Resolve the WIND_STRESS series and size the per-cell stress arrays.
+ * @details Called from initialize() so a missing series is reported when the model opens. With
+ * neither series named, the wind is calm until swmm_2d_force_wind_bulk sets it.
+ * @param ctx Simulation context whose [TIMESERIES] are searched.
+ * @throws std::runtime_error naming the option when a series does not exist, or when only one of
+ * the two is named.
+ */
+void SurfaceRouter2D::resolveWindSeries(SimulationContext& ctx) {
+    wind_speed_ts_ = wind_dir_ts_ = -1;
+    if (!options_.wind_speed_series.empty() || !options_.wind_direction_series.empty()) {
+        wind_speed_ts_ = ctx.find_timeseries(options_.wind_speed_series);
+        wind_dir_ts_ = ctx.find_timeseries(options_.wind_direction_series);
+        if (wind_speed_ts_ < 0)
+            throw std::runtime_error("[2D_OPTIONS] WIND_SPEED_SERIES: no [TIMESERIES] named '" +
+                                     options_.wind_speed_series + "'");
+        if (wind_dir_ts_ < 0)
+            throw std::runtime_error("[2D_OPTIONS] WIND_DIRECTION_SERIES: no [TIMESERIES] named '" +
+                                     options_.wind_direction_series + "'");
+    }
+    const auto n = static_cast<std::size_t>(mesh_.n_triangles());
+    state_.wind_kx.assign(n, 0.0);
+    state_.wind_ky.assign(n, 0.0);
+}
+
+/**
+ * @brief Evaluate the wind at elapsed time @p t and publish the per-cell kinematic stress.
+ * @details The speed and FROM-bearing series are read at @p t (direction interpolated on the
+ * shortest arc) and the uniform stress k = (ρa/ρw)·Cd(|W|)·|W|·W fills every cell. A cell with an
+ * swmm_2d_force_wind_bulk forcing takes that wind instead, or added to the series wind, with the
+ * drag law applied to its own speed. Chapter 9, section 9.2.5.
+ * @param ctx Simulation context (time series tables and start date).
+ * @param t Elapsed simulation time, s; the router passes the step midpoint.
+ */
+void SurfaceRouter2D::updateWindStress(SimulationContext& ctx, double t) {
+    const double rho = options_.wind_air_density / options_.wind_water_density;
+    auto& kx = state_.wind_kx;
+    auto& ky = state_.wind_ky;
+    double speed = 0.0, ux = 0.0, uy = 0.0; // the series wind: speed and unit vector
+    if (wind_speed_ts_ >= 0) {
+        // Same clock as the boundary series: tables are keyed in absolute OADate days.
+        const double abs_t = datetime::addSeconds(ctx.options.start_date, t);
+        speed = std::max(
+            0.0, options_.wind_speed_factor *
+                     table_lookup_cursor(
+                         ctx.tables.tables[static_cast<std::size_t>(wind_speed_ts_)], abs_t));
+        // Direction is the meteorological FROM bearing, clockwise from mesh +y. Interpolate on
+        // the shortest arc so 350 -> 10 passes through north (an unwrapped 350 -> 370 gives the
+        // same result).
+        auto& dir = ctx.tables.tables[static_cast<std::size_t>(wind_dir_ts_)];
+        double from_deg = table_lookup_cursor(dir, abs_t);
+        const int nd = static_cast<int>(dir.x.size());
+        if (nd >= 2 && abs_t > dir.x[0] && abs_t <= dir.x[nd - 1]) {
+            const int j = std::clamp(dir.cursor.index, 0, nd - 2);
+            const double x0 = dir.x[j], x1 = dir.x[j + 1];
+            if (x1 > x0) {
+                const double d0 = dir.y[j], arc = std::remainder(dir.y[j + 1] - d0, 360.0);
+                from_deg = d0 + (abs_t - x0) / (x1 - x0) * arc;
+            }
+        }
+        const double rad = from_deg * 0.017453292519943295;
+        // Blowing TOWARD from_deg + 180: unit vector (-sin, -cos) in mesh (x, y).
+        ux = -::openswmm::pmath::sin(rad);
+        uy = -::openswmm::pmath::cos(rad);
+    }
+    const double k = rho * options_.windDragCoefficient(speed) * speed * speed;
+    std::fill(kx.begin(), kx.end(), k * ux);
+    std::fill(ky.begin(), ky.end(), k * uy);
+    if (!state_.wind_forced.allocated())
+        return;
+    for (std::size_t i = 0; i < kx.size(); ++i) {
+        const int mode = state_.wind_forced[i];
+        if (mode == 0)
+            continue;
+        const double add = mode == 2 ? speed : 0.0;
+        const double u = state_.wind_force_u[i] + add * ux, v = state_.wind_force_v[i] + add * uy;
+        const double w = std::sqrt(u * u + v * v);
+        const double kc = rho * options_.windDragCoefficient(w) * w;
+        kx[i] = kc * u;
+        ky[i] = kc * v;
+    }
+}
+
+/**
  * @brief Resolve compact non-wall boundary descriptors at a held elapsed routing sample.
  * @param[in,out] ctx Matching prepared time-series/curve table store; cursor lookup can advance
  * its mutable lookup cursor without changing the underlying series values or engine clock.
@@ -5706,6 +5794,21 @@ void SurfaceRouter2D::attachSolver(SimulationContext& ctx) {
                 options_.coriolisParameter(), turbulenceName(options_.turbulence),
                 options_.smagorinsky_cs, options_.mixing_length_coefficient,
                 options_.eddy_viscosity_background);
+            thread_warnings_.emplace_back(buf);
+        }
+        if (announce && options_.wind_stress) {
+            const std::string source =
+                wind_speed_ts_ < 0 ? "calm until a program sets it (no WIND_* series)"
+                                   : "from [TIMESERIES] " + options_.wind_speed_series +
+                                         " (speed, " + options_.wind_speed_units + ") and " +
+                                         options_.wind_direction_series + " (from-bearing, deg)";
+            std::snprintf(buf, sizeof buf,
+                          "2D wind stress: wind %s; drag %s (Cd %.4g, cap %.4g); "
+                          "rho_air/rho_water %.5g/%.5g; full stress from %.4g m depth.",
+                          source.c_str(),
+                          options_.wind_drag == WindDrag2D::CONSTANT ? "CONSTANT" : "WU1982",
+                          options_.wind_cd, options_.wind_cd_max, options_.wind_air_density,
+                          options_.wind_water_density, options_.wind_min_depth);
             thread_warnings_.emplace_back(buf);
         }
     }

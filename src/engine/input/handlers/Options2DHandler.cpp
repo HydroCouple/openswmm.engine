@@ -32,6 +32,7 @@
 #include "../../2d/data/Report2DVars.hpp"
 #include "../../core/ErrorCodes.hpp"
 #include "../../core/NodeCoupling2D.hpp"
+#include "../../core/UnitConversion.hpp"
 
 #include <cmath>
 #include <span>
@@ -103,6 +104,69 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
     const auto& key = tokens[0];
     const auto& val = tokens[1];
     bool ok = false;
+
+    // Surface wind stress (Chapter 9, section 9.2.5). Each key returns here.
+    if (iequals(key, "WIND_STRESS")) {
+        if (iequals(val, "YES") || iequals(val, "ON"))
+            opts.wind_stress = true;
+        else if (iequals(val, "NO") || iequals(val, "OFF"))
+            opts.wind_stress = false;
+        else
+            return optionError(ERR_KEYWORD, val, "WIND_STRESS (YES|NO)");
+        return {};
+    }
+    if (iequals(key, "WIND_SPEED_SERIES")) {
+        opts.wind_speed_series = val;
+        return {};
+    }
+    if (iequals(key, "WIND_DIRECTION_SERIES")) {
+        opts.wind_direction_series = val;
+        return {};
+    }
+    if (iequals(key, "WIND_DRAG")) {
+        if (iequals(val, "WU1982") || iequals(val, "WU"))
+            opts.wind_drag = WindDrag2D::WU1982;
+        else if (iequals(val, "CONSTANT"))
+            opts.wind_drag = WindDrag2D::CONSTANT;
+        else
+            return optionError(ERR_KEYWORD, val, "WIND_DRAG (WU1982|CONSTANT)");
+        return {};
+    }
+    if (iequals(key, "WIND_SPEED_UNITS")) {
+        static const struct {
+            const char* name;
+            double factor;
+        } kUnits[] = {{"MPS", 1.0},
+                      {"KNOTS", 1852.0 / 3600.0},
+                      {"MPH", 0.44704},
+                      {"FPS", ucf::FT_TO_M},
+                      {"KPH", 1.0 / 3.6}};
+        for (const auto& u : kUnits)
+            if (iequals(val, u.name)) {
+                opts.wind_speed_factor = u.factor;
+                opts.wind_speed_units = u.name;
+                return {};
+            }
+        return optionError(ERR_KEYWORD, val, "WIND_SPEED_UNITS (MPS|KNOTS|MPH|FPS|KPH)");
+    }
+    if (iequals(key, "WIND_CD") || iequals(key, "WIND_CD_MAX") || iequals(key, "WIND_MIN_DEPTH") ||
+        iequals(key, "WIND_AIR_DENSITY") || iequals(key, "WIND_WATER_DENSITY")) {
+        const double x = tryParseDouble(val, ok);
+        const bool positive_only = iequals(key, "WIND_WATER_DENSITY");
+        if (!ok || !std::isfinite(x) || x < 0.0 || (positive_only && x <= 0.0))
+            return optionError(ERR_NUMBER, val, key + (positive_only ? " (> 0)" : " (>= 0)"));
+        if (iequals(key, "WIND_CD"))
+            opts.wind_cd = x;
+        else if (iequals(key, "WIND_CD_MAX"))
+            opts.wind_cd_max = x;
+        else if (iequals(key, "WIND_MIN_DEPTH"))
+            opts.wind_min_depth = x;
+        else if (iequals(key, "WIND_AIR_DENSITY"))
+            opts.wind_air_density = x;
+        else
+            opts.wind_water_density = x;
+        return {};
+    }
 
     if (iequals(key, "MAX_TIMESTEP")) {
         const double x = tryParseDouble(val, ok);
@@ -736,6 +800,16 @@ std::span<const char* const> current2DOptionKeys() {
         "CORIOLIS",
         "CORIOLIS_LATITUDE",
         "CORIOLIS_F",
+        "WIND_STRESS",
+        "WIND_SPEED_SERIES",
+        "WIND_DIRECTION_SERIES",
+        "WIND_SPEED_UNITS",
+        "WIND_DRAG",
+        "WIND_CD",
+        "WIND_CD_MAX",
+        "WIND_MIN_DEPTH",
+        "WIND_AIR_DENSITY",
+        "WIND_WATER_DENSITY",
         "TURBULENCE_MODEL",
         "SMAGORINSKY_CS",
         "EDDY_VISCOSITY_BACKGROUND",

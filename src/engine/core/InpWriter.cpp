@@ -1342,6 +1342,23 @@ static bool write2DSections(FILE* f, const SimulationContext& ctx, const std::st
         std::fprintf(f, "%-22s %.17g\n", "EDDY_VISCOSITY_BACKGROUND", o.eddy_viscosity_background);
     if (o.turbulence == twoD::Turbulence2D::MIXING_LENGTH || o.mixing_length_coefficient != 0.5)
         std::fprintf(f, "%-22s %.17g\n", "MIXING_LENGTH_COEFFICIENT", o.mixing_length_coefficient);
+    // WIND_STRESS (Chapter 9, section 9.2.5): written only when on, every key then, so a
+    // saved model reopens with the same wind.
+    if (o.wind_stress) {
+        std::fprintf(f, "%-22s %s\n", "WIND_STRESS", "YES");
+        if (!o.wind_speed_series.empty())
+            std::fprintf(f, "%-22s %s\n", "WIND_SPEED_SERIES", o.wind_speed_series.c_str());
+        if (!o.wind_direction_series.empty())
+            std::fprintf(f, "%-22s %s\n", "WIND_DIRECTION_SERIES", o.wind_direction_series.c_str());
+        std::fprintf(f, "%-22s %s\n", "WIND_SPEED_UNITS", o.wind_speed_units.c_str());
+        std::fprintf(f, "%-22s %s\n", "WIND_DRAG",
+                     o.wind_drag == twoD::WindDrag2D::CONSTANT ? "CONSTANT" : "WU1982");
+        std::fprintf(f, "%-22s %.17g\n", "WIND_CD", o.wind_cd);
+        std::fprintf(f, "%-22s %.17g\n", "WIND_CD_MAX", o.wind_cd_max);
+        std::fprintf(f, "%-22s %.17g\n", "WIND_MIN_DEPTH", o.wind_min_depth);
+        std::fprintf(f, "%-22s %.17g\n", "WIND_AIR_DENSITY", o.wind_air_density);
+        std::fprintf(f, "%-22s %.17g\n", "WIND_WATER_DENSITY", o.wind_water_density);
+    }
     if (o.reconstruction_order != 1)
         std::fprintf(f, "%-22s %d\n", "RECONSTRUCTION_ORDER", o.reconstruction_order);
     // Every order-2 model names its scheme: the default changed to HANCOCK, so a written deck

@@ -198,6 +198,12 @@ struct SurfaceStateData {
         return runtime_forcings.rate(2, i, evap_rate[i]) *
                (snow.owns(i) ? snow.exposedFractions()[i] : 1.);
     }
+    /// @brief Kinematic surface wind stress τ/ρw per cell (m²/s²), mesh x/y frame, after the
+    /// drag law and before the depth ramp (Chapter 9, section 9.2.5).
+    /// @details n_cells long while WIND_STRESS is on, empty otherwise. The router refreshes it
+    /// at the midpoint of every coupling step; the CPU marcher reads cell i (FULL_SWE) or the
+    /// face average of its two cells (LOCAL_INERTIAL).
+    std::vector<double> wind_kx, wind_ky;
     std::vector<double> rainfall;  ///< Raw precipitation intensity (m/s)
     std::vector<double> evap_rate; ///< Evaporation demand rate (m/s, >= 0)
 
@@ -280,6 +286,10 @@ struct SurfaceStateData {
     LazyArray<int8_t> coupling_forced;    ///< 0=computed, 1=override, 2=add
     LazyArray<int8_t> coupling_persist;   ///< 0=reset, 1=persist
     LazyArray<double> coupling_force_val; ///< Forced coupling value
+    LazyArray<int8_t> wind_forced;        ///< 0=series, 1=override, 2=add
+    LazyArray<int8_t> wind_persist;       ///< 0=reset, 1=persist
+    LazyArray<double> wind_force_u;       ///< Forced 10 m wind toward mesh +x (m/s)
+    LazyArray<double> wind_force_v;       ///< Forced 10 m wind toward mesh +y (m/s)
 
     /// Set by the forcing API and by clear_reset_forcings() when any flag
     /// changes; consumed by the co-advance to bypass its coarse (30 s)
@@ -412,6 +422,10 @@ struct SurfaceStateData {
         coupling_forced.assign(nt, 0);
         coupling_persist.assign(nt, 0);
         coupling_force_val.assign(nt, 0.0);
+        wind_forced.assign(nt, 0);
+        wind_persist.assign(nt, 0);
+        wind_force_u.assign(nt, 0.0);
+        wind_force_v.assign(nt, 0.0);
 
         old_depth.assign(nt, 0.0);
         old_volume.assign(nt, 0.0);
@@ -471,10 +485,12 @@ struct SurfaceStateData {
             swap(this->*m, o.*m);
         for (auto m : {&SurfaceStateData::rainfall_forced, &SurfaceStateData::rainfall_persist,
                        &SurfaceStateData::evap_forced, &SurfaceStateData::evap_persist,
-                       &SurfaceStateData::coupling_forced, &SurfaceStateData::coupling_persist})
+                       &SurfaceStateData::coupling_forced, &SurfaceStateData::coupling_persist,
+                       &SurfaceStateData::wind_forced, &SurfaceStateData::wind_persist})
             swap(this->*m, o.*m);
         for (auto m : {&SurfaceStateData::rainfall_force_val, &SurfaceStateData::evap_force_val,
-                       &SurfaceStateData::coupling_force_val})
+                       &SurfaceStateData::coupling_force_val, &SurfaceStateData::wind_force_u,
+                       &SurfaceStateData::wind_force_v})
             swap(this->*m, o.*m);
     }
     /**
@@ -526,9 +542,9 @@ struct SurfaceStateData {
      * @brief Clear RESET forcings after each step
      *
      * @post If forcing_ever_set is false, no-op. Otherwise disables
-     * rainfall/evaporation/coupling one-shot rows with zero persistence, zeroes their values and
-     * marks forcing_dirty when anything changed. Persistent rows and provider runtime registries
-     * are untouched.
+     * rainfall/evaporation/coupling/wind one-shot rows with zero persistence, zeroes their values
+     * and marks forcing_dirty when anything changed. Persistent rows and provider runtime
+     * registries are untouched.
      * @pre All one-shot forcing vectors have matching cell extents. Requires exclusive
      * between-step access; no allocation or expiry/time advancement.
      */
@@ -549,6 +565,12 @@ struct SurfaceStateData {
             if (coupling_persist[i] == 0 && coupling_forced[i] != 0) {
                 coupling_forced.set(i, 0);
                 coupling_force_val.set(i, 0.0);
+                forcing_dirty = true;
+            }
+            if (wind_persist[i] == 0 && wind_forced[i] != 0) {
+                wind_forced.set(i, 0);
+                wind_force_u.set(i, 0.0);
+                wind_force_v.set(i, 0.0);
                 forcing_dirty = true;
             }
         }

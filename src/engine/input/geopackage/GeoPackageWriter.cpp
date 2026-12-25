@@ -37,6 +37,7 @@
 // through ctx.twod_io — null in non-2D engine builds).
 #include "2d/data/MeshData.hpp"
 #include "2d/data/SolverOptions2D.hpp"
+#include "2d/input/SectionHandlers2D.hpp"
 #include "2d/data/BoundaryData.hpp"
 #include "2d/data/PendingRows2D.hpp"
 #include "2d/data/Serialize2D.hpp"
@@ -2833,6 +2834,12 @@ static void write_options_2d(sqlite3* db, const SimulationContext& ctx, const st
     if (o.coupling_coeffs != 0)
         insert("2D_COUPLING_COEFFS",
                nodecoupling2d::formatValue(NodeCoupling2DKey::COEFFS, o.coupling_coeffs));
+    if (o.wind_stress)
+        for (const char* k : {"WIND_STRESS", "WIND_SPEED_SERIES", "WIND_DIRECTION_SERIES",
+                              "WIND_SPEED_UNITS", "WIND_DRAG", "WIND_CD", "WIND_CD_MAX",
+                              "WIND_MIN_DEPTH", "WIND_AIR_DENSITY", "WIND_WATER_DENSITY"})
+            if (const auto v = twoD::format2DOptionValue(o, k); !v.empty()) // an unset series
+                insert((std::string("2D_") + k).c_str(), v);
     if (o.coriolis != twoD::Coriolis2D::OFF)
         insert("2D_CORIOLIS", o.coriolis == twoD::Coriolis2D::LATITUDE ? "LATITUDE" : "CONSTANT_F");
     if (o.coriolis_latitude_set)

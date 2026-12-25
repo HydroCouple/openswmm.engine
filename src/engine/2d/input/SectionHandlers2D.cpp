@@ -92,6 +92,26 @@ std::string format2DOptionValue(const SolverOptions2D& opts, const std::string& 
         return std::string(buf);
     };
 
+    if (iequals(key, "WIND_STRESS"))
+        return opts.wind_stress ? "YES" : "NO";
+    if (iequals(key, "WIND_SPEED_SERIES"))
+        return opts.wind_speed_series;
+    if (iequals(key, "WIND_DIRECTION_SERIES"))
+        return opts.wind_direction_series;
+    if (iequals(key, "WIND_SPEED_UNITS"))
+        return opts.wind_speed_units;
+    if (iequals(key, "WIND_DRAG"))
+        return opts.wind_drag == WindDrag2D::CONSTANT ? "CONSTANT" : "WU1982";
+    if (iequals(key, "WIND_CD"))
+        return fmt_g(opts.wind_cd);
+    if (iequals(key, "WIND_CD_MAX"))
+        return fmt_g(opts.wind_cd_max);
+    if (iequals(key, "WIND_MIN_DEPTH"))
+        return fmt_g(opts.wind_min_depth);
+    if (iequals(key, "WIND_AIR_DENSITY"))
+        return fmt_g(opts.wind_air_density);
+    if (iequals(key, "WIND_WATER_DENSITY"))
+        return fmt_g(opts.wind_water_density);
     if (iequals(key, "MAX_TIMESTEP"))
         return fmt_g(opts.max_timestep);
     if (iequals(key, "DRY_DEPTH"))
