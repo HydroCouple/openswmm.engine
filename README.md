@@ -31,7 +31,7 @@ The source version is **6.0.0-alpha.4**. The following summarizes the implementa
 - **LIDs as storage nodes:** layered controls connected through ordinary hydraulic links, independent outlet controls, layer treatment, and classical or Richards-column flow. See the [storage-node LID manual](docs/manuals/engine/sections/Chapter6-LidStorageNodes.md) for routing and transport restrictions.
 - **Persistence and coupling:** SWMM input files, optional GeoPackage and HDF5 model I/O, binary and 2D HDF5 results, and hot-start/checkpoint support, including native coupled thermal state for supported configurations. Optional [HydroCouple components](docs/COMPONENT_ENGINE.md) provide metadata inspection and qualified CPU 1D execution and outfall transfers.
 
-Kokkos OpenMP, CUDA, HIP and SYCL surface-solver plugins load separately from the core engine. The default source build includes the OpenMP plugin; device backends need their matching toolchains. An optional host OpenMP operator computes raw CLOSED_FORM groundwater recharge; water, transport, reactions and heat retain CPU ownership. Other groundwater acceleration remains outstanding; backend support is not interchangeable. See the [2D CPU implementation and qualification](docs/manuals/engine/sections/Chapter7-TwoDimensionalCpu.md).
+Kokkos OpenMP, CUDA, HIP and SYCL surface-solver plugins, and a Metal worker for Apple silicon, load separately from the core engine. The default source build includes the OpenMP plugin; device backends need their matching toolchains. An optional host OpenMP operator computes raw CLOSED_FORM groundwater recharge; water, transport, reactions and heat retain CPU ownership. Other groundwater acceleration remains outstanding; backend support is not interchangeable. See the [2D CPU implementation and qualification](docs/manuals/engine/sections/Chapter7-TwoDimensionalCpu.md).
 
 ## Quick start with Python
 
@@ -49,6 +49,28 @@ with Solver("model.inp", "model.rpt", "model.out") as solver:
 ```
 
 Use a node ID from your model in place of `J1`. The [Python guide](https://hydrocouple.org/openswmm.engine/python) covers model construction, parameter editing, runtime forcing, results and checkpointing. Published packages may lag the source implementation described above.
+
+## Command-line solver
+
+Each [release](https://github.com/HydroCouple/openswmm.engine/releases) carries archives named `openswmm-engine-<version>-<system>-<processor>` for Windows (x64), Linux (x64) and macOS (Apple silicon and Intel), with the `openswmm` program, the libraries and the C headers. Unpack one and run:
+
+```sh
+bin/openswmm model.inp model.rpt model.out
+bin/openswmm --list-devices
+bin/openswmm --help
+```
+
+`--help` also lists the scenario, diff and patch commands for GeoPackage projects.
+
+## GPU and OpenMP acceleration
+
+These speed up the 2D surface solver. `BACKEND` in `[2D_OPTIONS]` selects one; the default, `AUTO`, picks from what is installed. A backend that is not in your package can be built from source.
+
+| Backend | Included in |
+|---|---|
+| OpenMP (all systems) | Archives and Python wheels |
+| CUDA (NVIDIA) | Linux x64 and Windows archives and Python wheels |
+| Metal (Apple silicon, macOS 26 or later) | macOS arm64 archive and Python wheel |
 
 ## Build from source
 

@@ -18,6 +18,17 @@ Items are organized by theme rather than release dates. Remaining work depends o
 
 Implementation does not imply that every hydraulic, transport, restart and backend combination is supported. The restrictions below and the runtime capability diagnostics define those boundaries. Section 8 separates released milestones from later source work.
 
+## Path to Beta
+
+6.0.0-alpha.4 is planned as the last alpha, with the first beta targeted for January 2027. The beta is for finishing what is here, not for adding capability:
+
+- **Defects and checks first.** Fixes to reported problems, and to known differences from EPA SWMM 5, take priority over new features.
+- **Input format and public interfaces.** Changes to the input format, the C API and the Python API are kept to what a defect requires, and each is listed in the changelog.
+- **Spill from a coupled junction to the 2D surface** ([#357](https://github.com/HydroCouple/openswmm.engine/issues/357)): removing its dependence on the routing step.
+- **Speed of 1D models** relative to the legacy solver.
+
+Items marked 🔧 below stay experimental in the beta unless their section says otherwise.
+
 ## 1. Flow Routing
 
 ### 1.1 Explicit Finite Volume 1D Flow Routing — Full Saint-Venant Equations ✅
