@@ -1133,9 +1133,9 @@ TEST(SubcatchCells, PreviewEqualsTheRunsMap) {
     int hole[4], out_ptr[5];
     double perimeter[4];
     const auto call = [&](int* cells, double* f, int capacity) {
-        return swmm_2d_hole_cells(mesh.n_vertices(), mesh.vx.data(), mesh.vy.data(),
-                                  mesh.n_cells(), mesh.cell_v.data(), 4, ptr.data(), x.data(),
-                                  y.data(), hole, perimeter, out_ptr, cells, f, capacity);
+        return swmm_2d_hole_cells(mesh.n_vertices(), mesh.vx.data(), mesh.vy.data(), mesh.n_cells(),
+                                  mesh.cell_v.data(), 4, ptr.data(), x.data(), y.data(), hole,
+                                  perimeter, out_ptr, cells, f, capacity);
     };
     ASSERT_EQ(call(nullptr, nullptr, 0), SWMM_OK);
     std::vector<int> cells(static_cast<std::size_t>(out_ptr[4]));

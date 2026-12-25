@@ -496,9 +496,9 @@ std::string SubcatchCells::build(const SimulationContext& ctx, const MeshData& m
             if (!row.cell_token.empty())
                 continue;
             double x = 0.0, y = 0.0;
-            if (auto error = interiorPoint(outline(ctx.spatial.subcatch_polygon_x, row.subcatch),
-                                           outline(ctx.spatial.subcatch_polygon_y, row.subcatch), x,
-                                           y);
+            if (auto error =
+                    interiorPoint(outline(ctx.spatial.subcatch_polygon_x, row.subcatch),
+                                  outline(ctx.spatial.subcatch_polygon_y, row.subcatch), x, y);
                 !error.empty())
                 return kSection + row.subcatch_name + " " + error;
             const int h = holes.find(x * xy_to_mesh, y * xy_to_mesh);

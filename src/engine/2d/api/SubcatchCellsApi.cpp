@@ -170,7 +170,8 @@ SWMM_ENGINE_API int swmm_2d_hole_cells(int n_vertices, const double* vx, const d
                                        const double* ring_y, int* hole, double* perimeter,
                                        int* roof_ptr, int* cells, double* fractions, int capacity) {
     if (n_vertices <= 0 || !vx || !vy || n_cells <= 0 || !cell_verts || n_roofs < 0 || !ring_ptr ||
-        !hole || !perimeter || !roof_ptr || capacity < 0 || (capacity > 0 && (!cells || !fractions)))
+        !hole || !perimeter || !roof_ptr || capacity < 0 ||
+        (capacity > 0 && (!cells || !fractions)))
         return SWMM_ERR_BADPARAM;
     if (ring_ptr[0] != 0)
         return SWMM_ERR_BADPARAM;

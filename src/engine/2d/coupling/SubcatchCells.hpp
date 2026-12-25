@@ -27,10 +27,10 @@ namespace openswmm::twoD {
 
 /// The cells around the mesh hole that holds one outline, as an AUTO row resolves them.
 struct HoleCells {
-    static constexpr int kNoHole = -1;    ///< The outline lies in no hole
-    static constexpr int kNoOutline = -2; ///< The outline has no interior point
-    int hole = kNoHole;                   ///< Hole number; equal for outlines in one hole
-    double perimeter = 0.0;               ///< Length of cell edges on the hole
+    static constexpr int kNoHole = -1;         ///< The outline lies in no hole
+    static constexpr int kNoOutline = -2;      ///< The outline has no interior point
+    int hole = kNoHole;                        ///< Hole number; equal for outlines in one hole
+    double perimeter = 0.0;                    ///< Length of cell edges on the hole
     std::vector<std::pair<int, double>> cells; ///< Cell and share of the runoff, ascending cells
 };
 

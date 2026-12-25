@@ -49,10 +49,10 @@ void dropCellRows(openswmm::SimulationContext& ctx, int idx) {
     if (ctx.subcatches.outlet_name[static_cast<std::size_t>(idx)] != "*")
         return; // only a `*` outlet has rows; searching them all is slow with many roofs
     if (auto* mesh = ctx.twod_io.mesh)
-        std::erase_if(mesh->subcatch_cells, [&name = ctx.subcatch_names.name_of(idx)](
-                                                const auto& row) {
-            return openswmm::ieq(row.subcatch_name, name);
-        });
+        std::erase_if(mesh->subcatch_cells,
+                      [&name = ctx.subcatch_names.name_of(idx)](const auto& row) {
+                          return openswmm::ieq(row.subcatch_name, name);
+                      });
 }
 
 } // namespace
