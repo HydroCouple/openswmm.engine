@@ -176,43 +176,6 @@ double computeNodeCouplingDQdh1d(const CouplingPoint& cp, const MeshData& mesh,
                                  const SolverOptions2D& opts) noexcept;
 
 /**
- * @brief Per-routing-step outfall discharge accumulation.
- *
- * @details Per-step successor of the retired transferOutfallDischarges: samples the LIVE net
- * outfall exchange (nodes.inflow − nodes.outflow, this routing step) and accumulates Q_net·dt
- * (m³, + = 1D discharge onto the 2D surface, − = surface water drawn back through the outfall)
- * into accum_m3[k]. Withdrawals are capped by the shared per-cell budget so the accumulated
- * window sink cannot overdraw the frozen 2D state.
- *
- * @param sample_row Optional (nullable): net 2D-source rate row for the interpolated-forcing
- * series — this step's capped Q_net written as +Q_net into sample_row[k] (already
- * source-positive). Junction slots left untouched.
- * @return Number of outfalls whose withdrawal was clamped this step.
- *
- * @param[in] cps Stable coupling order with valid node/cell/stencil indices.
- * @param[in] mesh Prepared topology and geometric partition weights.
- * @param[in] state Retained interface argument, unused by this implementation; budget represents
- * current provisional available surface water instead.
- * @param[in] ctx Live native node inflow/outflow sampled for each outfall.
- * @param[in] opts Resolved positive native-flow-to-m3/s conversion.
- * @param[in] dt Finite positive routing duration s; nonpositive returns zero, NaN is not
- * rejected.
- * @param[in,out] accum_m3 At least cps.size() entries; adds signed source-positive accepted m3
- * to outfall slots, preserving junction entries.
- * @param[in,out] cell_budget_m3 At least mesh.n_cells() provisional m3; withdrawals draw and
- * discharges credit it, sharing budgets across successive points/steps. Does not mutate
- * canonical state.
- * @note sample_row must have cps.size() writable entries when nonnull. A zero-rate outfall
- * leaves its sample slot untouched, as do junctions. Requires serialized bookkeeping and
- * resolved finite physical data; no shape validation or allocation occurs.
- */
-int accumulateOutfallDischargeStep(const std::vector<CouplingPoint>& cps, const MeshData& mesh,
-                                   const SurfaceStateData& state, const SimulationContext& ctx,
-                                   const SolverOptions2D& opts, double dt,
-                                   std::vector<double>& accum_m3,
-                                   std::vector<double>& cell_budget_m3, double* sample_row);
-
-/**
  * @brief Inject a per-point accumulated exchange volume into the 2D window source field.
  *
  * @details Window-fire counterpart of the per-step accumulators: converts each accumulated
