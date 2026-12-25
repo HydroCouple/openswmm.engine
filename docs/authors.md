@@ -7,7 +7,7 @@
 This page mirrors the repository's [AUTHORS.md](https://github.com/HydroCouple/openswmm.engine/blob/develop/AUTHORS.md). Contributors are listed by GitHub username, and its lists are generated from the merged pull requests at each release, so please don't edit them by hand.
 
 <!-- BEGIN GENERATED: roles -->
-## Technical Leader and Director
+## Architect and Director
 
 - Caleb Buahin ([@cbuahin](https://github.com/cbuahin))
 
