@@ -22,7 +22,7 @@ authors:
 affiliations:
   - name: HydroCouple, United States
     index: 1
-date: 22 December 2026
+date: 24 December 2026
 bibliography: paper.bib
 ---
 
@@ -47,8 +47,7 @@ and Lagrangian pollutant transport, multi-species reactions, and heat
 transport. A stable C interface carries the engine to
 Python, to web browsers through WebAssembly, to reinforcement-learning
 environments, and to AI agents. SWMMVis, a desktop interface, builds, runs and
-visualises models in two and three dimensions. Benchmark models and
-analytical-solution tests accompany the engine. OpenSWMM
+visualises models in two and three dimensions. OpenSWMM
 Engine is developed by HydroCouple and is not an EPA product. Its formulations
 and their verification are the subject of two articles in preparation
 [@buahin2026hydraulics; @buahin2026processes].
@@ -153,28 +152,39 @@ commit.
 map, runs the engine, and shows results as maps, profiles and a 3D scene in
 which terrain, pipes and 2D water share one view (\autoref{fig:swmmvis}).
 
-**Verification as part of the design.** Tests are organised in tiers. Unit
-tests cover components (more than 7,000 C++ test cases and 1,600 Python tests). Regression gates compare the engine with
-the corrected SWMM 5 solver it ships. Against EPA's SWMM 5.2.4, 291 of 953
-models are identical and 293 differ by over 5% at some element, traced to later code changes.
-A separate benchmarks repository [@openswmmbenchmarks] holds a corpus of more
-than 1,400 models and suites whose references do not come from any SWMM
-engine: shallow-water analytical solutions [@delestre2013swashes;
-@macdonald1997analytic; @thacker1981exact], open-channel to pressurised transitions
-with closed-form references, manufactured solutions, the UK Environment Agency 2D tests
-[@neelz2013benchmarking], and a reconstruction of laboratory sewer–surface
-exchange experiments [@rubinato2017exchange]. They report SWMM 5 and each new solver side by side, failures included (\autoref{fig:verification}). On the 31 one-dimensional
-exact-solution cases, the finite-volume solver meets the suite's tolerance on
-30, and the dynamic-wave solver, like SWMM 5's, on 17. Unit tests compare
-groundwater, reaction, transport and heat components with closed-form
-solutions; validation against open datasets such as Bellinge
-[@pedersen2021bellinge] is being added.
+**Testing.** Eight categories of test accompany the engine; those that need
+reference data or models are kept in a separate repository
+[@openswmmbenchmarks]:
+
+1. *Unit tests*: about 7,200 C++ and 1,600 Python tests.
+2. *Regression gates* against the corrected SWMM 5 solver shipped with the
+   engine.
+3. *Comparison with EPA's SWMM 5.2.4* on a corpus of about 1,400 models.
+4. *Exact solutions* for shallow-water flow [@delestre2013swashes;
+   @macdonald1997analytic; @thacker1981exact], runoff, infiltration,
+   groundwater, LID units, transport, reactions and heat.
+5. *Open-channel to pressurised transitions* with references from
+   conservation laws.
+6. *Published benchmarks*: the UK Environment Agency river and 2D tests
+   [@crowder2004benchmark; @neelz2013benchmarking].
+7. *Laboratory experiments*: flume dam breaks from those tests and
+   sewer–surface exchange [@rubinato2017exchange].
+8. *Contract tests* of the downstream packages.
+
+Results are reported with their failures. On the 24 one-dimensional exact
+cases that ran to completion, the first-order finite-volume solver meets the
+tolerance on 23; the dynamic-wave solver and SWMM 5.2.4 meet it on 10, failing
+mainly where flow passes through critical depth (\autoref{fig:verification}).
+Of the eight configurations compared on the four transition cases, only finite
+volume with the slot closure passes all. Of 953 corpus models compared with SWMM 5.2.4, 291 are
+identical and 293 differ by over 5% at some element, all traced to later code
+changes. Validation against field data has not yet been done.
 
 ![The engine and the software built on it. A single C interface feeds the Python package, from which the WebAssembly package, the agent server and the learning environments are generated; SWMMVis and the benchmarks repository use the same interface.\label{fig:ecosystem}](figures/ecosystem.png)
 
 ![The 3D scene in SWMMVis for a coupled 1D–2D model of the Bellinge catchment [@pedersen2021bellinge]: terrain, the sewer network, subcatchments and surface water. The run uses the rainfall observed on 29–30 June 2012 (about 31 mm) with version 6.0.0-alpha.4; the surface in this model does not infiltrate, so water ponds in low ground.\label{fig:swmmvis}](figures/swmmvis_3d.png)
 
-![Relative depth error against exact shallow-water solutions [@delestre2013swashes], by test case and solver: SWMM 5 dynamic wave, the engine's dynamic-wave variants (DW, DW-SI, DW-VJ), its 1D finite-volume solver (FV) and its 2D solver. Crosses mark cases outside the suite's tolerance. The channel-bend cases are graded against a 2D run, not an exact solution. Nightly run of 17 December 2026 at reduced resolution.\label{fig:verification}](figures/verification_matrix.png)
+![Relative depth error (%) against exact shallow-water solutions [@delestre2013swashes], by case and solver: SWMM 5.2.4, the engine's dynamic wave (DW) and its semi-implicit variant (DW-SI), and its 1D and 2D finite-volume (FV) solvers at first and second order. Crosses mark cases outside the suite's tolerance. Full resolution, 6.0.0-alpha.4, December 2026.\label{fig:verification}](figures/verification_matrix.png)
 
 # Research impact statement
 
@@ -205,8 +215,7 @@ hundred commits record such assistance in their history. This manuscript was
 drafted with the same assistance. The authors reviewed, edited and take
 responsibility for all code and text. AI-assisted changes pass the same review
 and gates as any other change: unit tests, regression against SWMM 5, and the analytical and experimental benchmarks, whose references are
-independent of the code under test. Details are in `AI_USAGE.md` in the
-repository.
+independent of the code under test.
 
 # Acknowledgements
 
