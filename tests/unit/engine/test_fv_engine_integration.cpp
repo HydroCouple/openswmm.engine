@@ -4085,7 +4085,8 @@ TEST(FvEngine, Order2LakeAtRestSettles) {
  */
 TEST(FvEngine, Order2IsTheSameHoweverTheChannelIsCut) {
     const int n = 12;
-    auto run = [&](bool vj, int reversed, const std::string& tag) { // reversed: 0 none, 1 odd, 2 all
+    auto run = [&](bool vj, int reversed,
+                   const std::string& tag) { // reversed: 0 none, 1 odd, 2 all
         const std::string inp = outDir() + "/" + tag + ".inp";
         {
             std::ofstream os(inp);
@@ -4141,12 +4142,14 @@ TEST(FvEngine, Order2IsTheSameHoweverTheChannelIsCut) {
         int reversed;
         const char* tag;
     };
-    for (const Case& c : {Case{false, 0, "order2_cut_ordinary"}, Case{false, 1, "order2_cut_ordinary_odd"},
-                          Case{false, 2, "order2_cut_ordinary_all"}, Case{true, 1, "order2_cut_vj_odd"},
-                          Case{true, 2, "order2_cut_vj_all"}}) {
+    for (const Case& c :
+         {Case{false, 0, "order2_cut_ordinary"}, Case{false, 1, "order2_cut_ordinary_odd"},
+          Case{false, 2, "order2_cut_ordinary_all"}, Case{true, 1, "order2_cut_vj_odd"},
+          Case{true, 2, "order2_cut_vj_all"}}) {
         const std::vector<double> v = run(c.vj, c.reversed, c.tag);
         for (int i = 0; i < n; ++i)
-            EXPECT_NEAR(v[static_cast<std::size_t>(i)] / ref[static_cast<std::size_t>(i)], 1.0, 1e-4)
+            EXPECT_NEAR(v[static_cast<std::size_t>(i)] / ref[static_cast<std::size_t>(i)], 1.0,
+                        1e-4)
                 << c.tag << ", conduit " << i;
     }
 }

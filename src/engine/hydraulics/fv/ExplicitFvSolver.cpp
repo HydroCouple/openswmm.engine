@@ -1832,8 +1832,8 @@ void ExplicitFvSolver::reconstructState() {
             for (const int f : {mesh_->cell_face0[uc], mesh_->cell_face1[uc]}) {
                 const auto uf = static_cast<std::size_t>(f);
                 const bool is_left = mesh_->face_cl[uf] == c;
-                const double dir = static_cast<double>(is_left ? mesh_->face_dir_l[uf]
-                                                               : mesh_->face_dir_r[uf]);
+                const double dir =
+                    static_cast<double>(is_left ? mesh_->face_dir_l[uf] : mesh_->face_dir_r[uf]);
                 const int end = ((is_left ? dir : -dir) > 0.0) ? 1 : 0;
                 const int across = is_left ? mesh_->face_cr[uf] : mesh_->face_cl[uf];
                 if (across >= 0) {
