@@ -2155,7 +2155,7 @@ private:
         std::vector<int> pending_surface;
         struct Fired {
             int cell;
-            double time, dt; ///< this firing's own interval (source cells split at knots)
+            double time, dt;     ///< this firing's own interval (source cells split at knots)
             double return_depth; ///< water it sent to the surface, m
         };
         std::vector<Fired> fired; ///< firings to report to countFiring()
