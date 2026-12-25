@@ -1567,7 +1567,10 @@ struct ThermalSurfaceSession {
         if (mesh_output) {
             std::filesystem::remove(p.string() + ".h5");
             deck += "\n[2D_OPTIONS]\nREPORT_2D YES\nOUTPUT_FILE " + (p.string() + ".h5") +
-                    "\nOUTPUT_PRECISION FLOAT64\nREPORT_2D_VARIABLES DEPTH HEAT\n";
+                    "\nOUTPUT_PRECISION FLOAT64\nREPORT_2D_VARIABLES DEPTH HEAT\n"
+                    // Compressed chunks vary in size, so a restarted writer may place them
+                    // elsewhere in the file. compare() needs identical file bytes.
+                    "OUTPUT_COMPRESSION 0\n";
         }
         deck += extra_input;
         write(p.string() + ".inp", deck);
