@@ -29,6 +29,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -110,7 +111,9 @@ void write_deck(const std::string& path, const DeckSpec& s) {
     // virtual surcharge volume — recorded parity gap, separate work item —
     // which would make this gate measure that instead of the flag.)
     f << "\n[STORAGE]\n;;Name Elev Ymax Y0 Shape\n"
-      << "J1 0.0 12.0 0 FUNCTIONAL 0 0 100 0 0\n\n"
+      // Without the reversing stage J1 starts at 3 ft: from empty, the outfall
+      // stage fills it backwards for the first 30 s, which IS backflow.
+      << "J1 0.0 12.0 " << (s.reversing ? "0" : "3") << " FUNCTIONAL 0 0 100 0 0\n\n"
       << "[OUTFALLS]\n;;Name Elev Type StageData Gated\n"
       << "O1 -0.5 TIMESERIES stage_ts NO\n"
       << "O2 -0.5 FREE NO\n\n"
@@ -143,6 +146,7 @@ struct RunResult {
     double o1_conc = -1.0;         ///< TRC at the outfall, end of run
     double j1_age = -1.0;          ///< seconds
     double o1_age = -1.0;          ///< seconds
+    double min_link_flow = 1.0e30; ///< cfs, over all links and steps (< 0 = backflow)
     std::vector<double> node_conc; ///< full array, inertness compare
     std::vector<double> link_conc;
     std::vector<double> node_age;
@@ -188,6 +192,9 @@ RunResult run_deck(const std::string& tag, const DeckSpec& s) {
             swmm_engine_destroy(e);
             return r;
         }
+        for (int l = 0; l < ctx.n_links(); ++l)
+            r.min_link_flow =
+                std::min(r.min_link_flow, ctx.links.flow[static_cast<std::size_t>(l)]);
     } while (elapsed > 0.0 && ++guard < 200000);
     swmm_engine_end(e);
 
@@ -345,6 +352,7 @@ TEST(OutfallBackflowQuality, InertWithoutBackflow) {
     const RunResult rl = run_deck("_obq_inert_last", last);
     const RunResult rz = run_deck("_obq_inert_zero", zero);
     ASSERT_TRUE(rl.ok && rz.ok);
+    ASSERT_GT(rl.min_link_flow, 0.0) << "an outfall supplied or idled — deck premise broken";
     EXPECT_TRUE(bitwise_equal(rl.node_conc, rz.node_conc));
     EXPECT_TRUE(bitwise_equal(rl.link_conc, rz.link_conc));
     EXPECT_TRUE(bitwise_equal(rl.node_age, rz.node_age));

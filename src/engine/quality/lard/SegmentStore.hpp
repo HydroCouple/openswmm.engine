@@ -322,6 +322,35 @@ public:
     }
 
     /**
+     * @brief Take seepage and evaporation from every segment in proportion to its volume.
+     * @param[in] l Link index. @param[in] seep Seeped water, ft3, leaving with its solute.
+     * @param[in] evap Evaporated water, ft3, leaving the solute behind.
+     * @param[in] concentrates Predicate row -> true when evaporation concentrates that row.
+     * @param[in,out] mass_out Receives the seeped mass per row.
+     */
+    template <class Keep>
+    void lose(int l, double seep, double evap, Keep concentrates, double* mass_out) {
+        const double v = total_volume(l);
+        if (!(v > 0.0))
+            return;
+        const double fs = std::min(1.0, seep / v);
+        // A trace of water stays so that evaporation never strands solute.
+        const double fe = std::min(1.0 - 1.0e-6, fs < 1.0 ? evap / (v * (1.0 - fs)) : 0.0);
+        for (int i = 0; i < count(l); ++i) {
+            double& sv = vol_[phys(l, i)];
+            for (int s = 0; s < ns_; ++s) {
+                double& c = conc_[cidx(l, i, s)];
+                mass_out[s] += sv * fs * c;
+                if (concentrates(s))
+                    c /= 1.0 - fe;
+            }
+            sv *= (1.0 - fs) * (1.0 - fe);
+        }
+        if (fs >= 1.0)
+            clear_link(l);
+    }
+
+    /**
      * @brief §4.4 flow reversal: front becomes back, in place.
      *
      * @details Reverse live segment water and species tuple order in place.

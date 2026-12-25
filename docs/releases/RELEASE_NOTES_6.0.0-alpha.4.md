@@ -15,6 +15,7 @@ Many fixes in this release change results. Rerun a model before comparing it wit
 - **Evaporation on pervious areas.** Infiltration now sees the ponded depth left after evaporation.
 - **Climate files.** Daily temperature extremes become sub-daily temperatures without a jump at midnight.
 - **Pollutant decay.** `Kdecay` was applied 86,400 times too fast.
+- **Pollutant mass.** `QUALITY_SOLVER EULERIAN_ARD` and `LAGRANGIAN` lost or made pollutant, up to 62% of the load on the benchmark models. They now conserve it, so their concentrations and loads change. The default solver does not change.
 - **Inflow factors.** `Mfactor` in `[INFLOWS]` now applies only to MASS rows, as in SWMM 5.
 - **Street inlets.** Models whose capture nodes flood, or whose sewer nodes reach street level, change.
 
@@ -80,6 +81,7 @@ The engine moved from the MIT license to the **Apache License 2.0**. If you redi
 
 - The water a coupled junction spills onto the 2D surface is capped per routing step, so for a small shaft it depends on `ROUTING_STEP` ([#357](https://github.com/HydroCouple/openswmm.engine/issues/357)).
 - Local time stepping is off for finite-volume runs with `FV_TIME_INTEGRATION RK2`; the report warns when it applies.
+- `QUALITY_SOLVER EULERIAN_ARD` does not apply a node's treatment to the inflow it receives from a conduit. Use another quality solver for such models.
 - With `CLOSURE CLOSED_FORM`, a water table rising under still soil peaks lower than the full Richards solution.
 - The latest changes to the shared GPU solver have not yet been run on a CUDA device.
 

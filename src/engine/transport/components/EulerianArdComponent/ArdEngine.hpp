@@ -68,6 +68,7 @@
 #include <string>
 #include <vector>
 
+#include "../../../quality/TransportFlows.hpp"
 #include "../../../hydraulics/fv/FvKernels.hpp"
 #include "../../../hydraulics/fv/NetworkMeshData.hpp"
 #include "../../../data/ChannelThermalData.hpp"
@@ -95,7 +96,7 @@ public:
      * nodes.qual_mass_in / qual_vol_in (the QualitySolver loader stage). Post-condition:
      * links.conc, nodes.conc updated; pollutant old arrays capture entry values.
      */
-    void step(SimulationContext& ctx, double dt);
+    void step(SimulationContext& ctx, double dt, const std::vector<double>& flood_loss = {});
 
     /**
      * @brief Read successful mesh/state initialization flag.
@@ -129,6 +130,16 @@ public:
     /// Total species mass currently held (cells + node stores), one entry per
     /// species — the conservation ledger the unit gates check.
     std::vector<double> totalMass(const SimulationContext& ctx) const;
+
+    /**
+     * @brief Take water that left the system at a node out of its store.
+     * @param[in] node Node index. @param[in] volume Water that left, ft3.
+     * @param[in] all True at an outfall or terminal node, which stores nothing: the whole store
+     * leaves.
+     * @return Water actually taken, ft3. It carries the store's published concentration, so the
+     * caller's ledger books exactly the mass removed here.
+     */
+    double withdraw(int node, double volume, bool all);
     std::vector<ChannelThermalRegion> thermalRegions() const;
     std::string applyThermalIncrements(SimulationContext&,
                                        const std::vector<ChannelThermalIncrement>&);
@@ -173,6 +184,10 @@ private:
     // self-consistent between substeps).
     std::vector<double> node_mass_;
     std::vector<double> node_vol_;
+    quality::TransportFlows flows_; ///< Link flows that balance the node stores this step.
+    std::vector<double> node_mix_;  ///< Concentration of each node's mixed water this substep.
+    std::vector<double> node_need_; ///< Water each node gives away this substep, ft3 (scratch).
+    std::vector<double> cell_seep_, cell_evap_; ///< Loss per length, ft2/s; empty when none.
 
     // Lateral loads at VIRTUAL junctions (plans/VJ_LATERAL_INFLOW_PLAN_
     // 2026-09-04.md §E4). A virtual junction owns no faces — its conduits

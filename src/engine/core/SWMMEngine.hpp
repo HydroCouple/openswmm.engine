@@ -1937,6 +1937,11 @@ private:
      */
     void updateRoutingMassBalance(double dt_routing) noexcept;
 
+    /// True when a node's overflow leaves the system, false when it stays as ponded water.
+    bool overflowIsLoss(int j) const;
+    /// Water each node loses for good through its rim this step, ft3/s (transport solvers).
+    std::vector<double> nodeFloodLoss() const;
+
     /**
      * @brief Compute final storage volumes for runoff and routing mass balance.
      */

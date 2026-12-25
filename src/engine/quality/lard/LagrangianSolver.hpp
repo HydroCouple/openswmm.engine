@@ -100,6 +100,7 @@
 #include <limits>
 #include <cstdint>
 #include <vector>
+#include "../TransportFlows.hpp"
 #include "../../core/CompletedSourceArchive.hpp"
 
 #include "../../core/SimulationContext.hpp"
@@ -416,7 +417,8 @@ public:
      * interval. Internal routines allocate/mutate progressively, exceptions retain partial work.
      * No hydraulic water/engine clock advance or concurrent owner use.
      */
-    void step(SimulationContext& ctx, double dt_routing) {
+    void step(SimulationContext& ctx, double dt_routing,
+              const std::vector<double>& flood_loss = {}) {
         // X4/H7b: the age and temperature rows ride the segments after
         // the pollutants — age published to water_age_state (seconds),
         // temperature to heat_state (degC) — rather than the np-strided
@@ -426,18 +428,24 @@ public:
         const int ns = L.ns;
         if (ns <= 0)
             return;
-        if (!initialized_)
+        if (!initialized_) {
             init(ctx);
+            // The opening storage is what this solver starts from, junction stores included.
+            auto& opening = ctx.mass_balance.qual_routing_init;
+            for (std::size_t p = 0; p < opening.size(); ++p)
+                opening[p] = totalMass(ctx, static_cast<int>(p));
+        }
 
         const int nl = ctx.n_links();
         auto& links = ctx.links;
 
         // ---- 0. Flow reversal (§4.4) — once per routing step: the flow
         //      solution is constant within it. -----------------------------
+        flows_.update(ctx, node_store_, flood_loss, dt_routing, [](std::size_t) { return false; });
         bool topo_dirty = false;
         for (int l = 0; l < nl; ++l) {
             const auto ul = static_cast<std::size_t>(l);
-            const double q = links.flow[ul];
+            const double q = flows_[ul];
             if (std::abs(q) <= kTinyFlow)
                 continue;
             const std::int8_t sign = (q >= 0.0) ? 1 : -1;
@@ -464,6 +472,34 @@ public:
         const double frac = 1.0 / static_cast<double>(nsub);
         for (int sub = 0; sub < nsub; ++sub)
             substep(ctx, dt, frac, sub * frac);
+
+        // Storage losses over the step (volumes): seepage takes its solute along, evaporation
+        // leaves it in the store.
+        const auto& st = ctx.node_subtypes.storages;
+        for (int n = 0; n < ctx.n_nodes(); ++n) {
+            const int row = ctx.node_subtypes.storage_row(n);
+            if (row < 0)
+                continue;
+            const auto un = static_cast<std::size_t>(n);
+            const auto ur = static_cast<std::size_t>(row);
+            const double seeped = withdraw(n, st.exfil_loss[ur], false);
+            double& v = node_store_[un];
+            const double evap = std::min(v * (1.0 - 1.0e-6), std::max(0.0, st.evap_loss[ur]));
+            for (int p = 0; p < np; ++p) {
+                double& c =
+                    ctx.nodes.conc[un * static_cast<std::size_t>(np) + static_cast<std::size_t>(p)];
+                if (seeped > 0.0)
+                    ctx.mass_balance.qual_routing_seep[static_cast<std::size_t>(p)] += seeped * c;
+                if (evap > 0.0)
+                    c *= v / (v - evap);
+            }
+            if (evap > 0.0 && L.msx_first >= 0) {
+                const auto nsp = static_cast<std::size_t>(ns - L.msx_first);
+                for (std::size_t sp = 0; sp < nsp; ++sp)
+                    ctx.reactions.msx_node_conc[un * nsp + sp] *= v / (v - evap);
+            }
+            v -= std::max(0.0, evap);
+        }
 
         // H2/H3/H6b under LARD: surface + radiative fluxes and the bed
         // pair, once per routing step (the ARD slot), applied to the
@@ -525,18 +561,45 @@ public:
         // ---- 1. DRAIN (all conduits, before any node mixes) ---------------
         scratch_.assign(static_cast<std::size_t>(ns), 0.0);
         treat_cin_.assign(static_cast<std::size_t>(np > 0 ? np : 0), 0.0);
+        node_need_.assign(static_cast<std::size_t>(nn), 0.0);
         for (int l = 0; l < nl; ++l) {
             const auto ul = static_cast<std::size_t>(l);
             if (links.type[ul] != LinkType::CONDUIT)
                 continue;
-            const double q = std::abs(links.flow[ul]);
+            const double q = std::abs(flows_[ul]);
             const int dn = downstreamNode(ctx, l);
             const int up = upstreamNode(ctx, l);
+            through_[ul] = backfill_[ul] = need_[ul] = 0.0;
 
-            if (q > kTinyFlow && dn >= 0) {
+            // Water leaving the downstream end. Kinematic wave reports the flow there; the other
+            // routers report it mid-conduit, so half of what the conduit gains or loses is taken
+            // off it. A negative result is water the downstream node pushes back in.
+            const int row = ctx.link_subtypes.conduit_row(l);
+            const auto ur = static_cast<std::size_t>(std::max(row, 0));
+            const auto& cd = ctx.link_subtypes.conduits;
+            const double barrels = row >= 0 ? std::max(cd.barrels[ur], 1) : 0.0;
+            const double seep = row >= 0 ? cd.seep_loss_rate[ur] * barrels * dt : 0.0;
+            const double evap = row >= 0 ? cd.evap_loss_rate[ur] * barrels * dt : 0.0;
+            double out = (q > kTinyFlow) ? q * dt : 0.0;
+            if (ctx.options.routing_model != RoutingModel::KINWAVE)
+                out -= 0.5 * ((links.volume[ul] - links.old_volume[ul]) * frac + seep + evap);
+
+            if (out > 0.0 && dn >= 0) {
                 std::fill(scratch_.begin(), scratch_.end(), 0.0);
-                const double drained = store_.drain_back(l, q * dt, scratch_.data());
+                const double drained = store_.drain_back(l, out, scratch_.data());
                 addToLedger(dn, drained, scratch_.data(), ns);
+                // More water than the conduit held: the rest passes through from the upstream
+                // node within the step (MIX below).
+                through_[ul] = std::max(0.0, out - drained);
+            }
+            if (seep > 0.0 || evap > 0.0) {
+                std::fill(scratch_.begin(), scratch_.end(), 0.0);
+                store_.lose(
+                    l, std::max(0.0, seep), std::max(0.0, evap),
+                    [&](int s) { return s != L.age_row && s != L.temp_row; }, scratch_.data());
+                for (int p = 0; p < np; ++p)
+                    ctx.mass_balance.qual_routing_seep[static_cast<std::size_t>(p)] +=
+                        scratch_[static_cast<std::size_t>(p)];
             }
             // Volume reconciliation: the slab must sum to links.volume.
             // A shortfall is filled at RELEASE with upstream water; an
@@ -548,20 +611,30 @@ public:
                 std::fill(scratch_.begin(), scratch_.end(), 0.0);
                 const double shed = store_.drain_front(l, v_rem - v_new, scratch_.data());
                 addToLedger(up, shed, scratch_.data(), ns);
+            } else if (v_new > v_rem) {
+                if (out < 0.0 && dn >= 0)
+                    backfill_[ul] = std::min(-out, v_new - v_rem);
+                need_[ul] = v_new - v_rem - backfill_[ul];
             }
+            if (up >= 0)
+                node_need_[static_cast<std::size_t>(up)] += need_[ul] + through_[ul];
+            if (dn >= 0)
+                node_need_[static_cast<std::size_t>(dn)] += backfill_[ul];
+        }
+        for (int l = 0; l < nl; ++l) {
+            const auto ul = static_cast<std::size_t>(l);
+            const double q = std::abs(flows_[ul]);
+            const int up = upstreamNode(ctx, l);
+            if (links.type[ul] != LinkType::CONDUIT && q > kTinyFlow && up >= 0)
+                node_need_[static_cast<std::size_t>(up)] += q * dt;
         }
 
         // ---- 2. MIX in topo order, passthrough zero-volume links ----------
         for (const int n : topo_) {
             const auto un = static_cast<std::size_t>(n);
-            // The node's mixed STORE (node::storeVolume): the routers book
-            // nodes.volume in legacy's convention, 0 for a junction below
-            // its rim, but the store this solver mixes into is the water
-            // the continuity equation attributes to the node.
-            const double routing_old =
-                node::storeVolume(nodes, n, nodes.old_depth[un], nodes.old_volume[un]);
-            const double routing_new = node::storeVolume(nodes, n);
-            const double v_old = routing_old + start_fraction * (routing_new - routing_old);
+            // The node's store is the water its own transfers left in it, not the router's
+            // volume: resetting it to that volume dropped or made the difference's mass.
+            const double v_old = node_store_[un];
             const double v_in = node_vol_in_[un];
             // OUTFALL_BACKFLOW_QUALITY ZERO: an outfall taking no volume
             // inflow this substep is a fresh boundary — its held state
@@ -570,6 +643,14 @@ public:
             const bool zero_bf = ctx.options.outfall_backflow_zero &&
                                  nodes.type[un] == NodeType::OUTFALL &&
                                  v_in + nodes.qual_vol_in[un] * frac <= 0.0;
+            // What the node is about to give away can exceed what it holds, because the routers
+            // do not balance a node to the last drop. The rest is water the hydraulics made: it
+            // carries no solute, and age and temperature as held. At an outfall it is backflow,
+            // which brings the held quality in from outside.
+            const double v_mix = v_old + v_in + nodes.qual_vol_in[un] * frac;
+            const double denom = std::max(v_mix, node_need_[un]);
+            const double extra = denom - v_mix;
+            const bool backflow = nodes.type[un] == NodeType::OUTFALL && !zero_bf;
 
             for (int s = 0; s < ns; ++s) {
                 // H7a: identity by INDEX, not by threshold. `s >= np` was
@@ -630,7 +711,15 @@ public:
                         quality::bookNegativeSourceClamp(ctx, n, s, -m);
                     m = 0.0;
                 }
-                const double denom = v_old + v_in + nodes.qual_vol_in[un] * frac;
+                if (extra > 0.0 && (is_age || is_temp || backflow)) {
+                    m += st_old * extra;
+                    if (!is_age && !is_temp && !is_msx)
+                        ctx.mass_balance.qual_routing_ex_in[static_cast<std::size_t>(s)] +=
+                            st_old * extra;
+                }
+                // Water left at a fresh boundary leaves with its solute.
+                if (zero_bf && !is_age && !is_temp && !is_msx)
+                    ctx.mass_balance.qual_routing_outflow[static_cast<std::size_t>(s)] += m;
                 // ALWAYS divide by the full denominator. m/denom is a convex
                 // combination of st_old and the arriving values, so it can
                 // never exceed its inputs; the fallback this replaces
@@ -657,6 +746,7 @@ public:
                 node_mass_in_[li] = 0.0; // consumed; cycle residue carries
             }
             node_vol_in_[un] = 0.0;
+            node_store_[un] = zero_bf ? 0.0 : denom - node_need_[un];
 
             // P2.3: [TREATMENT] applies HERE — to the freshly mixed node
             // state, BEFORE the passthrough and RELEASE below draw it: the
@@ -676,7 +766,16 @@ public:
                         (v_in_total > 1.0e-12)
                             ? std::max(0.0, treat_cin_[static_cast<std::size_t>(p)]) / v_in_total
                             : 0.0;
+                // The evaluator books removal from the router's volumes; book what this node's
+                // water actually lost instead.
+                const auto unp = static_cast<std::size_t>(np);
+                const auto reacted = ctx.mass_balance.qual_routing_reacted;
+                treat_c0_.assign(nodes.conc.begin() + static_cast<std::ptrdiff_t>(un * unp),
+                                 nodes.conc.begin() + static_cast<std::ptrdiff_t>((un + 1) * unp));
                 quality::applyNodeTreatment(ctx, n, dt, v_in_total / dt, treat_cin_.data());
+                for (std::size_t p = 0; p < unp; ++p)
+                    ctx.mass_balance.qual_routing_reacted[p] =
+                        reacted[p] + (treat_c0_[p] - nodes.conc[un * unp + p]) * denom;
             }
 
             // Zero-volume passthrough (§2.4): outgoing pump/orifice/weir/
@@ -684,10 +783,9 @@ public:
             // within this step — the property the topo order exists for.
             for (const int l : node_out_links_[un]) {
                 const auto ul = static_cast<std::size_t>(l);
-                if (links.type[ul] == LinkType::CONDUIT)
-                    continue;
-                const double q = std::abs(links.flow[ul]);
-                if (q <= kTinyFlow)
+                const bool conduit = links.type[ul] == LinkType::CONDUIT;
+                const double q = std::abs(flows_[ul]);
+                if (conduit ? through_[ul] <= 0.0 : q <= kTinyFlow)
                     continue;
                 const int dn = downstreamNode(ctx, l);
                 if (dn < 0)
@@ -717,7 +815,7 @@ public:
                                                     static_cast<std::size_t>(sp)] = c;
                     }
                 }
-                addToLedgerRate(dn, q * dt, scratch_.data(), ns);
+                addToLedgerRate(dn, conduit ? through_[ul] : q * dt, scratch_.data(), ns);
             }
         }
 
@@ -726,27 +824,18 @@ public:
             const auto ul = static_cast<std::size_t>(l);
             if (links.type[ul] != LinkType::CONDUIT)
                 continue;
-            const int up = upstreamNode(ctx, l);
-            const double need = links.volume[ul] - store_.total_volume(l);
-            release_vol_[ul] = (need > 0.0) ? need : 0.0; // X3b: RWPT's V_in
-            if (need <= 0.0 || up < 0)
-                continue;
-            const auto uu = static_cast<std::size_t>(up);
-            for (int p = 0; p < np; ++p)
-                scratch_[static_cast<std::size_t>(p)] =
-                    nodes.conc[uu * static_cast<std::size_t>(np) + static_cast<std::size_t>(p)];
-            if (age)
-                scratch_[static_cast<std::size_t>(L.age_row)] = ws.node_age[uu];
-            if (heat)
-                scratch_[static_cast<std::size_t>(L.temp_row)] = hs.node_temp[uu];
-            if (L.msx_first >= 0) { // L3
-                const int nsp = ns - L.msx_first;
-                for (int sp = 0; sp < nsp; ++sp)
-                    scratch_[static_cast<std::size_t>(L.msx_first + sp)] =
-                        ctx.reactions.msx_node_conc[uu * static_cast<std::size_t>(nsp) +
-                                                    static_cast<std::size_t>(sp)];
+            release_vol_[ul] = need_[ul]; // X3b: RWPT's V_in
+            const int up = upstreamNode(ctx, l), dn = downstreamNode(ctx, l);
+            if (need_[ul] > 0.0 && up >= 0) {
+                nodeState(ctx, L, up, scratch_.data());
+                store_.push_front(l, need_[ul], scratch_.data());
             }
-            store_.push_front(l, need, scratch_.data());
+            if (backfill_[ul] > 0.0) { // backwater enters at the downstream end
+                nodeState(ctx, L, dn, scratch_.data());
+                store_.reverse(l);
+                store_.push_front(l, backfill_[ul], scratch_.data());
+                store_.reverse(l);
+            }
         }
 
         // ---- 3b. RWPT dispersion (X3b) — on the substep's FINAL segment
@@ -763,7 +852,7 @@ public:
                 const auto ul = static_cast<std::size_t>(l);
                 if (links.type[ul] != LinkType::CONDUIT)
                     continue;
-                const double q = std::abs(links.flow[ul]);
+                const double q = std::abs(flows_[ul]);
                 if (q <= kTinyFlow)
                     continue;
                 const int row = ctx.link_subtypes.conduit_row(l);
@@ -795,7 +884,7 @@ public:
             for (int n = 0; n < nn; ++n) {
                 const auto idx = static_cast<std::size_t>(n) * static_cast<std::size_t>(np) +
                                  static_cast<std::size_t>(p);
-                const double v = node::storeVolume(nodes, n);
+                const double v = node_store_[static_cast<std::size_t>(n)];
                 removed += nodes.conc[idx] * (1.0 - f) * v;
                 nodes.conc[idx] *= f;
             }
@@ -944,7 +1033,55 @@ public:
         nodes.conc_old = nodes.conc;
     }
 
+    /**
+     * @brief Take water that left the system at a node out of its store.
+     * @param[in] n Node index. @param[in] volume Water that left, ft3.
+     * @param[in] all True at an outfall or terminal node, which stores nothing.
+     * @return Water actually taken, ft3; it carries the node's published concentration.
+     */
+    double withdraw(int n, double volume, bool all) {
+        const auto un = static_cast<std::size_t>(n);
+        if (!initialized_ || un >= node_store_.size())
+            return 0.0;
+        const double held = node_store_[un];
+        const double taken = all ? held : std::min(held, std::max(0.0, volume));
+        node_store_[un] = held - taken;
+        return taken;
+    }
+    /// Mass of pollutant @p p in the conduits, the node stores and transfers still under way.
+    double totalMass(const SimulationContext& ctx, int p) const {
+        const auto ns = static_cast<std::size_t>(store_.species());
+        const auto np = static_cast<std::size_t>(ctx.n_pollutants()),
+                   up = static_cast<std::size_t>(p);
+        double m = 0.0;
+        for (int l = 0; l < ctx.n_links(); ++l)
+            for (int i = 0; i < store_.count(l); ++i)
+                m += store_.seg_volume(l, i) * store_.seg_conc(l, i, p);
+        for (std::size_t n = 0; n < node_store_.size(); ++n)
+            m += node_store_[n] * ctx.nodes.conc[n * np + up] + node_mass_in_[n * ns + up];
+        return m;
+    }
+
 private:
+    /// Copy a node's mixed state into one value per carried row.
+    static void nodeState(const SimulationContext& ctx, const SpeciesRowLayout& L, int n,
+                          double* out) {
+        const auto un = static_cast<std::size_t>(n);
+        for (int p = 0; p < L.np; ++p)
+            out[p] =
+                ctx.nodes.conc[un * static_cast<std::size_t>(L.np) + static_cast<std::size_t>(p)];
+        if (L.age_row >= 0)
+            out[L.age_row] = ctx.water_age_state.node_age[un];
+        if (L.temp_row >= 0)
+            out[L.temp_row] = ctx.heat_state.node_temp[un];
+        if (L.msx_first >= 0) {
+            const int nsp = L.ns - L.msx_first;
+            for (int sp = 0; sp < nsp; ++sp)
+                out[L.msx_first + sp] =
+                    ctx.reactions.msx_node_conc[un * static_cast<std::size_t>(nsp) +
+                                                static_cast<std::size_t>(sp)];
+        }
+    }
     /**
      * @brief Archive initialized flag then validated persistent solver fields.
      * @param[in,out] a Compatible read/write completed-source archive; fixed extents already
@@ -974,7 +1111,7 @@ private:
         store_.checkpoint(a);
         rwpt_.checkpoint(a);
         a(substep_counter_, topo_, node_out_links_);
-        a.fixed(flow_sign_, node_mass_in_, node_vol_in_);
+        a.fixed(flow_sign_, node_mass_in_, node_vol_in_, node_store_);
         const int nn = int(node_vol_in_.size()), nl = int(flow_sign_.size());
         if (topo_.size() != std::size_t(nn) || node_out_links_.size() != std::size_t(nn))
             throw std::runtime_error("Invalid LARD topology shape.");
@@ -991,7 +1128,7 @@ private:
         for (auto v : flow_sign_)
             if (v < -1 || v > 1)
                 throw std::runtime_error("Invalid LARD flow direction.");
-        for (const auto* v : {&node_mass_in_, &node_vol_in_})
+        for (const auto* v : {&node_mass_in_, &node_vol_in_, &node_store_})
             for (double x : *v)
                 if (!std::isfinite(x))
                     throw std::runtime_error("Nonfinite LARD inflow receipt.");
@@ -1203,6 +1340,12 @@ private:
         treat_cin_.assign(static_cast<std::size_t>(np > 0 ? np : 0), 0.0);
         node_out_links_.assign(static_cast<std::size_t>(nn), {});
         release_vol_.assign(static_cast<std::size_t>(nl), 0.0);
+        need_ = through_ = backfill_ = release_vol_;
+        node_store_.resize(static_cast<std::size_t>(nn));
+        for (int n = 0; n < nn; ++n)
+            node_store_[static_cast<std::size_t>(n)] =
+                node::storeVolume(ctx.nodes, n, ctx.nodes.old_depth[static_cast<std::size_t>(n)],
+                                  ctx.nodes.old_volume[static_cast<std::size_t>(n)]);
         if (ctx.options.lard_rwpt)
             rwpt_.resize(nl);
 
@@ -1374,6 +1517,9 @@ private:
      * clock/ledger update; allocation may partially rebuild.
      */
     void computeTopoOrder(SimulationContext& ctx) {
+        const auto flow = [this](const SimulationContext& c, std::size_t l) {
+            return flows_.empty() ? c.links.flow[l] : flows_[l]; // none yet at init
+        };
         const int nn = ctx.n_nodes();
         const int nl = ctx.n_links();
         std::vector<int> indeg(static_cast<std::size_t>(nn), 0);
@@ -1386,7 +1532,7 @@ private:
             if (up < 0 || dn < 0)
                 continue;
             node_out_links_[static_cast<std::size_t>(up)].push_back(l);
-            if (std::abs(ctx.links.flow[ul]) > kTinyFlow)
+            if (std::abs(flow(ctx, ul)) > kTinyFlow)
                 indeg[static_cast<std::size_t>(dn)] += 1;
         }
         topo_.clear();
@@ -1404,7 +1550,7 @@ private:
             seen[static_cast<std::size_t>(n)] = 1;
             topo_.push_back(n);
             for (const int l : node_out_links_[static_cast<std::size_t>(n)]) {
-                if (std::abs(ctx.links.flow[static_cast<std::size_t>(l)]) <= kTinyFlow)
+                if (std::abs(flow(ctx, static_cast<std::size_t>(l))) <= kTinyFlow)
                     continue;
                 const int dn = downstreamNode(ctx, l);
                 if (dn >= 0 && --indeg[static_cast<std::size_t>(dn)] == 0)
@@ -1421,15 +1567,20 @@ private:
     std::vector<double> release_vol_;   ///< per-substep V_in per link (X3b)
     std::uint64_t substep_counter_ = 0; ///< D-L6 RNG key component
     std::vector<int> topo_;
+    quality::TransportFlows flows_; ///< link flows that balance the node stores this step
     std::vector<std::vector<int>> node_out_links_;
     std::vector<std::int8_t> flow_sign_;
     std::vector<double> node_mass_in_; ///< per-step ledger, mass
     std::vector<double> node_vol_in_;  ///< per-step ledger, volume
+    std::vector<double> node_store_;   ///< water each node holds, ft3
+    std::vector<double> node_need_;    ///< water each node gives away this substep, ft3
+    std::vector<double> need_, through_, backfill_; ///< per link: fill, pass-through, backwater
     std::vector<double> scratch_;      ///< np-sized work array
     /// P2.3: per-substep inflow MASS per pollutant at the node under MIX,
     /// becoming the treatment evaluator's cin — LARD's own inflow figures,
     /// because the LEGACY accumulators carry only external loads here.
     std::vector<double> treat_cin_;
+    std::vector<double> treat_c0_;  ///< Node concentrations before treatment.
     std::vector<double> msx_block_; ///< L3: per-element species block
     std::vector<double> msx_poll_;  ///< L3: pollutant context block
     bool initialized_ = false;

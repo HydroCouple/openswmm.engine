@@ -3104,7 +3104,10 @@ int SWMMEngine::step(double* elapsed_time) noexcept {
                 }
                 routing_prev_rates_[static_cast<std::size_t>(k)] = rate;
             }
-            splitQualityReport(dt_next, fv_window_totals);
+            // The transport solvers' ledger holds the mass that moved in each step; averaging
+            // neighbouring steps would misstate it whenever the step length changes.
+            splitQualityReport(dt_next,
+                               fv_window_totals || ard_.initialized() || lard_.initialized());
             if (!fv_window_totals || !between_events_)
                 accumulateNodeRoutingTotals(fv_window_totals ? dt_next : dt_next / 2.0);
         }
@@ -6355,6 +6358,12 @@ void SWMMEngine::stepRouting(double dt_routing) {
                 const bool ok = ard_.init(ctx_);
                 for (const auto& w : ard_.warnings())
                     ctx_.warnings.push_back(w);
+                // The opening storage is what this solver starts from, junction stores included.
+                if (ok) {
+                    const auto held = ard_.totalMass(ctx_);
+                    std::copy_n(held.begin(), ctx_.n_pollutants(),
+                                ctx_.mass_balance.qual_routing_init.begin());
+                }
                 if (!ok)
                     ctx_.warnings.push_back(
                         std::string("QUALITY_SOLVER EULERIAN_ARD: transport mesh "
@@ -6367,7 +6376,7 @@ void SWMMEngine::stepRouting(double dt_routing) {
             }
             if (ard_.initialized()) {
                 quality_.assembleExternalLoads(ctx_, dt_routing);
-                ard_.step(ctx_, dt_routing);
+                ard_.step(ctx_, dt_routing, nodeFloodLoss());
                 // E5b treatment interop: the legacy evaluator runs on the
                 // PUBLISHED node concentrations (same expressions, same
                 // process variables, books its own reacted losses); the
@@ -6376,8 +6385,12 @@ void SWMMEngine::stepRouting(double dt_routing) {
                 // under ARD treatment applies AFTER the reaction stage at
                 // end of step, where legacy applies it before decay.
                 if (ctx_.treatment.hasAny()) {
+                    // The evaluator books removal from the router's volumes; what
+                    // left is what the stores lose, booked by the absorb.
+                    const auto reacted = ctx_.mass_balance.qual_routing_reacted;
                     quality_.applyTreatment(ctx_, dt_routing,
                                             /*full_inflow=*/false);
+                    ctx_.mass_balance.qual_routing_reacted = reacted;
                     ard_.absorbTreatedNodeConc(ctx_);
                 }
             } else {
@@ -6390,7 +6403,7 @@ void SWMMEngine::stepRouting(double dt_routing) {
             // volume inside its topological mixing pass. Treatment and the
             // reactions component do not run here yet — warned at open.
             quality_.assembleExternalLoads(ctx_, dt_routing);
-            lard_.step(ctx_, dt_routing);
+            lard_.step(ctx_, dt_routing, nodeFloodLoss());
             // P2.3: treatment applies INSIDE the solver's MIX (per node,
             // this substep's own inflow figures, before RELEASE draws the
             // treated state) — quality::applyNodeTreatment, the seam shared
@@ -6899,7 +6912,35 @@ void SWMMEngine::splitQualityReport(double dt, bool window_totals) noexcept {
     }
 }
 
+bool SWMMEngine::overflowIsLoss(int j) const {
+    const auto uj = static_cast<std::size_t>(j);
+    if (router_.fvNative())
+        return !router_.fvNodeKeepsOverflow(j);
+    const double full_vol = (ctx_.options.routing_model == RoutingModel::FV)
+                                ? ctx_.nodes.full_volume[uj]
+                                : ctx_.nodes.rpt_full_volume[uj];
+    return ctx_.nodes.volume[uj] <= full_vol || openCrownOverflowIsLoss(j);
+}
+
+std::vector<double> SWMMEngine::nodeFloodLoss() const {
+    std::vector<double> loss(static_cast<std::size_t>(ctx_.n_nodes()), 0.0);
+    for (int j = 0; j < ctx_.n_nodes(); ++j) {
+        const auto uj = static_cast<std::size_t>(j);
+        if (ctx_.nodes.type[uj] != NodeType::OUTFALL && ctx_.nodes.overflow[uj] > 0.0 &&
+            overflowIsLoss(j))
+            loss[uj] = ctx_.nodes.overflow[uj];
+    }
+    return loss;
+}
+
 void SWMMEngine::updateRoutingMassBalance(double dt_routing) noexcept {
+    // One of the transport solvers owns the node stores this run (they start
+    // lazily, on the first quality step).
+    const bool transport_owned = ard_.initialized() || lard_.initialized();
+    const auto transportWithdraw = [this](int node, double volume, bool all) {
+        return ard_.initialized() ? ard_.withdraw(node, volume, all)
+                                  : lard_.withdraw(node, volume, all);
+    };
     // B7. Mass balance update (P8-G12: routing totals)
     //     Accumulate ALL flow paths matching legacy massbal_updateRoutingTotals
     ctx_.mass_balance.step_flooding = 0.0;
@@ -7142,16 +7183,10 @@ void SWMMEngine::updateRoutingMassBalance(double dt_routing) noexcept {
             // of phantom Flooding Loss on the coupled Bellinge 48 h run, where
             // every junction can pond) and missed a sealed bucket clamped above
             // full volume by its surcharge depth.
-            const double full_vol = (ctx_.options.routing_model == RoutingModel::FV)
-                                        ? ctx_.nodes.full_volume[uj]
-                                        : ctx_.nodes.rpt_full_volume[uj];
             // Issue #272: a junction an open channel joins keeps the water above the channel's
             // crown as volume, so its overflow is a loss whenever it cannot pond (legacy
             // node_overflowIsLoss).
-            const bool is_loss = router_.fvNative() ? !router_.fvNodeKeepsOverflow(j)
-                                                    : ctx_.nodes.volume[uj] <= full_vol ||
-                                                          openCrownOverflowIsLoss(j);
-            if (ctx_.nodes.overflow[uj] > 0.0 && is_loss) {
+            if (ctx_.nodes.overflow[uj] > 0.0 && overflowIsLoss(j)) {
                 quality_outflow = ctx_.nodes.overflow[uj];
                 quality_flooding = true;
                 ctx_.mass_balance.routing_flooding += ctx_.nodes.overflow[uj] * dt_routing;
@@ -7163,6 +7198,12 @@ void SWMMEngine::updateRoutingMassBalance(double dt_routing) noexcept {
         // the SAME system-outflow classification as water, including a
         // non-DW terminal junction and unponded flooding. An OUTFALL-only
         // pass discarded all exported mass from ejemplo-epa's terminal 50.
+        // The transport solvers keep their own node stores: take the water out of
+        // the store and book what it carried. An outfall or terminal node
+        // stores nothing, so whatever has arrived there leaves.
+        if (transport_owned && quality_outflow > 0.0)
+            quality_outflow =
+                transportWithdraw(j, quality_outflow * dt_routing, !quality_flooding) / dt_routing;
         if (quality_outflow > 0.0 && !quality_.fvTransportAccepted()) {
             auto& total = quality_flooding ? ctx_.mass_balance.qual_routing_flood
                                            : ctx_.mass_balance.qual_routing_outflow;
@@ -7184,8 +7225,10 @@ void SWMMEngine::updateRoutingMassBalance(double dt_routing) noexcept {
             ctx_.nodes.coupling_gross && uj < ctx_.nodes.coupling_spill_outflow.size()
                 ? ctx_.nodes.coupling_spill_outflow[uj]
                 : std::max(0.0, -ctx_.nodes.coupling_inflow[uj]);
-        const double lat_withdrawal =
+        double lat_withdrawal =
             spill + std::max(0.0, -(ctx_.nodes.lat_flow[uj] - ctx_.nodes.coupling_inflow[uj]));
+        if (transport_owned && lat_withdrawal > 0.0)
+            lat_withdrawal = transportWithdraw(j, lat_withdrawal * dt_routing, false) / dt_routing;
         if (lat_withdrawal > 0.0 && !quality_.fvTransportAccepted()) {
             for (int p = 0; p < np; ++p) {
                 const auto up = static_cast<std::size_t>(p);
@@ -7481,6 +7524,12 @@ void SWMMEngine::computeFinalStorage() noexcept {
                 if (idx < ctx_.links.conc.size())
                     m += ctx_.links.conc[idx] * ctx_.links.volume[uj];
             }
+            // The transport solvers know what they hold; the published means
+            // times the router's volumes are only an estimate of it.
+            if (ard_.initialized())
+                m = ard_.totalMass(ctx_)[up];
+            else if (lard_.initialized())
+                m = lard_.totalMass(ctx_, p);
             // Legacy adds the stored mass ON TOP of what
             // massbal_addToFinalStorage booked as links went dry during the
             // run (massbal.c:885); without that term the litre-or-less each

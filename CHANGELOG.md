@@ -46,6 +46,14 @@ retroactive.
   102.1 mg/L at its cell and 95.2 mg/L at the next one, although the mass balance closed. Both now
   stay within 0.1 mg/L of 100. Models whose outfalls discharge pollutants onto the mesh change; water
   results do not.
+- **`QUALITY_SOLVER EULERIAN_ARD` and `LAGRANGIAN` conserve pollutant mass.** They carried mass on
+  flows that do not balance the water of every node, and lost or made pollutant where the two
+  differed: up to 62 % of the load on the benchmark models, and far more on one green-roof model.
+  They now balance the flows first (reference manual, water quality, section 7.6), and book
+  flooding, seepage, evaporation, withdrawal and treatment from the water that leaves. Concentrations
+  and loads from these two solvers change. The default solver and the hydraulics are unchanged; the
+  quality continuity table of variable-step runs is now summed from the step totals for the two
+  solvers.
 - **`FV_ORDER 2` is carried across plain junctions.** The finite-volume reconstruction stopped at
   every ordinary junction, so the cells on both sides of it were first order. It now crosses a
   junction that joins two conduits of one section at one bed level, as it always crossed a virtual

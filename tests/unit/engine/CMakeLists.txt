@@ -268,6 +268,7 @@ add_gtest_unit(test_engine_ard
     test_ard_transport_bcs.cpp
     test_ard_e5b.cpp
     test_ard_node_store.cpp
+    test_transport_mass_balance.cpp
     test_heat_ard_binding.cpp
 )
 add_gtest_unit(test_engine_quality
