@@ -1300,6 +1300,7 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     spill_credited_.clear();
     spill_unapplied_.clear();
     spill_unapplied_warned_ = false;
+    outfall_unapplied_warned_ = false;
     fv_pending_ = {};
     fv_due_ = {};
     fv_unapplied_.clear();
@@ -4125,8 +4126,9 @@ void SurfaceRouter2D::prepareOneShotForcing(SimulationContext& ctx) {
     flushPendingBatch(ctx);
 }
 
-void SurfaceRouter2D::applyOutfallQuality(const SimulationContext& ctx) {
+void SurfaceRouter2D::applyOutfallQuality(SimulationContext& ctx) {
     auto& discharges = outfall_exchange_.discharge_;
+    auto& credited = outfall_exchange_.discharge_credit_;
     if (!active_ || discharges.empty())
         return;
     // The batch may have advanced since the water landed: bring the pinned cells back first, as
@@ -4136,16 +4138,32 @@ void SurfaceRouter2D::applyOutfallQuality(const SimulationContext& ctx) {
     // Read the node values directly: node_row_conc_ stays the published pre-quality sample the
     // marcher and the material checkpoint hold it to.
     auto& tr = state_.transport;
-    discharge_row_.resize(static_cast<std::size_t>(tr.n_species));
-    for (const auto& d : discharges) {
+    const auto ns = static_cast<std::size_t>(tr.n_species);
+    discharge_row_.resize(ns);
+    for (std::size_t k = 0; k < discharges.size(); ++k) {
+        const auto& d = discharges[k];
         nodeRowValues(ctx, d.node, discharge_row_.data());
-        for (int sp = 0; sp < tr.n_species; ++sp) {
-            const double dm = d.volume * discharge_row_[static_cast<std::size_t>(sp)];
-            tr.cell_mass[tr.idx(sp, d.cell)] += dm;
+        for (std::size_t sp = 0; sp < ns; ++sp) {
+            // The water landed with its species at the published values; the cell takes the
+            // difference to the mixed ones.
+            double dm = d.volume * discharge_row_[sp] - credited[k * ns + sp];
+            double& mass = tr.cell_mass[tr.idx(static_cast<int>(sp), d.cell)];
+            if (!tr.signedRow(static_cast<int>(sp)) && mass + dm < 0.0) {
+                if (!outfall_unapplied_warned_) {
+                    outfall_unapplied_warned_ = true;
+                    ctx.warnings.push_back(
+                        "[2D quality] An outfall discharge's species fell below what its "
+                        "receiving cell was credited, and the cell held less than the "
+                        "difference; the remainder was not removed from the mesh.");
+                }
+                dm = -mass;
+            }
+            mass += dm;
             tr.gained_coupling[sp] += dm;
         }
     }
     discharges.clear();
+    credited.clear();
     perf::ProcessTimer t_sync(perf::ProcessPhase::surface_pinned_sync);
     solver_->syncPinnedVolumes(sim_time_);
 }

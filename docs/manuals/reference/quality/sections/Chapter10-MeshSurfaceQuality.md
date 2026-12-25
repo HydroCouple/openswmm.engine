@@ -257,10 +257,13 @@ concentration the difference is zero. A negative difference (a concentration
 that fell, or a junction that ran dry while its queue drained) is limited to
 the mass the cell holds, and the rest is warned once. Under the FV transport
 the spill keeps the pairing above. An outfall discharging onto the
-mesh puts its water on the receiving cells before the 1D quality step and
-the water's species after it, at the concentrations the 1D books the same
-outflow with, so the mesh receives the load the Outfall Loading Summary
-reports. Water arriving this way, or through an
+mesh puts its water on the receiving cells before the 1D quality step,
+carrying the node's published row values, so the surface never moves the
+water without its species. After the quality step the cells take the
+difference to the concentrations the 1D books the same outflow with, so the
+mesh receives the load the Outfall Loading Summary reports; at a steady
+concentration the difference is zero, and a negative one is limited to the
+mass the cell holds and warned once, as for a spill. Water arriving this way, or through an
 inflow boundary, is not runoff the cell produced (§10.7). Every pathway is
 ledgered per species.
 

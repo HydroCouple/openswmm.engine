@@ -394,19 +394,23 @@ public:
      * std::invalid_argument; physics/owner/allocation can throw after partial receipts, queues
      * and pending-time changes. Do not retry as an idempotent operation; serialize owners.
      * @param[in] quality_follows True when the caller runs the 1D quality step next and then
-     * applyOutfallQuality(): the outfall discharges' species wait for the mixed concentrations.
+     * applyOutfallQuality(): the outfall discharges' species, landed at the published node
+     * values, are brought to the mixed concentrations.
      */
     void advancePostRouting(SimulationContext& ctx, double dt, double t,
                             bool quality_follows = false);
 
     /**
-     * @brief Add the species of this routing step's outfall discharges, after the 1D quality step.
-     * @param[in] ctx The routing step's node concentrations, after its quality step: the 1D books
-     * each outfall's outflow at them, so the mesh receives the mass the 1D says left.
-     * @note No-op unless advancePostRouting(..., true) deferred a discharge this step. Uploads the
+     * @brief Bring the species of this routing step's outfall discharges, which landed with their
+     * water at the published node values, to the values after the 1D quality step.
+     * @param[in,out] ctx The routing step's node concentrations, after its quality step: the 1D
+     * books each outfall's outflow at them, so the mesh receives the mass the 1D says left. A
+     * cell that cannot give back a negative difference keeps the remainder, and one warning is
+     * added.
+     * @note No-op unless advancePostRouting(..., true) recorded a discharge this step. Uploads the
      * edited pinned cells, as advancePostRouting does after its own edits.
      */
-    void applyOutfallQuality(const SimulationContext& ctx);
+    void applyOutfallQuality(SimulationContext& ctx);
 
     /**
      * @brief Bring the species of the junction spills the 1D removed this routing step to what the
@@ -2130,6 +2134,8 @@ private:
     /// [s] negative spill corrections the coupling cells could not supply (concentration x m3).
     std::vector<double> spill_unapplied_;
     bool spill_unapplied_warned_ = false;
+    /// An outfall discharge's negative species correction exceeded its cell (applyOutfallQuality).
+    bool outfall_unapplied_warned_ = false;
     std::vector<int> spill_cells_; ///< applySpillQuality's edited cells
     /// True while advancePostRouting runs under FV routing with species and the 1D quality step
     /// to follow (applyFvOutflowQuality): the batch close pairs the node's coupling water.

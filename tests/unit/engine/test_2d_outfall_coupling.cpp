@@ -136,6 +136,7 @@ struct RunResult {
     double routing_outflow_m3 = 0.0; // 1D ledger: cumulative outfall discharge (m³)
     double tracked_depth = 0.0;      // peak depth (m) of the node named to run_outfall_model
     double peak_conc = 0.0;          // peak cell concentration of species 0 (native units)
+    double low_conc = 0.0;           // lowest wet-cell concentration of species 0 (0: never wet)
 };
 
 /**
@@ -218,8 +219,12 @@ RunResult run_outfall_model(const fs::path& dir, const std::string& model = buil
         }
         if (n_species > 0 &&
             swmm_2d_get_cell_conc(eng, 0, conc.data(), r.n_tri, nullptr) == SWMM_OK) {
-            for (double c : conc)
+            for (double c : conc) {
                 r.peak_conc = std::max(r.peak_conc, c);
+                // A cell at or below the dry depth reports 0.
+                if (c > 0.0)
+                    r.low_conc = r.low_conc > 0.0 ? std::min(r.low_conc, c) : c;
+            }
         }
     }
 
@@ -471,8 +476,25 @@ TEST_F(OutfallCoupling2DTest, LinklessOutfallCarriesItsPollutantOntoTheMesh) {
             case_dir, build_linkless_outfall_model(routing, 0.02, false, 0.0, 100.0), "O2");
         ASSERT_TRUE(r.ok);
         EXPECT_GT(r.outfall_in, 30.0);
-        EXPECT_NEAR(r.peak_conc, 100.0, 10.0) << "the outfall's pollutant did not reach its cell";
+        EXPECT_NEAR(r.peak_conc, 100.0, 0.1) << "the outfall's pollutant did not reach its cell";
         EXPECT_LT(std::abs(r.cont_2d), 0.05) << "2D continuity: " << r.cont_2d;
+    }
+}
+
+// A constant 100 mg/L discharge must leave every wet cell at 100 mg/L: water a cell passes on
+// carries the concentration the cell holds. The discharge's water reaches its cell before the 1D
+// quality step; when its species waited for that step while the surface advanced, the cell sent
+// water short of its species to its neighbour and kept the excess (102.1 and 95.2 mg/L).
+TEST_F(OutfallCoupling2DTest, OutfallPollutantStaysUniformAcrossTheMesh) {
+    for (const std::string routing : {"DYNWAVE", "FV"}) {
+        SCOPED_TRACE(routing);
+        const auto case_dir = dir_ / ("uniform_tss_" + routing);
+        fs::create_directories(case_dir);
+        const auto r = run_outfall_model(
+            case_dir, build_linkless_outfall_model(routing, 0.02, false, 0.0, 100.0), "O2");
+        ASSERT_TRUE(r.ok);
+        EXPECT_NEAR(r.peak_conc, 100.0, 0.1) << "a cell held more than the discharge carried";
+        EXPECT_NEAR(r.low_conc, 100.0, 0.1) << "a cell held less than the discharge carried";
     }
 }
 

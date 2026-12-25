@@ -46,6 +46,7 @@ void OutfallExchange::initialize(const MeshData& mesh, const std::vector<Couplin
     nodes_.clear();
     pending_.clear();
     discharge_.clear();
+    discharge_credit_.clear();
     prepared_dt_ = 0;
     prepared_ = false;
     ctx.surface_outfall_link_limit.clear();
@@ -198,9 +199,9 @@ void OutfallExchange::prepare(const MeshData&, const SurfaceStateData& state,
  * unchanged.
  * @param[in,out] cell_accumulated Optional mesh-sized signed m3 receipt vector, incremented per
  * cell; extents are unchecked and it must not alias active owner vectors.
- * @param[in] defer_mass When true a positive discharge's water lands now and its species wait in
- * discharge_ for applyOutfallQuality to add after the 1D quality step; false adds them here at
- * node_conc.
+ * @param[in] defer_mass Either way a positive discharge's species land with its water at
+ * node_conc. When true the discharge and those species are also recorded in discharge_ and
+ * discharge_credit_ for applyOutfallQuality to bring to the 1D's post-quality values.
  * @return True when any nonzero point exchange was applied; false otherwise. Clears prepared_
  * after normal completion, expiring unused reservations without resetting diagnostic donor
  * totals.
@@ -300,11 +301,13 @@ bool OutfallExchange::apply(const MeshData& mesh, SurfaceStateData& state,
                 q1d.any = true;
             }
             // The 1D books an outfall's outflow at the concentration its quality step mixes after
-            // this exchange; the species follow at it (SurfaceRouter2D::applyOutfallQuality).
+            // this exchange. The species still land with the water, at the published values, so
+            // the surface cannot advance the water without them; SurfaceRouter2D::
+            // applyOutfallQuality brings them to the mixed values.
             const bool deferred = volume > 0 && defer_mass && node_conc && tr.n_species > 0;
             if (deferred)
                 discharge_.push_back({c, p.node, take});
-            for (int sp = 0; sp < tr.n_species && !deferred; ++sp) {
+            for (int sp = 0; sp < tr.n_species; ++sp) {
                 double& mass = tr.cell_mass[tr.idx(sp, c)];
                 if (volume < 0) {
                     const double dm = old > 0 ? mass * (take / old) : 0;
@@ -328,6 +331,8 @@ bool OutfallExchange::apply(const MeshData& mesh, SurfaceStateData& state,
                     const double dm = ix < node_conc->size() ? take * (*node_conc)[ix] : 0;
                     mass += dm;
                     tr.gained_coupling[sp] += dm;
+                    if (deferred)
+                        discharge_credit_.push_back(dm);
                 }
             }
             state.volume[c] = old + dv;
