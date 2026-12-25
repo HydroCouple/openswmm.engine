@@ -1588,6 +1588,10 @@ private:
         int cell = -1;          ///< the other face's cell, -1 when it has none
         bool carries_u = false; ///< a far cell, and both node-face signs non-zero
         double ufac = 0.0;      ///< -s_this * s_far * dir: far cell velocity into this face's frame
+        double end = 0.0;       ///< +1 when the far face is the far cell's downstream end, else -1
+        /// The two cells share a section and a bed level here, so second-order reconstruction
+        /// is carried across the junction as it is across an interior face.
+        bool like = false;
     };
     std::vector<FaceFar> face_far_;       ///< per face; default-valued off those junctions
     std::vector<uint8_t> tpa_scratch_;    ///< previous-flag snapshot (sweep)

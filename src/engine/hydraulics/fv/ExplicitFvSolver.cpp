@@ -340,6 +340,18 @@ void ExplicitFvSolver::initialize(NetworkMeshData& mesh, NetworkStateData& state
                                     ? static_cast<double>(mesh_->face_dir_l[uof])
                                     : static_cast<double>(mesh_->face_dir_r[uof]);
             far.ufac = -s_this * s_far * odir;
+            if (far.cell >= 0) {
+                const auto uthis = static_cast<std::size_t>(mesh_->node_face_idx[up_this]);
+                const int own =
+                    (mesh_->face_cl[uthis] >= 0) ? mesh_->face_cl[uthis] : mesh_->face_cr[uthis];
+                far.end = (mesh_->face_cl[uof] >= 0) ? odir : -odir;
+                // An offset at either end puts a step in the bed between the two
+                // cells, which no slope through both of them describes.
+                far.like = far.carries_u && own >= 0 && own != far.cell &&
+                           mesh_->cell_geom[static_cast<std::size_t>(own)] ==
+                               mesh_->cell_geom[static_cast<std::size_t>(far.cell)] &&
+                           std::fabs(mesh_->face_zb[uthis] - mesh_->face_zb[uof]) < 1.0e-9;
+            }
         }
     }
 
@@ -1807,74 +1819,81 @@ void ExplicitFvSolver::reconstructState() {
         cell_ho2_[uc] = (h > k::kDryDepth && fall < 0.5 * h && !tpaCell(uc)) ? char{1} : char{0};
     }
 
-    for (int ch = 0; ch < mesh_->n_chains(); ++ch) {
-        const int b = mesh_->chain_ptr[static_cast<std::size_t>(ch)];
-        const int e = mesh_->chain_ptr[static_cast<std::size_t>(ch) + 1];
-        for (int i = b; i < e; ++i) {
-            const int c = mesh_->chain_cells[static_cast<std::size_t>(i)];
-            const auto uc = static_cast<std::size_t>(c);
-            // A cell without a stencil is FIRST order: not a second-order cell
-            // with zero slopes. The latter still bed-extrapolated its face
-            // depths under a flat surface and a flat velocity and still took
-            // the centred bed source — a scheme of neither order. Ordinary
-            // junctions end chains, so at one cell per conduit every cell was
-            // one: on the SWASHES transcritical bump FV_ORDER 2 read l1 17.8 %
-            // against 5.2 % at order 1, with MINMOD and VANLEER bit-identical
-            // because no slope was ever limited (#229).
-            if (i == b || i == e - 1 || !cell_active_[uc] || !cell_ho2_[uc]) {
-                cell_eta_slope_[uc] = 0.0;
-                cell_u_slope_[uc] = 0.0;
-                cell_ho2_[uc] = 0;
-                continue;
+    for (int c = 0; c < nc; ++c) {
+        const auto uc = static_cast<std::size_t>(c);
+        // The neighbour beyond each end of the cell and the factor that brings its
+        // velocity into this cell's frame, both read from the faces: [0] upstream,
+        // [1] downstream along the cell's OWN axis. A pass-through junction between
+        // two like conduits presents its two end cells to each other (faceSide), so
+        // it has a neighbour too; any other node face, or a wall, has none.
+        int nb[2] = {-1, -1};
+        double to_axis[2] = {0.0, 0.0};
+        if (cell_active_[uc] && cell_ho2_[uc]) {
+            for (const int f : {mesh_->cell_face0[uc], mesh_->cell_face1[uc]}) {
+                const auto uf = static_cast<std::size_t>(f);
+                const bool is_left = mesh_->face_cl[uf] == c;
+                const double dir = static_cast<double>(is_left ? mesh_->face_dir_l[uf]
+                                                               : mesh_->face_dir_r[uf]);
+                const int end = ((is_left ? dir : -dir) > 0.0) ? 1 : 0;
+                const int across = is_left ? mesh_->face_cr[uf] : mesh_->face_cl[uf];
+                if (across >= 0) {
+                    nb[end] = across;
+                    to_axis[end] = dir * static_cast<double>(is_left ? mesh_->face_dir_r[uf]
+                                                                     : mesh_->face_dir_l[uf]);
+                } else if (face_far_[uf].like && passThroughFarCell(f, mesh_->face_node[uf]) >= 0) {
+                    nb[end] = face_far_[uf].cell;
+                    to_axis[end] = dir * face_far_[uf].ufac;
+                }
             }
-            const int cm = mesh_->chain_cells[static_cast<std::size_t>(i - 1)];
-            const int cp = mesh_->chain_cells[static_cast<std::size_t>(i + 1)];
-            const auto um = static_cast<std::size_t>(cm);
-            const auto up = static_cast<std::size_t>(cp);
-            // A dry neighbour carries no usable state; falling back to first
-            // order at the wet/dry front is what keeps the front positive.
-            // Fully first order, as above: a thin film beside the front kept
-            // on the second-order face path took a bed source its faces did
-            // not balance, and the SWASHES Thacker bowl diverged on the dry
-            // bank at -1000 to -2000 ft/s (#229).
-            if (state_->cell_h[um] <= k::kDryDepth || state_->cell_h[up] <= k::kDryDepth ||
-                state_->cell_h[uc] <= k::kDryDepth) {
-                cell_eta_slope_[uc] = 0.0;
-                cell_u_slope_[uc] = 0.0;
-                cell_ho2_[uc] = 0;
-                continue;
-            }
-            const double dm = 0.5 * (mesh_->cell_dx[um] + mesh_->cell_dx[uc]);
-            const double dp = 0.5 * (mesh_->cell_dx[uc] + mesh_->cell_dx[up]);
-            const double dirc = static_cast<double>(mesh_->chain_dir[static_cast<std::size_t>(i)]);
-            const double dirm =
-                static_cast<double>(mesh_->chain_dir[static_cast<std::size_t>(i - 1)]);
-            const double dirp =
-                static_cast<double>(mesh_->chain_dir[static_cast<std::size_t>(i + 1)]);
-
-            // Deadband on the free-surface difference. eta is reconstructed
-            // from the stored area, so a lake at rest carries ulp-level noise
-            // in eta; without this the limiter turns that noise into a real
-            // slope (superbee doubles it), the momentum equation integrates the
-            // resulting face imbalance, and machine-precision lake-at-rest
-            // decays over a long run. Same reasoning — and the same 1e-12 ft
-            // threshold — as the 2D marcher's kEtaDeadband.
-            const double d_eta_m = cell_eta_[uc] - cell_eta_[um];
-            const double d_eta_p = cell_eta_[up] - cell_eta_[uc];
-            if (std::fabs(d_eta_m) < k::kEtaDeadband && std::fabs(d_eta_p) < k::kEtaDeadband) {
-                cell_eta_slope_[uc] = 0.0;
-            } else {
-                cell_eta_slope_[uc] = limitSlope(d_eta_m / dm, d_eta_p / dp, opts_.limiter) * dirc;
-            }
-
-            // u is ODD under an axis flip, so neighbours are brought into this
-            // cell's frame before differencing.
-            const double um_axis = cell_u_[um] * dirm * dirc;
-            const double up_axis = cell_u_[up] * dirp * dirc;
-            const double gm_u = (cell_u_[uc] - um_axis) / dm;
-            const double gp_u = (up_axis - cell_u_[uc]) / dp;
-            cell_u_slope_[uc] = limitSlope(gm_u, gp_u, opts_.limiter);
         }
+        const int cm = nb[0];
+        const int cp = nb[1];
+        // A cell without a stencil is FIRST order: not a second-order cell
+        // with zero slopes. The latter still bed-extrapolated its face
+        // depths under a flat surface and a flat velocity and still took
+        // the centred bed source — a scheme of neither order (#229).
+        //
+        // A dry neighbour carries no usable state; falling back to first
+        // order at the wet/dry front is what keeps the front positive.
+        // Fully first order, as above: a thin film beside the front kept
+        // on the second-order face path took a bed source its faces did
+        // not balance, and the SWASHES Thacker bowl diverged on the dry
+        // bank at -1000 to -2000 ft/s (#229).
+        if (cm < 0 || cp < 0 || state_->cell_h[static_cast<std::size_t>(cm)] <= k::kDryDepth ||
+            state_->cell_h[static_cast<std::size_t>(cp)] <= k::kDryDepth ||
+            state_->cell_h[uc] <= k::kDryDepth) {
+            cell_eta_slope_[uc] = 0.0;
+            cell_u_slope_[uc] = 0.0;
+            cell_ho2_[uc] = 0;
+            continue;
+        }
+        const auto um = static_cast<std::size_t>(cm);
+        const auto up = static_cast<std::size_t>(cp);
+        const double dm = 0.5 * (mesh_->cell_dx[um] + mesh_->cell_dx[uc]);
+        const double dp = 0.5 * (mesh_->cell_dx[uc] + mesh_->cell_dx[up]);
+
+        // Deadband on the free-surface difference. eta is reconstructed
+        // from the stored area, so a lake at rest carries ulp-level noise
+        // in eta; without this the limiter turns that noise into a real
+        // slope (superbee doubles it), the momentum equation integrates the
+        // resulting face imbalance, and machine-precision lake-at-rest
+        // decays over a long run. Same reasoning — and the same 1e-12 ft
+        // threshold — as the 2D marcher's kEtaDeadband.
+        const double d_eta_m = cell_eta_[uc] - cell_eta_[um];
+        const double d_eta_p = cell_eta_[up] - cell_eta_[uc];
+        if (std::fabs(d_eta_m) < k::kEtaDeadband && std::fabs(d_eta_p) < k::kEtaDeadband) {
+            cell_eta_slope_[uc] = 0.0;
+        } else {
+            cell_eta_slope_[uc] = limitSlope(d_eta_m / dm, d_eta_p / dp, opts_.limiter);
+        }
+
+        // u is ODD under an axis flip, so neighbours are brought into this
+        // cell's frame before differencing.
+        const double um_axis = cell_u_[um] * to_axis[0];
+        const double up_axis = cell_u_[up] * to_axis[1];
+        const double gm_u = (cell_u_[uc] - um_axis) / dm;
+        const double gp_u = (up_axis - cell_u_[uc]) / dp;
+        cell_u_slope_[uc] = limitSlope(gm_u, gp_u, opts_.limiter);
     }
 }
 
@@ -1976,6 +1995,14 @@ void ExplicitFvSolver::faceSide(int face, int cell, int node, double zstar, int 
                     eta = cell_eta_[uoc];
                     h_raw = state_->cell_h[uoc];
                     z_side = mesh_->cell_zb[uoc];
+                    if (opts_.order >= 2 && cell_ho2_[uoc]) {
+                        // The far cell's state at ITS end of the splice, as its own face
+                        // presents it, so the two faces pose the same Riemann problem.
+                        const double half = face_far_[uf].end * 0.5 * mesh_->cell_dx[uoc];
+                        z_side = mesh_->cell_zb[uoc] + mesh_->cell_dzdx[uoc] * half;
+                        eta = cell_eta_[uoc] + cell_eta_slope_[uoc] * half;
+                        h_raw = std::max(0.0, eta - z_side);
+                    }
                     node_head_ghost = false;
                 }
             }
@@ -2248,7 +2275,11 @@ void ExplicitFvSolver::computeFaceFlux(int f, bool mass_only, NodeFaceMemo* memo
                     // Through-flow continuity: inflow at the far face is outflow
                     // here; map the far cell's velocity from its face frame into
                     // this one.
-                    u_int = far.ufac * cell_u_[static_cast<std::size_t>(far.cell)];
+                    const auto ufc = static_cast<std::size_t>(far.cell);
+                    u_int = far.ufac * cell_u_[ufc];
+                    if (opts_.order >= 2 && cell_ho2_[ufc])
+                        u_int = far.ufac * (cell_u_[ufc] + cell_u_slope_[ufc] * far.end * 0.5 *
+                                                               mesh_->cell_dx[ufc]);
                 }
             }
 

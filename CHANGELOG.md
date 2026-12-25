@@ -23,6 +23,17 @@ retroactive.
 
 ## [Unreleased]
 
+- **`FV_ORDER 2` is carried across plain junctions.** The finite-volume reconstruction stopped at
+  every ordinary junction, so the cells on both sides of it were first order. It now crosses a
+  junction that joins two conduits of one section at one bed level, as it always crossed a virtual
+  junction. The slopes also had the wrong sign in conduits
+  whose bed rises along the flow. `FV_ORDER 1`, the default, is unchanged.
+- **`FV_ORDER 2` steps with RK2 unless the model says otherwise.** Forward Euler let ripples grow at
+  second order where friction is low. RK2 turns local time stepping off, so these runs take more
+  steps. `FV_TIME_INTEGRATION EULER` in the model is kept, including one written by an earlier version's
+  save. The option is now saved only when the model names it.
+  A model newly stored in a GeoPackage therefore has a different model hash than one stored by an
+  earlier version; files already stored keep theirs.
 - **A GeoPackage project keeps its own history: revisions, scenarios and milestones.** A revision is
   a stored copy of the model with a message and an author; a scenario is a named line of revisions,
   and a milestone a name that stays on one revision. A run made from the project records the revision

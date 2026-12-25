@@ -2291,7 +2291,7 @@ SWMM_ENGINE_API int swmm_options_set(SWMM_Engine engine, const char* key, const 
         else if (k == "FV_CFL")
             opt.fv.cfl = stod_strict(v);
         else if (k == "FV_ORDER")
-            opt.fv.order = stoi_strict(v);
+            opt.fv.setOrder(stoi_strict(v));
         else if (k == "FV_SLOT_CELERITY")
             opt.fv.slot_celerity = stod_strict(v);
         else if (k == "FV_PRESSURIZED_IMPLICIT") {
@@ -2360,9 +2360,9 @@ SWMM_ENGINE_API int swmm_options_set(SWMM_Engine engine, const char* key, const 
         } else if (k == "FV_TIME_INTEGRATION") {
             const std::string vu = upper_copy(v);
             if (vu == "EULER")
-                opt.fv.time_integration = openswmm::fv::TimeIntegration::EULER;
+                opt.fv.setTimeIntegration(openswmm::fv::TimeIntegration::EULER);
             else if (vu == "RK2")
-                opt.fv.time_integration = openswmm::fv::TimeIntegration::RK2;
+                opt.fv.setTimeIntegration(openswmm::fv::TimeIntegration::RK2);
             else
                 return SWMM_ERR_BADPARAM;
         } else if (k == "FV_STRUCTURE_COUPLING") {

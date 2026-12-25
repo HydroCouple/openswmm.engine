@@ -40,6 +40,7 @@
 #include <string>
 #include <vector>
 
+#include "../../../src/engine/core/FvOptionRows.hpp"
 #include "core/SWMMEngine.hpp"
 #include "openswmm/engine/openswmm_engine.h"
 #include "openswmm/engine/openswmm_model.h"
@@ -3940,12 +3941,11 @@ std::string fileBytes(const std::string& path) {
 /**
  * @brief The SWASHES Thacker bowl runs to its end at FV_ORDER 2 on a one-cell-per-conduit chain.
  *
- * 200 conduits of 2 cm over a parabolic bed, a planar surface at rest, 10 s. Every cell is a
- * chain end (ordinary junctions end chains), so no cell has a stencil; kept on the second-order
- * face path with zeroed slopes, the thin film beside the moving front took a bed source its
- * faces did not balance and the run stopped with ERROR 14 at step 145, -1409 ft/s in C0174
- * (#229). Cells without a stencil are first order now, and the run completes; its depth error
- * equals the order-1 run's.
+ * 200 conduits of 2 cm over a parabolic bed, a planar surface at rest, 10 s. When ordinary
+ * junctions ended the reconstruction no cell had a stencil; kept on the second-order face path
+ * with zeroed slopes, the thin film beside the moving front took a bed source its faces did not
+ * balance and the run stopped with ERROR 14 at step 145, -1409 ft/s in C0174 (#229). Cells
+ * without a stencil, those beside a dry one among them, are first order, and the run completes.
  */
 TEST(FvEngine, Order2ThackerBowlRunsToTheEnd) {
     const RunResult r = runOrder2Deck("thacker_planar_1d_order2.inp", "order2_thacker");
@@ -3955,21 +3955,200 @@ TEST(FvEngine, Order2ThackerBowlRunsToTheEnd) {
 }
 
 /**
- * @brief At one cell per conduit, FV_ORDER 2 is FV_ORDER 1, bit for bit.
+ * @brief FV_ORDER 2 sharpens the transcritical bump at one cell per conduit.
  *
- * The SWASHES transcritical bump, 25 conduits of 1 m. With every cell a chain end there is no
- * slope to reconstruct; the old second-order path still bed-extrapolated the face depths under a
- * flat surface and velocity and applied the centred bed source, and read l1 17.8 % against
- * 5.2 % at order 1 with MINMOD and VANLEER bit-identical (#229). Now the two decks produce the
- * same binary output.
+ * 25 conduits of 1 m joined by ordinary junctions. These junctions ended the reconstruction until
+ * 2026-12-24, so no cell had a stencil and order 2 was order 1 bit for bit; before #229 it was
+ * worse than order 1 (l1 17.8 % against 5.2 %). Now a plain junction between like conduits is
+ * crossed, and the upstream level the crest controls must come out closer to the exact one: total head
+ * E = z + h + q^2 / (2 g h^2) over a bed 0.2 m high with q = 1.53 m2/s.
  */
-TEST(FvEngine, Order2WithOneCellPerConduitMatchesOrder1) {
-    ASSERT_TRUE(runOrder2Deck("bump_transcritical_order1.inp", "order2_bump_o1").parsed);
-    ASSERT_TRUE(runOrder2Deck("bump_transcritical_order2.inp", "order2_bump_o2").parsed);
-    const std::string a = fileBytes(outDir() + "/order2_bump_o1.out"),
-                      b = fileBytes(outDir() + "/order2_bump_o2.out");
-    ASSERT_GT(a.size(), 1000u);
-    EXPECT_EQ(a, b) << "order 2 differs from order 1 where no cell has a stencil";
+TEST(FvEngine, Order2SharpensTheBumpAtOneCellPerConduit) {
+    const double q = 1.53, grav = 9.81;
+    const double hc = std::cbrt(q * q / grav), head = 0.2 + 1.5 * hc;
+    double h = head;
+    for (int i = 0; i < 100; ++i)
+        h = head - q * q / (2.0 * grav * h * h);
+    auto upstreamError = [&](const char* deck, const char* tag) {
+        const std::string inp = outDir() + "/" + tag + ".inp";
+        EXPECT_TRUE(runOrder2Deck(deck, tag).parsed);
+        openswmm::SWMMEngine engine;
+        EXPECT_EQ(engine.open(inp.c_str(), (outDir() + "/" + tag + "_s.rpt").c_str(),
+                              (outDir() + "/" + tag + "_s.out").c_str()),
+                  0);
+        EXPECT_EQ(engine.initialize(), 0);
+        EXPECT_EQ(engine.start(0), 0);
+        double elapsed = 0.0;
+        do {
+            EXPECT_EQ(engine.step(&elapsed), 0);
+        } while (elapsed > 0.0);
+        const int n = engine.context().node_names.find("N0004");
+        const double d = engine.context().nodes.depth[static_cast<std::size_t>(n)] * 0.3048;
+        EXPECT_EQ(engine.end(), 0);
+        return std::fabs(d - h);
+    };
+    const double e1 = upstreamError("bump_transcritical_order1.inp", "order2_bump_o1");
+    const double e2 = upstreamError("bump_transcritical_order2.inp", "order2_bump_o2");
+    EXPECT_LT(e2, 0.5 * e1) << "order 1 " << e1 << " m, order 2 " << e2 << " m";
+}
+
+/**
+ * @brief FV_ORDER 2 brings RK2 unless the model names an integrator, in either line order.
+ *
+ * The saved model names the integrator only when the model did, so that a model saved at order 1 and
+ * switched to order 2 later still gets RK2.
+ */
+TEST(FvEngine, Order2DefaultsToRk2UnlessTheModelNamesAnIntegrator) {
+    using openswmm::fv::TimeIntegration;
+    openswmm::fv::FvOptions a;
+    EXPECT_EQ(a.time_integration, TimeIntegration::EULER);
+    a.setOrder(2);
+    EXPECT_EQ(a.time_integration, TimeIntegration::RK2);
+    a.setOrder(1);
+    EXPECT_EQ(a.time_integration, TimeIntegration::EULER);
+
+    auto rows = [](const openswmm::fv::FvOptions& fv) {
+        openswmm::SimulationOptions o;
+        o.fv = fv;
+        std::string s;
+        for (const auto& [key, value] : openswmm::fvOptionRows(o))
+            if (key == "FV_TIME_INTEGRATION")
+                s = value;
+        return s;
+    };
+    EXPECT_EQ(rows(a), "") << "a default was saved as a choice";
+    a.setOrder(2);
+    EXPECT_EQ(rows(a), "");
+
+    openswmm::fv::FvOptions before, after;
+    before.setTimeIntegration(TimeIntegration::EULER);
+    before.setOrder(2);
+    after.setOrder(2);
+    after.setTimeIntegration(TimeIntegration::EULER);
+    for (const auto& o : {before, after}) {
+        EXPECT_EQ(o.time_integration, TimeIntegration::EULER);
+        EXPECT_EQ(rows(o), "EULER");
+    }
+}
+
+/**
+ * @brief A frictionless lake over a submerged bump stays at rest at FV_ORDER 2.
+ *
+ * The SWASHES submersed lake, 25 conduits of 1 m with four cells each, 0.5 m deep, for ten minutes. The
+ * depths are given to six decimals, so the water starts with a small slosh. Under forward Euler
+ * second order fed it until the flow reached 0.1 m3/s; it must die away.
+ */
+TEST(FvEngine, Order2LakeAtRestSettles) {
+    const std::string base = outDir() + "/order2_lake_at_rest";
+    const int n = 25;
+    {
+        std::ofstream os(base + ".inp");
+        auto z = [](int i) { return std::max(0.0, 0.2 - 0.05 * (i - 10) * (i - 10)); };
+        os << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING FV\nSTART_DATE 01/01/2026\nSTART_TIME 00:00:00\n"
+              "END_DATE 01/01/2026\nEND_TIME 00:10:00\nREPORT_STEP 00:01:00\nROUTING_STEP 0.05\n"
+              "VARIABLE_STEP 0\nMIN_SURFAREA 0.01\nMIN_SLOPE 0\nFV_MIN_CELLS 4\nFV_ORDER 2\n"
+              "[JUNCTIONS]\n";
+        for (int i = 0; i < n; ++i)
+            os << "N" << i << " " << z(i) << " 2 " << 0.5 - z(i) << " 0 0\n";
+        os << "[OUTFALLS]\nN" << n << " 0 FIXED 0.5 NO\n[CONDUITS]\n";
+        for (int i = 0; i < n; ++i)
+            os << "C" << i << " N" << i << " N" << i + 1 << " 1 1e-8 0 0 0 0\n";
+        os << "[XSECTIONS]\n";
+        for (int i = 0; i < n; ++i)
+            os << "C" << i << " RECT_OPEN 2 1 0 0 1\n";
+    }
+    openswmm::SWMMEngine engine;
+    ASSERT_EQ(
+        engine.open((base + ".inp").c_str(), (base + ".rpt").c_str(), (base + ".out").c_str()), 0);
+    ASSERT_EQ(engine.initialize(), 0);
+    ASSERT_EQ(engine.start(0), 0);
+    double elapsed = 0.0;
+    do {
+        ASSERT_EQ(engine.step(&elapsed), 0) << engine.last_error_message();
+    } while (elapsed > 0.0);
+    double q = 0.0;
+    for (double v : engine.context().links.flow)
+        q = std::max(q, std::fabs(v) * 0.0283168);
+    EXPECT_LT(q, 0.01) << "the lake is moving at " << q << " m3/s after ten minutes";
+    ASSERT_EQ(engine.end(), 0);
+}
+
+/**
+ * @brief Second order does not see how a channel is cut into conduits.
+ *
+ * One 600 ft channel over a bump, filling from dry for ten minutes at FV_ORDER 2 with two cells per
+ * conduit, cut by ordinary junctions, by virtual junctions, and by either with every other
+ * conduit, or all of them, drawn against the flow. A plain junction between like conduits is an interface and
+ * a virtual one is an interior face, so the conduits must carry the same water. The reconstruction
+ * stopped at ordinary junctions, and took its slopes with the wrong sign in a chain walked
+ * from its downstream end or crossing a reversed conduit (2026-12-24).
+ */
+TEST(FvEngine, Order2IsTheSameHoweverTheChannelIsCut) {
+    const int n = 12;
+    auto run = [&](bool vj, int reversed, const std::string& tag) { // reversed: 0 none, 1 odd, 2 all
+        const std::string inp = outDir() + "/" + tag + ".inp";
+        {
+            std::ofstream os(inp);
+            auto z = [](double x) {
+                return 5.0 - 0.004 * x + std::exp(-std::pow((x - 300.0) / 60.0, 2));
+            };
+            os << "[OPTIONS]\nFLOW_UNITS CFS\nFLOW_ROUTING FV\nSTART_DATE 01/01/2026\n"
+                  "START_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 00:10:00\n"
+                  "REPORT_STEP 00:01:00\nROUTING_STEP 0.5\nVARIABLE_STEP 0\nFV_MIN_CELLS 2\n"
+                  "FV_ORDER 2\n[JUNCTIONS]\n";
+            os.precision(12);
+            for (int i = 0; i < n; ++i)
+                if (i == 0 || !vj)
+                    os << "N" << i << " " << z(50.0 * i) << " 20 0 0 0\n";
+            if (vj) {
+                os << "[VIRTUAL_JUNCTIONS]\n";
+                for (int i = 1; i < n; ++i)
+                    os << "N" << i << " " << z(50.0 * i) << "\n";
+            }
+            os << "[OUTFALLS]\nN" << n << " " << z(50.0 * n) << " FREE NO\n[CONDUITS]\n";
+            for (int i = 0; i < n; ++i) {
+                const bool r = reversed == 2 || (reversed == 1 && i % 2 == 1);
+                os << "C" << i << " N" << (r ? i + 1 : i) << " N" << (r ? i : i + 1)
+                   << " 50 0.02 0 0 0 0\n";
+            }
+            os << "[XSECTIONS]\n";
+            for (int i = 0; i < n; ++i)
+                os << "C" << i << " RECT_OPEN 20 10 0 0 1\n";
+            os << "[INFLOWS]\nN0 FLOW \"\" FLOW 1 1 60\n[REPORT]\nLINKS ALL\n";
+        }
+        openswmm::SWMMEngine engine;
+        EXPECT_EQ(engine.open(inp.c_str(), (outDir() + "/" + tag + ".rpt").c_str(),
+                              (outDir() + "/" + tag + ".out").c_str()),
+                  0);
+        EXPECT_EQ(engine.initialize(), 0);
+        EXPECT_EQ(engine.start(0), 0);
+        double elapsed = 0.0;
+        do {
+            EXPECT_EQ(engine.step(&elapsed), 0);
+        } while (elapsed > 0.0);
+        std::vector<double> v;
+        for (int i = 0; i < n; ++i) {
+            const int l = engine.context().link_names.find("C" + std::to_string(i));
+            v.push_back(engine.context().links.volume[static_cast<std::size_t>(l)]);
+        }
+        EXPECT_EQ(engine.end(), 0);
+        return v;
+    };
+    const std::vector<double> ref = run(true, 0, "order2_cut_vj");
+    ASSERT_GT(ref[0], 100.0) << "the channel did not fill";
+    struct Case {
+        bool vj;
+        int reversed;
+        const char* tag;
+    };
+    for (const Case& c : {Case{false, 0, "order2_cut_ordinary"}, Case{false, 1, "order2_cut_ordinary_odd"},
+                          Case{false, 2, "order2_cut_ordinary_all"}, Case{true, 1, "order2_cut_vj_odd"},
+                          Case{true, 2, "order2_cut_vj_all"}}) {
+        const std::vector<double> v = run(c.vj, c.reversed, c.tag);
+        for (int i = 0; i < n; ++i)
+            EXPECT_NEAR(v[static_cast<std::size_t>(i)] / ref[static_cast<std::size_t>(i)], 1.0, 1e-4)
+                << c.tag << ", conduit " << i;
+    }
 }
 
 /**
