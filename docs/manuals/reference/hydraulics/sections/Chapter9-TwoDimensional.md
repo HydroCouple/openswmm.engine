@@ -2583,8 +2583,10 @@ node's mixed concentration), but nothing is reserved for it
 (\f$d_o = 0\f$, so its withdrawal bound is zero), the surface stage is not
 cached as its tailwater, and a negative net inflow is not drawn from the
 mesh. The report carries one warning per such outfall naming the one-way
-coupling. Before 2026-12 these mappings were ignored, which lost the runoff
-of a subcatchment draining straight onto the mesh through an outfall.
+coupling, its depth stays the 1D free-outfall value, and its row in the 2D
+Outfall Tailwater Summary is marked `discharge only`. Before 2026-12 these
+mappings were ignored, which lost the runoff of a subcatchment draining
+straight onto the mesh through an outfall.
 
 ### 9.7.3 Cadence
 

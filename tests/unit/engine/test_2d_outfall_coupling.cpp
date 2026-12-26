@@ -327,6 +327,33 @@ std::string build_linkless_outfall_model(const std::string& routing, double o2_b
     return model;
 }
 
+/**
+ * @brief Find an outfall's row in a report's 2D Outfall Tailwater Summary.
+ *
+ * @param[in] rpt Report file written by swmm_engine_report.
+ * @param[in] node Outfall name as it leads the row.
+ * @return The row text, or an empty string when the report, the summary or the row is missing.
+ */
+std::string tailwater_summary_row(const fs::path& rpt, const std::string& node) {
+    std::ifstream in(rpt);
+    std::string line;
+    bool in_summary = false;
+    int rules = 0; // the title's underline, then the next section's first line
+    while (std::getline(in, line)) {
+        if (line.find("2D Outfall Tailwater Summary") != std::string::npos) {
+            in_summary = true;
+            continue;
+        }
+        if (!in_summary)
+            continue;
+        if (line.find("****") != std::string::npos && ++rules > 1)
+            break;
+        if (line.rfind("  " + node + " ", 0) == 0)
+            return line;
+    }
+    return {};
+}
+
 } // namespace
 
 class OutfallCoupling2DTest : public ::testing::Test {
@@ -445,6 +472,10 @@ TEST_F(OutfallCoupling2DTest, LinklessOutfallTakesNoTailwaterAndNeverWithdraws) 
         EXPECT_NEAR(r.outfall_in, r.routing_outflow_m3, 1e-6 * r.routing_outflow_m3);
         EXPECT_DOUBLE_EQ(r.outfall_out, 0.0);
         EXPECT_LT(std::abs(r.cont_2d), 0.05) << "2D continuity: " << r.cont_2d;
+        // Its zero tailwater hours are by design, and the report says so (owner, 2026-12-26).
+        const auto row = tailwater_summary_row(case_dir / "outfall_coupling.rpt", "O2");
+        ASSERT_FALSE(row.empty()) << "O2 missing from the 2D Outfall Tailwater Summary";
+        EXPECT_NE(row.find("discharge only"), std::string::npos) << row;
     }
 }
 
@@ -505,6 +536,10 @@ TEST_F(OutfallCoupling2DTest, OutfallDischargeReaches2DAndContinuityCloses) {
 
     ASSERT_TRUE(r.ok) << "coupled outfall run failed";
     ASSERT_EQ(r.n_tri, 2);
+    // A piped outfall takes its tailwater from the surface: no discharge-only label.
+    const auto row = tailwater_summary_row(dir_ / "outfall_coupling.rpt", "O1");
+    ASSERT_FALSE(row.empty()) << "O1 missing from the 2D Outfall Tailwater Summary";
+    EXPECT_EQ(row.find("discharge only"), std::string::npos) << row;
 
     // (1) The discharge wetted the 2D mesh. Pre-fix: ~0.
     EXPECT_GT(r.peak_depth, 0.1) << "outfall discharge did not reach the 2D mesh (peak depth "
