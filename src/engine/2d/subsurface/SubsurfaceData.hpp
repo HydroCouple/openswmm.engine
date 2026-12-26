@@ -154,6 +154,9 @@ struct GwOptions {
     /// accuracy limit set. 0 is AUTO, the surface MAX_TIMESTEP, which is also what a node
     /// bed's own limit (SubsurfaceSolver::clockBedSplit) and the stability limit always use.
     double check_margin = 0.0;
+    /// ZONE_CLOCKS SPLIT: under the independent clock, a cell's column and its saturated zone
+    /// each have a clock.
+    bool split_zones = false;
     double budget_fraction = 0.5, head_tolerance = 0.05;
     SoilChar soil_char = SoilChar::RUSSO;
     GwClosure closure = GwClosure::AUTO;
@@ -294,6 +297,9 @@ struct SubsurfaceState {
     /// …and the reverse: volume the GW cell owes the surface twin (Dunne,
     /// exfiltration), gathered by the surface cell.
     std::vector<double> xacc_to_surface;
+    /// Water (m3) the column has passed across the table less what the saturated zone has taken;
+    /// negative when that zone is ahead. Zero unless ZONE_CLOCKS SPLIT has updated one alone.
+    std::vector<double> table_owed;
     /// Node-exchange accumulator, per coupled node (m³), booked at tier-0
     /// node-head sampling and gathered at the GW cell's firing.
     std::vector<double> nacc;

@@ -434,6 +434,9 @@ std::string SubsurfaceSolver::initialize(const MeshData& mesh, const InertialEdg
     state_.nacc.assign(node_beds_.size(), 0.0);
     bed_exchange_cum_.assign(node_beds_.size(), 0.0); // G-O
     cell_completed_.assign(n, 0.0);
+    column_completed_.assign(n, 0.0);
+    saturated_bound_.assign(n, 0.0);
+    firing_zones_.assign(n, Zones::both);
     richards_clock_valid_ = true;
     richards_bed_owned_.assign(node_beds_.size(), false);
     richards_down_cum_.assign(node_beds_.size(), 0.0);
@@ -589,6 +592,14 @@ double SubsurfaceSolver::columnBound(int i, const soil::Params& p, double L, dou
     return column_bound_[i];
 }
 
+double SubsurfaceSolver::columnStep(int i) {
+    const auto u = static_cast<std::size_t>(i);
+    const soil::Params p = paramsOf(i);
+    const double L = std::max(state_.zs[u] - state_.hg[u], kTiny);
+    const double Sy = specificYield(u, p, state_.theta_s[u], L, GwClosure::SIGMA, nullptr);
+    return columnBound(i, p, L, -state_.q0_last[u] / Sy);
+}
+
 void SubsurfaceSolver::refreshCellBound(int i, const MeshData& mesh, const InertialEdges& edges) {
     const int n = state_.n_cells;
     const bool has_lat = !state_.eacc_L.empty() && static_cast<int>(edges.cell_ptr.size()) == n + 1;
@@ -723,6 +734,7 @@ void SubsurfaceSolver::refreshCellBound(int i, const MeshData& mesh, const Inert
             dt_solute = std::min(.5, tr_.c_diff) * A / sum;
     }
     state_.dt_cell[u] = std::min({dt_g, dt_u, dt_solute});
+    saturated_bound_[u] = std::min(dt_g, dt_solute);
     if (heat_.active() && !heat_.cells[u].column.energy.empty())
         state_.dt_cell[u] = std::min(state_.dt_cell[u], heat_.config->options.thermal_max_step);
     if (u < heat_dt_.size())
@@ -2000,6 +2012,8 @@ double SubsurfaceSolver::unreservedDrainableWater(int cell, double specific_yiel
     if (!lid_receipts_enabled_ && !clock_state_)
         for (int b : cell_beds_[u])
             reserved += tr_.n_layers > 0 ? tr_.contact_node_out[b] : std::max(0., state_.nacc[b]);
+    // Water the saturated zone took ahead of the column goes back if the column has less.
+    reserved += std::max(0., -state_.table_owed[u]);
     return std::max(0., specific_yield * state_.hg[u] * state_.area[u] - reserved);
 }
 /**
@@ -2899,6 +2913,10 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
             if (!close(mass[p], tr_.xacc_from_surface[tr_.idx(p, i)]))
                 throw std::runtime_error("Unpaired source mass in owned groundwater cell.");
     }
+    if (firing_zones_[u] == Zones::column) {
+        fireColumn(i, dt, surf, time, origin);
+        return;
+    }
     // Completed hydraulic receipts become ordinary signed cell water only
     // when this groundwater owner reaches their endpoint. Later receipts
     // keep both directional budgets reserved across earlier cell firings.
@@ -2936,15 +2954,6 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
     const double lat_vol = gatherLateral(i, &lat_mx, &lat_my); // m³, + in
     const double node_vol = gatherNode(i);                     // m³, + OUT
 
-    const double infil_vol = dated_intake
-                                 ? (later_intake ? eligible_water : state_.xacc_from_surface[u])
-                                 : takeClockAmount(i, GwSlot::surface, state_.xacc_from_surface, u);
-    if (dated_intake) {
-        state_.xacc_from_surface[u] -= infil_vol; // later tuples stay reserved
-        if (!later_intake)
-            for (int p = 0; p < tr_.n_species; ++p)
-                eligible_mass[p] = tr_.xacc_from_surface[tr_.idx(p, i)];
-    }
     // G-X3: conduit seepage delivered to this cell since its last firing —
     // a saturated-zone inflow, so it rides the table update with the
     // lateral and node volumes and shares their storage coefficient.
@@ -2958,6 +2967,28 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
     const double future_lid_up =
         pendingLidUp(i) +
         (clock_state_ ? (tr_.n_layers ? tr_.contact_link_out[u] : clock_state_->link_out[u]) : 0.);
+    // ZONE_CLOCKS SPLIT: this deadline is the saturated zone's alone.
+    if (firing_zones_[u] == Zones::saturated) {
+        if (fireSaturated(i, dt, surf, time, origin, lat_vol, node_vol, link_vol, link_out,
+                          future_lid_up, lat_mx, lat_my))
+            return;
+        firing_zones_[u] = Zones::both;
+    }
+    // The column's own interval, and what the zones owe each other from updates of one alone.
+    double column_dt = dt;
+    if (column_completed_[u] != time && column_completed_[u] < time + dt && zoneSplit(i))
+        column_dt = time + dt - column_completed_[u];
+    const double owed = std::exchange(state_.table_owed[u], 0.);
+
+    const double infil_vol = dated_intake
+                                 ? (later_intake ? eligible_water : state_.xacc_from_surface[u])
+                                 : takeClockAmount(i, GwSlot::surface, state_.xacc_from_surface, u);
+    if (dated_intake) {
+        state_.xacc_from_surface[u] -= infil_vol; // later tuples stay reserved
+        if (!later_intake)
+            for (int p = 0; p < tr_.n_species; ++p)
+                eligible_mass[p] = tr_.xacc_from_surface[tr_.idx(p, i)];
+    }
     std::vector<double> contact_depth(tr_.n_layers);
     double contact_volume = 0;
     for (int j = 0; j < tr_.n_layers; ++j) {
@@ -2966,11 +2997,13 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
         contact_depth[j] = v / A;
         contact_volume += v;
     }
-    const double saturated_exchange = lat_vol - node_vol + link_vol - contact_volume;
+    double saturated_exchange = lat_vol - node_vol + link_vol - contact_volume;
+    if (owed != 0.)
+        saturated_exchange += owed;
     const double committed_out = lateral_out + std::max(0., node_vol) + std::max(0., -link_vol) +
                                  std::max(0., contact_volume) + future_lid_up;
 
-    const double q_in = infil_vol / (A * dt); // m/s at the top
+    const double q_in = infil_vol / (A * column_dt); // m/s at the top
     state_.qplus_last[u] = q_in;
     book(state_.led_infil_in, infil_vol);
 
@@ -2979,7 +3012,7 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
     const double budget = options_.per_subcatch
                               ? std::max(0.0, surf.exposedEvaporation(i)) * A * dt
                               : takeClockAmount(i, GwSlot::et, state_.et_pending, u);
-    double q_et = et_boundary ? budget / (A * dt) : 0.0;
+    double q_et = et_boundary ? budget / (A * column_dt) : 0.0;
     if (et_boundary && cl != GwClosure::SIGMA) {
         const double Se = L0 > kTiny ? std::clamp((state_.hu[u] / L0 - state_.theta_r[u]) /
                                                       std::max(ts - state_.theta_r[u], kTiny),
@@ -3053,7 +3086,7 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
     // from the ledger, like recharge.
     if (cl != GwClosure::ENSLAVED) {
         if (q0 > 0.0) {
-            double give = std::max(state_.hu[u] - state_.theta_r[u] * L0, 0.0) / dt;
+            double give = std::max(state_.hu[u] - state_.theta_r[u] * L0, 0.0) / column_dt;
             if (sigma_stage)
                 give = std::min(give, std::max(0., theta_bot - state_.theta_r[u]) * L0 /
                                           state_.m_layers / dt);
@@ -3068,7 +3101,7 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
             // Leave a few ulps so multiply/divide roundoff cannot make
             // the saturated update refund an already delivered node debit.
             const double take =
-                available / (A * dt) * (1.0 - 8.0 * std::numeric_limits<double>::epsilon());
+                available / (A * column_dt) * (1.0 - 8.0 * std::numeric_limits<double>::epsilon());
             q0 = std::max(q0, -take);
         }
     }
@@ -3109,10 +3142,10 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
                                        A
                                  : Sy * hg0 * A;
         q_deep = std::min(
-            q_deep,
-            std::max(0., donor + (runtime_rk2 ? std::min(0., q0) * A * dt - committed_out
-                                              : q0 * A * dt + saturated_exchange - future_lid_up)) /
-                (A * dt));
+            q_deep, std::max(0., donor + (runtime_rk2 ? std::min(0., q0) * A * dt - committed_out
+                                                      : q0 * A * column_dt + saturated_exchange -
+                                                            future_lid_up)) /
+                        (A * dt));
     }
     state_.qdeep_last[u] = q_deep;
     state_.qlat_last[u] = lat_vol / dt;
@@ -3198,7 +3231,9 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
             boundary_out += pulse.out;
             boundary_pulses.push_back(std::move(pulse));
         }
-    const double other_sat = (q0 - q_deep) * A * dt + saturated_exchange;
+    const double other_sat =
+        (column_dt == dt ? (q0 - q_deep) * A * dt : (q0 * column_dt - q_deep * dt) * A) +
+        saturated_exchange;
     // Wells withdraw only available water after all other signed channels.
     // ENSLAVED uses its exact storage relation; other closures use the same
     // specific yield their table update spends against.
@@ -3213,7 +3248,7 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
     // column solves its own. External withdrawals cannot spend that
     // unaccepted column-to-table transfer.
     const double saturated_credit =
-        other_sat - (sigma_stage || implicit_column ? std::max(0., q0) * A * dt : 0.);
+        other_sat - (sigma_stage || implicit_column ? std::max(0., q0) * A * column_dt : 0.);
     const double accepted_scale =
         combined_out > 0
             ? std::min(1.,
@@ -3414,7 +3449,7 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
             cs = {};
             cs.L_old = L0;
             cs.L_new = std::max(0.0, zs - h);
-            cs.dt = dt;
+            cs.dt = column_dt;
             cs.forward_euler = euler;
             cs.grid_rate = grid_rate;
             cs.q_in = q_in;
@@ -3431,7 +3466,7 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
                 // at all, so the settlement ran to a root a fringe away.
                 const double supply =
                     Sy * hg0 + external - (runtime_rk2 ? 0.0 : future_lid_up / A) - reserve_cut;
-                cs.q0_min = -std::max(0.0, supply) / dt *
+                cs.q0_min = -std::max(0.0, supply) / column_dt *
                             (1.0 - 8.0 * std::numeric_limits<double>::epsilon());
             }
             cs.handover_theta = ts - Sy;
@@ -3456,8 +3491,9 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
                 for (double& theta : trial)
                     theta = rk2SigmaView(theta, p.theta_r, p.theta_s);
             // ts * delta_h = external + the actual column-to-table water.
-            const double balance = ts * (h - hg0) - external -
-                                   (cs.f_bot + cs.overflow_to_sat - cs.deficit_from_sat) * dt;
+            const double balance =
+                ts * (h - hg0) - external -
+                (cs.f_bot + cs.overflow_to_sat - cs.deficit_from_sat) * column_dt;
             if (!std::isfinite(balance))
                 throw std::runtime_error("SIGMA table/column water settlement is non-finite.");
             return balance;
@@ -3637,16 +3673,16 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
             // settled table, not the estimate the caps used.
             q0 = cs.table_flux;
             state_.q0_last[u] = q0;
-            book(state_.led_recharge, q0 * A * dt);
+            book(state_.led_recharge, q0 * A * column_dt);
             if (q0 < 0.0)
-                book(state_.led_caprise, -q0 * A * dt);
+                book(state_.led_caprise, -q0 * A * column_dt);
         }
         for (int j = 0; j < state_.m_layers; ++j)
             state_.theta_sigma[static_cast<std::size_t>(j) * n + u] = trial[j];
         rejected = cs.rejected;
         state_.et_stress[u] = et_boundary ? cs.et_stress : std::numeric_limits<double>::quiet_NaN();
         state_.qet_last[u] = cs.et_taken;
-        book(state_.led_et, cs.et_taken * A * dt);
+        book(state_.led_et, cs.et_taken * A * column_dt);
         state_.hu[u] = sigma::columnStorage(trial.data(), state_.m_layers, 1, zs - hg1);
     } else if (cl == GwClosure::ENSLAVED) {
         // No state to advance — the column IS its equilibrium. Rejection is
@@ -3722,7 +3758,7 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
     }
 
     if (!options_.per_subcatch) {
-        const double taken = state_.qet_last[u] * A * dt;
+        const double taken = state_.qet_last[u] * A * column_dt;
         state_.et_soil_cumulative[u] += taken;
         state_.et_unused_cumulative[u] += std::max(0.0, budget - taken);
     }
@@ -3735,7 +3771,7 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
     // source cells keep donor refunds distinct from local emergence. Together
     // they ARE the mass balance
     // (draft decision 9), which is why DUNNE defaults ON.
-    const double reject_vol = rejected * A * dt;
+    const double reject_vol = rejected * A * column_dt;
     const double to_surface = (options_.dunne ? dunne_vol : 0.0) + reject_vol;
     if (to_surface > 0.0 && !paired) {
         state_.xacc_to_surface[u] += to_surface;
@@ -3747,7 +3783,7 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
     state_.dunne_cumulative[u] += physical_return;
     state_.reject_cumulative[u] += reject_vol;
     state_.dunne_last[u] = physical_return / dt;
-    state_.reject_last[u] = reject_vol / dt;
+    state_.reject_last[u] = reject_vol / column_dt;
 
     // Consume the same fraction as the existing water/mass gathers. Keep
     // residual tuples until the next knot/firing, even across source intervals.
@@ -3809,6 +3845,9 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
         f.v_uns0 = hu_pre * A;
         f.lateral = lat_vol;
         f.node_out = state_.qnode_last[u] * dt;
+        // Mass crosses the table when the saturated zone takes the water, so the column's
+        // still includes what it has passed since.
+        f.v_uns0 += owed;
         if (tr_.n_layers > 0 || clock_state_) {
             f.node_out = 0;
             for (const auto b : cell_beds_[u])
@@ -3822,10 +3861,11 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
         f.source_in = source.in;
         f.source_out = source.out;
         f.source_mass = &source.mass;
-        f.recharge = q0 * A * dt;
-        f.et = state_.qet_last[u] * A * dt;
+        f.recharge = q0 * A * column_dt + owed;
+        f.et = state_.qet_last[u] * A * column_dt;
         f.deep = state_.qdeep_last[u] * A * dt;
         f.dt = dt; // T7.2
+        f.column_dt = column_dt;
         f.dunne = options_.dunne ? dunne_vol : 0.0;
         f.reject = reject_vol;
         if (paired) {
@@ -3876,6 +3916,7 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
         source_cell_end_[u] = time + dt;
     state_.hg[u] = hg1;
     cell_completed_[u] = time + dt;
+    column_completed_[u] = time + dt;
     if (independentClock() && tr_.n_layers > 0 && heat_.active()) {
         // The thermal solve precedes the table commit. Rebase the derived
         // SIGMA overlaps on the accepted length before publishing held views;
@@ -3914,6 +3955,200 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
     } else {
         countFiring(i, time, dt, return_depth, origin);
     }
+}
+
+// ZONE_CLOCKS SPLIT: advance the column alone. The table is held; what the column passes across it
+// is owed to the saturated zone (table_owed), which takes it at its own next update.
+void SubsurfaceSolver::fireColumn(int i, double dt, SurfaceStateData& surf, double time,
+                                  GwFiringOrigin origin) {
+    const auto u = static_cast<std::size_t>(i);
+    const int m = state_.m_layers;
+    const auto n = static_cast<std::size_t>(state_.n_cells);
+    const double A = state_.area[u], ts = state_.theta_s[u], hu0 = state_.hu[u];
+    const double L = state_.zs[u] - state_.hg[u], owed0 = state_.table_owed[u];
+    const soil::Params p = paramsOf(i);
+    double* theta = &state_.theta_sigma[u];
+
+    const double intake = takeClockAmount(i, GwSlot::surface, state_.xacc_from_surface, u);
+    const double demand = takeClockAmount(i, GwSlot::et, state_.et_pending, u);
+    state_.qplus_last[u] = intake / (A * dt);
+    book(state_.led_infil_in, intake);
+
+    const double yield = specificYield(u, p, ts, L, GwClosure::SIGMA, nullptr);
+    thread_local std::vector<double> next;
+    next.resize(static_cast<std::size_t>(m));
+    for (int j = 0; j < m; ++j)
+        next[j] = theta[std::size_t(j) * n];
+    sigma::ColumnStep cs;
+    cs.L_old = cs.L_new = L;
+    cs.dt = dt;
+    cs.q_in = state_.qplus_last[u];
+    cs.q_et = et_boundary_ ? demand / (A * dt) : 0.;
+    cs.q0_phys = sigma::tableFlux(p, theta, m, state_.n_cells, L, true);
+    // Rise spends only the table's drainable water that nothing else has been promised.
+    cs.q0_min = -(unreservedDrainableWater(i, yield) + std::max(0., owed0)) / (A * dt) *
+                (1.0 - 8.0 * std::numeric_limits<double>::epsilon());
+    cs.handover_theta = ts - yield;
+    cs.wilting_suction = options_.wilting_suction;
+    cs.capillary = true;
+    cs.courant_bound = false;
+    sigma::advanceColumn(p, next.data(), m, 1, cs);
+    const double crossed = (cs.f_bot + cs.overflow_to_sat - cs.deficit_from_sat) * dt * A;
+    if (!std::isfinite(crossed))
+        throw std::runtime_error("SIGMA column water is non-finite.");
+    for (int j = 0; j < m; ++j)
+        theta[std::size_t(j) * n] = next[j];
+    state_.hu[u] = sigma::columnStorage(next.data(), m, 1, L);
+    state_.table_owed[u] = owed0 + crossed;
+    state_.q0_last[u] = cs.table_flux;
+    book(state_.led_recharge, cs.table_flux * A * dt);
+    if (cs.table_flux < 0.)
+        book(state_.led_caprise, -cs.table_flux * A * dt);
+
+    state_.et_stress[u] = et_boundary_ ? cs.et_stress : std::numeric_limits<double>::quiet_NaN();
+    state_.qet_last[u] = cs.et_taken;
+    const double taken = cs.et_taken * A * dt, rejected = cs.rejected * A * dt;
+    book(state_.led_et, taken);
+    state_.et_soil_cumulative[u] += taken;
+    state_.et_unused_cumulative[u] += std::max(0.0, demand - taken);
+    if (rejected > 0.) {
+        state_.xacc_to_surface[u] += rejected;
+        markPendingSurface(i);
+    }
+    book(state_.led_reject, rejected);
+    state_.reject_cumulative[u] += rejected;
+    state_.reject_last[u] = cs.rejected;
+    if (tr_.active()) {
+        CellFlux f;
+        f.column_only = true;
+        f.hg_final = state_.hg[u];
+        f.v_sat0 = state_.hg[u] * ts * A;
+        f.v_uns0 = hu0 * A + owed0;
+        f.infil_in = intake;
+        f.et = taken;
+        f.reject = rejected;
+        f.column_dt = dt;
+        fireCellSpecies(i, f);
+    }
+    column_completed_[u] = time + dt;
+    // Drying recovers the wetting front, as in fireCell.
+    const double expected = std::max(0., std::max(0., ts * L - hu0) - intake / A);
+    const double deficit = std::max(0., ts * L - state_.hu[u]);
+    if (deficit > expected && deficit > kTiny)
+        state_.wetting_front[u] *= expected / deficit;
+    // The saturated zone is already at this time only when an edit lands the cell: settle now.
+    if (cell_completed_[u] == time + dt)
+        fireSaturated(i, 0., surf, time + dt, origin, 0., 0., 0., 0., 0., 0., 0.);
+    if (state_.infil_interval[u] > 0.0)
+        publishCellInfiltration(i, surf, state_.infil_interval[u], time + dt);
+    std::atomic_ref(clock_state_->column_updates).fetch_add(1, std::memory_order_relaxed);
+    if (journal_)
+        journal_->fired.push_back({i, time, dt, rejected / A});
+    else
+        countFiring(i, time, dt, rejected / A, origin);
+}
+
+// ZONE_CLOCKS SPLIT: advance the saturated zone alone. It takes the water the column has already
+// passed across the table and, when the column is behind it, borrows the flux of the column's held
+// state for the rest: table_owed then holds the loan until the column's own update repays it. The
+// table moves by the specific yield and the layers follow it: each face carries the water its
+// donor layer holds, and the bottom face hands theta_bottom*dL to the zone, which is what the
+// yield (theta_s - theta_bottom) leaves over. Returns false, with nothing changed, when the update
+// is not that simple; the caller then updates both zones. dt = 0 only settles what is owed.
+bool SubsurfaceSolver::fireSaturated(int i, double dt, SurfaceStateData& surf, double time,
+                                     GwFiringOrigin origin, double lateral, double node_out,
+                                     double link, double link_out, double reserved, double moment_x,
+                                     double moment_y) {
+    const auto u = static_cast<std::size_t>(i);
+    const int m = state_.m_layers;
+    const auto n = static_cast<std::size_t>(state_.n_cells);
+    const double A = state_.area[u], zs = state_.zs[u], ts = state_.theta_s[u];
+    const double hg0 = state_.hg[u], L0 = zs - hg0;
+    double* theta = &state_.theta_sigma[u];
+    const double bottom = theta[(std::size_t(m) - 1) * n], yield = ts - bottom;
+    const double deep = state_.c_loss[u] * hg0 / zs * dt * A;
+    if (!(yield > kSyFloor) || !(L0 > 0.))
+        return false;
+    const double behind = std::max(0., time + dt - column_completed_[u]);
+    const double limit = kSplitOwedHead * yield;
+    double loan = 0.;
+    if (behind > 0.)
+        loan = sigma::tableFlux(paramsOf(i), theta, m, state_.n_cells, L0, true) * behind;
+    const double taken = state_.table_owed[u] + loan * A;
+    const double hg1 = hg0 + (lateral - node_out + link - deep + taken) / (yield * A);
+    const double L1 = zs - hg1, dL = L1 - L0;
+    // The column answers a table that has moved by a share of its bottom half layer.
+    if (!(hg1 >= kSplitMinThickness) || !(L1 >= kSplitMinThickness) ||
+        !(hg1 * yield * A >= reserved + std::max(0., loan * A)) ||
+        !(std::abs(dL) <= options_.budget_fraction * 0.5 * std::min(L0, L1) / m) ||
+        !(std::abs(loan) <= limit))
+        return false;
+    thread_local std::vector<double> next;
+    next.resize(static_cast<std::size_t>(m));
+    double above = 0.; // downward water depth through the face above layer j
+    for (int j = 0; j < m; ++j) {
+        const double own = theta[std::size_t(j) * n];
+        const double donor = j + 1 == m || dL < 0. ? own : theta[(std::size_t(j) + 1) * n];
+        const double below = -donor * dL * (j + 1) / m;
+        next[j] = (own * L0 / m + above - below) * m / L1;
+        above = below;
+        if (!(next[j] >= state_.theta_r[u]) || !(next[j] <= ts))
+            return false;
+    }
+    // The move itself drives water across the table: past what may be owed, take both.
+    if (behind > 0. &&
+        !(std::abs(sigma::tableFlux(paramsOf(i), next.data(), m, 1, L1, true)) * behind <= limit))
+        return false;
+    const double hu0 = state_.hu[u], owed0 = std::exchange(state_.table_owed[u], -loan * A);
+    for (int j = 0; j < m; ++j)
+        theta[std::size_t(j) * n] = next[j];
+    state_.hu[u] = sigma::columnStorage(theta, m, state_.n_cells, L1);
+    state_.hg[u] = hg1;
+    if (tr_.active()) {
+        // The surface's species stay with its water, for the column.
+        const std::vector<double> none(static_cast<std::size_t>(tr_.n_species), 0.);
+        CellFlux f;
+        f.eligible_intake_mass = &none;
+        f.source_mass = &none;
+        f.column_only = !(dt > 0.); // settling gathers nothing
+        f.hg_final = hg1;
+        f.runtime_dt = dt;
+        f.v_sat0 = hg0 * ts * A;
+        f.v_uns0 = hu0 * A + owed0;
+        f.lateral = lateral;
+        for (const auto b : cell_beds_[u])
+            f.node_out += dt > 0. ? std::max(0., bed_gathered_[b]) : 0.;
+        f.node_in = f.node_out - node_out;
+        f.link = link;
+        f.link_out = link_out;
+        f.recharge = taken;
+        f.deep = deep;
+        f.dt = dt;
+        f.handover = (state_.hu[u] - hu0) * A;
+        f.grid_volume = A * (hg0 - hg1);
+        fireCellSpecies(i, f);
+    }
+    if (!(dt > 0.))
+        return true;
+    state_.qdeep_last[u] = deep / (A * dt);
+    state_.qlat_last[u] = lateral / dt;
+    state_.qnode_last[u] = node_out / dt;
+    book(state_.led_deep, deep);
+    if (!independentClock())
+        book(state_.led_lateral, lateral);
+    book(state_.led_node, node_out);
+    const bool carried = hg0 >= kDarcyMinThickness;
+    state_.qx_last[u] = carried ? moment_x / (A * hg0 * dt) : 0.0;
+    state_.qy_last[u] = carried ? moment_y / (A * hg0 * dt) : 0.0;
+    cell_completed_[u] = time + dt;
+    if (state_.infil_interval[u] > 0.0)
+        publishCellInfiltration(i, surf, state_.infil_interval[u], time + dt);
+    std::atomic_ref(clock_state_->saturated_updates).fetch_add(1, std::memory_order_relaxed);
+    if (journal_)
+        journal_->fired.push_back({i, time, dt, 0.});
+    else
+        countFiring(i, time, dt, 0., origin);
+    return true;
 }
 
 void SubsurfaceSolver::countFiring(int i, double time, double dt, double return_depth,
@@ -4728,7 +4963,7 @@ void SubsurfaceSolver::fireCellSpecies(int i, const CellFlux& f) {
                 throw std::runtime_error(heat_.cells[i].error);
         }
         if (!opts_ || !opts_->rk2Stages())
-            reactCell(i, f.dt, f.hg_final);
+            reactCell(i, f.dt, f.hg_final, f.column_dt);
         if (heat_.active()) {
             if (auto error = refreshSigmaPorewater(i); !error.empty())
                 throw std::runtime_error(error);
@@ -4861,7 +5096,7 @@ void SubsurfaceSolver::fireCellSpecies(int i, const CellFlux& f) {
         // (1) lateral Darcy — internal between cells, so the sum over the
         //     mesh is zero on a closed domain and the ledger says exactly
         //     that (the water's `led_lateral` behaves identically).
-        const double lat_m = gatherLateralMass(i, s);
+        const double lat_m = f.column_only ? 0. : gatherLateralMass(i, s);
         msat += lat_m;
         if (!independentClock())
             book(tr_.net_lateral[us], lat_m);
@@ -4884,7 +5119,8 @@ void SubsurfaceSolver::fireCellSpecies(int i, const CellFlux& f) {
         //     booking a second removal there would be the classic
         //     double-count. A GAINING pipe draws water out, and that water
         //     leaves at the cell's own concentration.
-        const double link_in_m = takeClockAmount(i, GwSlot::link_mass, tr_.lacc_mass, k);
+        const double link_in_m =
+            f.column_only ? 0. : takeClockAmount(i, GwSlot::link_mass, tr_.lacc_mass, k);
         if (link_in_m != 0.0) {
             msat += link_in_m;
             book(tr_.gained_link[us], link_in_m);
@@ -4893,8 +5129,9 @@ void SubsurfaceSolver::fireCellSpecies(int i, const CellFlux& f) {
         // The router booked what it delivered (at this cell's dissolved
         // saturated concentration when the water left); the cell debits
         // exactly that, so the aquifer gives what the network received.
-        const double out_m =
-            tr_.lout_mass.empty() ? 0.0 : takeClockAmount(i, GwSlot::link_export, tr_.lout_mass, k);
+        const double out_m = tr_.lout_mass.empty() || f.column_only
+                                 ? 0.0
+                                 : takeClockAmount(i, GwSlot::link_export, tr_.lout_mass, k);
         if (out_m != 0.0) {
             double dm = out_m;
             if (!tr_.signedRow(s) && dm > msat) {
@@ -4948,7 +5185,7 @@ void SubsurfaceSolver::fireCellSpecies(int i, const CellFlux& f) {
         //     it. The reverse — the aquifer draining INTO the node — leaves
         //     at the cell's concentration and is booked per NODE here, for
         //     the router to hand to that node's coupling queues.
-        const double node_in_m = gatherNodeMass(i, s);
+        const double node_in_m = f.column_only ? 0. : gatherNodeMass(i, s);
         if (node_in_m != 0.0) {
             msat += node_in_m;
             book(tr_.gained_node[us], node_in_m);
@@ -5098,16 +5335,18 @@ void SubsurfaceSolver::fireCellSpecies(int i, const CellFlux& f) {
         //     never to age or temperature: `__WATER_AGE__` grows with time
         //     by construction and a temperature does not decay.
         const double kdec = tr_.decay.empty() ? 0.0 : tr_.decay[k];
-        if (!euler && kdec > 0.0 && f.dt > 0.0 && s != tr_.age_row && s != tr_.temp_row) {
+        if (!euler && kdec > 0.0 && s != tr_.age_row && s != tr_.temp_row) {
             const double keep = libm::exp(-kdec * f.dt);
-            const double gone = (msat + muns) * (1.0 - keep);
+            const double keep_uns = f.column_dt == f.dt ? keep : libm::exp(-kdec * f.column_dt);
+            const double gone = f.column_dt == f.dt ? (msat + muns) * (1.0 - keep)
+                                                    : msat * (1.0 - keep) + muns * (1.0 - keep_uns);
             msat *= keep;
-            muns *= keep;
+            muns *= keep_uns;
             book(tr_.lost_reaction[us], gone);
         }
     }
     if (!opts_ || !opts_->rk2Stages())
-        reactCell(i, f.dt, f.hg_final);
+        reactCell(i, f.dt, f.hg_final, f.column_dt);
 }
 
 /**
@@ -5268,16 +5507,22 @@ void SubsurfaceSolver::fireListedCell(int i, double dt, SurfaceStateData& surf, 
         const auto u = static_cast<std::size_t>(i);
         const bool exact =
             accepted_end >= 0 && (clock_state_ || source_owned_[u] || lid_receipts_enabled_);
-        const double cell_time =
-            exact ? (source_owned_[u] ? source_cell_end_[u] : cell_completed_[u]) : time;
+        const double cell_time = !exact                              ? time
+                                 : source_owned_[u]                  ? source_cell_end_[u]
+                                 : firing_zones_[u] == Zones::column ? column_completed_[u]
+                                                                     : cell_completed_[u];
         const double cell_dt = exact ? accepted_end - cell_time : dt;
         if ((u >= cell_sources_.size() || cell_sources_[u].empty()) &&
             (u >= cell_boundaries_.size() || cell_boundaries_[u].empty())) {
             fireCell(i, cell_dt, surf, cell_time, origin, intake_through);
             if (exact)
                 source_cell_end_[u] = accepted_end;
-            if (clock_state_)
-                cell_completed_[u] = accepted_end;
+            if (clock_state_) {
+                if (firing_zones_[u] != Zones::saturated)
+                    column_completed_[u] = accepted_end;
+                if (firing_zones_[u] != Zones::column)
+                    cell_completed_[u] = accepted_end;
+            }
             return;
         }
         const double end = exact ? accepted_end : time + dt;
@@ -5326,7 +5571,7 @@ void SubsurfaceSolver::fireListedCell(int i, double dt, SurfaceStateData& surf, 
             if (exact)
                 source_cell_end_[u] = knots[j];
             if (clock_state_)
-                cell_completed_[u] = knots[j];
+                cell_completed_[u] = column_completed_[u] = knots[j];
         }
         gather_fraction_ = 1.0;
     }

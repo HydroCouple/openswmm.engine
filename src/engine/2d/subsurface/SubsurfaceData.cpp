@@ -92,6 +92,7 @@ void SubsurfaceState::resize(int n, int m) {
     tier.assign(nn, 0);
     xacc_from_surface.assign(nn, 0.0);
     xacc_to_surface.assign(nn, 0.0);
+    table_owed.assign(nn, 0.0);
     lacc.assign(nn, 0.0); // G-X3
     // eacc_L/R and nacc are sized by the solver against the edge and node
     // counts, which this struct deliberately does not know.
@@ -118,6 +119,8 @@ double SubsurfaceState::storage() const noexcept {
             col = hu[u];
         }
         s += (hg[u] * theta_s[u] + col) * area[u];
+        if (!table_owed.empty())
+            s += table_owed[u];
     }
     return s;
 }

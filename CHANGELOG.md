@@ -169,6 +169,14 @@ retroactive.
   reactions update their cells on one thread as before. Booking infiltration also reads a cell's
   pending inflows once instead of twice. Results are identical at any thread count. On a 7.5 h
   window of a 25,600-cell model with 4 threads, one timed run fell from 162 to 121 s.
+- **`[2D_AQUIFER_OPTIONS] ZONE_CLOCKS SPLIT` (`SHARED` by default).** Under `GW_CLOCK
+  INDEPENDENT`, a cell's soil column and its saturated zone each have a clock and can be updated
+  apart. Water that has crossed the water table in between is kept in an account that the other zone
+  settles, so water and pollutant mass balance as before. It applies to SIGMA cells without a node
+  bed, layered transport, heat or sources of their own; other cells, and all cells in a checkpoint
+  session, update both zones together. It
+  took 21 and 29 % less computing time on sand and loam water-table mounds of 3,200 cells of 5 m. A
+  25,600-cell storm model, where infiltration sets the steps, ran in about the same time.
 - **Roofs that drain to 2D cells can be set through the API.** `swmm_2d_subcatch_cells_set/clear/
   count/get/rows` author a subcatchment's `[2D_SUBCATCHMENT_CELL_MAP]` rows together with its `*` outlet,
   and `swmm_2d_hole_cells` finds the cells an automatic row would give, on any mesh, with the run's

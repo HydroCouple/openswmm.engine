@@ -18,6 +18,7 @@ void SubsurfaceSolver::prepareClock(double epoch) {
     if (!independentClock() || clock_state_)
         return;
     refreshDtCell(*mesh_, *edges_);
+    const bool split = options_.split_zones && options_.capillary_diff && tr_.n_layers == 0;
     GwClockState state;
     state.dense.assign(state_.n_cells, -1);
     state.receipts.resize(state_.n_cells);
@@ -26,6 +27,9 @@ void SubsurfaceSolver::prepareClock(double epoch) {
     state.bed_limit.assign(state_.n_cells, 1e30);
     state.budget_active.assign(state_.n_cells, 0);
     state.scan_idle.assign(state_.n_cells, 0);
+    state.column_ids.assign(state_.n_cells, -1);
+    state.column_limit.assign(state_.n_cells, 1e30);
+    state.slot.assign(state_.n_cells, -1);
     std::vector<double> bounds, accuracy, accuracy_floor, allowance;
     std::vector<char> grid_bound;
     // GW_BASE_STEP AUTO refines the base step for the node beds only. Every
@@ -49,7 +53,12 @@ void SubsurfaceSolver::prepareClock(double epoch) {
             continue;
         state.dense[i] = static_cast<int>(bounds.size());
         state.cells.push_back(i);
-        bounds.push_back(state_.dt_cell[i]);
+        // Not over a node bed: on Bellinge it moved the beds' exchange by 5 to 7 %.
+        const bool column = split && cell_beds_[i].empty() &&
+                            state_.closure[i] == static_cast<int>(GwClosure::SIGMA);
+        if (column)
+            state.columns.push_back(i);
+        bounds.push_back(column ? saturated_bound_[i] : state_.dt_cell[i]);
         const bool whole_bed = !cell_beds_[i].empty() && !clockBedSplit(i);
         accuracy.push_back(clockAccuracyLimit(i));
         accuracy_floor.push_back(bed_floor && !whole_bed ? GwOptions::kDefaultBaseStep
@@ -58,6 +67,15 @@ void SubsurfaceSolver::prepareClock(double epoch) {
         grid_bound.push_back(!cell_beds_[i].empty());
         if (clockBedSplit(i))
             state.bed_ids.push_back(state.dense[i]);
+    }
+    // The columns' own ids. A column has no faces, no bed, and the rules of a cell's surface side.
+    for (int i : state.columns) {
+        state.column_ids[i] = static_cast<int>(bounds.size());
+        bounds.push_back(columnStep(i));
+        accuracy.push_back(1e30);
+        accuracy_floor.push_back(bed_floor ? GwOptions::kDefaultBaseStep : options_.base_step);
+        allowance.push_back(margin);
+        grid_bound.push_back(0);
     }
     std::vector<GwClock::Face> topology;
     for (int e = 0; e < static_cast<int>(state_.eacc_L.size()); ++e) {
@@ -75,10 +93,31 @@ void SubsurfaceSolver::prepareClock(double epoch) {
     clock_state_.emplace(std::move(state));
 }
 
+bool SubsurfaceSolver::zoneSplit(int i) const noexcept {
+    const auto u = static_cast<std::size_t>(i);
+    return split_zones_ && !source_owned_[u] && !lid_receipts_enabled_ && cell_beds_[u].empty() &&
+           state_.closure[u] == static_cast<int>(GwClosure::SIGMA) &&
+           (u >= cell_sources_.size() || cell_sources_[u].empty()) &&
+           (u >= cell_boundaries_.size() || cell_boundaries_[u].empty()) &&
+           (u >= runtime_sources_.cells.size() || runtime_sources_.cells[u].empty());
+}
+
+bool SubsurfaceSolver::columnAlone(int i, double end) const {
+    const double L = state_.zs[i] - state_.hg[i];
+    if (!zoneSplit(i) || !(L >= kSplitMinThickness) || !(state_.hg[i] >= kSplitMinThickness))
+        return false;
+    const double q = sigma::tableFlux(paramsOf(i), &state_.theta_sigma[i], state_.m_layers,
+                                      state_.n_cells, L, true);
+    return std::abs(state_.table_owed[i] / state_.area[i] + q * (end - column_completed_[i])) <=
+           kSplitOwedHead * specificYieldOf(i);
+}
+
 struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
     SubsurfaceSolver& gw;
     SurfaceStateData& surface;
     GwClockState& state;
+    bool land_zones = false; // an edit or the end of the run completes both zones
+    std::vector<int> also;   // columns a saturated-only update had to take along
     IndependentOwner(SubsurfaceSolver& kernel, SurfaceStateData& s)
         : gw(kernel), surface(s), state(*kernel.clock_state_) {}
     // The telemetry part of entry k of a cell's clockBudgets: the last entry is
@@ -93,6 +132,33 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
     // one where the bed side selects its own rung, none otherwise.
     std::size_t bedBudgets(int cell, std::size_t count) const {
         return gw.clockBedSplit(cell) ? count - 1 : count;
+    }
+    int cellOf(int id) const {
+        const auto n = static_cast<int>(state.cells.size());
+        return id < n ? state.cells[id] : state.columns[id - n];
+    }
+    bool isColumn(int id) const { return id >= static_cast<int>(state.cells.size()); }
+    void join(double t, std::vector<int>& ids) override {
+        if (state.columns.empty())
+            return;
+        const std::size_t given = ids.size();
+        for (std::size_t k = 0; k < given; ++k) {
+            const int id = ids[k], cell = cellOf(id);
+            if (isColumn(id)) {
+                if (land_zones || !gw.columnAlone(cell, t))
+                    ids.push_back(state.dense[cell]);
+            } else if (state.column_ids[cell] >= 0 && (land_zones || !gw.zoneSplit(cell)))
+                ids.push_back(state.column_ids[cell]);
+        }
+    }
+    void joined(std::vector<int>& ids) override { ids = std::exchange(also, {}); }
+    void partners(int id, std::vector<int>& ids) const override {
+        if (state.columns.empty())
+            return;
+        const int cell = cellOf(id);
+        const int other = isColumn(id) ? state.dense[cell] : state.column_ids[cell];
+        if (other >= 0)
+            ids.push_back(other);
     }
     void faces(std::span<const GwClock::Interval> work) override {
         if (work.empty())
@@ -141,24 +207,15 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
         gw.fireGwFaceList(ids, 0., elapsed);
     }
     void cells(std::span<const GwClock::Interval> work, std::optional<double> through) override {
-        std::vector<int> ids;
+        std::vector<int> ids, fired; // cells; clock ids, in order
         std::vector<std::vector<ClockBudget>> rates;
         std::set<int> rungs;
         perf::ProcessTimer sizing(perf::ProcessPhase::gw_clock_budgets);
         for (const auto& interval : work) {
-            const int cell = state.cells[interval.id];
-            ids.push_back(cell);
-            state.scan_idle[cell] = 0;
-            rates.push_back(gw.clockBudgets(cell, through.value_or(-1.)));
-            for (auto& b : rates.back()) {
-                b.in /= interval.end - interval.start;
-                b.out /= interval.end - interval.start;
-            }
+            const int cell = cellOf(interval.id);
+            fired.push_back(interval.id);
             const int rung = state.schedule->rung(interval.id);
             rungs.insert(rung);
-            gw.clock_telemetry_.attributed(cell, !gw.cell_beds_[cell].empty(),
-                                           state.budget_active[cell] != 0,
-                                           interval.end - interval.start);
             const double bound = state.schedule->committedBound(interval.id);
             const double ratio = bound / state.schedule->period(rung);
             constexpr std::array<double, 5> edges{1., 2., 4., 8., 16.};
@@ -166,7 +223,34 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
                 bound >= 1e29 ? 6
                               : std::upper_bound(edges.begin(), edges.end(), ratio) - edges.begin();
             ++state.stability_to_period[bin];
+            // The columns follow the cells: this one's cell is in the event too, or its zone alone.
+            if (isColumn(interval.id) && state.slot[cell] >= 0) {
+                gw.firing_zones_[cell] = Zones::both;
+                continue;
+            }
+            state.slot[cell] = static_cast<int>(ids.size());
+            ids.push_back(cell);
+            state.scan_idle[cell] = 0;
+            rates.push_back(gw.clockBudgets(cell, through.value_or(-1.)));
+            const bool two = state.column_ids[cell] >= 0;
+            gw.firing_zones_[cell] = isColumn(interval.id) ? Zones::column
+                                     : two                 ? Zones::saturated
+                                                           : Zones::both;
+            for (std::size_t k = 0; k < rates.back().size(); ++k) {
+                auto& b = rates.back()[k];
+                const double start = !two                          ? interval.start
+                                     : k + 1 < rates.back().size() ? gw.column_completed_[cell]
+                                                                   : gw.cell_completed_[cell];
+                const double span = interval.end - start;
+                b.in = span > 0 ? b.in / span : 0.;
+                b.out = span > 0 ? b.out / span : 0.;
+            }
+            gw.clock_telemetry_.attributed(cell, !gw.cell_beds_[cell].empty(),
+                                           state.budget_active[cell] != 0,
+                                           interval.end - interval.start);
         }
+        for (int cell : ids)
+            state.slot[cell] = -1;
         sizing.stop();
         if (work.empty())
             return;
@@ -187,6 +271,27 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
                     side = std::min(side, budgets[k].room_in / rates[j][k].in);
                 if (rates[j][k].out > 0)
                     side = std::min(side, budgets[k].room_out / rates[j][k].out);
+            }
+            if (const int column = state.column_ids[cell]; column >= 0) {
+                // Each zone's limit comes from its own budgets, sized at its own update.
+                const auto zones = std::exchange(gw.firing_zones_[cell], Zones::both);
+                double zone[2] = {1e30, 1e30}; // column, saturated
+                for (std::size_t k = 0; k < budgets.size(); ++k) {
+                    double& side = zone[k + 1 == budgets.size()];
+                    if (rates[j][k].in > 0)
+                        side = std::min(side, budgets[k].room_in / rates[j][k].in);
+                    if (rates[j][k].out > 0)
+                        side = std::min(side, budgets[k].room_out / rates[j][k].out);
+                }
+                if (zones != Zones::saturated)
+                    state.column_limit[cell] = zone[0];
+                if (zones == Zones::both && !std::binary_search(fired.begin(), fired.end(), column))
+                    also.push_back(column);
+                limit[0] = zones == Zones::column  ? state.receipt_limit[cell]
+                           : bed == budgets.size() ? zone[1]
+                                                   : 1e30;
+                if (zones == Zones::column)
+                    limit[1] = state.bed_limit[cell];
             }
             state.receipt_limit[cell] = limit[0];
             state.bed_limit[cell] = limit[1];
@@ -215,12 +320,16 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
             ++state.rung_batches[rung];
     }
     double stability(int id) const override {
-        const int cell = state.cells[id];
+        const int cell = cellOf(id);
+        if (isColumn(id))
+            return gw.columnStep(cell);
         gw.refreshCellBound(cell, *gw.mesh_, *gw.edges_);
-        return gw.state_.dt_cell[cell];
+        return state.column_ids[cell] >= 0 ? gw.saturated_bound_[cell] : gw.state_.dt_cell[cell];
     }
     double accuracy(int id) const override {
-        const int cell = state.cells[id];
+        const int cell = cellOf(id);
+        if (isColumn(id))
+            return std::max(gw.options_.base_step, state.column_limit[cell]);
         auto& telemetry = gw.clock_telemetry_;
         if (!telemetry.active())
             return std::max(gw.options_.base_step,
@@ -239,6 +348,8 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
         return std::max(gw.options_.base_step, state.bed_limit[cell]);
     }
     void selected(int id, GwClock::Limit limit, int rung, int wanted, bool bed_side) override {
+        if (isColumn(id))
+            return; // the telemetry has one row a cell, its saturated zone's here
         const int cell = state.cells[id];
         auto& telemetry = gw.clock_telemetry_;
         if (bed_side)
@@ -261,7 +372,7 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
         perf::ProcessTimer timer(perf::ProcessPhase::gw_clock_scan);
         static thread_local std::vector<unsigned char> scheduled_scratch;
         auto& scheduled = scheduled_scratch; // this thread's, for every worker below
-        scheduled.assign(state.cells.size(), 0);
+        scheduled.assign(state.cells.size() + state.columns.size(), 0);
         for (int id : due)
             scheduled[id] = 1;
         // Only the bulk profile's cells may go idle: there every amount a look reads is
@@ -273,24 +384,36 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
         struct Spent {
             int cell;
             double excess_in, excess_out, ratio;
+            bool zone[2]; // column, saturated (or the whole cell)
         };
         // One cell's look. It writes only that cell's rows and, for a spent budget, `spent`.
         // bed_only: look at the cell's bed side alone, between checks of its own floor.
         const auto look = [&](int id, bool bed_only, std::vector<Spent>& spent) {
             static thread_local std::vector<ClockBudget> budgets;
-            const int cell = state.cells[id];
-            if (scheduled[id] || state.schedule->completed(id) == end)
+            if (isColumn(id))
+                return; // looked at with its cell
+            const int cell = state.cells[id], column = state.column_ids[cell];
+            const auto done = [&](int k) {
+                return scheduled[k] || state.schedule->completed(k) == end;
+            };
+            const bool saturated_done = done(id);
+            const bool column_done = column < 0 ? saturated_done : done(column);
+            if (saturated_done && column_done)
                 return;
             const bool idle = state.scan_idle[cell] != 0;
             if (idle && !verify)
                 return;
-            bool trigger = false;
+            bool trigger = false, zone[2] = {false, false};
             double excess_in = 0, excess_out = 0, ratio = 0;
             gw.clockBudgets(cell, end, budgets);
             const std::size_t first = bed_only ? bedBudgets(cell, budgets.size()) : 0;
             for (std::size_t k = first; k < budgets.size(); ++k) {
                 const auto& b = budgets[k];
-                trigger |= (b.in > 0 && b.in >= b.room_in) || (b.out > 0 && b.out >= b.room_out);
+                const bool in_column = column >= 0 && k + 1 < budgets.size();
+                if (in_column ? column_done : saturated_done)
+                    continue;
+                if ((b.in > 0 && b.in >= b.room_in) || (b.out > 0 && b.out >= b.room_out))
+                    trigger = zone[!in_column] = true;
                 excess_in = std::max(excess_in, std::max(0., b.in - b.room_in));
                 excess_out = std::max(excess_out, std::max(0., b.out - b.room_out));
                 for (auto [v, room] : {std::pair{b.in, b.room_in}, std::pair{b.out, b.room_out}})
@@ -302,6 +425,8 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
             if (!trigger) {
                 if (bed_only)
                     return; // only a look at every budget can find the cell idle
+                if (saturated_done != column_done)
+                    return;
                 // Idle from here if no amount this look read can still mature.
                 bool final_amounts =
                     may_idle && !gw.source_owned_[cell] && gw.source_receipts_[cell].empty();
@@ -310,7 +435,7 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
                 state.scan_idle[cell] = final_amounts;
                 return;
             }
-            spent.push_back({cell, excess_in, excess_out, ratio});
+            spent.push_back({cell, excess_in, excess_out, ratio, {zone[0], zone[1]}});
             state.budget_active[cell] = 1;
             if (gw.clock_telemetry_.active())
                 for (std::size_t k = budgets.size(); k-- > first;) {
@@ -325,7 +450,11 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
         };
         const auto wake = [&](const std::vector<Spent>& spent) {
             for (const auto& s : spent) {
-                due.push_back(state.dense[s.cell]); // GwClock sorts/deduplicates in O(N log N)
+                // GwClock sorts/deduplicates in O(N log N)
+                if (s.zone[1])
+                    due.push_back(state.dense[s.cell]);
+                if (s.zone[0])
+                    due.push_back(state.column_ids[s.cell]);
                 const auto k = gw.state_.closure[s.cell];
                 state.excess_in[k] = std::max(state.excess_in[k], s.excess_in);
                 state.excess_out[k] = std::max(state.excess_out[k], s.excess_out);
@@ -388,7 +517,10 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
 void SubsurfaceSolver::advanceClock(double end, SurfaceStateData& surface, bool gw_only,
                                     bool finish, const std::function<void()>& publish) {
     prepareClock();
+    split_zones_ =
+        !clock_state_->columns.empty() && !heat_.active() && !(opts_ && opts_->rk2Stages());
     IndependentOwner owner(*this, surface);
+    owner.land_zones = finish;
     const double previous = clock_state_->schedule->time();
     if (!perf::enabled())
         clock_state_->schedule->check(end, owner, gw_only, finish, publish);
@@ -433,6 +565,7 @@ void SubsurfaceSolver::landClockCells(std::span<const int> mesh_cells, SurfaceSt
     if (!trial.node_concentrations_.empty())
         trial.node_row_conc_ = trial.node_concentrations_.data();
     IndependentOwner owner(trial, mesh_state);
+    owner.land_zones = true;
     trial.clock_state_->schedule->land(dense, owner);
     *this = std::move(trial);
     if (!node_concentrations_.empty())
@@ -590,7 +723,11 @@ double SubsurfaceSolver::clockAccuracyLimit(int i, unsigned char* largest) const
     const double length = std::max(0., zs - state_.hg[i]);
     const double yield = specificYield(i, p, state_.theta_s[i], length, closure, nullptr);
     double recharge = 0;
-    if (length > 0 && closure == GwClosure::SIGMA)
+    // With a clock of its own the column brings the saturated zone along when what it passes
+    // across the table grows too large (columnAlone).
+    if (zoneSplit(i))
+        recharge = 0;
+    else if (length > 0 && closure == GwClosure::SIGMA)
         recharge = sigma::tableFlux(p, &state_.theta_sigma[i], state_.m_layers, state_.n_cells,
                                     length, options_.capillary_diff);
     else if (length > 0 && closure == GwClosure::CLOSED_FORM)

@@ -1581,6 +1581,28 @@ private:
                            bool peek);
     double columnStorageDeficit(int cell) const noexcept;
     double infiltrationStorageDeficit(int cell) const noexcept;
+    // ZONE_CLOCKS SPLIT: a cell with an implicit (SIGMA) bulk column, whose two zones may be
+    // updated at different times. Every other cell updates both together.
+    bool zoneSplit(int cell) const noexcept;
+    enum class Zones : unsigned char { both, saturated, column };
+    void fireColumn(int cell, double dt, SurfaceStateData& surf, double time,
+                    GwFiringOrigin origin);
+    bool fireSaturated(int cell, double dt, SurfaceStateData& surf, double time,
+                       GwFiringOrigin origin, double lateral, double node_out, double link,
+                       double link_out, double reserved, double moment_x, double moment_y);
+    // One zone is updated alone only while the water owed across the table (table_owed) would
+    // move it by less than this. The capillary fringe answers a moving table at once in fine
+    // soils, so it is far below GW_HEAD_TOLERANCE.
+    static constexpr double kSplitOwedHead = 3.0e-4; // m
+    // A thinner column or saturated zone is updated with the other one.
+    static constexpr double kSplitMinThickness = 0.05; // m
+    /// Whether the column can be updated to `end` without the saturated zone.
+    bool columnAlone(int cell, double end) const;
+    double columnStep(int cell);
+    bool split_zones_ = false;             // ZONE_CLOCKS SPLIT applies to this run
+    std::vector<double> column_completed_; // the column's cell_completed_, the saturated zone's
+    std::vector<double> saturated_bound_;  // dt_cell without the column's part
+    std::vector<Zones> firing_zones_;      // what this firing updates
     double infiltrationHeadroom(int cell, double deficit) const noexcept;
     /// Pass each pending inflow that infiltrationHeadroom() subtracts, the surface intake
     /// excepted, to `add`, in the order it sums them.
@@ -1772,6 +1794,8 @@ private:
         double et = 0.0;       ///< out of the column
         double deep = 0.0;
         double dt = 0.0;    ///< T7.2: the firing's own step (s), for decay
+        double column_dt = 0.0;   ///< the same for the column; 0 when it is not updated
+        bool column_only = false; ///< leaves the saturated zone's pending mass for its own update
         double dunne = 0.0; ///< saturation excess, out of the saturated zone
         double paired_refund = 0.0;
         const std::vector<double>* refund_mass = nullptr;
@@ -1808,7 +1832,7 @@ private:
      * reaction commit. Requires exclusive cell and shared workspace access; enclosing
      * multi-cell/RK2 transaction supplies broader rollback.
      */
-    void reactCell(int cell, double dt, double hg);
+    void reactCell(int cell, double dt, double hg, double column_dt);
 
     /**
      * @brief Move the tuple along @p f. Called at the END of `fireCell`, when every volume is

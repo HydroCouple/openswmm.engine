@@ -218,6 +218,13 @@ std::string parseAquiferOptionsLine(const std::vector<std::string>& tokens, GwOp
         }
         return {};
     }
+    if (iequals(k, "ZONE_CLOCKS")) {
+        if (!iequals(v, "SHARED") && !iequals(v, "SPLIT"))
+            return input::token_error(ERR_KEYWORD, v,
+                                      "[2D_AQUIFER_OPTIONS] ZONE_CLOCKS (SHARED or SPLIT)");
+        opts.split_zones = iequals(v, "SPLIT");
+        return {};
+    }
     if (iequals(k, "GW_BINDS_SURFACE_DT")) {
         if (!boolTok(v, opts.binds_surface_dt))
             return input::token_error(ERR_KEYWORD, v,
@@ -2081,6 +2088,8 @@ void writeSubsurfaceSections(const SubsurfaceConfig& cfg,
             kv("GW_MAX_STEP", clock_seconds(cfg.options.max_step));
         if (cfg.options.check_margin > 0)
             kv("GW_CHECK_MARGIN", clock_seconds(cfg.options.check_margin));
+        if (cfg.options.split_zones)
+            kv("ZONE_CLOCKS", "SPLIT");
         if (cfg.options.budget_fraction != d.budget_fraction)
             kv("GW_BUDGET_FRACTION", clock_seconds(cfg.options.budget_fraction));
         if (cfg.options.head_tolerance != d.head_tolerance)

@@ -83,7 +83,9 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model)
 
 void SubsurfaceSolver::checkpointIndependentClock(detail::CompletedSourceArchive& a,
                                                   GwClock& clock) {
-    if (clock.cellCount() != std::size_t(std::count(covered_.begin(), covered_.end(), uint8_t{1})))
+    const std::vector<int> columns = clock_state_ ? clock_state_->columns : std::vector<int>{};
+    if (clock.cellCount() !=
+        std::size_t(std::count(covered_.begin(), covered_.end(), uint8_t{1})) + columns.size())
         throw std::runtime_error("Independent groundwater clock coverage differs from the kernel.");
     clock.checkpoint(a);
     const bool kernel_saved_times = needsTransportRestart() || lid_receipts_enabled_;
@@ -99,6 +101,14 @@ void SubsurfaceSolver::checkpointIndependentClock(detail::CompletedSourceArchive
         else if (cell_completed_[i] != completed)
             throw std::runtime_error(
                 "Independent groundwater clock differs from the committed kernel time.");
+    }
+    // Checkpoint sessions update both zones together (zoneSplit), so nothing is owed between them.
+    for (int cell : columns) {
+        const double completed = clock.completed(id++);
+        if (completed != cell_completed_[cell] || state_.table_owed[cell] != 0.)
+            throw std::runtime_error("A groundwater column apart from its table cannot be "
+                                     "checkpointed.");
+        column_completed_[cell] = completed;
     }
 }
 /**

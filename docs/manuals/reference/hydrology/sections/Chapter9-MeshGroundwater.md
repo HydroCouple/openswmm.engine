@@ -792,6 +792,37 @@ without one keeps 1 s as its accuracy floor. A node bed exchanges at the
 hydraulic cadence: at a 1 s base the per-window exchange of a filling node bed
 differed from `SHARED` by 7.9 %, and at 0.125 s it matched.
 
+**Two clocks per cell.** With `ZONE_CLOCKS SPLIT`, a cell with an implicit
+(`SIGMA`) column has two clocks. The column's clock follows its stability limit
+and its intake and evapotranspiration budgets. The saturated zone's follows the
+lateral and node stability limits, the head rate from flow other than recharge,
+and its own budget; the faces between cells belong to it. A cell keeps an account
+\f$Z\f$ of the water the column has passed across the table less the water the
+saturated zone has taken. \f$Z\f$ is stored water, so the water balance closes
+after every update, whichever zone it took:
+
+- *Column alone.* The column is solved with the table held, and the water it
+  passes across the table is added to \f$Z\f$.
+- *Saturated zone alone.* The zone takes its lateral, node, link and deep volumes
+  \f$V\f$, all of \f$Z\f$, and, if the column is behind it by a time
+  \f$\tau\f$, a loan \f$q_0 \tau A\f$ at the table flux \f$q_0\f$ of the held
+  column. The table moves by
+  \f$(V + Z + q_0 \tau A) / (A\,(\theta_s - \theta_m))\f$, with \f$\theta_m\f$
+  the bottom layer's water content, and the layers stretch or shrink with it while
+  each keeps its water. \f$Z\f$ becomes \f$-q_0 \tau A\f$, which the column's next
+  solve repays with the flux it finds.
+- *Both.* One coupled update settles \f$Z\f$ to zero. With nothing owed it is the
+  `SHARED` update.
+
+One zone is updated alone only while the water owed would move the table by no
+more than 0.3 mm, the table moves by no more than `GW_BUDGET_FRACTION` of half
+the bottom layer, and both zones are at least 0.05 m thick. Otherwise the update
+takes both. The first limit is much stricter than `GW_HEAD_TOLERANCE` because the
+capillary fringe answers a moving table at once in fine soils. A dissolved
+constituent crosses the table when the saturated zone takes the water. A cell that
+holds a node bed always updates both zones together: the bed's exchange follows the
+head too closely for its zones to be apart.
+
 **Cells that hold a node bed.** Such a cell has two accuracy limits. Its *bed
 side* is the budget the bed's water is drawn on, the saturated zone's: its floor
 is the base step and it always waits out `MAX_TIMESTEP`. Its *surface side* is

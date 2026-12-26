@@ -54,6 +54,13 @@ public:
         // The accuracy limit of a bed cell's bed side (see the constructor).
         virtual double bedAccuracy(int) const { return 1e30; }
         virtual void early(double, std::vector<int>&) {}
+        // Before an event: add the IDs that cannot be advanced to t without the given ones.
+        virtual void join(double /*t*/, std::vector<int>&) {}
+        // After cells(): the IDs, all without faces, that it also had to advance to the same time.
+        virtual void joined(std::vector<int>&) {}
+        /// Ids whose limits depend on this one's state but share no face with it: they are
+        /// selected again after it fires.
+        virtual void partners(int /*id*/, std::vector<int>&) const {}
         // The cell adopted `rung` at an event; `wanted` exceeds it when held.
         // bed_side: the limit is the one its bed side set.
         virtual void selected(int /*cell*/, Limit, int /*rung*/, int /*wanted*/,

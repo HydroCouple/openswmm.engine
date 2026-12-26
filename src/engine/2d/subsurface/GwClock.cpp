@@ -219,6 +219,7 @@ void GwClock::schedule(int id, int k, double after) {
 
 void GwClock::event(double t, std::vector<int> ids, std::optional<double> external_through,
                     Owner& owner, std::set<int>& landing) {
+    owner.join(t, ids);
     uniqueIds(ids);
     std::vector<int> edges, affected;
     std::vector<Interval> cell_intervals, face_intervals;
@@ -245,10 +246,18 @@ void GwClock::event(double t, std::vector<int> ids, std::optional<double> extern
     }
     owner.faces(face_intervals);
     owner.cells(cell_intervals, external_through);
+    std::vector<int> joined;
+    owner.joined(joined);
+    for (int i : joined) {
+        cell_intervals.push_back({i, cells_[i].last, t});
+        affected.push_back(i);
+    }
     for (int e : edges)
         face_last_[e] = t;
-    for (const auto& c : cell_intervals)
+    for (const auto& c : cell_intervals) {
         cells_[c.id].last = t;
+        owner.partners(c.id, affected);
+    }
 
     // Observe all new heads before re-evaluating neighbours. A neighbour's
     // *next* rung may tighten, but its previous committed bound is historical.

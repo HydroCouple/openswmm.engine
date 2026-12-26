@@ -1703,6 +1703,12 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
                     clock->budget_firings[0] + clock->budget_firings[1] + clock->budget_firings[2];
                 std::fprintf(f, "\n  Budget-triggered firings (%%)  %.6g\n",
                              total ? 100. * early / total : 0.);
+                if (gw.options().split_zones)
+                    std::fprintf(f,
+                                 "  Saturated-zone-only updates    %llu\n"
+                                 "  Unsaturated-zone-only updates  %llu\n",
+                                 static_cast<unsigned long long>(clock->saturated_updates),
+                                 static_cast<unsigned long long>(clock->column_updates));
                 for (int k = 0; k < 3; ++k) {
                     std::fprintf(f, "  %s max budget exceedance in/out (m3): %.9g %.9g; bins:",
                                  names[k], clock->excess_in[k], clock->excess_out[k]);
