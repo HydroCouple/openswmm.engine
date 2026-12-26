@@ -266,9 +266,14 @@ jobs:
       - name: Upload combined site artifact
         uses: actions/upload-pages-artifact@v4
         with:
+          # One name per attempt: a rerun uploads again, and deploy-pages refuses a run
+          # that holds two artifacts of the same name.
+          name: github-pages-${{ github.run_attempt }}
           path: site/
 
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
 
