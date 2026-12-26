@@ -70,7 +70,7 @@ two-zone configuration is similar to that used by Dawdy and O'Donnell
 pass between a subcatchment and a point in the conveyance system in an
 attenuated and delayed fashion.
 
-![Figure 5-1: Two-zone groundwater model showing upper unsaturated zone and lower saturated zone with water flow paths](hydrology/media/media/figure5-1.png)
+![Figure 5-1: Two-zone groundwater model showing upper unsaturated zone and lower saturated zone with water flow paths](figures/png/hydrology_ch5_two_zone.png)
 
 **Figure 5-1 Definitional sketch of the two-zone groundwater model.**
 
@@ -391,7 +391,7 @@ Once *θ* drops below field capacity, it can only be further reduced by
 upper zone evapotranspiration (to a lower bound of the wilting point
 moisture content).
 
-### 5.3.4 Deep Percolation (f<sub>L</sub>)
+### 5.3.5 Deep Percolation (f<sub>L</sub>)
 
 Deep percolation, f<sub>L</sub>, represents a lumped sink term for
 un-quantified losses from the saturated zone. The two primary losses are
@@ -405,7 +405,7 @@ where *DP* is a recession coefficient derived from inter-event water
 table recession curves. The dependence of f<sub>L</sub> on *d<sub>L</sub>* allows it to
 be a function of the static pressure head above the confining layer.
 
-### 5.3.5 Groundwater Discharge (f<sub>G</sub>)
+### 5.3.6 Groundwater Discharge (f<sub>G</sub>)
 
 Groundwater discharge, f<sub>G</sub>, (lateral flow per horizontal area of the
 groundwater region or cfs/ft²) represents lateral flow from the
@@ -458,7 +458,7 @@ in Figure 5-2. Also note that the conveyance system node receiving
 groundwater flow need not be the same node that receives runoff from the
 subcatchment that lies above the groundwater zones.
 
-![Figure 5-2: Cross-sectional diagram showing groundwater zones and height parameters for lateral flow calculation](hydrology/media/media/figure5-2.png)
+![Figure 5-2: Cross-sectional diagram showing groundwater zones and height parameters for lateral flow calculation](figures/png/hydrology_ch5_lateral_flow_heights.png)
 
 **Figure 5-2 Heights used to compute lateral groundwater flow rate.**
 
@@ -487,7 +487,7 @@ than or equal to *B2*, and *A3* equal to zero. More examples of
 adjusting the flow coefficients and exponents to reproduce specific
 physical conditions are provided in section 5.5 on Parameter Estimation.
 
-### 5.3.6 User-Defined Flux Equations
+### 5.3.7 User-Defined Flux Equations
 
 SWMM also has the ability to employ custom user-defined equations for
 the lateral groundwater discharge flux (f<sub>G</sub>) and the deep percolation
@@ -571,7 +571,7 @@ The following variables are assumed known at the start of each time step of leng
 - h* = minimum water table height for groundwater flow to occur (ft)
 
 *Groundwater flow constants:*
-- A1, B1, A2, B2, and A3 as described in section 5.3.5.
+- A1, B1, A2, B2, and A3 as described in section 5.3.6.
 
 Note that at time 0 the state variables θ and d<sub>L</sub> are initialized with user-supplied values.
 
@@ -664,7 +664,7 @@ Jensen et al., 1990; SCS, 1991). The field capacity must be greater than
 the wilting point and less than the porosity. The general relationship
 among soil moisture parameters is shown in Figure 5-3.
 
-![Soil Moisture](hydrology/media/media/image29.png)
+![Soil Moisture](hydrology/media/media/hydrology-image29.png)
 
 **Figure 5-3 Relation between soil moisture limits and soil texture class (Schroeder et al., 1994).**
 
@@ -844,7 +844,7 @@ field capacity, and porosity, respectively.
 
 ²S = weight fraction of sand, C = weight fraction of clay, OM = percent organic matter.
 
-![Soil Water Calc](hydrology/media/media/image30.png)
+![Soil Water Calc](hydrology/media/media/hydrology-image30.png)
 
 **Figure 5-4 SPAW\'s soil water characteristics calculator.**
 
@@ -884,11 +884,11 @@ Soils data of this type are becoming more readily available; for
 example, soil science departments at universities often publish such
 information (e.g., Carlisle et al., 1981).
 
-![TouchetSiltLoam.png](hydrology/media/media/image31.png)
+![TouchetSiltLoam.png](hydrology/media/media/hydrology-image31.png)
 
-![ColumbiaSandyLoam.png](hydrology/media/media/image32.png)
+![ColumbiaSandyLoam.png](hydrology/media/media/hydrology-image32.png)
 
-![](hydrology/media/media/image33.png "image33")
+![](hydrology/media/media/hydrology-image33.png "image33")
 <p><span id="_Toc426447693"
 class="anchor"></span><strong>Figure 5-5 Measured hydraulic conductivity
 for three soils.</strong></p>
@@ -932,7 +932,7 @@ a series of different moisture levels *θ*. The line of best fit that
 passes through the origin has a slope of 28.864 which would be the
 estimate of HCO for this soil.
 
-![](hydrology/media/media/image34.png "image34")
+![](hydrology/media/media/hydrology-image34.png "image34")
 <p><span id="_Toc426447694"
 class="anchor"></span><strong>Figure 5-6 Fitting SWMM's hydraulic
 conductivity equation to a power law equation.</strong></p>
@@ -1088,7 +1088,7 @@ however, assume this average is equivalent to the average of *h<sub>1</sub>* and
 so that \f$h_{1} = 2d_{L} - h_{2}\f$. Substituting this and \f$h_{2} = h_{SW}\f$
 into Equation 5-30 and simplifying terms results in:
 
-![](hydrology/media/media/image35.png "x_08")
+![](hydrology/media/media/hydrology-image35.png "x_08")
 <p><span id="_Toc426447695"
 class="anchor"></span><strong>Figure 5-7 Definition sketch for
 Dupuit-Forcheimer seepage to an adjacent
@@ -1116,7 +1116,7 @@ less than or equal to *b<sub>0</sub>* in Figure 5-8 and is a function of *b<sub>
 drain diameter, and drain spacing *L*; the complicated relationship is
 given by Bear (1972, p. 412) and graphed by Bouwer (1978, p. 296).
 
-![](hydrology/media/media/image36.png "x_09")
+![](hydrology/media/media/hydrology-image36.png "x_09")
 <p><span id="_Toc426447696"
 class="anchor"></span><strong>Figure 5-8 Definition sketch for
 Hooghoudt's method for flow to circular

@@ -1,0 +1,8 @@
+[
+  {"kind": "link", "id": "C3", "change": "added", "extent": [750, 0, 1000, 120]},
+  {"kind": "node", "id": "J3", "change": "added", "extent": [750, 120, 750, 120]},
+  {"kind": "subcatchment", "id": "S2", "change": "modified", "table": "subcatch_coverages", "column": "[COM]", "new": "last_swept=0 percent=20", "extent": [100, -300, 300, -100]},
+  {"kind": "subcatchment", "id": "S2", "change": "modified", "table": "subcatch_coverages", "column": "[RES] percent", "old": "100", "new": "80", "extent": [100, -300, 300, -100]},
+  {"kind": "subcatchment", "id": "S3", "change": "removed", "extent": [-300, 100, -100, 300]},
+  {"kind": "timeseries", "id": "TS2", "change": "added"}
+]

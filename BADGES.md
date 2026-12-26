@@ -24,7 +24,7 @@ The badge names come from stormwater field practice, and many of them happen to 
 **You never need to ask for a badge**, for yourself or for anyone else.
 
 1. **Found.** Most badges are found automatically by the project's recognition bot, from what happens on GitHub: a merged pull request, a discussion that drew replies, or a label a reviewer applied while triaging your issue. A few badges need a human judgement that no label can capture. Those are proposed by a maintainer, and anyone is welcome to point out work that deserves one.
-2. **Reviewed.** Each week, the bot gathers what it found into a single pull request in the [community repository](https://github.com/HydroCouple/community-recognition), with a link to the work behind every badge. A maintainer reviews it and checks the evidence.
+2. **Reviewed.** Each week, the bot gathers what it found into a single pull request in the [community repository](https://github.com/HydroCouple/community-recognition), with a link to the work behind every badge. A badge reviewer, chosen by the Executive Director with the Chief Scientist, reviews it and checks the evidence.
 3. **Awarded.** Once approved, the badges appear in the [contributors table](https://github.com/HydroCouple/community-recognition/blob/main/CONTRIBUTORS.md), and the bot leaves a short note of congratulations on the pull request, issue, or discussion that earned each one.
 
 A few details:
@@ -48,8 +48,9 @@ In the tables below, **How it's found** says whether the bot detects the badge o
 | 💧 | <a id="first-flush"></a>**First Flush** | Your first merged pull request | Detected | `firstFlush` |
 | 🩹 | <a id="cipp"></a>**CIPP** | A merged bug fix *(cured-in-place pipe: a liner that repairs a defect)* | Detected: a merged PR that closes an issue labelled `bug` | `cipp` |
 | 🚇 | <a id="trenchless"></a>**Trenchless** | Improving the internals without changing the public API | Detected: a merged PR a reviewer labelled `refactor` | `trenchless` |
-| ⛰️ | <a id="peak-flow"></a>**Peak Flow** | The contribution recognised as the most consequential of a release cycle, one per cycle | Proposed by the maintainers | `peakFlow` |
+| ⛰️ | <a id="peak-flow"></a>**Peak Flow** | The contribution recognised as the most consequential of a release cycle, one per cycle | Proposed by the Executive Director | `peakFlow` |
 | 🗓️ | <a id="base-flow"></a>**Base Flow** | Merged contributions in two consecutive `x.y.0` release cycles | Detected | `baseFlow` |
+| 🏛️ | <a id="master-plan"></a>**Master Plan** | Setting the architecture of openswmm.engine: its structure, its interfaces and its direction *(master plan: the drainage plan for a whole watershed)* | Proposed by a maintainer | `masterPlan` |
 | 🌱 | <a id="green-infrastructure"></a>**Green Infrastructure** | Substantial work on the LID/GI modules | Detected: a merged PR a reviewer labelled `lid-gi` | `greenInfrastructure` |
 
 ### Verification & testing
@@ -130,10 +131,12 @@ Some badges depend on a judgement that only a person can make. Triagers and revi
 | `refactor` | Trenchless | A merged refactor leaves the public API unchanged |
 | `lid-gi` | Green Infrastructure | The PR is substantial LID/GI work |
 | `docs-fix` | As-Built | The PR corrects documentation that disagreed with the code |
-| `rfc-accepted` | Datum | A formulation proposal is accepted for prototyping (applied by a maintainer) |
+| `rfc-accepted` | Datum | A formulation proposal is accepted for prototyping (applied by the Executive Director and the Chief Scientist; the Executive Director has the final say) |
 | `roadmap` | Overflow Event | The issue is a roadmap item; link the discussion it came from |
 
 For **Field Guide**, gather a tutorial series' pull requests in an openswmm.lab milestone whose title starts with "Tutorial series:", and close the milestone when the series is complete.
+
+**Issues filed for someone else.** When you open an issue for the person who found the problem, for example from an email or a forum post, put `Reported by: @their-handle` on its own line in the issue. Smoke Test, Continuity Error, Leak Detection and Freeboard then go to them rather than to you. Neither of you may apply the badge label.
 
 Please don't apply a badge label to your own issue or pull request. The bot ignores it, and another reviewer will remove it.
 
@@ -143,7 +146,7 @@ Please don't apply a badge label to your own issue or pull request. The bot igno
 
 - **Opting out.** If you'd rather not appear in the contributors table, open a pull request adding yourself to `awards/optout.toml` in the [community repository](https://github.com/HydroCouple/community-recognition). The bot will stop proposing badges for you.
 - **Something missing or wrong?** Please open an issue in the community repository. A missed badge usually means a detection rule needs adjusting, and fixing the rule credits everyone it missed.
-- **Removal.** A badge is removed only in the rare case of fabricated evidence or a Code of Conduct violation, by decision of the maintainers, recorded publicly. Badges record what was done, so they are not removed because circumstances change later.
+- **Removal.** A badge is removed only in the rare case of fabricated evidence or a Code of Conduct violation, by decision of the Executive Director, recorded publicly. Badges record what was done, so they are not removed because circumstances change later.
 
 ---
 
@@ -155,8 +158,8 @@ Anyone is welcome to propose a new badge. Open an issue in the community reposit
 - what earns it, and
 - how it could be found: a GitHub event the bot can detect, a label a reviewer would apply, or the person who would propose it.
 
-The maintainers decide which badges to add. New badges are added to this page, which is the bot's list of badges.
+The Executive Director decides which badges to add. New badges are added to this page, which is the bot's list of badges.
 
 ---
 
-*Maintained by the openswmm.engine maintainers. Last updated: November 2026.*
+*Changes to this page are approved by the Executive Director, who holds the Community Recognition Framework under the Foundation's Bylaws (Section 8.1); in CONTRIBUTING.md this is the Technical Manager's authority. Last updated: December 2026.*

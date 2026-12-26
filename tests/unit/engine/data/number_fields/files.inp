@@ -1,0 +1,45 @@
+[TITLE]
+Benchmarks #10 field sweep: every field of [EVENTS] and [FILES]
+
+[OPTIONS]
+FLOW_UNITS           CFS
+INFILTRATION         HORTON
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+REPORT_START_DATE    01/01/2020
+REPORT_START_TIME    00:00:00
+END_DATE             01/01/2020
+END_TIME             06:00:00
+REPORT_STEP          00:05:00
+WET_STEP             00:05:00
+DRY_STEP             01:00:00
+ROUTING_STEP         0:00:10
+
+[EVENTS]
+;;Start Date   Start Time   End Date     End Time
+01/01/2020     01:00        01/01/2020   02:00
+JAN-01-2020    2.5          01/01/2020   03:00:00
+1/1/2020       4            1-1-2020     5:30
+
+[FILES]
+;;Mode   Kind       File                  Date         Time
+SAVE     HOTSTART   _files_hs_end.hsf
+SAVE     HOTSTART   _files_hs_dated.hsf   01/01/2020   03:00
+SCRATCH  RAINFALL   _files_rain.rff       01/01/2020   0
+SAVE     RUNOFF     _files_runoff.rof
+USE      RDII       _files_rdii.txt
+USE      INFLOWS    _files_inflows.txt
+SAVE     OUTFLOWS   _files_outflows.txt
+
+[JUNCTIONS]
+J1   10   5   0   0   0
+
+[OUTFALLS]
+O1   5   FREE   NO
+
+[CONDUITS]
+C1   J1   O1   100   0.013   0   0   0   0
+
+[XSECTIONS]
+C1   CIRCULAR   1   0   0   0   1

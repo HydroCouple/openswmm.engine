@@ -10,3 +10,20 @@
 # mangled (leading-underscore) C symbol names produced on macOS.
 _H5*
 _sqlite3_*
+# zlib, which HDF5's deflate filter uses (the GUI has its own through GDAL).
+_adler32*
+_compress*
+_crc32*
+_deflate*
+_inflate*
+_uncompress*
+_gz*
+_get_crc_table
+_zcalloc
+_zcfree
+_zError
+_z_errmsg
+_zlib*
+__tr_*
+__dist_code
+__length_code

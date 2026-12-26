@@ -1,0 +1,40 @@
+[TITLE]
+A six-link loop under steady flow: the listing wraps after five links (benchmarks issue #5)
+
+[OPTIONS]
+FLOW_UNITS           CFS
+FLOW_ROUTING         STEADY
+START_DATE           01/01/2026
+START_TIME           00:00:00
+END_DATE             01/01/2026
+END_TIME             01:00:00
+
+[JUNCTIONS]
+J1  0  5
+J2  0  5
+J3  0  5
+J4  0  5
+J5  0  5
+J6  0  5
+J7  0  5
+
+[OUTFALLS]
+O1  -1  FREE
+
+[CONDUITS]
+C1  J1  J2  100  0.013  1  0
+C2  J2  J3  100  0.013  1  0
+C3  J3  J4  100  0.013  1  0
+C4  J4  J5  100  0.013  1  0
+C5  J5  J6  100  0.013  1  0
+C6  J6  J1  100  0.013  1  0
+C7  J7  O1  100  0.013  0  0
+
+[XSECTIONS]
+C1  CIRCULAR  1  0  0  0
+C2  CIRCULAR  1  0  0  0
+C3  CIRCULAR  1  0  0  0
+C4  CIRCULAR  1  0  0  0
+C5  CIRCULAR  1  0  0  0
+C6  CIRCULAR  1  0  0  0
+C7  CIRCULAR  1  0  0  0

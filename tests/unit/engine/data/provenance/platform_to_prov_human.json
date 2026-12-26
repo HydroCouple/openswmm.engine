@@ -1,0 +1,32 @@
+{
+  "prefix": {
+    "hcp": "https://hydrocouple.org/platform/ns#"
+  },
+  "activity": {
+    "hcp:attempt/att_1": {
+      "prov:startTime": "2026-12-18T00:00:00+00:00",
+      "prov:endTime": "2026-12-18T00:01:00+00:00",
+      "hcp:workflow": "openswmm.run@1"
+    }
+  },
+  "entity": {
+    "hcp:input/1111111111111111111111111111111111111111111111111111111111111111": {
+      "hcp:path": "model.inp"
+    }
+  },
+  "agent": {
+    "hcp:human/ada": {}
+  },
+  "used": {
+    "u0": {
+      "prov:activity": "hcp:attempt/att_1",
+      "prov:entity": "hcp:input/1111111111111111111111111111111111111111111111111111111111111111"
+    }
+  },
+  "wasAssociatedWith": {
+    "w0": {
+      "prov:activity": "hcp:attempt/att_1",
+      "prov:agent": "hcp:human/ada"
+    }
+  }
+}

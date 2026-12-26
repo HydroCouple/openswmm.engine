@@ -1,0 +1,99 @@
+[TITLE]
+Issue #41: a chain of short conduits whose time-step-critical element moves with the flow.
+;;Under a variable dynamic-wave step seven links are time-step critical above 1 % and ten have a flow
+;;instability index above 1, more than the five SWMM 5 lists. Shared by test_report_stats_lists.cpp
+;;(6.0 + legacy parity) and test_solver_report_stats_lists.cpp (5.3.0).
+
+[OPTIONS]
+FLOW_UNITS           CFS
+INFILTRATION         HORTON
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+REPORT_START_DATE    01/01/2020
+REPORT_START_TIME    00:00:00
+END_DATE             01/01/2020
+END_TIME             06:00:00
+REPORT_STEP          00:05:00
+WET_STEP             00:05:00
+DRY_STEP             00:05:00
+ROUTING_STEP         0:00:30
+VARIABLE_STEP        0.75
+MINIMUM_STEP         0.5
+LENGTHENING_STEP     0
+MAX_TRIALS           8
+HEAD_TOLERANCE       0.005
+THREADS              1
+
+[JUNCTIONS]
+J1   20.00   10   0   0   0
+J2   19.88   10   0   0   0
+J3   19.70   10   0   0   0
+J4   19.62   10   0   0   0
+J5   19.38   10   0   0   0
+J6   19.24   10   0   0   0
+J7   19.14   10   0   0   0
+J8   18.84   10   0   0   0
+J9   18.68   10   0   0   0
+J10   18.59   10   0   0   0
+J11   18.39   10   0   0   0
+J12   18.26   10   0   0   0
+
+[OUTFALLS]
+O1   18.04   FREE   NO
+
+[CONDUITS]
+C1   J1   J2   60   0.013   0   0   0   0
+C2   J2   J3   90   0.013   0   0   0   0
+C3   J3   J4   40   0.013   0   0   0   0
+C4   J4   J5   120   0.013   0   0   0   0
+C5   J5   J6   70   0.013   0   0   0   0
+C6   J6   J7   50   0.013   0   0   0   0
+C7   J7   J8   150   0.013   0   0   0   0
+C8   J8   J9   80   0.013   0   0   0   0
+C9   J9   J10   45   0.013   0   0   0   0
+C10   J10   J11   100   0.013   0   0   0   0
+C11   J11   J12   65   0.013   0   0   0   0
+C12   J12   O1   110   0.013   0   0   0   0
+
+[XSECTIONS]
+C1   CIRCULAR   2.0   0   0   0   1
+C2   CIRCULAR   1.5   0   0   0   1
+C3   CIRCULAR   1.5   0   0   0   1
+C4   CIRCULAR   2.0   0   0   0   1
+C5   CIRCULAR   1.5   0   0   0   1
+C6   CIRCULAR   1.5   0   0   0   1
+C7   CIRCULAR   2.0   0   0   0   1
+C8   CIRCULAR   1.5   0   0   0   1
+C9   CIRCULAR   1.5   0   0   0   1
+C10   CIRCULAR   2.0   0   0   0   1
+C11   CIRCULAR   1.5   0   0   0   1
+C12   CIRCULAR   1.5   0   0   0   1
+
+[INFLOWS]
+J1   FLOW   Hydro   FLOW   1   1
+J5   FLOW   Hydro2  FLOW   1   1
+J9   FLOW   Hydro   FLOW   0.5   1
+
+[TIMESERIES]
+Hydro    0:00 0
+Hydro    0:30 6
+Hydro    1:00 14
+Hydro    1:30 4
+Hydro    2:00 18
+Hydro    3:00 2
+Hydro    4:00 10
+Hydro    6:00 0
+Hydro2   0:00 0
+Hydro2   0:45 8
+Hydro2   1:45 1
+Hydro2   2:30 12
+Hydro2   3:30 0
+Hydro2   5:00 6
+Hydro2   6:00 0
+
+[REPORT]
+INPUT         NO
+SUBCATCHMENTS NONE
+NODES         NONE
+LINKS         NONE

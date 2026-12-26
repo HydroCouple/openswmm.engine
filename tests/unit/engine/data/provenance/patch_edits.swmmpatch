@@ -1,0 +1,62 @@
+SWMMPATCH 1
+patch-id:  9c1a6f05b670a51588ec2771c0f493d647e44540834fd6d580935f161b51cbdd
+title:     Second phase layout
+author:    Ada Modeler
+created:   2026-12-18T00:00:00Z
+source:    project.gpkg
+from:      rev <from>  model 18ef20fb1544536109289ab2af5e3f09895e796ebe08639d3d056770d59f2e70
+to:        rev <to>  model 55c369fb915b4a8ed601334ad7c6ac76553a2676b8fb52cb6ea506d453dfadac
+schema:    1.3.0  hash-version 1
+units:     US  crs null
+changes:   12
+
+@ curve PC1 replace
+  curves (curve_type x_value y_value bulge)
+  - ("10" 0.0 0.0 0.0) ("10" 5.0 2.0 0.0)
+  + ("10" 0.0 0.0 0.0) ("10" 5.0 2.0 0.0) ("10" 8.0 3.0 0.0)
+
+@ link C1 modify
+  links.geom           LINESTRING (0 0, 0 250, -50 400, 0 500) -> LINESTRING (20 10, 0 250, -50 400, 0 500)
+  conduits.roughness   0.013 -> 0.015
+
+@ link C2 modify
+  links.xsect_geom1    1.5 -> 2.0
+# at LINESTRING (500 0, 1000 0)
+# Upsized C2 to 2 ft
+
+@ link C3 add
+  links       link_type=CONDUIT from_node=J3 to_node=O1 offset1=0.0 offset2=0.0 q0=0.0 q_limit=0.0 direction=1 xsect_shape=CIRCULAR xsect_geom1=1.0 xsect_geom2=0.0 xsect_geom3=0.0 xsect_geom4=0.0 xsect_curve=null has_flap_gate=0 tag=null
+  geom        LINESTRING (750 120, 1000 0)
+  conduits    roughness=0.012 length=250.0 xsect_barrels=1 xsect_culvert=0 loss_inlet=0.0 loss_outlet=0.0 loss_avg=0.0 seep_rate=0.0
+  node_links  from_node=J3 to_node=O1 link_type=CONDUIT direction=1
+
+@ node J1 move
+  nodes.geom           POINT (0 0) -> POINT (20 10)
+# Moved J1 to the surveyed manhole
+
+@ node J3 add
+  nodes  node_type=JUNCTION invert_elev=8.8 max_depth=5.0 init_depth=0.0 surcharge_depth=0.0 ponded_area=0.0 storage_area=0.0 tag=null is_virtual=0 rim_depth=0.0 is_inlet=0
+  geom   POINT (750 120)
+
+@ option REPORT_STEP modify
+  options.value        "900" -> "300"
+
+@ rule PUMP_ON modify
+  control_rules.rule_text "RULE PUMP_ON\nIF NODE ST1 DEPTH > 4\nTHEN PUMP P1 STATUS = ON\nPRIORITY 1" -> "RULE PUMP_ON\nIF NODE ST1 DEPTH > 4.5\nTHEN PUMP P1 STATUS = ON\nPRIORITY 1"
+
+@ section AQUIFERS modify
+  model_supplement.sections "AQ1              0.5 0.14999999999999999 0.29999999999999999 5 10 15 0.34999999999999998 0 0.002 0 10 0.29999999999999999 MPAT            \nAQ2              0.40000000000000002 0.12 0.25 2.5 8 12 0.29999999999999999 0 0.001 1 11 0.25\n\n" -> "AQ1              0.45000000000000001 0.14999999999999999 0.29999999999999999 5 10 15 0.34999999999999998 0 0.002 0 10 0.29999999999999999 MPAT            \nAQ2              0.40000000000000002 0.12 0.25 2.5 8 12 0.29999999999999999 0 0.001 1 11 0.25\n\n"
+
+@ subcatchment S2 modify
+  + subcatch_coverages  landuse_id=COM percent=20.0 last_swept=0.0
+  subcatch_coverages[RES].percent 100.0 -> 80.0
+
+@ subcatchment S3 remove
+  subcatchments     outlet_node=null outlet_subcatch=S1 rain_gage=RG1 area=1.5 width=300.0 slope=0.01 curb_length=0.0 frac_imperv=0.1 n_imperv=0.01 n_perv=0.1 ds_imperv=0.05 ds_perv=0.05 pct_zero_imperv=0.25 subarea_routing="0" pct_routed=1.0 infil_model="0" infil_p1=3.0 infil_p2=0.5 infil_p3=4.0 infil_p4=7.0 infil_p5=0.0 tag=null rain_scale_factor=1.0 snow_scale_factor=1.0
+  geom              MULTIPOLYGON (((-300 100, -100 100, -200 300, -300 100)))
+  subcatch_routing  outlet_type=SUBCATCHMENT outlet_node=null outlet_subcatch=S1
+
+@ timeseries TS_IN replace
+  input_timeseries (timestamp value source source_filename source_column is_relative rel_anchor)
+  - ("43831" 0.0 inline null null 0 0.0) ("43831.25" 0.4 inline null null 0 0.0) ("43831.5" 0.0 inline null null 0 0.0)
+  + ("43831" 0.0 inline null null 0 0.0) ("43831.25" 0.6 inline null null 0 0.0) ("43831.5" 0.0 inline null null 0 0.0)

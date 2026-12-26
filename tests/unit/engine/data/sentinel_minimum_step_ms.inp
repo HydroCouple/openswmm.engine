@@ -1,0 +1,49 @@
+[TITLE]
+#283 (SWMM 5 Lean finding 7): MINIMUM_STEP 0.0015 s is not a whole number of milliseconds.
+A 0.02 ft conduit keeps the Courant step near 1 ms, so the variable step is held at the
+minimum; clamping to 0.0015 and then rounding down to whole milliseconds gave 0.001 s steps,
+below the minimum the user asked for.
+
+[OPTIONS]
+FLOW_UNITS           CFS
+FLOW_ROUTING         DYNWAVE
+LINK_OFFSETS         DEPTH
+START_DATE           01/01/2026
+START_TIME           00:00:00
+REPORT_START_DATE    01/01/2026
+REPORT_START_TIME    00:00:00
+END_DATE             01/01/2026
+END_TIME             00:00:05
+REPORT_STEP          00:00:01
+ROUTING_STEP         0.01
+VARIABLE_STEP        0.75
+MINIMUM_STEP         0.0015
+INERTIAL_DAMPING     PARTIAL
+NORMAL_FLOW_LIMITED  BOTH
+FORCE_MAIN_EQUATION  H-W
+SURCHARGE_METHOD     EXTRAN
+
+[JUNCTIONS]
+;;Name  Elev  MaxDepth  InitDepth  SurDepth  Aponded
+J1      10    5         0.5        0         0
+
+[OUTFALLS]
+;;Name  Elev  Type  Gated
+OUT1    9.9   FREE  NO
+
+[CONDUITS]
+;;Name  FromNode  ToNode  Length  Roughness  InOffset  OutOffset  InitFlow  MaxFlow
+C1      J1        OUT1    0.02    0.013      0         0          0         0
+
+[XSECTIONS]
+;;Link  Shape     Geom1  Geom2  Geom3  Geom4  Barrels
+C1      CIRCULAR  1.0    0      0      0      1
+
+[INFLOWS]
+;;Node  Constituent  TimeSeries  Type  Mfactor  Sfactor  Baseline
+J1      FLOW         ""          FLOW  1.0      1.0      1.0
+
+[REPORT]
+INPUT  NO
+NODES  ALL
+LINKS  ALL

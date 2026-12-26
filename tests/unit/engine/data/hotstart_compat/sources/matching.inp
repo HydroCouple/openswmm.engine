@@ -1,0 +1,26 @@
+[TITLE]
+Writes ../matching.hsf for test_warning_error_parity.cpp (issue #219): the same header as ../model.inp, so the file is accepted.
+;;Run from this folder: openswmm-legacy matching.inp <rpt> <out>
+
+[OPTIONS]
+FLOW_UNITS           CFS
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+END_DATE             01/01/2020
+END_TIME             01:00:00
+
+[FILES]
+SAVE HOTSTART "../matching.hsf"
+
+[JUNCTIONS]
+J1   10   5   1   0   0
+
+[OUTFALLS]
+O1   8   FREE   NO
+
+[CONDUITS]
+C1   J1   O1   100   0.013   0   0   0.5   0
+
+[XSECTIONS]
+C1   CIRCULAR   1   0   0   0   1

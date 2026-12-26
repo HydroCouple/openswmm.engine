@@ -1,0 +1,78 @@
+[TITLE]
+Container round-trip fixture: subcatchments drawn without an area. EPA SWMM writes a
+one-vertex polygon for a subcatchment placed as a point; S2 has two vertices. That vertex is
+the subcatchment's only map position, so a container must keep it (#346). S3 is a real polygon.
+
+[OPTIONS]
+FLOW_UNITS           CFS
+INFILTRATION         HORTON
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+END_DATE             01/01/2020
+END_TIME             03:00:00
+REPORT_STEP          00:15:00
+WET_STEP             00:05:00
+DRY_STEP             01:00:00
+ROUTING_STEP         0:00:30
+
+[EVAPORATION]
+CONSTANT   0.0
+
+[RAINGAGES]
+;;Name  Format     Interval  SCF  Source
+RG1     INTENSITY  1:00      1.0  TIMESERIES Rain
+
+[SUBCATCHMENTS]
+;;Name  RainGage  Outlet  Area  %Imperv  Width  %Slope  CurbLen
+S1      RG1       J1      2.0   25.0     400.0  1.0     0
+S2      RG1       J1      3.0   40.0     500.0  1.0     0
+S3      RG1       J1      1.0   40.0     200.0  1.0     0
+
+[SUBAREAS]
+;;Subcatch  N-Imperv  N-Perv  S-Imperv  S-Perv  %ZeroImp  RouteTo
+S1          0.01      0.10    0.05      0.05    25        OUTLET
+S2          0.01      0.10    0.05      0.05    25        OUTLET
+S3          0.01      0.10    0.05      0.05    25        OUTLET
+
+[INFILTRATION]
+;;Subcatch  MaxRate  MinRate  Decay  DryTime  MaxInfil
+S1          3.0      0.5      4.0    7        0
+S2          3.0      0.5      4.0    7        0
+S3          3.0      0.5      4.0    7        0
+
+[JUNCTIONS]
+;;Name  Elev  MaxDepth  InitDepth  SurDepth  Aponded
+J1      10    6         0          0         0
+
+[OUTFALLS]
+;;Name  Elev  Type  Stage  Gated
+O1      8     FREE         NO
+
+[CONDUITS]
+;;Name  From  To  Length  Roughness  InOffset  OutOffset
+C1      J1    O1  400     0.013      0         0
+
+[XSECTIONS]
+;;Link  Shape     Geom1  Geom2  Geom3  Geom4  Barrels
+C1      CIRCULAR  1.5    0      0      0      1
+
+[TIMESERIES]
+;;Name  Time  Value
+Rain    0:00  0.0
+Rain    1:00  0.5
+Rain    2:00  0.0
+
+[COORDINATES]
+J1   0    0
+O1   400  0
+
+[POLYGONS]
+;;Subcatch  X-Coord    Y-Coord
+S1          3393.977   7942.284
+S2          -120.5     60.25
+S2          -80.5      75
+S3          100        100
+S3          200        100
+S3          200        180
+S3          100        180

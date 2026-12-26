@@ -1,0 +1,42 @@
+[TITLE]
+Container round-trip fixture: a DUMMY conduit. D1 has no geometry and passes its inflow
+straight through. A container must keep the shape: a DUMMY section read back as a circle of
+zero diameter is a different model (#346).
+
+[OPTIONS]
+FLOW_UNITS           CMS
+FLOW_ROUTING         KINWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+END_DATE             01/01/2020
+END_TIME             00:30:00
+REPORT_STEP          00:05:00
+ROUTING_STEP         0:00:30
+
+[JUNCTIONS]
+;;Name  Elevation  MaxDepth  InitDepth  SurDepth  Aponded
+J1      10         2         0          0         0
+J2      9.5        2         0          0         0
+
+[OUTFALLS]
+;;Name  Elevation  Type  Stage  Gated
+O1      9          FREE         NO
+
+[CONDUITS]
+;;Name  From  To  Length  Roughness  InOffset  OutOffset
+D1      J1    J2  50      0.013      0         0
+C1      J2    O1  50      0.013      0         0
+
+[XSECTIONS]
+;;Link  Shape     Geom1  Geom2  Geom3  Geom4  Barrels
+D1      DUMMY     0      0      0      0
+C1      CIRCULAR  0.5    0      0      0      1
+
+[DWF]
+;;Node  Constituent  Baseline
+J1      FLOW         0.02
+
+[COORDINATES]
+J1   0    0
+J2   50   0
+O1   100  0

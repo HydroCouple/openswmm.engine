@@ -1,0 +1,25 @@
+[TITLE]
+A rule that reads cleanly: the deck opens and initializes (benchmarks issue #7)
+
+[OPTIONS]
+FLOW_UNITS           CFS
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2026
+START_TIME           00:00:00
+END_DATE             01/01/2026
+END_TIME             01:00:00
+
+[JUNCTIONS]
+J1  0  5
+
+[OUTFALLS]
+O1  -1  FREE
+
+[OUTLETS]
+OL1  J1  O1  0  FUNCTIONAL/DEPTH  10  0.5  NO
+
+[CONTROLS]
+RULE R1
+IF NODE J1 DEPTH > 1
+THEN OUTLET OL1 SETTING = 0.5
+ELSE OUTLET OL1 SETTING = 1

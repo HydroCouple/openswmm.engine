@@ -30,11 +30,12 @@ file(GLOB GEOPACKAGE_HEADERS
     formats/*.hpp
 )
 
-add_library(openswmm_geopackage STATIC ${GEOPACKAGE_SOURCES})
+# OBJECT, not STATIC: the engine links every object file, with no archive and
+# no whole-archive flags (#403: ld rejects Xcode 27.3's archives of LTO objects).
+add_library(openswmm_geopackage OBJECT ${GEOPACKAGE_SOURCES})
 add_library(openswmm::geopackage ALIAS openswmm_geopackage)
 
 set_target_properties(openswmm_geopackage PROPERTIES
-    OUTPUT_NAME "openswmm.geopackage"
     CXX_STANDARD 20
     CXX_STANDARD_REQUIRED ON
     POSITION_INDEPENDENT_CODE ON
@@ -68,18 +69,18 @@ target_link_libraries(openswmm_geopackage
         $<IF:$<TARGET_EXISTS:unofficial::sqlite3::sqlite3>,unofficial::sqlite3::sqlite3,SQLite::SQLite3>
 )
 # Slice RC.1 follow-up — geopackage no longer links openswmm_engine.
-# Engine now PRIVATE-links geopackage (absorbing the STATIC archive
-# into the SHARED), which made the reverse link both redundant and a
+# Engine now PRIVATE-links geopackage (absorbing its objects into the
+# SHARED), which made the reverse link both redundant and a
 # CMake target cycle (SHARED ↔ STATIC is not allowed). Engine headers
 # remain reachable via the PUBLIC include paths above (lines 54-57).
 
 target_compile_definitions(openswmm_geopackage
     PUBLIC OPENSWMM_HAS_GEOPACKAGE=1
-    # openswmm_geopackage is a STATIC library whose archive is absorbed into
+    # openswmm_geopackage is an OBJECT library whose objects are linked into
     # the engine SHARED (engine PRIVATE-links geopackage). Its source files
     # define the swmm_gpkg_* C API decorated with SWMM_ENGINE_API (from
     # openswmm_engine.h). On MSVC, CMake auto-defines openswmm_engine_EXPORTS
-    # only for the engine target itself, not for sources in static archives
+    # only for the engine target itself, not for sources of other targets
     # that get linked into it — so without intervention, SWMM_ENGINE_API
     # expands to __declspec(dllimport) when these TUs compile, and the
     # compiler rejects defining a function as dllimport (C2491).
@@ -100,6 +101,14 @@ target_compile_definitions(openswmm_geopackage
     # under that branch, matching what the engine's own TUs already get.
     PRIVATE openswmm_engine_EXPORTS
 )
+
+# The GeoPackage reader/writer preserves reviewed aquifer sections through
+# the 2D section registry. Keep the ordinary 1D GeoPackage plugin linkable in
+# builds that omit the optional 2D module, while compiling those adapters only
+# when their implementation is present in openswmm_engine.
+if(OPENSWMM_BUILD_2D)
+    target_compile_definitions(openswmm_geopackage PRIVATE OPENSWMM_HAS_2D=1)
+endif()
 
 # Install
 install(

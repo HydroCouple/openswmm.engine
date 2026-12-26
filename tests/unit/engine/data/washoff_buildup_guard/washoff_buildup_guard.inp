@@ -1,0 +1,83 @@
+[TITLE]
+Issue #330 (EPA SWMM #249): washoff from a land use that has a buildup function.
+;;One subcatchment, one land use, three pollutants. Each has a SAT buildup function and
+;;starts with five antecedent dry days of buildup; TSS washes off by EXP, RC by RATING and
+;;EMC by EMC. With landuse_getWashoffQual's guard written `buildup >= 0.0` none of them
+;;washes off at all. Used by test_solver_washoff_buildup_guard.cpp (5.3.0); its expected
+;;values come from EPA SWMM 5.2.4.
+
+[OPTIONS]
+FLOW_UNITS           CFS
+INFILTRATION         HORTON
+FLOW_ROUTING         KINWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+REPORT_START_DATE    01/01/2020
+REPORT_START_TIME    00:00:00
+END_DATE             01/01/2020
+END_TIME             12:00:00
+DRY_DAYS             5
+REPORT_STEP          00:15:00
+WET_STEP             00:05:00
+DRY_STEP             01:00:00
+ROUTING_STEP         60
+
+[RAINGAGES]
+;;Name  Format     Interval  SCF  Source
+RG1     INTENSITY  0:15      1.0  TIMESERIES  Storm
+
+[SUBCATCHMENTS]
+;;Name  RainGage  Outlet  Area  %Imperv  Width  %Slope  CurbLen
+S1      RG1       O1      10    50       500    1       0
+
+[SUBAREAS]
+;;Name  N-Imperv  N-Perv  S-Imperv  S-Perv  PctZero  RouteTo
+S1      0.01      0.1     0.05      0.05    25       OUTLET
+
+[INFILTRATION]
+;;Name  MaxRate  MinRate  Decay  DryTime  MaxInfil
+S1      3.0      0.5      4      7        0
+
+[OUTFALLS]
+O1   0   FREE   NO
+
+[POLLUTANTS]
+;;Name  Units  Crain  Cgw  Crdii  Kdecay  SnowOnly  CoPollut  CoFrac  Cdwf  Cinit
+TSS     MG/L   0      0    0      0       NO        *         0       0     0
+RC      MG/L   0      0    0      0       NO        *         0       0     0
+EMC     MG/L   0      0    0      0       NO        *         0       0     0
+
+[LANDUSES]
+Res   0   0   0
+
+[COVERAGES]
+S1   Res   100
+
+[BUILDUP]
+;;LandUse  Pollutant  Function  MaxBuildup  (unused)  HalfSatDays  PerUnit
+Res        TSS        SAT       50          0         2            AREA
+Res        RC         SAT       5           0         2            AREA
+Res        EMC        SAT       5           0         2            AREA
+
+[WASHOFF]
+;;LandUse  Pollutant  Function  Coeff  Expon  SweepRmvl  BmpRmvl
+Res        TSS        EXP       0.5    1.5    0          0
+Res        RC         RC        20     1.2    0          0
+Res        EMC        EMC       20     0      0          0
+
+[TIMESERIES]
+;;Name  Date        Time   in/hr
+Storm   01/01/2020  00:00  0.0
+Storm   01/01/2020  01:00  0.5
+Storm   01/01/2020  01:15  1.0
+Storm   01/01/2020  01:30  1.5
+Storm   01/01/2020  01:45  1.0
+Storm   01/01/2020  02:00  0.5
+Storm   01/01/2020  02:15  0.25
+Storm   01/01/2020  02:30  0.0
+
+[REPORT]
+INPUT          NO
+SUBCATCHMENTS  ALL
+NODES          NONE
+LINKS          NONE

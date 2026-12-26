@@ -1,0 +1,49 @@
+[TITLE]
+Issue #23 (EPA SWMM #167): seepage from a chamber whose plan area widens to 2 ft, then narrows.
+;;Inflow 0.06 cfs; Ksat 4.32 in/hr (1e-4 ft/s) with IMD 0, so the seepage is Ks times the
+;;bottom plus bank area: 0.05 cfs at and above 2 ft once the bank keeps its widest area.
+;;Overflow conduit C1 starts 3.9 ft up the chamber. Shared by test_solver_exfil_chamber.cpp.
+
+[OPTIONS]
+FLOW_UNITS           CFS
+INFILTRATION         HORTON
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+REPORT_START_DATE    01/01/2020
+REPORT_START_TIME    00:00:00
+END_DATE             01/03/2020
+END_TIME             00:00:00
+REPORT_STEP          00:15:00
+WET_STEP             00:15:00
+DRY_STEP             01:00:00
+ROUTING_STEP         0:00:10
+THREADS              1
+
+[STORAGE]
+;;Name  Elev  MaxDepth  InitDepth  Shape    Curve    SurDepth  Fevap  Psi  Ksat  IMD
+S1      0     4         0          TABULAR  Chamber  0         0      4    4.32  0
+
+[OUTFALLS]
+O1      -5    FREE                 NO
+
+[CONDUITS]
+C1      S1    O1   100   0.013   3.9   0   0   0
+
+[XSECTIONS]
+C1      CIRCULAR   1   0   0   0   1
+
+[DWF]
+S1      FLOW       0.06
+
+[CURVES]
+Chamber   Storage   0   100
+Chamber             1   300
+Chamber             2   500
+Chamber             3   300
+Chamber             4   100
+
+[REPORT]
+INPUT      NO
+NODES      ALL
+LINKS      ALL

@@ -1,0 +1,46 @@
+[TITLE]
+Issue #35 (EPA SWMM #109): a 2,500,000 cfs direct inflow is wider than the report's 9-character flow
+;;columns, so the Node Inflow, Node Flooding, Outfall Loading and Link Flow summaries printed it fused
+;;to its neighbor (321741.00321741.00). Shared by test_report_wide_numbers.cpp (6.0) and
+;;test_solver_report_wide_numbers.cpp (5.3.0).
+
+[OPTIONS]
+FLOW_UNITS           CFS
+INFILTRATION         HORTON
+FLOW_ROUTING         KINWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+REPORT_START_DATE    01/01/2020
+REPORT_START_TIME    00:00:00
+END_DATE             01/01/2020
+END_TIME             02:00:00
+REPORT_STEP          00:05:00
+WET_STEP             00:05:00
+DRY_STEP             00:05:00
+ROUTING_STEP         60
+THREADS              1
+
+[POLLUTANTS]
+TSS   MG/L   0   0   0   0   NO   *   0   0   0
+
+[JUNCTIONS]
+J1   10   50   0   0   0
+
+[OUTFALLS]
+O1   0   FREE   NO
+
+[CONDUITS]
+C1   J1   O1   400   0.01   0   0   0   0
+
+[XSECTIONS]
+C1   CIRCULAR   100   0   0   0   1
+
+[INFLOWS]
+J1   FLOW   ""   FLOW     1   1   2500000.0
+J1   TSS    ""   CONCEN   1   1   100.0
+
+[REPORT]
+INPUT         NO
+SUBCATCHMENTS NONE
+NODES         ALL
+LINKS         ALL
