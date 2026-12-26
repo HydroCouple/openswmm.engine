@@ -410,6 +410,7 @@ public:
      * quality/scalar rates; updates node/link family concentrations, histories, HRT,
      * reaction/negative-source and heat/bed state.
      * @param[in] dt_routing Positive finite accepted hydraulic interval s, not validated here.
+     * @param[in] flood_loss Water each node loses for good through its rim, ft3/s, or empty.
      * @note No carried rows returns. Lazily initializes; reverses conduit segment order on
      * meaningful flow-sign flips, recomputes directed topology, subdivides by positive
      * quality_step, then applies heat/bed once and publishes. Caller keeps owner
@@ -1575,7 +1576,7 @@ private:
     std::vector<double> node_store_;   ///< water each node holds, ft3
     std::vector<double> node_need_;    ///< water each node gives away this substep, ft3
     std::vector<double> need_, through_, backfill_; ///< per link: fill, pass-through, backwater
-    std::vector<double> scratch_;      ///< np-sized work array
+    std::vector<double> scratch_;                   ///< np-sized work array
     /// P2.3: per-substep inflow MASS per pollutant at the node under MIX,
     /// becoming the treatment evaluator's cin — LARD's own inflow figures,
     /// because the LEGACY accumulators carry only external loads here.
