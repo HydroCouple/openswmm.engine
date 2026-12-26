@@ -514,6 +514,17 @@ jobs:
             build-${{ matrix.vcpkg_triplet }}/*.tar.gz
             build-${{ matrix.vcpkg_triplet }}/*.zip
 
+      # One hydrocouple-component.json per built-in I/O plugin, for the HydroCouple Registry to
+      # read from the release. They say the same on every platform, so one build's copies are
+      # published. The release job attaches every artifact, so it checksums and attests them too.
+      - name: Upload the component manifests
+        if: matrix.alias == 'Linux-x64'
+        uses: actions/upload-artifact@v5
+        with:
+          name: release-component-manifests
+          path: build-${{ matrix.vcpkg_triplet }}/component-manifests/*.hydrocouple-component.json
+          if-no-files-found: error
+
   # ──────────────────────────────────────────────────────────────────────
   #  Python wheels — cibuildwheel matrix (one runner per OS/arch).
   #

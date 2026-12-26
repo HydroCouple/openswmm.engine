@@ -763,3 +763,53 @@ if(OPENSWMM_WITH_GEOPACKAGE)
 else()
     message(STATUS "OpenSWMM Engine: GeoPackage I/O disabled (set -DOPENSWMM_WITH_GEOPACKAGE=ON to enable)")
 endif()
+
+# ---- Component manifests for the HydroCouple Registry ----
+# One hydrocouple-component.json for each I/O plugin this build compiles in. The text is
+# repeated from each plugin's IPluginComponentInfo, and test_engine_component_manifests fails
+# when the two differ. The GeoPackage and HDF5 plugins report web addresses that do not
+# exist yet, so their manifests carry none.
+include(${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/ComponentManifest.cmake)
+# A folder kept from an earlier configure may hold the manifest of a feature since turned off.
+file(REMOVE_RECURSE "${PROJECT_BINARY_DIR}/component-manifests")
+set(_openswmm_citation "https://github.com/HydroCouple/openswmm.engine/blob/develop/CITATION.cff")
+openswmm_write_component_manifest(
+    ID "org.hydrocouple.openswmm.builtin.input"
+    CAPTION "Default SWMM Input Plugin"
+    DESCRIPTION "Reads and writes SWMM .inp model files."
+    VERSION "1.0.0" VENDOR "HydroCouple" LICENSE "Apache-2.0" KIND "engine-io"
+    URL "https://hydrocouple.org" CITATION "${_openswmm_citation}")
+openswmm_write_component_manifest(
+    ID "org.hydrocouple.openswmm.builtin.output"
+    CAPTION "Default SWMM Output Plugin"
+    DESCRIPTION "Writes the SWMM 5.x binary time-series results file (.out)."
+    VERSION "1.0.0" VENDOR "HydroCouple" LICENSE "Apache-2.0" KIND "engine-io"
+    URL "https://hydrocouple.org" CITATION "${_openswmm_citation}")
+openswmm_write_component_manifest(
+    ID "org.hydrocouple.openswmm.builtin.report"
+    CAPTION "Default SWMM Report Plugin"
+    DESCRIPTION "Writes the SWMM summary report file (.rpt)."
+    VERSION "1.0.0" VENDOR "HydroCouple" LICENSE "Apache-2.0" KIND "engine-io"
+    URL "https://hydrocouple.org" CITATION "${_openswmm_citation}")
+openswmm_write_component_manifest(
+    ID "org.hydrocouple.openswmm.builtin.state_io"
+    CAPTION "Default Hot-Start / State IO Plugin"
+    DESCRIPTION "Reads and writes OpenSWMM hot-start files (*.hs) and reads legacy SWMM5 hot-start files (*.hsf)."
+    VERSION "1.0.0" VENDOR "HydroCouple" LICENSE "Apache-2.0" KIND "engine-io"
+    URL "https://hydrocouple.org" CITATION "${_openswmm_citation}")
+if(OPENSWMM_WITH_GEOPACKAGE)
+    openswmm_write_component_manifest(
+        ID "org.hydrocouple.openswmm.plugins.geopackage"
+        CAPTION "GeoPackage I/O Plugin"
+        DESCRIPTION "Reads and writes SWMM model definitions, simulation results, and observed data using the OGC GeoPackage format (SQLite with spatial extensions). Supports multi-run storage, network topology queries, and calibration workflows in a single .gpkg file."
+        VERSION "1.0.0" VENDOR "HydroCouple" LICENSE "Apache-2.0" KIND "engine-io"
+        CITATION "${_openswmm_citation}")
+endif()
+if(OPENSWMM_WITH_HDF5)
+    openswmm_write_component_manifest(
+        ID "org.hydrocouple.openswmm.plugins.hdf5"
+        CAPTION "HDF5 Model I/O Plugin"
+        DESCRIPTION "Writes SWMM model definitions to a columnar HDF5 container: one group per object class, one array per attribute, in AUTHORED units. Intended for array-shaped consumers — h5py, xarray, MATLAB, notebooks — that want the model without parsing text or issuing SQL. See src/engine/io/hdf5/STRATEGY.md."
+        VERSION "1.0.0" VENDOR "HydroCouple" LICENSE "Apache-2.0" KIND "engine-io"
+        CITATION "${_openswmm_citation}")
+endif()

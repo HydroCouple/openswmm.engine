@@ -216,6 +216,10 @@ add_gtest_unit(test_engine_plugin_lifecycle      test_plugin_lifecycle.cpp)
 add_gtest_unit(test_engine_plugin_filter_invariant test_plugin_filter_invariant.cpp)
 # Slice RC.5 — GeoPackage explicit-builtin registration + is_builtin flag.
 add_gtest_unit(test_engine_pluginfactory_builtins test_pluginfactory_builtins.cpp)
+# The component manifests the build writes must say what the built-in plugins report.
+add_gtest_unit(test_engine_component_manifests test_component_manifests.cpp)
+target_compile_definitions(test_engine_component_manifests PRIVATE
+    OPENSWMM_COMPONENT_MANIFEST_DIR="${PROJECT_BINARY_DIR}/component-manifests")
 if(NOT EMSCRIPTEN)
     foreach(_abi RANGE 0 2)
         add_library(test_io_abi_${_abi} SHARED fake_io_abi_plugin.cpp)

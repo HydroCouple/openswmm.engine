@@ -23,6 +23,17 @@ retroactive.
 
 ## [Unreleased]
 
+- **The build writes a HydroCouple component manifest for each built-in I/O plugin.**
+  `openswmm_write_component_manifest` (`cmake/ComponentManifest.cmake`) writes
+  `<id>.hydrocouple-component.json` (schema `hydrocouple.component/1`) at configure time for the
+  four default plugins and, when they are built, the GeoPackage and HDF5 plugins. The files go to
+  `component-manifests/` in the build folder and to `share/openswmm/component-manifests` in an
+  install or package, and the deployment workflow attaches them to a `v` release, where the
+  HydroCouple Registry can read them. Nothing is loaded to write them.
+  `test_engine_component_manifests` fails when a manifest and what its plugin reports differ, when
+  a built-in plugin has no manifest, and when a manifest names a plugin the build does not have.
+  The manifests carry no compatibility key and no downloadable files: these plugins are part of
+  the engine library.
 - **The 2D surface can be driven by wind (`[2D_OPTIONS] WIND_STRESS YES`).** A 10 m wind, read
   from two `[TIMESERIES]` (speed in `WIND_SPEED_UNITS`; the bearing it blows from, interpolated on
   the shorter arc), adds the surface stress ρa·Cd·|W|·W/ρw to the FULL_SWE cell momentum (and the
