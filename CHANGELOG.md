@@ -33,7 +33,8 @@ retroactive.
   `test_engine_component_manifests` fails when a manifest and what its plugin reports differ, when
   a built-in plugin has no manifest, and when a manifest names a plugin the build does not have.
   The manifests carry no compatibility key and no downloadable files: these plugins are part of
-  the engine library.
+  the engine library. The GeoPackage and HDF5 plugins now report `https://hydrocouple.org` as
+  their address; the pages they named before do not exist.
 - **The 2D surface can be driven by wind (`[2D_OPTIONS] WIND_STRESS YES`).** A 10 m wind, read
   from two `[TIMESERIES]` (speed in `WIND_SPEED_UNITS`; the bearing it blows from, interpolated on
   the shorter arc), adds the surface stress ρa·Cd·|W|·W/ρw to the FULL_SWE cell momentum (and the

@@ -191,9 +191,7 @@ TEST(ComponentManifests, EveryBuiltInPluginHasAManifestThatMatchesIt) {
         EXPECT_EQ(manifest["version"], info->version());
         EXPECT_EQ(manifest["vendor"], info->vendor());
         EXPECT_EQ(manifest["license"], info->license_type());
-        // A manifest may leave the address out, as it does where the plugin's own does not exist.
-        if (manifest.count("url"))
-            EXPECT_EQ(manifest["url"], info->url());
+        EXPECT_EQ(manifest["url"], info->url());
     }
     EXPECT_GE(builtIns, 4) << "The four default plugins are always built in.";
 }

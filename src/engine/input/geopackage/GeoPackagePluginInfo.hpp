@@ -111,7 +111,7 @@ public:
      * @return Independent owned string. Project metadata URL; this method performs no network request.
      */
     std::string url() const override {
-        return "https://hydrocouple.org/projects/openswmm/plugins/geopackage";
+        return "https://hydrocouple.org";
     }
 
     /**

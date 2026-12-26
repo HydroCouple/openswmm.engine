@@ -96,7 +96,7 @@ public:
      * @return Owned project information URL.
      */
     std::string url() const override {
-        return "https://hydrocouple.org/projects/openswmm/plugins/hdf5";
+        return "https://hydrocouple.org";
     }
 
     /**
