@@ -23,6 +23,31 @@ retroactive.
 
 ## [Unreleased]
 
+- **GeoPackage results are smaller, and single precision by default.** A run's time series are
+  stored as blocks of 128 objects by 64 report steps (schema 1.4.0) instead of one row per value,
+  so a results file is close to the size of the `.out`. **They were doubles and are now single
+  precision, as in the `.out`; `IO_OUTPUT_PRECISION DOUBLE` keeps doubles.** Runs stored by earlier
+  engines stay as they are and are still read. **An engine from before schema 1.4.0 opens a new file
+  and can run into it, but does not show the results stored this way, cannot switch scenarios or
+  adopt runs in it, and refuses patches made by this engine.** SQL that reads `result_timeseries`
+  finds no rows for new runs: use the `swmm_gpkg_*` calls, their Python bindings with the new
+  `GeoPackage.result_frame()`, or the new `openswmm results export PROJECT.gpkg RUN -o FILE.csv`.
+
+- **GeoPackage runs that use the same model share one stored copy of it.** A run into a project
+  whose stored model is unchanged no longer writes the model and its rain data again.
+
+- **A model can ask for RDII and land use time series.** `SERIES RDII` and `SERIES LANDUSES` rows in
+  `[REPORT]`, each with `ALL`, `NONE` or a list of names, write to the GeoPackage and the `.out`: each
+  node's RDII and its short, medium and long unit hydrograph parts, and each subcatchment's buildup,
+  washoff and ponded load of every pollutant, with buildup and washoff split by land use. A list of
+  names limits the parts, not the totals. Without a `SERIES` row the `.out` is unchanged. In the
+  `.out`, the node RDII follows the pollutants and the other values follow the system variables, so
+  earlier readers still find the standard results. Read them with `swmm_result_series_*` while a model
+  runs, `swmm_output_*column*` and `swmm_gpkg_read_result_part_ts()`, or in Python with
+  `report_series()` and the `sub_id` argument of `GeoPackage.read_result_ts()`. SWMM 5 stops at a
+  `SERIES` row with ERROR 205, so the SWMM 5 export leaves it out. A checkpoint session refuses a
+  model that asks for series.
+
 - **The engine finds file-format plugins installed outside its own folder.** After the folders
   beside its library, an engine now scans a plugin search path: each folder of the new
   `OPENSWMM_PLUGIN_PATH` environment variable (separated by `;` on Windows and `:` elsewhere),
