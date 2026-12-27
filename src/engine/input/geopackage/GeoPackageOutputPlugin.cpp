@@ -439,16 +439,27 @@ int GeoPackageOutputPlugin::update(const SimulationSnapshot& snapshot) {
 
 int GeoPackageOutputPlugin::finalize(const SimulationContext& /*ctx*/) {
     try {
-        // Also writes the control records still queued.
-        flush_buffer();
+        if (state_ == PluginState::PREPARED) {
+            // Also writes the control records still queued.
+            flush_buffer();
 
-        // Update simulation status
-        auto stmt = gpkg::prepare(
-            db_.get(),
-            "UPDATE simulations SET status = 'completed', "
-            "finished_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE simulation_id = ?");
-        bind_text(stmt.get(), 1, simulation_id_);
-        checked_model_step(db_.get(), stmt.get());
+            // Update simulation status
+            auto stmt = gpkg::prepare(
+                db_.get(),
+                "UPDATE simulations SET status = 'completed', "
+                "finished_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE simulation_id = ?");
+            bind_text(stmt.get(), 1, simulation_id_);
+            checked_model_step(db_.get(), stmt.get());
+        } else if (db_) {
+            // prepare() refused the run: it has no results, and its row may be there already.
+            auto stmt = gpkg::prepare(
+                db_.get(),
+                "UPDATE simulations SET status = 'failed', "
+                "finished_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE simulation_id = ? "
+                "AND status = 'running'");
+            bind_text(stmt.get(), 1, simulation_id_);
+            checked_model_step(db_.get(), stmt.get());
+        }
 
         results_.reset();
         action_stmt_.reset();

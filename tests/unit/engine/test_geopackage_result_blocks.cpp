@@ -471,6 +471,9 @@ TEST(GeoPackageResultBlocks, ReportAndPrecisionOptionsApply) {
     const fs::path bad = caseDir("bad_precision");
     EXPECT_NE(runFixture(bad, "IO_OUTPUT_PRECISION HALF\n").find("IO_OUTPUT_PRECISION"),
               std::string::npos);
+    // The refused run is not one that finished.
+    Db refused(bad / "results.gpkg");
+    EXPECT_EQ(refused.scalar("SELECT group_concat(status) FROM simulations"), "failed");
 }
 
 // A snapshot's object hashes are 32 bytes each; one written before schema 1.4.0 holds their hex
