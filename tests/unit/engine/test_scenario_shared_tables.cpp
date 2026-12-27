@@ -132,8 +132,9 @@ std::map<std::string, std::vector<std::string>> modelRows(Db& db, const std::str
             continue;
         const auto it = shared.find(table);
         const std::string holder = it == shared.end() ? partition : it->second;
-        out[table] = rows(db.get(), "SELECT " + columns + " FROM \"" + table +
-                                        "\" WHERE simulation_id = '" + holder + "' ORDER BY rowid");
+        out[table] =
+            rows(db.get(), "SELECT " + columns + " FROM \"" + table + "\" WHERE simulation_id = '" +
+                               holder + "'" + inStoredOrder(db.get(), table));
     }
     return out;
 }

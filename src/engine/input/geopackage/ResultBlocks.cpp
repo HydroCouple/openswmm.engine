@@ -1,0 +1,439 @@
+/**
+ * @file      ResultBlocks.cpp
+ * @brief     Implementation of ResultBlocks.hpp.
+ *
+ * @ingroup engine_geopackage
+ *
+ * @author    Caleb Buahin <caleb.buahin@gmail.com>
+ * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
+ * @license   Apache-2.0
+ */
+
+#include "ResultBlocks.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <optional>
+#include <utility>
+
+namespace openswmm::gpkg {
+
+static_assert(std::endian::native == std::endian::little,
+              "result_blocks.data is little-endian; swap the bytes on this platform");
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+constexpr double kNone = std::numeric_limits<double>::quiet_NaN();
+/// The newest steps wait at least this long, and this many times what writing them took last
+/// time: rewriting a block that is not full stays near 2 % of the run.
+constexpr Clock::duration kShortestWait = std::chrono::seconds(1);
+constexpr int kWaitPerWrite = 50;
+
+/// How a run's blocks are laid out; nothing for a run stored as rows, or an unknown one.
+struct Layout {
+    sqlite3_int64 run_key = 0;
+    int value_bytes = 4;
+    int block_objects = kBlockObjects;
+    int block_steps = kBlockSteps;
+};
+
+std::optional<Layout> layoutOf(sqlite3* db, const std::string& run) {
+    auto s = prepare(db, "SELECT run_key, value_bytes, block_objects, block_steps FROM "
+                         "result_runs WHERE simulation_id = ?1");
+    bind_text(s.get(), 1, run);
+    if (sqlite3_step(s.get()) != SQLITE_ROW)
+        return std::nullopt;
+    return Layout{sqlite3_column_int64(s.get(), 0), column_int(s.get(), 1), column_int(s.get(), 2),
+                  column_int(s.get(), 3)};
+}
+
+double valueAt(const void* data, const Layout& layout, std::size_t i) {
+    if (layout.value_bytes == 8) {
+        double v;
+        std::memcpy(&v, static_cast<const char*>(data) + i * sizeof v, sizeof v);
+        return v;
+    }
+    float v;
+    std::memcpy(&v, static_cast<const char*>(data) + i * sizeof v, sizeof v);
+    return v;
+}
+
+/// An object's position in the run's order; -1 for an object it does not report.
+int positionOf(sqlite3* db, const Layout& layout, const std::string& type,
+               const std::string& object) {
+    auto s = prepare(db, "SELECT position FROM result_objects WHERE run_key = ?1 AND "
+                         "object_type = ?2 AND object_id = ?3 AND sub_id = ''");
+    sqlite3_bind_int64(s.get(), 1, layout.run_key);
+    bind_text(s.get(), 2, type);
+    bind_text(s.get(), 3, object);
+    return sqlite3_step(s.get()) == SQLITE_ROW ? column_int(s.get(), 0) : -1;
+}
+
+/// Objects in the block that holds @p position: the last block of a type may hold fewer.
+int objectsInBlock(sqlite3* db, const Layout& layout, const std::string& type, int block) {
+    auto s = prepare(db, "SELECT count(*) FROM result_objects WHERE run_key = ?1 AND "
+                         "object_type = ?2 AND position >= ?3 AND position < ?4");
+    sqlite3_bind_int64(s.get(), 1, layout.run_key);
+    bind_text(s.get(), 2, type);
+    bind_int(s.get(), 3, block * layout.block_objects);
+    bind_int(s.get(), 4, (block + 1) * layout.block_objects);
+    return sqlite3_step(s.get()) == SQLITE_ROW ? column_int(s.get(), 0) : 0;
+}
+
+bool hasBlocks(sqlite3* db, const Layout& layout, const std::string& type, int variable) {
+    auto s = prepare(db, "SELECT 1 FROM result_blocks WHERE run_key = ?1 AND object_type = ?2 AND "
+                         "variable_id = ?3 LIMIT 1");
+    sqlite3_bind_int64(s.get(), 1, layout.run_key);
+    bind_text(s.get(), 2, type);
+    bind_int(s.get(), 3, variable);
+    return sqlite3_step(s.get()) == SQLITE_ROW;
+}
+
+std::vector<double> stepsOf(sqlite3* db, const Layout& layout, int capacity) {
+    auto s = prepare(db, "SELECT elapsed_time FROM result_steps WHERE run_key = ?1 ORDER BY step "
+                         "LIMIT ?2");
+    sqlite3_bind_int64(s.get(), 1, layout.run_key);
+    bind_int(s.get(), 2, capacity);
+    std::vector<double> times;
+    while (sqlite3_step(s.get()) == SQLITE_ROW)
+        times.push_back(column_double(s.get(), 0));
+    return times;
+}
+
+/// The first object of a type, by ID, in a run stored as rows; empty when there is none.
+std::string firstRowObject(sqlite3* db, const std::string& run, const std::string& type,
+                           const std::string& after = {}) {
+    auto s = prepare(db, "SELECT min(object_id) FROM result_timeseries WHERE simulation_id = ?1 "
+                         "AND object_type = ?2 AND object_id > ?3");
+    bind_text(s.get(), 1, run);
+    bind_text(s.get(), 2, type);
+    bind_text(s.get(), 3, after);
+    return sqlite3_step(s.get()) == SQLITE_ROW && !column_is_null(s.get(), 0)
+               ? column_text(s.get(), 0)
+               : std::string();
+}
+
+int readRows(sqlite3* db, const std::string& run, const std::string& type,
+             const std::string& object, int variable, double* times, double* values, int capacity) {
+    auto s = prepare(db, "SELECT elapsed_time, value FROM result_timeseries "
+                         "WHERE simulation_id = ? AND object_type = ? AND object_id = ? AND "
+                         "variable_id = ? ORDER BY elapsed_time LIMIT ?");
+    bind_text(s.get(), 1, run);
+    bind_text(s.get(), 2, type);
+    bind_text(s.get(), 3, object);
+    bind_int(s.get(), 4, variable);
+    bind_int(s.get(), 5, capacity);
+    int n = 0;
+    while (n < capacity && sqlite3_step(s.get()) == SQLITE_ROW) {
+        times[n] = column_double(s.get(), 0);
+        values[n] = column_double(s.get(), 1);
+        ++n;
+    }
+    return n;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Writing
+// ---------------------------------------------------------------------------
+
+ResultWriter::ResultWriter(sqlite3* db, const std::string& simulation_id, bool doubles)
+    : db_(db), doubles_(doubles), written_at_(Clock::now()), wait_(kShortestWait) {
+    deleteResults(db, simulation_id);
+    auto run = prepare(db, "INSERT INTO result_runs (simulation_id, value_bytes, block_objects, "
+                           "block_steps) VALUES (?1, ?2, ?3, ?4)");
+    bind_text(run.get(), 1, simulation_id);
+    bind_int(run.get(), 2, doubles ? 8 : 4);
+    bind_int(run.get(), 3, kBlockObjects);
+    bind_int(run.get(), 4, kBlockSteps);
+    checked_model_step(db, run.get());
+    run_key_ = sqlite3_last_insert_rowid(db);
+    step_stmt_ = prepare(db, "INSERT INTO result_steps (run_key, step, elapsed_time) "
+                             "VALUES (?1, ?2, ?3)");
+    block_stmt_ = prepare(db, "INSERT OR REPLACE INTO result_blocks (run_key, object_type, "
+                              "variable_id, block, step, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)");
+}
+
+void ResultWriter::objects(const std::string& type, const std::vector<std::string>& ids,
+                           std::vector<std::size_t> indexes) {
+    if (ids.empty())
+        return;
+    auto s = prepare(db_, "INSERT INTO result_objects (run_key, object_type, position, object_id) "
+                          "VALUES (?1, ?2, ?3, ?4)");
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        sqlite3_reset(s.get());
+        sqlite3_bind_int64(s.get(), 1, run_key_);
+        bind_text(s.get(), 2, type);
+        bind_int(s.get(), 3, static_cast<int>(i));
+        bind_text(s.get(), 4, ids[i]);
+        checked_model_step(db_, s.get());
+    }
+    groups_[type].indexes = std::move(indexes);
+}
+
+void ResultWriter::beginStep(double time) {
+    times_.push_back(time);
+}
+
+void ResultWriter::put(const std::string& type, int variable, const std::vector<double>& values,
+                       std::size_t stride, std::size_t offset) {
+    const auto group = groups_.find(type);
+    if (variable < 0 || group == groups_.end())
+        return;
+    const auto& indexes = group->second.indexes;
+    // The indexes rise, so the last is the largest.
+    if (indexes.back() * stride + offset >= values.size())
+        return;
+    const std::size_t n = indexes.size(), before = (times_.size() - 1) * n;
+    auto& kept = group->second.variables[variable];
+    // Steps that did not have the variable hold no value.
+    kept.resize(before, kNone);
+    kept.resize(before + n);
+    double* out = kept.data() + before;
+    const std::size_t* index = indexes.data();
+    const double* in = values.data() + offset;
+    for (std::size_t i = 0; i < n; ++i)
+        out[i] = in[index[i] * stride];
+}
+
+bool ResultWriter::due() const {
+    return times_.size() >= kBlockSteps ||
+           (times_.size() > steps_kept_ && Clock::now() - written_at_ >= wait_);
+}
+
+template <typename Real>
+void ResultWriter::writeBlocks(const std::string& type, const Group& group) {
+    const std::size_t n = group.indexes.size(), steps = times_.size();
+    std::vector<Real> data;
+    for (const auto& [variable, kept] : group.variables) {
+        for (std::size_t first = 0; first < n; first += kBlockObjects) {
+            const std::size_t count = std::min<std::size_t>(kBlockObjects, n - first);
+            data.resize(count * steps);
+            for (std::size_t t = 0; t < steps; ++t) {
+                const bool has = (t + 1) * n <= kept.size();
+                const double* in = has ? kept.data() + t * n + first : nullptr;
+                for (std::size_t i = 0; i < count; ++i)
+                    data[i * steps + t] = static_cast<Real>(has ? in[i] : kNone);
+            }
+            sqlite3_stmt* s = block_stmt_.get();
+            sqlite3_reset(s);
+            sqlite3_bind_int64(s, 1, run_key_);
+            bind_text(s, 2, type);
+            bind_int(s, 3, variable);
+            bind_int(s, 4, static_cast<int>(first / kBlockObjects));
+            sqlite3_bind_int64(s, 5, static_cast<sqlite3_int64>(first_step_));
+            sqlite3_bind_blob(s, 6, data.data(), static_cast<int>(data.size() * sizeof(Real)),
+                              SQLITE_STATIC);
+            checked_model_step(db_, s);
+        }
+    }
+}
+
+void ResultWriter::write() {
+    if (times_.size() == steps_kept_)
+        return;
+    const auto start = Clock::now();
+    for (std::size_t t = steps_kept_; t < times_.size(); ++t) {
+        sqlite3_stmt* s = step_stmt_.get();
+        sqlite3_reset(s);
+        sqlite3_bind_int64(s, 1, run_key_);
+        sqlite3_bind_int64(s, 2, static_cast<sqlite3_int64>(first_step_ + t));
+        bind_double(s, 3, times_[t]);
+        checked_model_step(db_, s);
+    }
+    for (const auto& [type, group] : groups_) {
+        if (doubles_)
+            writeBlocks<double>(type, group);
+        else
+            writeBlocks<float>(type, group);
+    }
+    steps_kept_ = times_.size();
+    if (times_.size() >= kBlockSteps) {
+        first_step_ += times_.size();
+        times_.clear();
+        steps_kept_ = 0;
+        for (auto& [type, group] : groups_)
+            for (auto& [variable, kept] : group.variables)
+                kept.clear();
+    }
+    written_at_ = Clock::now();
+    wait_ = std::max(kShortestWait, kWaitPerWrite * (written_at_ - start));
+}
+
+void deleteResults(sqlite3* db, const std::string& simulation_id) {
+    // The other tables follow result_runs by their foreign keys.
+    for (const char* table : {"result_runs", "result_timeseries"}) {
+        auto s = prepare(db, std::string("DELETE FROM ") + table + " WHERE simulation_id = ?1");
+        bind_text(s.get(), 1, simulation_id);
+        checked_model_step(db, s.get());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reading
+// ---------------------------------------------------------------------------
+
+std::vector<ResultObject> resultObjects(sqlite3* db, const std::string& run,
+                                        const std::string& type) {
+    std::vector<ResultObject> out;
+    if (const auto layout = layoutOf(db, run)) {
+        auto s = prepare(db, "SELECT object_id, sub_id FROM result_objects WHERE run_key = ?1 AND "
+                             "object_type = ?2 ORDER BY position");
+        sqlite3_bind_int64(s.get(), 1, layout->run_key);
+        bind_text(s.get(), 2, type);
+        while (sqlite3_step(s.get()) == SQLITE_ROW)
+            out.push_back({column_text(s.get(), 0), column_text(s.get(), 1)});
+        return out;
+    }
+    for (std::string id = firstRowObject(db, run, type); !id.empty();
+         id = firstRowObject(db, run, type, id))
+        out.push_back({id, {}});
+    return out;
+}
+
+std::vector<ResultVariable> resultVariables(sqlite3* db, const std::string& run,
+                                            const std::string& type) {
+    const auto layout = layoutOf(db, run);
+    const std::string object = layout ? std::string() : firstRowObject(db, run, type);
+    auto s = prepare(db, "SELECT variable_id, name, category, units, units_us FROM variables "
+                         "WHERE object_type = ?1 ORDER BY variable_id");
+    bind_text(s.get(), 1, type);
+    std::vector<ResultVariable> out;
+    while (sqlite3_step(s.get()) == SQLITE_ROW) {
+        const int id = column_int(s.get(), 0);
+        if (layout ? hasBlocks(db, *layout, type, id) : seriesLength(db, run, type, object, id) > 0)
+            out.push_back({id, column_text(s.get(), 1), column_text(s.get(), 2),
+                           column_text(s.get(), 3), column_text(s.get(), 4)});
+    }
+    return out;
+}
+
+std::vector<double> resultTimes(sqlite3* db, const std::string& run) {
+    if (const auto layout = layoutOf(db, run))
+        return stepsOf(db, *layout, -1);
+    // Every series has the run's dates; the system has one whatever the model reports.
+    auto s = prepare(db, "SELECT DISTINCT elapsed_time FROM result_timeseries WHERE simulation_id "
+                         "= ?1 AND object_type = 'SYSTEM' AND object_id = 'system' ORDER BY 1");
+    bind_text(s.get(), 1, run);
+    std::vector<double> times;
+    while (sqlite3_step(s.get()) == SQLITE_ROW)
+        times.push_back(column_double(s.get(), 0));
+    return times;
+}
+
+int seriesLength(sqlite3* db, const std::string& run, const std::string& type,
+                 const std::string& object, int variable) {
+    if (const auto layout = layoutOf(db, run)) {
+        if (positionOf(db, *layout, type, object) < 0 || !hasBlocks(db, *layout, type, variable))
+            return 0;
+        auto s = prepare(db, "SELECT count(*) FROM result_steps WHERE run_key = ?1");
+        sqlite3_bind_int64(s.get(), 1, layout->run_key);
+        return sqlite3_step(s.get()) == SQLITE_ROW ? column_int(s.get(), 0) : 0;
+    }
+    auto s = prepare(db, "SELECT count(*) FROM result_timeseries WHERE simulation_id = ? AND "
+                         "object_type = ? AND object_id = ? AND variable_id = ?");
+    bind_text(s.get(), 1, run);
+    bind_text(s.get(), 2, type);
+    bind_text(s.get(), 3, object);
+    bind_int(s.get(), 4, variable);
+    return sqlite3_step(s.get()) == SQLITE_ROW ? column_int(s.get(), 0) : 0;
+}
+
+int readSeries(sqlite3* db, const std::string& run, const std::string& type,
+               const std::string& object, int variable, double* times, double* values,
+               int capacity) {
+    const auto layout = layoutOf(db, run);
+    if (!layout)
+        return readRows(db, run, type, object, variable, times, values, capacity);
+    const int position = positionOf(db, *layout, type, object);
+    if (position < 0 || !hasBlocks(db, *layout, type, variable))
+        return 0;
+    // The dates first: a run being written has blocks for every date it lists.
+    const auto dates = stepsOf(db, *layout, capacity);
+    const int n = static_cast<int>(dates.size());
+    std::copy(dates.begin(), dates.end(), times);
+    std::fill(values, values + n, kNone);
+    const int block = position / layout->block_objects;
+    const int count = objectsInBlock(db, *layout, type, block);
+    auto s = prepare(db, "SELECT step, data FROM result_blocks WHERE run_key = ?1 AND object_type "
+                         "= ?2 AND variable_id = ?3 AND block = ?4 AND step < ?5 ORDER BY step");
+    sqlite3_bind_int64(s.get(), 1, layout->run_key);
+    bind_text(s.get(), 2, type);
+    bind_int(s.get(), 3, variable);
+    bind_int(s.get(), 4, block);
+    bind_int(s.get(), 5, n);
+    while (sqlite3_step(s.get()) == SQLITE_ROW) {
+        const int first = column_int(s.get(), 0);
+        const void* data = sqlite3_column_blob(s.get(), 1);
+        const int steps = sqlite3_column_bytes(s.get(), 1) / (count * layout->value_bytes);
+        const std::size_t row = static_cast<std::size_t>(position % layout->block_objects) * steps;
+        for (int t = 0; t < steps && first + t < n; ++t)
+            values[first + t] = valueAt(data, *layout, row + t);
+    }
+    return n;
+}
+
+std::vector<double> readStep(sqlite3* db, const std::string& run, const std::string& type,
+                             int variable, int step) {
+    std::vector<double> out;
+    if (step < 0)
+        return out;
+    const auto layout = layoutOf(db, run);
+    if (!layout) {
+        const auto times = resultTimes(db, run);
+        if (static_cast<std::size_t>(step) >= times.size())
+            return out;
+        auto s = prepare(db, "SELECT value FROM result_timeseries WHERE simulation_id = ?1 AND "
+                             "object_type = ?2 AND object_id = ?3 AND variable_id = ?4 AND "
+                             "elapsed_time = ?5");
+        bind_text(s.get(), 1, run);
+        bind_text(s.get(), 2, type);
+        bind_int(s.get(), 4, variable);
+        bind_double(s.get(), 5, times[static_cast<std::size_t>(step)]);
+        bool any = false;
+        for (const auto& object : resultObjects(db, run, type)) {
+            sqlite3_reset(s.get());
+            bind_text(s.get(), 3, object.id);
+            const bool found = sqlite3_step(s.get()) == SQLITE_ROW;
+            any |= found;
+            out.push_back(found ? column_double(s.get(), 0) : kNone);
+        }
+        return any ? out : std::vector<double>();
+    }
+    auto objects = prepare(db, "SELECT count(*) FROM result_objects WHERE run_key = ?1 AND "
+                               "object_type = ?2");
+    sqlite3_bind_int64(objects.get(), 1, layout->run_key);
+    bind_text(objects.get(), 2, type);
+    const int n = sqlite3_step(objects.get()) == SQLITE_ROW ? column_int(objects.get(), 0) : 0;
+    const int first = step - step % layout->block_steps;
+    auto s = prepare(db, "SELECT data FROM result_blocks WHERE run_key = ?1 AND object_type = ?2 "
+                         "AND variable_id = ?3 AND block = ?4 AND step = ?5");
+    sqlite3_bind_int64(s.get(), 1, layout->run_key);
+    bind_text(s.get(), 2, type);
+    bind_int(s.get(), 3, variable);
+    bind_int(s.get(), 5, first);
+    for (int from = 0; from < n; from += layout->block_objects) {
+        const int count = std::min(layout->block_objects, n - from);
+        sqlite3_reset(s.get());
+        bind_int(s.get(), 4, from / layout->block_objects);
+        if (sqlite3_step(s.get()) != SQLITE_ROW)
+            return {};
+        const void* data = sqlite3_column_blob(s.get(), 0);
+        const int steps = sqlite3_column_bytes(s.get(), 0) / (count * layout->value_bytes);
+        if (step - first >= steps)
+            return {};
+        for (int i = 0; i < count; ++i)
+            out.push_back(
+                valueAt(data, *layout, static_cast<std::size_t>(i) * steps + (step - first)));
+    }
+    return out;
+}
+
+} // namespace openswmm::gpkg

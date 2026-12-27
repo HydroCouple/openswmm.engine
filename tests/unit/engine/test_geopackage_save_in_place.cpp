@@ -89,8 +89,8 @@ Rows partitionRows(const fs::path& gpkg, bool fids) {
             if (fids || column != "fid")
                 columns += (columns.empty() ? "\"" : ", \"") + column + "\"";
         auto& list = out[table] = rows(db.get(), "SELECT " + columns + " FROM \"" + table +
-                                                     "\" WHERE simulation_id = 'default' "
-                                                     "ORDER BY rowid");
+                                                     "\" WHERE simulation_id = 'default'" +
+                                                     inStoredOrder(db.get(), table));
         if (!fids)
             std::sort(list.begin(), list.end());
     }

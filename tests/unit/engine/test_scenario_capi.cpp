@@ -711,7 +711,7 @@ TEST(ScenarioCApi, Patches) {
     EXPECT_EQ(info.to_revision, r2);
     EXPECT_EQ(std::string(info.from_model).size(), 64u);
     EXPECT_EQ(std::string(info.to_model).size(), 64u);
-    EXPECT_STREQ(info.schema, "1.3.0");
+    EXPECT_STREQ(info.schema, "1.4.0");
     EXPECT_EQ(info.hash_version, 1);
     EXPECT_STREQ(info.units, "US");
     EXPECT_STREQ(info.omitted, "");

@@ -151,7 +151,7 @@ TEST(ScenarioSchema, TablesMatchThePlan) {
           "created_at:TEXT:1:0", "pruned_at:TEXT:0:0"}},
         {"prov_object_hashes",
          {"snapshot_id:TEXT:1:1", "object_kind:TEXT:1:2", "object_id:TEXT:1:3",
-          "geom_hash:TEXT:0:0", "attr_hash:TEXT:1:0"}},
+          "geom_hash:BLOB:0:0", "attr_hash:BLOB:1:0"}},
         {"prov_snapshot_tables",
          {"snapshot_id:TEXT:1:1", "table_name:TEXT:1:2", "held_by:TEXT:1:0"}},
         {"prov_revisions",
@@ -234,17 +234,17 @@ TEST(ScenarioSchema, TablesMatchThePlan) {
         registered.push_back(table + " | NULL | openswmm_provenance | "
                                      "https://hydrocouple.org/openswmm/gpkg/provenance/1 | "
                                      "write-only");
-    registered.push_back("prov_snapshots | NULL | openswmm_schema_version | 1.3.0 | write-only");
+    registered.push_back("prov_snapshots | NULL | openswmm_schema_version | 1.4.0 | write-only");
     EXPECT_EQ(rows(db.get(), extensions), registered);
     // The whole-file rows of earlier builds, read-write or write-only, move onto the tables.
     exec(db.get(), "DELETE FROM gpkg_extensions");
     exec(db.get(), "INSERT INTO gpkg_extensions VALUES (NULL, NULL, 'openswmm_provenance', "
                    "'https://hydrocouple.org/openswmm/gpkg/provenance/1', 'read-write'), "
-                   "(NULL, NULL, 'openswmm_schema_version', '1.2.0', 'write-only')");
+                   "(NULL, NULL, 'openswmm_schema_version', '1.3.0', 'write-only')");
     gpkg::create_provenance_schema(db.get());
     EXPECT_EQ(rows(db.get(), extensions), registered);
-    EXPECT_EQ(gpkg::schema_version(db.get()), "1.3.0");
-    EXPECT_STREQ(gpkg::kSchemaVersion, "1.3.0");
+    EXPECT_EQ(gpkg::schema_version(db.get()), "1.4.0");
+    EXPECT_STREQ(gpkg::kSchemaVersion, "1.4.0");
     EXPECT_EQ(gpkg::kHashVersion, 1);
 }
 

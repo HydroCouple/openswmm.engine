@@ -159,13 +159,32 @@ std::string modelHash(const ObjectHashes& objects) {
     return sha256Hex("\x02" + beCount(objects.size()) + (level.empty() ? std::string() : level[0]));
 }
 
+namespace {
+
+/// A stored hash as hex digits: 32 bytes, or the digits themselves in a file written before
+/// schema 1.4.0.
+std::string hashAt(sqlite3_stmt* s, int column) {
+    if (sqlite3_column_type(s, column) != SQLITE_BLOB)
+        return textOf(s, column);
+    static constexpr char kDigits[] = "0123456789abcdef";
+    const auto* bytes = static_cast<const unsigned char*>(sqlite3_column_blob(s, column));
+    std::string hex;
+    for (int i = 0; i < sqlite3_column_bytes(s, column); ++i) {
+        hex += kDigits[bytes[i] >> 4];
+        hex += kDigits[bytes[i] & 15];
+    }
+    return hex;
+}
+
+} // namespace
+
 ObjectHashes storedHashes(sqlite3* db, const std::string& snapshot_id) {
     auto s = gpkg::prepare(db, "SELECT object_kind, object_id, geom_hash, attr_hash FROM "
                                "prov_object_hashes WHERE snapshot_id=?1");
     gpkg::bind_text(s.get(), 1, snapshot_id);
     ObjectHashes out;
     while (sqlite3_step(s.get()) == SQLITE_ROW)
-        out[{textOf(s.get(), 0), textOf(s.get(), 1)}] = {textOf(s.get(), 2), textOf(s.get(), 3)};
+        out[{textOf(s.get(), 0), textOf(s.get(), 1)}] = {hashAt(s.get(), 2), hashAt(s.get(), 3)};
     return out;
 }
 

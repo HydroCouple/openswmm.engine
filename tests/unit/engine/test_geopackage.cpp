@@ -2632,28 +2632,23 @@ TEST_F(GeoPackageTest, SpeciesRowsReachResultTimeseries) {
     ASSERT_EQ(plugin.update(snap), 0);
     ASSERT_EQ(plugin.finalize(ctx), 0);
 
-    // Read back the way a consumer does: join result_timeseries to variables
-    // BY NAME. Before species were registered this query returned no rows.
-    auto db = open_database(db_path_);
-    auto stmt =
-        prepare(db.get(), "SELECT rt.value FROM result_timeseries rt "
-                          "JOIN variables v ON v.variable_id = rt.variable_id "
-                          "WHERE v.name = ? AND v.object_type = 'NODE' AND rt.object_id = ?");
-    bind_text(stmt.get(), 1, std::string("TSS"));
-    bind_text(stmt.get(), 2, node_ids[0]);
-    ASSERT_EQ(sqlite3_step(stmt.get()), SQLITE_ROW)
-        << "no TSS row for " << node_ids[0]
-        << " — the species timeseries never reached the GeoPackage";
-    EXPECT_DOUBLE_EQ(sqlite3_column_double(stmt.get(), 0), 42.0);
-
-    auto stmt2 =
-        prepare(db.get(), "SELECT rt.value FROM result_timeseries rt "
-                          "JOIN variables v ON v.variable_id = rt.variable_id "
-                          "WHERE v.name = ? AND v.object_type = 'NODE' AND rt.object_id = ?");
-    bind_text(stmt2.get(), 1, std::string("__WATER_AGE__"));
-    bind_text(stmt2.get(), 2, node_ids[0]);
-    ASSERT_EQ(sqlite3_step(stmt2.get()), SQLITE_ROW) << "no water-age row";
-    EXPECT_DOUBLE_EQ(sqlite3_column_double(stmt2.get(), 0), 2.5);
+    // Read back the way a consumer does: BY NAME. Before species were registered this gave no
+    // values.
+    SWMM_Gpkg gpkg = swmm_gpkg_open(db_path_.c_str());
+    ASSERT_NE(gpkg, nullptr);
+    double time = 0.0, value = 0.0;
+    ASSERT_EQ(swmm_gpkg_read_result_ts(gpkg, "run_species", "NODE", node_ids[0].c_str(), "TSS",
+                                       &time, &value, 1),
+              1)
+        << "the species timeseries never reached the GeoPackage";
+    EXPECT_DOUBLE_EQ(time, 60.0);
+    EXPECT_DOUBLE_EQ(value, 42.0);
+    ASSERT_EQ(swmm_gpkg_read_result_ts(gpkg, "run_species", "NODE", node_ids[0].c_str(),
+                                       "__WATER_AGE__", &time, &value, 1),
+              1)
+        << "no water-age series";
+    EXPECT_DOUBLE_EQ(value, 2.5);
+    swmm_gpkg_close(gpkg);
 }
 
 // A species is in the same units in a US and an SI run, so both catalog labels name them. A file

@@ -18,10 +18,13 @@
 #include "GpkgUtils.hpp"
 #include "GeoPackageSchema.hpp"
 #include "GeoPackagePluginInfo.hpp"
+#include "ResultBlocks.hpp"
 #include "ScenarioDetail.hpp"
 #include "ScenarioHistory.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <memory>
 #include <string>
 #include <cstring>
@@ -331,17 +334,7 @@ SWMM_ENGINE_API int swmm_gpkg_result_ts_count(SWMM_Gpkg gpkg, const char* simula
         int vid = lookup_variable_id(h->db.get(), variable_name, object_type);
         if (vid < 0)
             return 0;
-        auto stmt = prepare(
-            h->db.get(),
-            "SELECT count(*) FROM result_timeseries "
-            "WHERE simulation_id = ? AND object_type = ? AND object_id = ? AND variable_id = ?");
-        bind_text(stmt.get(), 1, simulation_id);
-        bind_text(stmt.get(), 2, object_type);
-        bind_text(stmt.get(), 3, object_id);
-        bind_int(stmt.get(), 4, vid);
-        if (sqlite3_step(stmt.get()) == SQLITE_ROW)
-            return column_int(stmt.get(), 0);
-        return 0;
+        return seriesLength(h->db.get(), simulation_id, object_type, object_id, vid);
     } catch (const std::exception& e) {
         h->error_msg = e.what();
         return SWMM_GPKG_ERR;
@@ -363,24 +356,179 @@ SWMM_ENGINE_API int swmm_gpkg_read_result_ts(SWMM_Gpkg gpkg, const char* simulat
             return 0;
         }
 
-        auto stmt = prepare(
-            h->db.get(),
-            "SELECT elapsed_time, value FROM result_timeseries "
-            "WHERE simulation_id = ? AND object_type = ? AND object_id = ? AND variable_id = ? "
-            "ORDER BY elapsed_time LIMIT ?");
-        bind_text(stmt.get(), 1, simulation_id);
-        bind_text(stmt.get(), 2, object_type);
-        bind_text(stmt.get(), 3, object_id);
-        bind_int(stmt.get(), 4, vid);
-        bind_int(stmt.get(), 5, max_count);
+        return readSeries(h->db.get(), simulation_id, object_type, object_id, vid, times, values,
+                          max_count);
+    } catch (const std::exception& e) {
+        h->error_msg = e.what();
+        return SWMM_GPKG_ERR;
+    }
+}
 
-        int n = 0;
-        while (sqlite3_step(stmt.get()) == SQLITE_ROW && n < max_count) {
-            times[n] = column_double(stmt.get(), 0);
-            values[n] = column_double(stmt.get(), 1);
-            ++n;
+// ---------- Read: What a run reports ----------------------------------------
+
+SWMM_ENGINE_API int swmm_gpkg_result_objects(SWMM_Gpkg gpkg, const char* simulation_id,
+                                             const char* object_type, SWMM_GpkgResultObjects* out) {
+    if (out)
+        *out = nullptr;
+    if (!gpkg || !simulation_id || !object_type || !out)
+        return SWMM_GPKG_ERR;
+    auto* h = as_handle(gpkg);
+    try {
+        *out =
+            new std::vector<ResultObject>(resultObjects(h->db.get(), simulation_id, object_type));
+        return SWMM_GPKG_OK;
+    } catch (const std::exception& e) {
+        h->error_msg = e.what();
+        return SWMM_GPKG_ERR;
+    }
+}
+
+SWMM_ENGINE_API int swmm_gpkg_result_object_count(SWMM_GpkgResultObjects objects) {
+    return objects ? static_cast<int>(static_cast<std::vector<ResultObject>*>(objects)->size())
+                   : -1;
+}
+
+SWMM_ENGINE_API int swmm_gpkg_result_object_get(SWMM_GpkgResultObjects objects, int index,
+                                                SWMM_GpkgResultObject* out) {
+    if (!objects || !out || index < 0 || index >= swmm_gpkg_result_object_count(objects))
+        return SWMM_GPKG_ERR;
+    const auto& object =
+        (*static_cast<std::vector<ResultObject>*>(objects))[static_cast<std::size_t>(index)];
+    out->object_id = object.id.c_str();
+    out->sub_id = object.sub_id.empty() ? nullptr : object.sub_id.c_str();
+    return SWMM_GPKG_OK;
+}
+
+SWMM_ENGINE_API void swmm_gpkg_result_objects_free(SWMM_GpkgResultObjects objects) {
+    delete static_cast<std::vector<ResultObject>*>(objects);
+}
+
+SWMM_ENGINE_API int swmm_gpkg_result_variables(SWMM_Gpkg gpkg, const char* simulation_id,
+                                               const char* object_type,
+                                               SWMM_GpkgResultVariables* out) {
+    if (out)
+        *out = nullptr;
+    if (!gpkg || !simulation_id || !object_type || !out)
+        return SWMM_GPKG_ERR;
+    auto* h = as_handle(gpkg);
+    try {
+        *out = new std::vector<ResultVariable>(
+            resultVariables(h->db.get(), simulation_id, object_type));
+        return SWMM_GPKG_OK;
+    } catch (const std::exception& e) {
+        h->error_msg = e.what();
+        return SWMM_GPKG_ERR;
+    }
+}
+
+SWMM_ENGINE_API int swmm_gpkg_result_variable_count(SWMM_GpkgResultVariables variables) {
+    return variables
+               ? static_cast<int>(static_cast<std::vector<ResultVariable>*>(variables)->size())
+               : -1;
+}
+
+SWMM_ENGINE_API int swmm_gpkg_result_variable_get(SWMM_GpkgResultVariables variables, int index,
+                                                  SWMM_GpkgResultVariable* out) {
+    if (!variables || !out || index < 0 || index >= swmm_gpkg_result_variable_count(variables))
+        return SWMM_GPKG_ERR;
+    const auto& variable =
+        (*static_cast<std::vector<ResultVariable>*>(variables))[static_cast<std::size_t>(index)];
+    out->name = variable.name.c_str();
+    out->category = variable.category.c_str();
+    out->units = variable.units.empty() ? nullptr : variable.units.c_str();
+    out->units_us = variable.units_us.empty() ? nullptr : variable.units_us.c_str();
+    return SWMM_GPKG_OK;
+}
+
+SWMM_ENGINE_API void swmm_gpkg_result_variables_free(SWMM_GpkgResultVariables variables) {
+    delete static_cast<std::vector<ResultVariable>*>(variables);
+}
+
+SWMM_ENGINE_API int swmm_gpkg_read_result_times(SWMM_Gpkg gpkg, const char* simulation_id,
+                                                double* times, int max_count) {
+    if (!gpkg || !simulation_id || (times && max_count < 0))
+        return SWMM_GPKG_ERR;
+    auto* h = as_handle(gpkg);
+    try {
+        const auto dates = resultTimes(h->db.get(), simulation_id);
+        if (!times)
+            return static_cast<int>(dates.size());
+        const auto n = std::min(dates.size(), static_cast<std::size_t>(max_count));
+        std::copy_n(dates.begin(), n, times);
+        return static_cast<int>(n);
+    } catch (const std::exception& e) {
+        h->error_msg = e.what();
+        return SWMM_GPKG_ERR;
+    }
+}
+
+SWMM_ENGINE_API int swmm_gpkg_read_result_step(SWMM_Gpkg gpkg, const char* simulation_id,
+                                               const char* object_type, const char* variable_name,
+                                               int step, double* values, int max_count) {
+    if (!gpkg || !simulation_id || !object_type || !variable_name || !values || max_count <= 0)
+        return SWMM_GPKG_ERR;
+    auto* h = as_handle(gpkg);
+    try {
+        const int vid = lookup_variable_id(h->db.get(), variable_name, object_type);
+        if (vid < 0) {
+            h->error_msg = "Unknown variable";
+            return 0;
         }
-        return n;
+        const auto row = readStep(h->db.get(), simulation_id, object_type, vid, step);
+        const auto n = std::min(row.size(), static_cast<std::size_t>(max_count));
+        std::copy_n(row.begin(), n, values);
+        return static_cast<int>(n);
+    } catch (const std::exception& e) {
+        h->error_msg = e.what();
+        return SWMM_GPKG_ERR;
+    }
+}
+
+SWMM_ENGINE_API int swmm_gpkg_run_facts(SWMM_Gpkg gpkg, const char* simulation_id,
+                                        SWMM_GpkgRunFacts* out) {
+    if (!gpkg || !simulation_id || !out)
+        return SWMM_GPKG_ERR;
+    auto* h = as_handle(gpkg);
+    try {
+        sqlite3* db = h->db.get();
+        auto run = prepare(db, "SELECT status, engine_version, continuity_error_runoff, "
+                               "continuity_error_flow, continuity_error_quality FROM simulations "
+                               "WHERE simulation_id = ?");
+        bind_text(run.get(), 1, simulation_id);
+        if (sqlite3_step(run.get()) != SQLITE_ROW) {
+            h->error_msg = "Unknown run";
+            return SWMM_GPKG_ERR;
+        }
+        constexpr double kNone = std::numeric_limits<double>::quiet_NaN();
+        auto number = [&](sqlite3_stmt* s, int column) {
+            return column_is_null(s, column) ? kNone : column_double(s, column);
+        };
+        SWMM_GpkgRunFacts facts{};
+        std::strncpy(facts.status, column_text(run.get(), 0).c_str(), sizeof facts.status - 1);
+        std::strncpy(facts.engine_version, column_text(run.get(), 1).c_str(),
+                     sizeof facts.engine_version - 1);
+        facts.continuity_error_runoff = number(run.get(), 2);
+        facts.continuity_error_flow = number(run.get(), 3);
+        facts.continuity_error_quality = number(run.get(), 4);
+        // The options are those of the model the run used.
+        auto option = prepare(db, "SELECT CAST(value AS REAL) FROM options WHERE simulation_id = ? "
+                                  "AND key = ?");
+        const std::string holder =
+            scn::detail::heldBy(db, scn::modelPartition(db, simulation_id), "options");
+        auto optionValue = [&](const char* key) {
+            sqlite3_reset(option.get());
+            bind_text(option.get(), 1, holder);
+            bind_text(option.get(), 2, key);
+            return sqlite3_step(option.get()) == SQLITE_ROW ? number(option.get(), 0) : kNone;
+        };
+        facts.start_date = optionValue("START_DATE");
+        facts.end_date = optionValue("END_DATE");
+        facts.report_step = optionValue("REPORT_STEP");
+        const double units = optionValue("FLOW_UNITS");
+        facts.flow_units = std::isnan(units) ? -1 : static_cast<int>(units);
+        facts.step_count = static_cast<int>(resultTimes(db, simulation_id).size());
+        *out = facts;
+        return SWMM_GPKG_OK;
     } catch (const std::exception& e) {
         h->error_msg = e.what();
         return SWMM_GPKG_ERR;

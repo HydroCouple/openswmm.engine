@@ -892,6 +892,49 @@ CREATE TABLE IF NOT EXISTS result_timeseries (
     value          REAL NOT NULL
 );
 
+-- Result timeseries of schema 1.4.0 on, as blocks (ResultBlocks.hpp); result_timeseries above
+-- keeps the runs of earlier engines. run_key is a short integer for the run: simulations.rowid
+-- may change in a VACUUM.
+CREATE TABLE IF NOT EXISTS result_runs (
+    run_key        INTEGER PRIMARY KEY,
+    simulation_id  TEXT NOT NULL UNIQUE REFERENCES simulations(simulation_id) ON DELETE CASCADE,
+    value_bytes    INTEGER NOT NULL CHECK(value_bytes IN (4, 8)),  -- float32 or float64
+    block_objects  INTEGER NOT NULL,
+    block_steps    INTEGER NOT NULL
+);
+
+-- The objects a run reports, in a fixed order for each type
+CREATE TABLE IF NOT EXISTS result_objects (
+    run_key        INTEGER NOT NULL REFERENCES result_runs(run_key) ON DELETE CASCADE,
+    object_type    TEXT NOT NULL,
+    position       INTEGER NOT NULL,
+    object_id      TEXT NOT NULL,
+    sub_id         TEXT NOT NULL DEFAULT '',  -- a part of the object; empty for the object itself
+    PRIMARY KEY (run_key, object_type, position)
+) WITHOUT ROWID;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_result_objects
+    ON result_objects(run_key, object_type, object_id, sub_id);
+
+CREATE TABLE IF NOT EXISTS result_steps (
+    run_key        INTEGER NOT NULL REFERENCES result_runs(run_key) ON DELETE CASCADE,
+    step           INTEGER NOT NULL,
+    elapsed_time   REAL NOT NULL,  -- report date: days since 12/30/1899, as result_timeseries
+    PRIMARY KEY (run_key, step)
+) WITHOUT ROWID;
+
+-- One variable of the objects at positions block * block_objects on, from step on: little-endian
+-- floats, every step of the first object, then of the next. The last block of a type and the
+-- newest steps of a run may be short.
+CREATE TABLE IF NOT EXISTS result_blocks (
+    run_key        INTEGER NOT NULL REFERENCES result_runs(run_key) ON DELETE CASCADE,
+    object_type    TEXT NOT NULL,
+    variable_id    INTEGER NOT NULL,
+    block          INTEGER NOT NULL,
+    step           INTEGER NOT NULL,
+    data           BLOB NOT NULL,
+    PRIMARY KEY (run_key, object_type, variable_id, block, step)
+) WITHOUT ROWID;
+
 -- Summary statistics (per-object, written once at end)
 CREATE TABLE IF NOT EXISTS result_summary (
     simulation_id  TEXT NOT NULL,
@@ -1153,7 +1196,7 @@ CREATE TABLE IF NOT EXISTS raingage_data (
     FOREIGN KEY (simulation_id, gage_id)
         REFERENCES rain_gages(simulation_id, gage_id)
         ON DELETE CASCADE ON UPDATE CASCADE
-);
+) WITHOUT ROWID;  -- kept once, by its key; a file written before 1.4.0 keeps its own form
 
 -- ----------------------------------------------------------------------------
 -- Climate observations (Tmin/Tmax/evap/wind/sky/humidity). Daily-grain

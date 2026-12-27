@@ -98,6 +98,47 @@ cdef extern from "openswmm_geopackage.h":
                                   const char* var_name,
                                   double* times, double* values, int max_count) nogil
 
+    # What a run reports, and what the run was.
+    ctypedef void* SWMM_GpkgResultObjects
+    ctypedef struct SWMM_GpkgResultObject:
+        const char* object_id
+        const char* sub_id
+    int swmm_gpkg_result_objects(SWMM_Gpkg gpkg, const char* sim_id, const char* obj_type,
+                                 SWMM_GpkgResultObjects* out) nogil
+    int swmm_gpkg_result_object_count(SWMM_GpkgResultObjects objects)
+    int swmm_gpkg_result_object_get(SWMM_GpkgResultObjects objects, int index,
+                                    SWMM_GpkgResultObject* out)
+    void swmm_gpkg_result_objects_free(SWMM_GpkgResultObjects objects)
+    ctypedef void* SWMM_GpkgResultVariables
+    ctypedef struct SWMM_GpkgResultVariable:
+        const char* name
+        const char* category
+        const char* units
+        const char* units_us
+    int swmm_gpkg_result_variables(SWMM_Gpkg gpkg, const char* sim_id, const char* obj_type,
+                                   SWMM_GpkgResultVariables* out) nogil
+    int swmm_gpkg_result_variable_count(SWMM_GpkgResultVariables variables)
+    int swmm_gpkg_result_variable_get(SWMM_GpkgResultVariables variables, int index,
+                                      SWMM_GpkgResultVariable* out)
+    void swmm_gpkg_result_variables_free(SWMM_GpkgResultVariables variables)
+    int swmm_gpkg_read_result_times(SWMM_Gpkg gpkg, const char* sim_id, double* times,
+                                    int max_count) nogil
+    int swmm_gpkg_read_result_step(SWMM_Gpkg gpkg, const char* sim_id, const char* obj_type,
+                                   const char* var_name, int step, double* values,
+                                   int max_count) nogil
+    ctypedef struct SWMM_GpkgRunFacts:
+        double start_date
+        double end_date
+        double report_step
+        double continuity_error_runoff
+        double continuity_error_flow
+        double continuity_error_quality
+        int flow_units
+        int step_count
+        char status[32]
+        char engine_version[64]
+    int swmm_gpkg_run_facts(SWMM_Gpkg gpkg, const char* sim_id, SWMM_GpkgRunFacts* out) nogil
+
     int swmm_gpkg_read_summary(SWMM_Gpkg gpkg, const char* sim_id,
                                 const char* obj_type, const char* obj_id,
                                 const char* var_name, double* value) nogil
@@ -156,6 +197,38 @@ cdef extern from "openswmm_geopackage.h":
     int swmm_gpkg_query_int(SWMM_Gpkg gpkg, const char* sql) nogil
     int swmm_gpkg_query_double(SWMM_Gpkg gpkg, const char* sql, double* result) nogil
     int swmm_gpkg_query_text(SWMM_Gpkg gpkg, const char* sql, char* buf, int bufsz) nogil
+
+
+class ResultObject(NamedTuple):
+    """One object a run reports; from :meth:`GeoPackage.result_objects`."""
+    object_id: str
+    sub_id: Optional[str]
+
+
+class ResultVariable(NamedTuple):
+    """One variable a run reports; from :meth:`GeoPackage.result_variables`."""
+    name: str
+    category: str
+    units: Optional[str]
+    units_us: Optional[str]
+
+
+class RunFacts(NamedTuple):
+    """What a run was and how it ended; from :meth:`GeoPackage.run_facts`.
+
+    Dates are days since 12/30/1899, C{report_step} is seconds and the
+    continuity errors are percent. A number the file does not hold is NaN.
+    """
+    start_date: float
+    end_date: float
+    report_step: float
+    continuity_error_runoff: float
+    continuity_error_flow: float
+    continuity_error_quality: float
+    flow_units: Optional[int]
+    step_count: int
+    status: str
+    engine_version: str
 
 
 class ControlAction(NamedTuple):
@@ -448,6 +521,151 @@ cdef class GeoPackage:
                     gpkg, p_sim, p_otype, p_oid, p_var,
                     p_times, p_values, n)
         return times[:read], values[:read]
+
+    # ====================================================================
+    # Read operations - what a run reports
+    # ====================================================================
+
+    def result_objects(self, str sim_id, str obj_type) -> list:
+        """List the objects of one type a run reports.
+
+        In the model's order; by ID for a run stored by an engine before
+        GeoPackage schema 1.4.0.
+
+        @param sim_id: The run's simulation identifier; an unknown one gives an empty list.
+        @type sim_id: str
+        @param obj_type: C{"NODE"}, C{"LINK"}, C{"SUBCATCH"} or C{"SYSTEM"}.
+        @type obj_type: str
+        @rtype: list of L{ResultObject}
+        @raise GeoPackageError: If the file cannot be read.
+        """
+        cdef SWMM_GpkgResultObjects objects = NULL
+        cdef SWMM_GpkgResultObject o
+        cdef bytes b_sim = sim_id.encode('utf-8'), b_type = obj_type.encode('utf-8')
+        if swmm_gpkg_result_objects(self._h(), b_sim, b_type, &objects) != 0:
+            raise _gpkg_error("result_objects", self.last_error)
+        out = []
+        try:
+            for i in range(swmm_gpkg_result_object_count(objects)):
+                swmm_gpkg_result_object_get(objects, i, &o)
+                out.append(ResultObject(o.object_id.decode('utf-8'), _dec(o.sub_id)))
+        finally:
+            swmm_gpkg_result_objects_free(objects)
+        return out
+
+    def result_variables(self, str sim_id, str obj_type) -> list:
+        """List the variables a run reports for one object type.
+
+        @param sim_id: The run's simulation identifier; an unknown one gives an empty list.
+        @type sim_id: str
+        @param obj_type: C{"NODE"}, C{"LINK"}, C{"SUBCATCH"} or C{"SYSTEM"}.
+        @type obj_type: str
+        @rtype: list of L{ResultVariable}
+        @raise GeoPackageError: If the file cannot be read.
+        """
+        cdef SWMM_GpkgResultVariables variables = NULL
+        cdef SWMM_GpkgResultVariable v
+        cdef bytes b_sim = sim_id.encode('utf-8'), b_type = obj_type.encode('utf-8')
+        if swmm_gpkg_result_variables(self._h(), b_sim, b_type, &variables) != 0:
+            raise _gpkg_error("result_variables", self.last_error)
+        out = []
+        try:
+            for i in range(swmm_gpkg_result_variable_count(variables)):
+                swmm_gpkg_result_variable_get(variables, i, &v)
+                out.append(ResultVariable(v.name.decode('utf-8'), v.category.decode('utf-8'),
+                                          _dec(v.units), _dec(v.units_us)))
+        finally:
+            swmm_gpkg_result_variables_free(variables)
+        return out
+
+    def result_times(self, str sim_id):
+        """Read a run's report dates.
+
+        @param sim_id: The run's simulation identifier; an unknown one has no dates.
+        @type sim_id: str
+        @return: Days since 12/30/1899, as a NumPy C{float64} array.
+        @rtype: numpy.ndarray
+        @raise GeoPackageError: If the file cannot be read.
+        """
+        cdef bytes b_sim = sim_id.encode('utf-8')
+        cdef int n = swmm_gpkg_read_result_times(self._h(), b_sim, NULL, 0)
+        if n < 0:
+            raise _gpkg_error("result_times", self.last_error)
+        cdef np.ndarray[double, ndim=1] times = np.empty(n, dtype=np.float64)
+        if n:
+            n = swmm_gpkg_read_result_times(self._h(), b_sim, <double*>times.data, n)
+            if n < 0:
+                raise _gpkg_error("result_times", self.last_error)
+        return times[:n]
+
+    def read_result_step(self, str sim_id, str obj_type, str variable, int step):
+        """Read one variable of every reported object of a type at one report step.
+
+        @param sim_id: The run's simulation identifier.
+        @type sim_id: str
+        @param obj_type: C{"NODE"}, C{"LINK"}, C{"SUBCATCH"} or C{"SYSTEM"}.
+        @type obj_type: str
+        @param variable: Variable name.
+        @type variable: str
+        @param step: Report step from 0; its date is C{result_times(sim_id)[step]}.
+        @type step: int
+        @return: Values in the order of L{result_objects}, as a NumPy C{float64}
+            array; empty when the run has no such variable or step.
+        @rtype: numpy.ndarray
+        @raise GeoPackageError: If the file cannot be read.
+        """
+        cdef bytes b_sim = sim_id.encode('utf-8'), b_type = obj_type.encode('utf-8')
+        cdef bytes b_var = variable.encode('utf-8')
+        cdef int n = len(self.result_objects(sim_id, obj_type))
+        cdef np.ndarray[double, ndim=1] values = np.empty(n, dtype=np.float64)
+        if n:
+            n = swmm_gpkg_read_result_step(self._h(), b_sim, b_type, b_var, step,
+                                           <double*>values.data, n)
+            if n < 0:
+                raise _gpkg_error("read_result_step", self.last_error)
+        return values[:n]
+
+    def result_frame(self, str sim_id, str obj_type, str variable):
+        """Read one variable of every reported object as a pandas data frame.
+
+        @param sim_id: The run's simulation identifier.
+        @type sim_id: str
+        @param obj_type: C{"NODE"}, C{"LINK"}, C{"SUBCATCH"} or C{"SYSTEM"}.
+        @type obj_type: str
+        @param variable: Variable name.
+        @type variable: str
+        @return: One row per report date (to the second), one column per object ID.
+        @rtype: pandas.DataFrame
+        @raise ImportError: If pandas is not installed.
+        """
+        import pandas as pd
+        days = self.result_times(sim_id)
+        index = pd.DatetimeIndex(np.datetime64("1899-12-30", "s")
+                                 + np.rint(days * 86400.0).astype("timedelta64[s]"),
+                                 name="date_time")
+        columns = {}
+        for o in self.result_objects(sim_id, obj_type):
+            values = self.read_result_ts(sim_id, obj_type, o.object_id, variable)[1]
+            if len(values) == len(index):
+                columns[o.object_id] = values
+        return pd.DataFrame(columns, index=index)
+
+    def run_facts(self, str sim_id):
+        """Read a run's dates, report step, flow units, continuity errors and engine.
+
+        @param sim_id: The run's simulation identifier.
+        @type sim_id: str
+        @rtype: L{RunFacts}
+        @raise GeoPackageError: If the file has no such run or cannot be read.
+        """
+        cdef SWMM_GpkgRunFacts f
+        cdef bytes b_sim = sim_id.encode('utf-8')
+        if swmm_gpkg_run_facts(self._h(), b_sim, &f) != 0:
+            raise _gpkg_error("run_facts", self.last_error)
+        return RunFacts(f.start_date, f.end_date, f.report_step, f.continuity_error_runoff,
+                        f.continuity_error_flow, f.continuity_error_quality,
+                        None if f.flow_units < 0 else f.flow_units, f.step_count,
+                        f.status.decode('utf-8'), f.engine_version.decode('utf-8'))
 
     # ====================================================================
     # Read operations - summary statistics

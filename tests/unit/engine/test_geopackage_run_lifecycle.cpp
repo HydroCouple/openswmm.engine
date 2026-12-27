@@ -181,7 +181,7 @@ TEST(GeoPackageRunLifecycle, RunWithAGeoPackageOutputAndASaveRowCompletes) {
     ASSERT_EQ(runModel(inp, &why), SWMM_OK) << why;
 
     EXPECT_EQ(scalar(gpkg, "SELECT count(*) FROM hotstart_slots WHERE direction='SAVE'"), 1);
-    EXPECT_GT(scalar(gpkg, "SELECT count(*) FROM result_timeseries"), 0);
+    EXPECT_GT(scalar(gpkg, "SELECT count(*) FROM result_blocks"), 0);
     EXPECT_EQ(scalar(gpkg, "SELECT count(*) FROM simulations WHERE status='completed'"), 1);
 }
 
@@ -214,10 +214,9 @@ TEST(GeoPackageRunLifecycle, RepeatedRunsGetTheirOwnRunIds) {
     ASSERT_EQ(runModel(inp, &why), SWMM_OK) << why;
     ASSERT_EQ(runModel(inp, &why), SWMM_OK) << why;
 
-    EXPECT_EQ(scalar(gpkg, "SELECT count(DISTINCT simulation_id) FROM result_timeseries"), 2);
-    EXPECT_EQ(scalar(gpkg, "SELECT count(*) FROM (SELECT 1 FROM result_timeseries GROUP BY "
-                           "simulation_id, object_type, object_id, variable_id, elapsed_time "
-                           "HAVING count(*) > 1)"),
+    EXPECT_EQ(scalar(gpkg, "SELECT count(DISTINCT simulation_id) FROM result_runs"), 2);
+    EXPECT_EQ(scalar(gpkg, "SELECT count(*) FROM (SELECT 1 FROM result_steps GROUP BY run_key, "
+                           "elapsed_time HAVING count(*) > 1)"),
               0);
     EXPECT_EQ(scalar(gpkg, "SELECT count(*) FROM simulations WHERE status='completed' AND "
                            "simulation_id LIKE 'run_%'"),
@@ -408,7 +407,8 @@ TEST(GeoPackageRunLifecycle, RunsOfOneModelShareItWithoutHistory) {
                                 "(revision_id IS NULL) FROM simulations WHERE simulation_id = '" +
                                 run + "'"),
                       hash + "|m:" + hash + "|1");
-            EXPECT_NE(db.scalar("SELECT count(*) FROM result_timeseries WHERE simulation_id = '" +
+            EXPECT_NE(db.scalar("SELECT count(*) FROM result_blocks JOIN result_runs USING "
+                                "(run_key) WHERE simulation_id = '" +
                                 run + "'"),
                       "0");
         }
@@ -506,9 +506,10 @@ TEST(GeoPackageRunLifecycle, ARerunOfAProjectWithHistoryStoresNoModelRows) {
                                 runs[0] + "'"),
                       "0")
                 << table;
-        EXPECT_GT(std::stoi(db.scalar("SELECT count(*) FROM result_timeseries WHERE "
-                                      "simulation_id = '" +
-                                      runs[0] + "'")),
+        EXPECT_GT(std::stoi(db.scalar(
+                      "SELECT count(*) FROM result_blocks JOIN result_runs USING (run_key) WHERE "
+                      "simulation_id = '" +
+                      runs[0] + "'")),
                   0);
         EXPECT_EQ(scn::modelPartition(db.get(), runs[0]), base.snapshot_id);
         EXPECT_EQ(scn::resolve(db.get(), runs[0]), base.revision_id);
@@ -1171,7 +1172,10 @@ TEST(GeoPackageRunLifecycle, RunWritersKeepARunWithoutChangingTheModel) {
     EXPECT_EQ(db.scalar("SELECT revision_id FROM simulations WHERE " + run), base)
         << "the run used the committed model";
     EXPECT_NE(db.scalar("SELECT count(*) FROM result_summary WHERE " + run), "0");
-    EXPECT_NE(db.scalar("SELECT count(*) FROM result_timeseries WHERE " + run), "0");
+    EXPECT_NE(
+        db.scalar("SELECT count(*) FROM result_blocks JOIN result_runs USING (run_key) WHERE " +
+                  run),
+        "0");
     EXPECT_EQ(db.scalar("SELECT count(*) FROM options WHERE key LIKE 'IO\\_%' ESCAPE '\\'"), "0");
     EXPECT_EQ(db.scalar("SELECT count(*) FROM prov_revisions"), "1") << "no run-snapshot";
     std::error_code ec;
@@ -1218,10 +1222,9 @@ TEST(GeoPackageRunLifecycle, RunWritersBelongToOneOpen) {
     swmm_engine_close(e);
     swmm_engine_destroy(e);
 
-    EXPECT_EQ(scalar(gpkg, "SELECT count(DISTINCT simulation_id) FROM result_timeseries"), 1);
-    EXPECT_EQ(scalar(gpkg, "SELECT count(*) FROM (SELECT 1 FROM result_timeseries GROUP BY "
-                           "simulation_id, object_type, object_id, variable_id, elapsed_time "
-                           "HAVING count(*) > 1)"),
+    EXPECT_EQ(scalar(gpkg, "SELECT count(DISTINCT simulation_id) FROM result_runs"), 1);
+    EXPECT_EQ(scalar(gpkg, "SELECT count(*) FROM (SELECT 1 FROM result_steps GROUP BY run_key, "
+                           "elapsed_time HAVING count(*) > 1)"),
               0);
 
     // A run of a model that chooses no writer, without the call, keeps nothing in the project.

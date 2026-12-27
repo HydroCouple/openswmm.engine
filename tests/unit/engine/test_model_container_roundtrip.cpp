@@ -48,6 +48,7 @@
 
 #include <gtest/gtest.h>
 
+#include "ScenarioTestSupport.hpp"
 #include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_geopackage.h>
 #include <openswmm/engine/openswmm_model.h>
@@ -685,8 +686,9 @@ std::map<std::string, std::vector<std::string>> modelRows(const fs::path& contai
         return rows;
     }
     const std::set<std::string> runOutput = {
-        "simulations",           "result_timeseries",      "result_summary",   "restart_records",
-        "restart_record_chunks", "result_control_actions", "result_run_events"};
+        "simulations",           "result_timeseries",      "result_summary",    "restart_records",
+        "restart_record_chunks", "result_control_actions", "result_run_events", "result_runs",
+        "result_objects",        "result_steps",           "result_blocks"};
     std::vector<std::string> tables;
     sqlite3_stmt* list = nullptr;
     sqlite3_prepare_v2(db,
@@ -715,7 +717,9 @@ std::map<std::string, std::vector<std::string>> modelRows(const fs::path& contai
         auto& out = rows[table];
         sqlite3_stmt* select = nullptr;
         if (sqlite3_prepare_v2(db,
-                               ("SELECT " + columns + " FROM " + table + " ORDER BY rowid").c_str(),
+                               ("SELECT " + columns + " FROM " + table +
+                                openswmm::scn_test::inStoredOrder(db, table))
+                                   .c_str(),
                                -1, &select, nullptr) != SQLITE_OK) {
             out.push_back(sqlite3_errmsg(db));
             sqlite3_finalize(select);

@@ -206,6 +206,23 @@ inline std::set<std::string> existingTables(sqlite3* db) {
     return out;
 }
 
+/// `ORDER BY` columns that give a partition's rows of a table in stored order: a table without
+/// rowids keeps them by its primary key.
+inline std::string storedOrder(sqlite3* db, const std::string& table) {
+    sqlite3_stmt* raw = nullptr;
+    const int rc =
+        sqlite3_prepare_v2(db, ("SELECT rowid FROM \"" + table + "\"").c_str(), -1, &raw, nullptr);
+    sqlite3_finalize(raw);
+    if (rc == SQLITE_OK)
+        return "rowid";
+    std::string out;
+    auto s = gpkg::prepare(db, "SELECT name FROM pragma_table_info(?1) WHERE pk > 0 ORDER BY pk");
+    gpkg::bind_text(s.get(), 1, table);
+    while (sqlite3_step(s.get()) == SQLITE_ROW)
+        out += (out.empty() ? "\"" : ", \"") + textOf(s.get(), 0) + "\"";
+    return out;
+}
+
 /// The partition that holds one model table's rows of a partition: the snapshot that a snapshot
 /// shares the table with, else the partition itself.
 inline std::string heldBy(sqlite3* db, const std::string& partition, const std::string& table) {

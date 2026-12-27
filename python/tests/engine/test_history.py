@@ -332,7 +332,7 @@ class TestPatches(HistoryCase):
         self.assertEqual((info.title, info.author, info.agent),
                          ("Allowed ponding", "Ben Reviewer", ""))
         self.assertEqual((info.from_revision, info.to_revision), (first, second))
-        self.assertEqual((info.schema, info.hash_version, info.units), ("1.3.0", 1, "US"))
+        self.assertEqual((info.schema, info.hash_version, info.units), ("1.4.0", 1, "US"))
         self.assertEqual((info.changes, info.modified, info.added), (1, 1, 0))
 
         # Filters, and a title and author of the caller's.

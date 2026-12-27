@@ -69,8 +69,23 @@ Reading results
      - Number of records matching a result query.
    * - ``read_result_ts(sim_id, obj_type, obj_id, variable)``
      - Result time series as numpy ``(timestamps, values)`` (GIL released).
+   * - ``result_objects(sim_id, obj_type)`` / ``result_variables(sim_id, obj_type)``
+     - The objects and the variables a run reports.
+   * - ``result_times(sim_id)``
+     - A run's report dates, in days since 12/30/1899.
+   * - ``read_result_step(sim_id, obj_type, variable, step)``
+     - One variable of every reported object at one report step.
+   * - ``result_frame(sim_id, obj_type, variable)``
+     - One variable of every reported object as a pandas data frame.
+   * - ``run_facts(sim_id)``
+     - A run's dates, report step, flow units, continuity errors and engine.
    * - ``read_summary(sim_id, obj_type, obj_id, variable)``
      - A single summary statistic value.
+
+Object types are ``"NODE"``, ``"LINK"``, ``"SUBCATCH"`` and ``"SYSTEM"``, whose one object is
+``"system"``. A run's time series are stored as blocks of numbers, which SQL cannot read: use
+these calls, or write a CSV file with
+``openswmm results export results.gpkg RUN -o rows.csv``.
 
 ----
 

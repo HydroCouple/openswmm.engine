@@ -149,7 +149,7 @@ long long syncKeyed(sqlite3* db, const std::string& table, const Shape& shape,
     changed += run(db,
                    "INSERT INTO " + t + " (" + columns + ") SELECT " + selected + theirs +
                        " AND NOT EXISTS (SELECT 1 FROM " + t + " AS o WHERE o.simulation_id = ?1" +
-                       sameKey(shape.key, "o", "s") + ") ORDER BY s.rowid",
+                       sameKey(shape.key, "o", "s") + ") ORDER BY " + storedOrder(db, table),
                    from, to);
     return changed;
 }

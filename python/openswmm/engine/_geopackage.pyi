@@ -42,6 +42,40 @@ import numpy as np
 import numpy.typing as npt
 
 
+class ResultObject(NamedTuple):
+    """One object a run reports."""
+
+    object_id: str
+    sub_id: Optional[str]
+
+
+class ResultVariable(NamedTuple):
+    """One variable a run reports."""
+
+    name: str
+    category: str
+    units: Optional[str]
+    units_us: Optional[str]
+
+
+class RunFacts(NamedTuple):
+    """What a run was and how it ended.
+
+    Dates are days since 12/30/1899, C{report_step} is seconds and the
+    continuity errors are percent. A number the file does not hold is NaN.
+    """
+    start_date: float
+    end_date: float
+    report_step: float
+    continuity_error_runoff: float
+    continuity_error_flow: float
+    continuity_error_quality: float
+    flow_units: Optional[int]
+    step_count: int
+    status: str
+    engine_version: str
+
+
 class ControlAction(NamedTuple):
     """One setting a rule or an API call changed during a run."""
 
@@ -286,6 +320,26 @@ class GeoPackage:
         @rtype: float
         @raise KeyError: If the summary record is not found.
         """
+        ...
+    def result_objects(self, sim_id: str, obj_type: str) -> List[ResultObject]:
+        """List the objects of one type a run reports."""
+        ...
+    def result_variables(self, sim_id: str, obj_type: str) -> List[ResultVariable]:
+        """List the variables a run reports for one object type."""
+        ...
+    def result_times(self, sim_id: str) -> npt.NDArray[np.float64]:
+        """Read a run's report dates, in days since 12/30/1899."""
+        ...
+    def read_result_step(
+        self, sim_id: str, obj_type: str, variable: str, step: int
+    ) -> npt.NDArray[np.float64]:
+        """Read one variable of every reported object of a type at one report step."""
+        ...
+    def result_frame(self, sim_id: str, obj_type: str, variable: str) -> Any:
+        """Read one variable of every reported object as a pandas data frame."""
+        ...
+    def run_facts(self, sim_id: str) -> RunFacts:
+        """Read a run's dates, report step, flow units, continuity errors and engine."""
         ...
     def control_actions(self, sim_id: str) -> List[ControlAction]:
         """What rules and API calls set during a run, in the order they set it."""

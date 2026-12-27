@@ -359,6 +359,145 @@ SWMM_ENGINE_API int swmm_gpkg_result_ts_count(SWMM_Gpkg gpkg, const char* simula
                                               const char* object_type, const char* object_id,
                                               const char* variable_name);
 
+/** @brief Opaque list of the objects a run reports; free with swmm_gpkg_result_objects_free(). */
+typedef void* SWMM_GpkgResultObjects;
+
+/** @brief One object a run reports. Strings are owned by the list. */
+typedef struct SWMM_GpkgResultObject {
+    const char* object_id; /**< The object's ID as swmm_gpkg_read_result_ts() takes it. */
+    const char* sub_id;    /**< The part of the object; NULL for the object itself. */
+} SWMM_GpkgResultObject;
+
+/**
+ * @brief List the objects of one type a run reports.
+ *
+ * In the model's order; by ID for a run stored by an engine before GeoPackage schema 1.4.0.
+ *
+ * @param[in] gpkg Non-null live GeoPackage handle; caller serializes access.
+ * @param[in] simulation_id Non-null run ID; an unknown one gives an empty list.
+ * @param[in] object_type Non-null NODE, LINK, SUBCATCH or SYSTEM.
+ * @param[out] out Non-null; the list on success, NULL otherwise.
+ * @return SWMM_GPKG_OK, or SWMM_GPKG_ERR for null arguments or a caught database error.
+ */
+SWMM_ENGINE_API int swmm_gpkg_result_objects(SWMM_Gpkg gpkg, const char* simulation_id,
+                                             const char* object_type, SWMM_GpkgResultObjects* out);
+
+/** @brief Number of objects; -1 for a NULL list. */
+SWMM_ENGINE_API int swmm_gpkg_result_object_count(SWMM_GpkgResultObjects objects);
+
+/**
+ * @brief Read one object of the list.
+ * @param[in] objects List from swmm_gpkg_result_objects().
+ * @param[in] index 0 to count - 1.
+ * @param[out] out Filled on success.
+ * @return SWMM_GPKG_OK, or SWMM_GPKG_ERR for a NULL argument or an index out of range.
+ */
+SWMM_ENGINE_API int swmm_gpkg_result_object_get(SWMM_GpkgResultObjects objects, int index,
+                                                SWMM_GpkgResultObject* out);
+
+/** @brief Free a list from swmm_gpkg_result_objects(); NULL is ignored. */
+SWMM_ENGINE_API void swmm_gpkg_result_objects_free(SWMM_GpkgResultObjects objects);
+
+/** @brief Opaque list of a run's variables; free with swmm_gpkg_result_variables_free(). */
+typedef void* SWMM_GpkgResultVariables;
+
+/** @brief One variable a run reports. Strings are owned by the list. */
+typedef struct SWMM_GpkgResultVariable {
+    const char* name;     /**< The name as swmm_gpkg_read_result_ts() takes it. */
+    const char* category; /**< The catalog's category, e.g. STATE, FLUX or QUALITY. */
+    const char* units;    /**< Units of the values of an SI run; NULL when the catalog has none. */
+    const char* units_us; /**< Units of the values of a US run; NULL when the catalog has none. */
+} SWMM_GpkgResultVariable;
+
+/**
+ * @brief List the variables a run reports for one object type.
+ *
+ * @param[in] gpkg Non-null live GeoPackage handle; caller serializes access.
+ * @param[in] simulation_id Non-null run ID; an unknown one gives an empty list.
+ * @param[in] object_type Non-null NODE, LINK, SUBCATCH or SYSTEM.
+ * @param[out] out Non-null; the list on success, NULL otherwise.
+ * @return SWMM_GPKG_OK, or SWMM_GPKG_ERR for null arguments or a caught database error.
+ */
+SWMM_ENGINE_API int swmm_gpkg_result_variables(SWMM_Gpkg gpkg, const char* simulation_id,
+                                               const char* object_type,
+                                               SWMM_GpkgResultVariables* out);
+
+/** @brief Number of variables; -1 for a NULL list. */
+SWMM_ENGINE_API int swmm_gpkg_result_variable_count(SWMM_GpkgResultVariables variables);
+
+/**
+ * @brief Read one variable of the list.
+ * @param[in] variables List from swmm_gpkg_result_variables().
+ * @param[in] index 0 to count - 1.
+ * @param[out] out Filled on success.
+ * @return SWMM_GPKG_OK, or SWMM_GPKG_ERR for a NULL argument or an index out of range.
+ */
+SWMM_ENGINE_API int swmm_gpkg_result_variable_get(SWMM_GpkgResultVariables variables, int index,
+                                                  SWMM_GpkgResultVariable* out);
+
+/** @brief Free a list from swmm_gpkg_result_variables(); NULL is ignored. */
+SWMM_ENGINE_API void swmm_gpkg_result_variables_free(SWMM_GpkgResultVariables variables);
+
+/**
+ * @brief Read a run's report dates.
+ *
+ * @param[in] gpkg Non-null live GeoPackage handle; caller serializes access.
+ * @param[in] simulation_id Non-null run ID; an unknown one has no dates.
+ * @param[out] times Caller-owned max_count-double array for days since 12/30/1899, or NULL to
+ *     count only.
+ * @param[in] max_count Array capacity; ignored when times is NULL.
+ * @return Dates copied, or the run's dates when times is NULL; SWMM_GPKG_ERR for null required
+ *     arguments, a negative capacity or a caught database error.
+ */
+SWMM_ENGINE_API int swmm_gpkg_read_result_times(SWMM_Gpkg gpkg, const char* simulation_id,
+                                                double* times, int max_count);
+
+/**
+ * @brief Read one variable of every reported object of a type at one report step.
+ *
+ * Values follow swmm_gpkg_result_objects() and are in the run's display units, as
+ * swmm_gpkg_read_result_ts() gives them. One the run does not hold is NaN.
+ *
+ * @param[in] gpkg Non-null live GeoPackage handle; caller serializes access.
+ * @param[in] simulation_id Non-null run ID.
+ * @param[in] object_type Non-null NODE, LINK, SUBCATCH or SYSTEM.
+ * @param[in] variable_name Non-null variable name.
+ * @param[in] step Report step, from 0; its date is entry step of swmm_gpkg_read_result_times().
+ * @param[out] values Non-null caller-owned max_count-double array.
+ * @param[in] max_count Positive array capacity.
+ * @return Values copied, 0 when the run has no such variable or step; SWMM_GPKG_ERR for null
+ *     arguments, a nonpositive capacity or a caught database error.
+ */
+SWMM_ENGINE_API int swmm_gpkg_read_result_step(SWMM_Gpkg gpkg, const char* simulation_id,
+                                               const char* object_type, const char* variable_name,
+                                               int step, double* values, int max_count);
+
+/** @brief What a run was and how it ended. A number the file does not hold is NaN. */
+typedef struct SWMM_GpkgRunFacts {
+    double start_date;               /**< Days since 12/30/1899. */
+    double end_date;                 /**< Days since 12/30/1899. */
+    double report_step;              /**< Seconds. */
+    double continuity_error_runoff;  /**< Percent. */
+    double continuity_error_flow;    /**< Percent. */
+    double continuity_error_quality; /**< Percent. */
+    int flow_units;                  /**< The model's flow units code; -1 when unknown. */
+    int step_count;                  /**< Report steps stored. */
+    char status[32];                 /**< running, completed, ... */
+    char engine_version[64];         /**< The engine that ran it. */
+} SWMM_GpkgRunFacts;
+
+/**
+ * @brief Read a run's dates, report step, flow units, continuity errors and engine.
+ *
+ * @param[in] gpkg Non-null live GeoPackage handle; caller serializes access.
+ * @param[in] simulation_id Non-null run ID.
+ * @param[out] out Non-null; filled on success.
+ * @return SWMM_GPKG_OK, or SWMM_GPKG_ERR for null arguments, an unknown run or a caught database
+ *     error.
+ */
+SWMM_ENGINE_API int swmm_gpkg_run_facts(SWMM_Gpkg gpkg, const char* simulation_id,
+                                        SWMM_GpkgRunFacts* out);
+
 /* =========================================================================
  * Read: Summary statistics
  * ========================================================================= */

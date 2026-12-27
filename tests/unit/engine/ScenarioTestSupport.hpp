@@ -172,16 +172,21 @@ inline std::vector<std::string> rows(sqlite3* db, const std::string& sql) {
     return out;
 }
 
+/// " ORDER BY rowid" for a table that has rowids; nothing for a WITHOUT ROWID table, whose rows
+/// come by its key.
+inline std::string inStoredOrder(sqlite3* db, const std::string& table) {
+    sqlite3_stmt* probe = nullptr;
+    const bool rowid = sqlite3_prepare_v2(db, ("SELECT rowid FROM \"" + table + "\"").c_str(), -1,
+                                          &probe, nullptr) == SQLITE_OK;
+    sqlite3_finalize(probe);
+    return rowid ? " ORDER BY rowid" : "";
+}
+
 /// Every row of a table in stored order (rowid, or the key of a WITHOUT ROWID table), as text.
 /// @param columns Column list to select; "*" by default.
 inline std::vector<std::string> tableRows(sqlite3* db, const std::string& table,
                                           const std::string& columns = "*") {
-    const std::string select = "SELECT " + columns + " FROM \"" + table + "\"";
-    sqlite3_stmt* probe = nullptr;
-    const bool rowid = sqlite3_prepare_v2(db, (select + " ORDER BY rowid").c_str(), -1, &probe,
-                                          nullptr) == SQLITE_OK;
-    sqlite3_finalize(probe);
-    return rows(db, rowid ? select + " ORDER BY rowid" : select);
+    return rows(db, "SELECT " + columns + " FROM \"" + table + "\"" + inStoredOrder(db, table));
 }
 
 /// A table's column names, in declared order.

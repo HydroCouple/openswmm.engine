@@ -33,6 +33,7 @@
 #include <array>
 #include <cstdio>
 #include <fstream>
+#include <iterator>
 #include <regex>
 #include <string>
 #include <sys/wait.h>
@@ -104,6 +105,44 @@ TEST(ScenarioCli, InputFilesNamedLikeSubcommandsStillRun) {
         EXPECT_NE(r.output.find("... Input: " + word), std::string::npos) << r.output;
         EXPECT_TRUE(fs::exists(dir / (word + ".rpt"))) << word;
     }
+}
+
+// A run's stored series as a CSV file: one row for each object, variable and report date.
+TEST(ScenarioCli, ResultsExportWritesARunsSeries) {
+    const fs::path dir = freshDir("results_export");
+    std::ifstream in(fs::path("provenance") / "base.inp");
+    std::string model((std::istreambuf_iterator<char>(in)), {});
+    model.insert(model.find("[OPTIONS]\n") + 10, "IO_OUTPUT_WRITER " +
+                                                     std::string(kGeoPackagePlugin) +
+                                                     "\nIO_OUTPUT_PATH results.gpkg\n");
+    std::ofstream(dir / "model.inp") << model;
+    ASSERT_EQ(cli("model.inp model.rpt model.out", dir).code, 0);
+    std::string run;
+    {
+        Db db(dir / "results.gpkg");
+        run = db.scalar("SELECT simulation_id FROM result_runs");
+    }
+    Result r = cli("results export results.gpkg " + run + " -o rows.csv", dir);
+    ASSERT_EQ(r.code, 0) << r.output;
+    std::ifstream csv(dir / "rows.csv");
+    std::string line, first;
+    int lines = 0;
+    std::getline(csv, line);
+    EXPECT_EQ(line, "object_type,object_id,variable,units,date_time,value");
+    while (std::getline(csv, line))
+        if (++lines == 1)
+            first = line;
+    EXPECT_TRUE(first.starts_with("SUBCATCH,S1,rainfall,in/hr,2020-01-01 00:15:00,")) << first;
+    EXPECT_NE(r.output.find("Wrote " + std::to_string(lines) + " rows"), std::string::npos)
+        << r.output;
+    EXPECT_EQ(lines % 96, 0);
+    r = cli("results export results.gpkg nope -o x.csv", dir);
+    EXPECT_EQ(r.code, 1);
+    EXPECT_NE(r.output.find(run), std::string::npos) << "the error lists the runs: " << r.output;
+    EXPECT_EQ(cli("results export absent.gpkg " + run + " -o x.csv", dir).code, 1);
+    EXPECT_FALSE(fs::exists(dir / "absent.gpkg"));
+    EXPECT_EQ(cli("results export results.gpkg " + run, dir).code, 2) << "-o is required";
+    EXPECT_EQ(cli("results --help").code, 0);
 }
 
 TEST(ScenarioCli, HelpAfterASubcommandSucceeds) {

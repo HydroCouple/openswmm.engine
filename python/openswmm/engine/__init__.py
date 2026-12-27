@@ -298,6 +298,7 @@ try:
         HistoryStatus, HistoryRef, HistoryChange, DirtyObject, Revision, JournalEntry, PatchInfo,
         PatchChange, PatchReport, SeriesPatch, SeriesReport, MergeConflict, MergeResult,
         MatchCandidate, UpdateChange, UpdateScenario, UpdateResult, ControlAction, RunEvent, Attachment,
+        ResultObject, ResultVariable, RunFacts,
         PrunedRevision, PruneRun, PruneReport, ExportFile, ExportReport,
     )
     HAS_GEOPACKAGE = True
@@ -463,6 +464,7 @@ if HAS_GEOPACKAGE:
                 "PatchInfo", "PatchChange", "PatchReport", "SeriesPatch", "SeriesReport",
                 "MergeConflict", "MergeResult", "MatchCandidate",
                 "UpdateChange", "UpdateScenario", "UpdateResult", "ControlAction", "RunEvent",
+                "ResultObject", "ResultVariable", "RunFacts",
                 "Attachment", "PrunedRevision", "PruneRun", "PruneReport",
                 "ExportFile", "ExportReport"]
 

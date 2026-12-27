@@ -198,6 +198,93 @@ class TestObservedData(GeoPackageCase):
 
 
 # ============================================================================
+# Run results
+# ============================================================================
+
+class TestRunResults(GeoPackageCase):
+    """A run's time series, against the binary output file of the same run."""
+
+    def run_model(self):
+        """Run the provenance fixture with results in both files.
+
+        :returns: The GeoPackage's path, the binary file's path and the run ID.
+        """
+        from openswmm.engine import Solver
+
+        base = os.path.join(os.path.dirname(__file__), "..", "..", "..", "tests", "unit",
+                            "engine", "data", "provenance", "base.inp")
+        folder = artifact_dir(self)
+        gpkg = self.gpkg_path()
+        with open(base, encoding="utf-8") as f:
+            model = f.read()
+        model = model.replace(
+            "[OPTIONS]\n",
+            "[OPTIONS]\nIO_OUTPUT_WRITER org.hydrocouple.openswmm.plugins.geopackage\n"
+            "IO_OUTPUT_PATH test.gpkg\n", 1)
+        inp, rpt, out = (os.path.join(folder, "model." + e) for e in ("inp", "rpt", "out"))
+        with open(inp, "w", encoding="utf-8") as f:
+            f.write(model)
+        with Solver(inp, rpt, out) as solver:
+            while solver.step().total_seconds() > 0:
+                pass
+        with GeoPackage(gpkg) as g:
+            return gpkg, out, g.simulation_ids()[0]
+
+    def test_lists_objects_variables_and_facts(self):
+        gpkg, _, run = self.run_model()
+        with GeoPackage(gpkg) as g:
+            nodes = [o.object_id for o in g.result_objects(run, "NODE")]
+            self.assertIn("J1", nodes)
+            self.assertTrue(all(o.sub_id is None for o in g.result_objects(run, "NODE")))
+            variables = {v.name: v for v in g.result_variables(run, "NODE")}
+            self.assertEqual(variables["depth"].units_us, "ft")
+            self.assertIn("TSS", variables)
+            facts = g.run_facts(run)
+            self.assertEqual(facts.step_count, 96)
+            self.assertEqual(facts.report_step, 900.0)
+            self.assertEqual(facts.status, "completed")
+            self.assertEqual(facts.flow_units, 0)
+            with self.assertRaises(GeoPackageError):
+                g.run_facts("nope")
+
+    def test_values_are_the_binary_files(self):
+        from openswmm.engine import OutNodeVar, OutputReader
+
+        gpkg, out, run = self.run_model()
+        with GeoPackage(gpkg) as g, OutputReader(out) as reader:
+            times = g.result_times(run)
+            self.assertEqual(len(times), 96)
+            nodes = [o.object_id for o in g.result_objects(run, "NODE")]
+            table = np.array([g.read_result_step(run, "NODE", "depth", t) for t in range(96)])
+            self.assertEqual(table.shape, (96, len(nodes)))
+            self.assertGreater(table.max(), 0.0)
+            for i, name in enumerate(nodes):
+                series_times, series = g.read_result_ts(run, "NODE", name, "depth")
+                np.testing.assert_array_equal(series_times, times)
+                np.testing.assert_array_equal(series, table[:, i])
+                np.testing.assert_array_equal(
+                    np.asarray(reader.node_series(name, OutNodeVar.DEPTH), dtype=np.float32),
+                    table[:, i].astype(np.float32))
+            self.assertEqual(len(g.read_result_step(run, "NODE", "depth", 96)), 0)
+            self.assertEqual(len(g.result_times("nope")), 0)
+
+    def test_result_frame(self):
+        try:
+            import pandas  # noqa: F401
+        except ImportError:
+            self.skipTest("pandas is not installed")
+        gpkg, _, run = self.run_model()
+        with GeoPackage(gpkg) as g:
+            frame = g.result_frame(run, "LINK", "flow")
+            self.assertEqual(list(frame.columns),
+                             [o.object_id for o in g.result_objects(run, "LINK")])
+            self.assertEqual(frame.shape[0], 96)
+            self.assertEqual(str(frame.index[0]), "2020-01-01 00:15:00")
+            np.testing.assert_array_equal(
+                frame.iloc[40].to_numpy(), g.read_result_step(run, "LINK", "flow", 40))
+
+
+# ============================================================================
 # Ad-hoc queries
 # ============================================================================
 

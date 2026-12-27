@@ -40,7 +40,8 @@ namespace openswmm::gpkg {
  *   - Part A: options, nodes, links, subcatchments, rain_gages,
  *             node_links, subcatch_routing, curves, input_timeseries,
  *             patterns, pollutants, transects
- *   - Part B: simulations, variables, result_timeseries, result_summary
+ *   - Part B: simulations, variables, result_runs, result_objects, result_steps,
+ *     result_blocks, result_timeseries (runs before schema 1.4.0), result_summary
  *   - Part C: observed_series, observed_values
  *   - Part D (Slice IO-5): hotstart_slots + hotstart_{node,link,subcatch}_state
  *             + hotstart_{node,link,subcatch}_pollutant_state, raingage_data,

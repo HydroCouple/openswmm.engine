@@ -297,11 +297,37 @@ int GeoPackageOutputPlugin::prepare(const SimulationContext& ctx) {
             variable_ids_[key] = vid;
         }
 
-        // Prepare insert statement
-        insert_stmt_ = gpkg::prepare(
-            db_.get(),
-            "INSERT INTO result_timeseries (simulation_id, object_type, object_id, variable_id, elapsed_time, value) "
-            "VALUES (?, ?, ?, ?, ?, ?)");
+        // Values are kept as the binary output file keeps them, in single precision, unless the
+        // model asks for double.
+        bool doubles = false;
+        if (const auto precision = ctx.options.ext_options.find("IO_OUTPUT_PRECISION");
+            precision != ctx.options.ext_options.end()) {
+            doubles = precision->second == "DOUBLE";
+            if (!doubles && precision->second != "SINGLE")
+                throw GpkgError("IO_OUTPUT_PRECISION is SINGLE or DOUBLE, not " +
+                                precision->second);
+        }
+        // The objects the report options select, in the model's order.
+        {
+            Transaction txn(db_.get());
+            results_.emplace(db_.get(), simulation_id_, doubles);
+            auto declare = [&](const char* type, const std::vector<std::string>& names,
+                               const std::vector<char>& report) {
+                std::vector<std::string> ids;
+                std::vector<std::size_t> indexes;
+                for (std::size_t i = 0; i < names.size(); ++i)
+                    if (i >= report.size() || report[i]) {
+                        ids.push_back(names[i]);
+                        indexes.push_back(i);
+                    }
+                results_->objects(type, ids, std::move(indexes));
+            };
+            declare("SUBCATCH", ctx.subcatch_names.names(), ctx.subcatches.rpt_flag);
+            declare("NODE", ctx.node_names.names(), ctx.nodes.rpt_flag);
+            declare("LINK", ctx.link_names.names(), ctx.links.rpt_flag);
+            declare("SYSTEM", {"system"}, {});
+            txn.commit();
+        }
         action_stmt_ = gpkg::prepare(
             db_.get(), "INSERT INTO result_control_actions (simulation_id, seq, elapsed_seconds, "
                        "date_time, link_id, source, rule_name, action_kind, setting_before, "
@@ -314,11 +340,6 @@ int GeoPackageOutputPlugin::prepare(const SimulationContext& ctx) {
 
         exec(db_.get(), "PRAGMA synchronous=NORMAL");
 
-        // Cache per-object report flags for use in update()
-        subcatch_rpt_flag_ = ctx.subcatches.rpt_flag;
-        node_rpt_flag_ = ctx.nodes.rpt_flag;
-        link_rpt_flag_ = ctx.links.rpt_flag;
-
         state_ = PluginState::PREPARED;
         return 0;
     } catch (const std::exception& e) {
@@ -330,247 +351,67 @@ int GeoPackageOutputPlugin::prepare(const SimulationContext& ctx) {
 
 int GeoPackageOutputPlugin::update(const SimulationSnapshot& snapshot) {
     try {
-        double sim_time = snapshot.sim_time;
+        // Values arrive in display units; a link's sign is applied in the snapshot builder.
+        results_->beginStep(snapshot.sim_time);
+        auto put = [&](const char* type, const std::string& name, const std::vector<double>& values,
+                       std::size_t stride = 1, std::size_t offset = 0) {
+            results_->put(type, lookup_variable(name, type), values, stride, offset);
+        };
+        auto species = [&](const char* type, const std::vector<double>& values) {
+            for (int p = 0; snapshot.pollut_names && p < snapshot.pollut_count; ++p)
+                put(type, (*snapshot.pollut_names)[static_cast<std::size_t>(p)], values,
+                    static_cast<std::size_t>(snapshot.pollut_count), static_cast<std::size_t>(p));
+        };
 
-        // -------------------------------------------------------------------
-        // Subcatchment results
-        // rainfall, snow_depth, evap_loss, infil_loss, runoff, gw_flow,
-        // gw_elev, soil_moist + pollutant washoff
-        // -------------------------------------------------------------------
-        for (int i = 0; i < snapshot.subcatch_count; ++i) {
-            auto ui = static_cast<std::size_t>(i);
-            if (ui < subcatch_rpt_flag_.size() && !subcatch_rpt_flag_[ui])
-                continue;
-            std::string name = (snapshot.subcatch_ids && i < (int)snapshot.subcatch_ids->size())
-                                   ? (*snapshot.subcatch_ids)[i]
-                                   : std::to_string(i);
+        put("SUBCATCH", "rainfall", snapshot.subcatch.rainfall);
+        put("SUBCATCH", "snow_depth", snapshot.subcatch.snow_depth);
+        put("SUBCATCH", "evap_loss", snapshot.subcatch.evap);
+        put("SUBCATCH", "infil_loss", snapshot.subcatch.infil);
+        put("SUBCATCH", "runoff", snapshot.subcatch.runoff);
+        put("SUBCATCH", "gw_flow", snapshot.subcatch.gw_flow);
+        put("SUBCATCH", "gw_elev", snapshot.subcatch.gw_elev);
+        put("SUBCATCH", "soil_moist", snapshot.subcatch.soil_moist);
+        species("SUBCATCH", snapshot.subcatch_quality);
 
-            int vid;
-            vid = lookup_variable("rainfall", "SUBCATCH");
-            if (vid >= 0 && ui < snapshot.subcatch.rainfall.size())
-                buffer_.push_back(
-                    {"SUBCATCH", name, vid, sim_time, snapshot.subcatch.rainfall[ui]});
+        put("NODE", "depth", snapshot.nodes.depth);
+        put("NODE", "head", snapshot.nodes.head);
+        put("NODE", "volume", snapshot.nodes.volume);
+        put("NODE", "lateral_inflow", snapshot.nodes.lateral_inflow);
+        put("NODE", "total_inflow", snapshot.nodes.total_inflow);
+        put("NODE", "overflow", snapshot.nodes.overflow);
+        species("NODE", snapshot.node_quality);
 
-            vid = lookup_variable("snow_depth", "SUBCATCH");
-            if (vid >= 0 && ui < snapshot.subcatch.snow_depth.size())
-                buffer_.push_back(
-                    {"SUBCATCH", name, vid, sim_time, snapshot.subcatch.snow_depth[ui]});
+        put("LINK", "flow", snapshot.links.flow);
+        put("LINK", "depth", snapshot.links.depth);
+        put("LINK", "velocity", snapshot.links.velocity);
+        put("LINK", "volume", snapshot.links.volume);
+        put("LINK", "capacity", snapshot.links.capacity);
+        species("LINK", snapshot.link_quality);
 
-            vid = lookup_variable("evap_loss", "SUBCATCH");
-            if (vid >= 0 && ui < snapshot.subcatch.evap.size())
-                buffer_.push_back({"SUBCATCH", name, vid, sim_time, snapshot.subcatch.evap[ui]});
-
-            vid = lookup_variable("infil_loss", "SUBCATCH");
-            if (vid >= 0 && ui < snapshot.subcatch.infil.size())
-                buffer_.push_back({"SUBCATCH", name, vid, sim_time, snapshot.subcatch.infil[ui]});
-
-            vid = lookup_variable("runoff", "SUBCATCH");
-            if (vid >= 0 && ui < snapshot.subcatch.runoff.size())
-                buffer_.push_back({"SUBCATCH", name, vid, sim_time, snapshot.subcatch.runoff[ui]});
-
-            vid = lookup_variable("gw_flow", "SUBCATCH");
-            if (vid >= 0 && ui < snapshot.subcatch.gw_flow.size())
-                buffer_.push_back({"SUBCATCH", name, vid, sim_time, snapshot.subcatch.gw_flow[ui]});
-
-            vid = lookup_variable("gw_elev", "SUBCATCH");
-            if (vid >= 0 && ui < snapshot.subcatch.gw_elev.size())
-                buffer_.push_back({"SUBCATCH", name, vid, sim_time, snapshot.subcatch.gw_elev[ui]});
-
-            vid = lookup_variable("soil_moist", "SUBCATCH");
-            if (vid >= 0 && ui < snapshot.subcatch.soil_moist.size())
-                buffer_.push_back(
-                    {"SUBCATCH", name, vid, sim_time, snapshot.subcatch.soil_moist[ui]});
-
-            // Pollutant washoff concentrations
-            for (int p = 0; p < snapshot.pollut_count; ++p) {
-                auto qi = ui * static_cast<std::size_t>(snapshot.pollut_count) +
-                          static_cast<std::size_t>(p);
-                if (qi < snapshot.subcatch_quality.size() && snapshot.pollut_names) {
-                    std::string pname = (*snapshot.pollut_names)[p];
-                    vid = lookup_variable(pname, "SUBCATCH");
-                    if (vid >= 0)
-                        buffer_.push_back(
-                            {"SUBCATCH", name, vid, sim_time, snapshot.subcatch_quality[qi]});
-                }
-            }
-        }
-
-        // -------------------------------------------------------------------
-        // Node results
-        // depth, head, volume, lateral_inflow, total_inflow, overflow
-        // + pollutant concentrations
-        // -------------------------------------------------------------------
-        for (int i = 0; i < snapshot.node_count; ++i) {
-            auto ui = static_cast<std::size_t>(i);
-            if (ui < node_rpt_flag_.size() && !node_rpt_flag_[ui])
-                continue;
-            std::string name = (snapshot.node_ids && i < (int)snapshot.node_ids->size())
-                                   ? (*snapshot.node_ids)[i]
-                                   : std::to_string(i);
-
-            int vid;
-            vid = lookup_variable("depth", "NODE");
-            if (vid >= 0 && ui < snapshot.nodes.depth.size())
-                buffer_.push_back({"NODE", name, vid, sim_time, snapshot.nodes.depth[ui]});
-
-            vid = lookup_variable("head", "NODE");
-            if (vid >= 0 && ui < snapshot.nodes.head.size())
-                buffer_.push_back({"NODE", name, vid, sim_time, snapshot.nodes.head[ui]});
-
-            vid = lookup_variable("volume", "NODE");
-            if (vid >= 0 && ui < snapshot.nodes.volume.size())
-                buffer_.push_back({"NODE", name, vid, sim_time, snapshot.nodes.volume[ui]});
-
-            vid = lookup_variable("lateral_inflow", "NODE");
-            if (vid >= 0 && ui < snapshot.nodes.lateral_inflow.size())
-                buffer_.push_back({"NODE", name, vid, sim_time, snapshot.nodes.lateral_inflow[ui]});
-
-            vid = lookup_variable("total_inflow", "NODE");
-            if (vid >= 0 && ui < snapshot.nodes.total_inflow.size())
-                buffer_.push_back({"NODE", name, vid, sim_time, snapshot.nodes.total_inflow[ui]});
-
-            vid = lookup_variable("overflow", "NODE");
-            if (vid >= 0 && ui < snapshot.nodes.overflow.size())
-                buffer_.push_back({"NODE", name, vid, sim_time, snapshot.nodes.overflow[ui]});
-
-            // Pollutant concentrations
-            for (int p = 0; p < snapshot.pollut_count; ++p) {
-                auto qi = ui * static_cast<std::size_t>(snapshot.pollut_count) +
-                          static_cast<std::size_t>(p);
-                if (qi < snapshot.node_quality.size() && snapshot.pollut_names) {
-                    std::string pname = (*snapshot.pollut_names)[p];
-                    vid = lookup_variable(pname, "NODE");
-                    if (vid >= 0)
-                        buffer_.push_back({"NODE", name, vid, sim_time, snapshot.node_quality[qi]});
-                }
-            }
-        }
-
-        // -------------------------------------------------------------------
-        // Link results
-        // flow, depth, velocity, volume, capacity + pollutant concentrations
-        // Direction already applied in snapshot builder.
-        // -------------------------------------------------------------------
-        for (int i = 0; i < snapshot.link_count; ++i) {
-            auto ui = static_cast<std::size_t>(i);
-            if (ui < link_rpt_flag_.size() && !link_rpt_flag_[ui])
-                continue;
-            std::string name = (snapshot.link_ids && i < (int)snapshot.link_ids->size())
-                                   ? (*snapshot.link_ids)[i]
-                                   : std::to_string(i);
-
-            int vid;
-            vid = lookup_variable("flow", "LINK");
-            if (vid >= 0 && ui < snapshot.links.flow.size())
-                buffer_.push_back({"LINK", name, vid, sim_time, snapshot.links.flow[ui]});
-
-            vid = lookup_variable("depth", "LINK");
-            if (vid >= 0 && ui < snapshot.links.depth.size())
-                buffer_.push_back({"LINK", name, vid, sim_time, snapshot.links.depth[ui]});
-
-            vid = lookup_variable("velocity", "LINK");
-            if (vid >= 0 && ui < snapshot.links.velocity.size())
-                buffer_.push_back({"LINK", name, vid, sim_time, snapshot.links.velocity[ui]});
-
-            vid = lookup_variable("volume", "LINK");
-            if (vid >= 0 && ui < snapshot.links.volume.size())
-                buffer_.push_back({"LINK", name, vid, sim_time, snapshot.links.volume[ui]});
-
-            vid = lookup_variable("capacity", "LINK");
-            if (vid >= 0 && ui < snapshot.links.capacity.size())
-                buffer_.push_back({"LINK", name, vid, sim_time, snapshot.links.capacity[ui]});
-
-            // Pollutant concentrations
-            for (int p = 0; p < snapshot.pollut_count; ++p) {
-                auto qi = ui * static_cast<std::size_t>(snapshot.pollut_count) +
-                          static_cast<std::size_t>(p);
-                if (qi < snapshot.link_quality.size() && snapshot.pollut_names) {
-                    std::string pname = (*snapshot.pollut_names)[p];
-                    vid = lookup_variable(pname, "LINK");
-                    if (vid >= 0)
-                        buffer_.push_back({"LINK", name, vid, sim_time, snapshot.link_quality[qi]});
-                }
-            }
-        }
-
-        // -------------------------------------------------------------------
-        // System-level results (matching DefaultOutputPlugin order)
-        // -------------------------------------------------------------------
-        {
-            int vid;
-
-            // Temperature already in display units (°F US | °C SI) from boundary
-            vid = lookup_variable("air_temp", "SYSTEM");
-            if (vid >= 0)
-                buffer_.push_back({"SYSTEM", "system", vid, sim_time, snapshot.sys_temperature});
-
-            vid = lookup_variable("rainfall", "SYSTEM");
-            if (vid >= 0)
-                buffer_.push_back({"SYSTEM", "system", vid, sim_time, snapshot.sys_rainfall});
-
-            vid = lookup_variable("snow_depth", "SYSTEM");
-            if (vid >= 0)
-                buffer_.push_back({"SYSTEM", "system", vid, sim_time, snapshot.sys_snow_depth});
-
-            vid = lookup_variable("infil", "SYSTEM");
-            if (vid >= 0)
-                buffer_.push_back({"SYSTEM", "system", vid, sim_time, snapshot.sys_infil});
-
-            vid = lookup_variable("runoff", "SYSTEM");
-            if (vid >= 0)
-                buffer_.push_back({"SYSTEM", "system", vid, sim_time, snapshot.sys_runoff});
-
-            vid = lookup_variable("dw_inflow", "SYSTEM");
-            if (vid >= 0)
-                buffer_.push_back({"SYSTEM", "system", vid, sim_time, snapshot.sys_dw_inflow});
-
-            vid = lookup_variable("gw_inflow", "SYSTEM");
-            if (vid >= 0)
-                buffer_.push_back({"SYSTEM", "system", vid, sim_time, snapshot.sys_gw_inflow});
-
-            vid = lookup_variable("ii_inflow", "SYSTEM");
-            if (vid >= 0)
-                buffer_.push_back({"SYSTEM", "system", vid, sim_time, snapshot.sys_ii_inflow});
-
-            vid = lookup_variable("ext_inflow", "SYSTEM");
-            if (vid >= 0)
-                buffer_.push_back({"SYSTEM", "system", vid, sim_time, snapshot.sys_ext_inflow});
-
-            vid = lookup_variable("total_inflow", "SYSTEM");
-            if (vid >= 0) {
-                double total = snapshot.sys_runoff + snapshot.sys_dw_inflow +
-                               snapshot.sys_gw_inflow + snapshot.sys_ii_inflow +
-                               snapshot.sys_ext_inflow;
-                buffer_.push_back({"SYSTEM", "system", vid, sim_time, total});
-            }
-
-            vid = lookup_variable("flooding", "SYSTEM");
-            if (vid >= 0)
-                buffer_.push_back({"SYSTEM", "system", vid, sim_time, snapshot.sys_flooding});
-
-            vid = lookup_variable("outflow", "SYSTEM");
-            if (vid >= 0)
-                buffer_.push_back({"SYSTEM", "system", vid, sim_time, snapshot.sys_outflow});
-
-            vid = lookup_variable("storage", "SYSTEM");
-            if (vid >= 0)
-                buffer_.push_back({"SYSTEM", "system", vid, sim_time, snapshot.sys_storage});
-
-            vid = lookup_variable("evap", "SYSTEM");
-            if (vid >= 0)
-                buffer_.push_back({"SYSTEM", "system", vid, sim_time, snapshot.sys_evap});
-
-            vid = lookup_variable("pet", "SYSTEM");
-            if (vid >= 0)
-                buffer_.push_back({"SYSTEM", "system", vid, sim_time, snapshot.sys_pet});
-        }
+        put("SYSTEM", "air_temp", {snapshot.sys_temperature});
+        put("SYSTEM", "rainfall", {snapshot.sys_rainfall});
+        put("SYSTEM", "snow_depth", {snapshot.sys_snow_depth});
+        put("SYSTEM", "infil", {snapshot.sys_infil});
+        put("SYSTEM", "runoff", {snapshot.sys_runoff});
+        put("SYSTEM", "dw_inflow", {snapshot.sys_dw_inflow});
+        put("SYSTEM", "gw_inflow", {snapshot.sys_gw_inflow});
+        put("SYSTEM", "ii_inflow", {snapshot.sys_ii_inflow});
+        put("SYSTEM", "ext_inflow", {snapshot.sys_ext_inflow});
+        put("SYSTEM", "total_inflow",
+            {snapshot.sys_runoff + snapshot.sys_dw_inflow + snapshot.sys_gw_inflow +
+             snapshot.sys_ii_inflow + snapshot.sys_ext_inflow});
+        put("SYSTEM", "flooding", {snapshot.sys_flooding});
+        put("SYSTEM", "outflow", {snapshot.sys_outflow});
+        put("SYSTEM", "storage", {snapshot.sys_storage});
+        put("SYSTEM", "evap", {snapshot.sys_evap});
+        put("SYSTEM", "pet", {snapshot.sys_pet});
 
         std::size_t queued = 0;
         {
             std::lock_guard<std::mutex> lock(control_mutex_);
             queued = control_actions_.size() + run_events_.size();
         }
-        if (buffer_.size() >= FLUSH_THRESHOLD || queued >= FLUSH_THRESHOLD)
+        if (results_->due() || queued >= FLUSH_THRESHOLD)
             flush_buffer();
 
         return 0;
@@ -593,7 +434,7 @@ int GeoPackageOutputPlugin::finalize(const SimulationContext& /*ctx*/) {
         bind_text(stmt.get(), 1, simulation_id_);
         checked_model_step(db_.get(), stmt.get());
 
-        insert_stmt_.reset();
+        results_.reset();
         action_stmt_.reset();
         event_stmt_.reset();
         db_.reset();
@@ -670,19 +511,8 @@ void GeoPackageOutputPlugin::flush_buffer() {
         text_or_null(s, 8, event.after);
         checked_model_step(db_.get(), s);
     }
-    for (const auto& row : buffer_) {
-        sqlite3_reset(insert_stmt_.get());
-        sqlite3_clear_bindings(insert_stmt_.get());
-        bind_text(insert_stmt_.get(), 1, simulation_id_);
-        bind_text(insert_stmt_.get(), 2, row.object_type);
-        bind_text(insert_stmt_.get(), 3, row.object_id);
-        bind_int(insert_stmt_.get(), 4, row.variable_id);
-        bind_double(insert_stmt_.get(), 5, row.elapsed_time);
-        bind_double(insert_stmt_.get(), 6, row.value);
-        checked_model_step(db_.get(), insert_stmt_.get());
-    }
+    results_->write();
     txn.commit();
-    buffer_.clear();
 }
 
 int GeoPackageOutputPlugin::lookup_variable(const std::string& name, const std::string& obj_type) {

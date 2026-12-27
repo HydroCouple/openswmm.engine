@@ -40,7 +40,7 @@
 namespace openswmm::gpkg {
 
 /// The schema version this engine writes, recorded in gpkg_extensions and with each snapshot.
-inline constexpr const char* kSchemaVersion = "1.3.0";
+inline constexpr const char* kSchemaVersion = "1.4.0";
 
 /// The version of the canonical model hash rules, recorded with each snapshot.
 inline constexpr int kHashVersion = 1;

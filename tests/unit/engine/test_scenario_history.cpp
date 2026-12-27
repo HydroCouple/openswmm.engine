@@ -86,7 +86,7 @@ std::map<std::string, std::vector<std::string>> modelRows(Db& db, const std::str
             continue;
         out[table] =
             rows(db.get(), "SELECT " + columns + " FROM \"" + table + "\" WHERE simulation_id = '" +
-                               partition + "' ORDER BY rowid");
+                               partition + "'" + inStoredOrder(db.get(), table));
     }
     return out;
 }

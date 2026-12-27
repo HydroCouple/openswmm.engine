@@ -56,14 +56,15 @@ CREATE TABLE IF NOT EXISTS prov_snapshots (
   created_at     TEXT NOT NULL
 );
 
--- Per-object hashes: equal hashes let compare skip an object
+-- Per-object hashes: equal hashes let compare skip an object. Each is the 32 bytes of a SHA-256;
+-- rows written before schema 1.4.0 hold its 64 hex digits as text.
 CREATE TABLE IF NOT EXISTS prov_object_hashes (
   snapshot_id TEXT NOT NULL REFERENCES prov_snapshots(snapshot_id) ON DELETE CASCADE,
   object_kind TEXT NOT NULL,   -- node, link, subcatch, gage, curve, timeseries, pattern,
                                -- option, rule, section, input_file, mesh, ...
   object_id   TEXT NOT NULL,
-  geom_hash   TEXT,            -- hash of the WKB payload; NULL when non-spatial
-  attr_hash   TEXT NOT NULL,   -- canonical attributes across all of the object's tables
+  geom_hash   BLOB,            -- hash of the WKB payload; NULL when non-spatial
+  attr_hash   BLOB NOT NULL,   -- canonical attributes across all of the object's tables
   PRIMARY KEY (snapshot_id, object_kind, object_id)
 ) WITHOUT ROWID;
 

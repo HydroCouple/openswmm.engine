@@ -35,6 +35,7 @@
 #include "ScenarioUpdate.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <map>
 #include <set>
@@ -160,6 +161,7 @@ Sizes measure(sqlite3* db) {
         const std::string mean =
             "SELECT avg(w) FROM (SELECT " + rowWeight(db, table) + " AS w" + from;
         const char* key = hasColumn(db, table, "simulation_id") ? "simulation_id"
+                          : hasColumn(db, table, "run_key")     ? "run_key"
                           : table == "prov_object_hashes"       ? "snapshot_id"
                                                                 : nullptr;
         if (!key) {
@@ -174,8 +176,12 @@ Sizes measure(sqlite3* db) {
         auto width = prepare(db, mean + " WHERE " + key + " = ?1" + kSample);
         auto s = prepare(db, std::string("SELECT ") + key + ", count(*)" + from + " GROUP BY 1");
         while (sqlite3_step(s.get()) == SQLITE_ROW) {
-            const std::string partition = textOf(s.get(), 0);
-            bind_text(width.get(), 1, partition);
+            sqlite3_bind_value(width.get(), 1, sqlite3_column_value(s.get(), 0));
+            const std::string partition =
+                std::strcmp(key, "run_key") == 0
+                    ? scalar(db, "SELECT simulation_id FROM result_runs WHERE run_key = ?1",
+                             textOf(s.get(), 0))
+                    : textOf(s.get(), 0);
             const double w = sqlite3_step(width.get()) == SQLITE_ROW
                                  ? sqlite3_column_double(width.get(), 0) *
                                        static_cast<double>(sqlite3_column_int64(s.get(), 1))

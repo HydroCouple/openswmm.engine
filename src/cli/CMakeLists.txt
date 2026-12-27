@@ -9,6 +9,7 @@
 
 add_executable(openswmm
     main.cpp
+    results_cli.cpp
     scenario_cli.cpp
 )
 

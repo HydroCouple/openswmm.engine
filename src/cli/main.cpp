@@ -8,6 +8,7 @@
  *   openswmm --version | -v
  *   openswmm --list-devices
  *   openswmm scenario <verb> <project.gpkg> ...
+ *   openswmm results export <project.gpkg> RUN -o FILE.csv
  *   openswmm diff <project.gpkg> [FROM [TO]]
  *   openswmm patch <verb> ...
  *
@@ -29,6 +30,7 @@
 #include "openswmm_2d.h"
 #endif
 #include <filesystem>
+#include "results_cli.hpp"
 #include "scenario_cli.hpp"
 #include "version.h"
 
@@ -44,6 +46,7 @@ static void print_help() {
     std::printf("  openswmm --managed <input.inp> <report.rpt> [output.out]\n\n");
     std::printf("SCENARIOS, REVISIONS AND PATCHES OF A PROJECT:\n");
     print_scenario_usage();
+    print_results_usage();
     std::printf("OPTIONS:\n");
     std::printf("  --help, -h       Show this help message\n");
     std::printf("  --version, -v    Show version number\n");
@@ -140,6 +143,8 @@ int main(int argc, char* argv[]) {
     }
     if (std::strcmp(argv[1], "--list-devices") == 0)
         return print_devices();
+    if (is_results_subcommand(argv[1]))
+        return run_results_cli(argc - 1, argv + 1);
     if (is_scenario_subcommand(argv[1]))
         return run_scenario_cli(argc - 1, argv + 1);
 

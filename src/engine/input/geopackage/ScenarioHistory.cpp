@@ -124,7 +124,7 @@ long long copyTable(sqlite3* db, const std::string& table, const std::string& fr
     const std::string columns = copyColumns(db, table);
     auto copy = prepare(db, "INSERT INTO \"" + table + "\" (simulation_id" + columns +
                                 ") SELECT ?1" + columns + " FROM \"" + table +
-                                "\" WHERE simulation_id = ?2 ORDER BY rowid");
+                                "\" WHERE simulation_id = ?2 ORDER BY " + storedOrder(db, table));
     bind_text(copy.get(), 1, to);
     bind_text(copy.get(), 2, heldBy(db, from, table));
     checked_model_step(db, copy.get());
@@ -170,7 +170,8 @@ bool sameValue(sqlite3_stmt* x, sqlite3_stmt* y, int c) {
 bool sameRows(sqlite3* db, const std::string& table, const std::string& a, const std::string& b) {
     const std::string columns = copyColumns(db, table);
     const std::string sql = "SELECT " + (columns.empty() ? std::string("1") : columns.substr(2)) +
-                            " FROM \"" + table + "\" WHERE simulation_id = ?1 ORDER BY rowid";
+                            " FROM \"" + table + "\" WHERE simulation_id = ?1 ORDER BY " +
+                            storedOrder(db, table);
     auto x = prepare(db, sql), y = prepare(db, sql);
     bind_text(x.get(), 1, a);
     bind_text(y.get(), 1, b);
@@ -616,8 +617,13 @@ CommitResult storeSnapshot(sqlite3* db, const std::string& partition, const Obje
         bind_text(object.get(), 1, result.snapshot_id);
         bind_text(object.get(), 2, key.first);
         bind_text(object.get(), 3, key.second);
-        bindOptional(object.get(), 4, hash.geom);
-        bind_text(object.get(), 5, hash.attr);
+        // As 32 bytes; an engine before schema 1.4.0 stored the 64 hex digits.
+        const std::string geom = rawOf(hash.geom), attr = rawOf(hash.attr);
+        if (geom.empty())
+            gpkg::bind_null(object.get(), 4);
+        else
+            gpkg::bind_blob(object.get(), 4, geom.data(), static_cast<int>(geom.size()));
+        gpkg::bind_blob(object.get(), 5, attr.data(), static_cast<int>(attr.size()));
         checked_model_step(db, object.get());
     }
 
