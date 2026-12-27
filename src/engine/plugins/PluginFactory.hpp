@@ -90,7 +90,8 @@ namespace openswmm {
  */
 class PluginFactory {
 public:
-    /** @brief Register builtin metadata and scan the engine library directory plus plugins/components.
+    /** @brief Register builtin metadata and scan the engine library directory plus plugins/components,
+     * then the plugin_search_path() directories.
      * Does not construct plugin instances. Discovery can load dynamic-library code and
      * run metadata entry points; filesystem/allocation/plugin exceptions propagate.
      * Directory iteration order is not globally sorted for ordinary IO-plugin discovery. */
@@ -123,12 +124,31 @@ public:
     // Discovery and resolution
     // -----------------------------------------------------------------------
 
-    /** @brief Rescan the host library directory and its plugins/components subdirectories.
+    /** @brief Rescan the host library directory, its plugins/components subdirectories and
+     * then each plugin_search_path() directory.
      * @param warn_cb Optional synchronous per-load warning sink; absent sinks drop
      * those warnings. Callback exceptions propagate. Existing entries with the exact
      * path spelling are skipped; no instances are created and missing components are
      * not removed. Filesystem scans are shallow and unsorted for ordinary plugins. */
     void discover(std::function<void(const std::string&)> warn_cb = {});
+
+    /** @brief Add a directory to the process-global search path for IO plugin libraries.
+     * @param dir Existing directory; platform path encoding rules apply. A directory
+     * already on the list is not added again. No library is loaded by this call: the
+     * directory is scanned by each factory constructed, and each discover() made,
+     * afterwards. Existing factories are not rescanned.
+     * @return 0, or -1 when dir is not a directory. Serialized by its own mutex. */
+    static int plugin_search_path_add(const std::string& dir);
+
+    /** @brief Copy the directories discover() scans after the host library's own.
+     * @return OPENSWMM_PLUGIN_PATH entries, read at each call and separated by ';' on
+     * Windows and ':' elsewhere, then the plugin_search_path_add() directories in the
+     * order added. Entries are not checked for existence here. */
+    static std::vector<std::string> plugin_search_path();
+
+    /** @brief Forget the plugin_search_path_add() directories. Tests only; loaded
+     * libraries and existing factories are untouched. */
+    static void plugin_search_path_reset_for_testing();
 
     /** @brief Load/register an IO plugin or offer a non-IO library to the global component catalogue.
      * @param path Platform path spelling, compared literally for per-instance duplicates.

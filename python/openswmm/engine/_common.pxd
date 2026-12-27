@@ -182,6 +182,7 @@ cdef extern from "openswmm_model.h":
                               char* args_buf, int args_buf_sz)
     cdef int swmm_plugin_set(SWMM_Engine e, const char* path_or_id, const char* args)
     cdef int swmm_plugin_remove(SWMM_Engine e, const char* path_or_id)
+    cdef int swmm_plugin_search_path_add(const char* dir)
     # [FILES] section
     cdef int swmm_files_get(SWMM_Engine e, const char* key, char* buf, int buflen)
     cdef int swmm_files_set(SWMM_Engine e, const char* key, const char* value)

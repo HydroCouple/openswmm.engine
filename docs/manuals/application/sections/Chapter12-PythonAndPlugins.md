@@ -153,6 +153,19 @@ Dynamic I/O plugins must export `openswmm_plugin_abi_tag` in addition to
 the installed SDK/build identity before calling the C++ factory. Rebuild older
 plugins against the matching installed engine SDK after this ABI change.
 
+The engine finds plugin libraries beside its own library and in the `plugins/`
+and `components/` folders there. A plugin installed anywhere else is found
+through the **plugin search path**: the folders listed in the
+`OPENSWMM_PLUGIN_PATH` environment variable (separated by `;` on Windows and
+`:` elsewhere), then the folders a program adds with
+`swmm_plugin_search_path_add()` (`openswmm.engine.plugin_search_path_add()` in
+Python) before it creates the engine. A `[PLUGINS]` row can then name the
+plugin by its id, so the model holds no path and opens on another computer
+where the plugin is installed in a different place. The engine's own folders
+come first: a searched folder cannot replace a plugin the engine already has
+under the same id. The engine loads every library in a searched folder to read
+its plugin information, so list only folders you trust.
+
 That tag names one build of the engine: it holds the compiler's full version,
 so it differs between two builds of the same headers. A plugin or component
 that is built once and shipped apart from the engine is described by the

@@ -2339,7 +2339,7 @@ Format:
     Path  (Arg1  Arg2  ...)
 
 Parameters:
-Path    path to the plugin library. Relative paths resolve against the plugin search path.
+Path    path to the plugin library, or a plugin's id or id:version. A path is loaded as written. An id is looked up among the plugins the engine discovered, which include those in the plugin search path.
 Arg     optional initialisation arguments passed to the plugin verbatim.
 
 Remarks:

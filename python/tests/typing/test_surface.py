@@ -88,6 +88,7 @@ from openswmm.engine import (
     XSectShape,
     abi_tag,
     compatibility_key,
+    plugin_search_path_add,
     datetime_to_oadate,
     oadate_to_datetime,
     run,
@@ -101,6 +102,11 @@ def check_engine_identity() -> str:
 
 def check_engine_compatibility_key() -> str:
     return compatibility_key()
+
+
+def check_plugin_search_path(folder: Path) -> None:
+    plugin_search_path_add(folder)
+    plugin_search_path_add(str(folder))
 
 
 def check_solver_lifecycle() -> None:

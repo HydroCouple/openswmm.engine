@@ -275,6 +275,75 @@ void PluginFactory::discover(std::function<void(const std::string&)> warn_cb) {
     if (fs::is_directory(components_dir)) {
         scan_directory(components_dir.string(), warn_cb);
     }
+
+    // Last, so a plugin beside the engine keeps its bare id when a searched
+    // directory holds another with the same id (first loaded wins).
+    for (const auto& dir : plugin_search_path()) {
+        std::error_code ec;
+        if (fs::is_directory(dir, ec))
+            scan_directory(dir, warn_cb);
+    }
+}
+
+// ============================================================================
+// Search path
+// ============================================================================
+
+namespace {
+
+/** @return Process-lifetime mutex of the explicit plugin search directories. */
+std::mutex& plugin_search_mutex() {
+    static std::mutex m;
+    return m;
+}
+
+/** @return The plugin_search_path_add() directories; guarded by plugin_search_mutex(). */
+std::vector<std::string>& plugin_search_dirs() {
+    static std::vector<std::string> dirs;
+    return dirs;
+}
+
+} // namespace
+
+int PluginFactory::plugin_search_path_add(const std::string& dir) {
+    std::error_code ec;
+    if (dir.empty() || !fs::is_directory(dir, ec))
+        return -1;
+    std::lock_guard<std::mutex> lock(plugin_search_mutex());
+    auto& dirs = plugin_search_dirs();
+    if (std::find(dirs.begin(), dirs.end(), dir) == dirs.end())
+        dirs.push_back(dir);
+    return 0;
+}
+
+std::vector<std::string> PluginFactory::plugin_search_path() {
+    std::vector<std::string> path;
+    if (const char* env = std::getenv("OPENSWMM_PLUGIN_PATH")) {
+#if defined(_WIN32)
+        const char sep = ';';
+#else
+        const char sep = ':';
+#endif
+        std::string list(env), item;
+        for (std::size_t i = 0; i <= list.size(); ++i) {
+            if (i == list.size() || list[i] == sep) {
+                if (!item.empty())
+                    path.push_back(item);
+                item.clear();
+            } else {
+                item.push_back(list[i]);
+            }
+        }
+    }
+    std::lock_guard<std::mutex> lock(plugin_search_mutex());
+    const auto& dirs = plugin_search_dirs();
+    path.insert(path.end(), dirs.begin(), dirs.end());
+    return path;
+}
+
+void PluginFactory::plugin_search_path_reset_for_testing() {
+    std::lock_guard<std::mutex> lock(plugin_search_mutex());
+    plugin_search_dirs().clear();
 }
 
 void PluginFactory::scan_directory(const std::string& dir_path,

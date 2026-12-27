@@ -279,6 +279,26 @@ SWMM_ENGINE_API int swmm_plugin_set(SWMM_Engine engine, const char* path_or_id, 
  */
 SWMM_ENGINE_API int swmm_plugin_remove(SWMM_Engine engine, const char* path_or_id);
 
+/**
+ * @brief Add a directory to the search path for file-format (I/O) plugin libraries.
+ *
+ * An engine looks for plugin libraries beside its own library and in the plugins/ and components/
+ * folders there, then in each directory of the OPENSWMM_PLUGIN_PATH environment variable (separated
+ * by ';' on Windows and ':' elsewhere), then in each directory added here, in the order added. A
+ * [PLUGINS] row or a file-format option can then name a plugin found there by its ID or
+ * id:version, so the model holds no path. A plugin beside the engine keeps its bare ID when a
+ * searched directory holds another plugin with the same ID.
+ *
+ * The list is process-global and is read when an engine is created: it applies to engines created
+ * after the call. The search loads every shared library in a directory to read its plugin
+ * information, so add only directories whose contents are trusted. The search is not recursive.
+ *
+ * @param[in] dir Non-null, nonempty NUL-terminated path of an existing directory; copied. Adding a
+ *     directory twice keeps one entry.
+ * @return SWMM_OK on success; SWMM_ERR_BADPARAM for a null, empty or non-directory path.
+ */
+SWMM_ENGINE_API int swmm_plugin_search_path_add(const char* dir);
+
 /* =========================================================================
  * [FILES] section access (Slice AA-3 follow-up — secondary file refs)
  *

@@ -678,6 +678,12 @@ SWMM_ENGINE_API int swmm_plugin_remove(SWMM_Engine engine, const char* path_or_i
     return SWMM_OK; // idempotent
 }
 
+SWMM_ENGINE_API int swmm_plugin_search_path_add(const char* dir) {
+    if (!dir || !*dir)
+        return SWMM_ERR_BADPARAM;
+    return openswmm::PluginFactory::plugin_search_path_add(dir) < 0 ? SWMM_ERR_BADPARAM : SWMM_OK;
+}
+
 // ============================================================================
 // [FILES] section accessors (Slice AA-3 follow-up)
 // ============================================================================

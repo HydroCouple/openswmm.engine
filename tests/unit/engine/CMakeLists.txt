@@ -231,7 +231,7 @@ add_gtest_unit(test_engine_component_manifests test_component_manifests.cpp)
 target_compile_definitions(test_engine_component_manifests PRIVATE
     OPENSWMM_COMPONENT_MANIFEST_DIR="${PROJECT_BINARY_DIR}/component-manifests")
 if(NOT EMSCRIPTEN)
-    foreach(_abi RANGE 0 2)
+    foreach(_abi RANGE 0 3)
         add_library(test_io_abi_${_abi} SHARED fake_io_abi_plugin.cpp)
         target_include_directories(test_io_abi_${_abi} PRIVATE "${PROJECT_SOURCE_DIR}/include"
             "${PROJECT_BINARY_DIR}/src/engine")

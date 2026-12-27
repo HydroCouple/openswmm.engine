@@ -38,6 +38,7 @@ from ._solver import (
     Solver as Solver,
     abi_tag as abi_tag,
     compatibility_key as compatibility_key,
+    plugin_search_path_add as plugin_search_path_add,
     backend_info as backend_info,
     BackendInfo as BackendInfo,
     InputError as InputError,

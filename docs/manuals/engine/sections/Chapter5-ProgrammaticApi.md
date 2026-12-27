@@ -420,6 +420,13 @@ auto filters = openswmm::discover_all_filters();     // every (plugin, filter) p
 auto plugins = openswmm::discover_plugins_by_id();   // grouped per plugin id
 ```
 
+After its own folders the factory scans a **plugin search path**: each directory of the `OPENSWMM_PLUGIN_PATH` environment variable (separated by `;` on Windows and `:` elsewhere), then each directory a host added with `swmm_plugin_search_path_add()` (`openswmm.engine.plugin_search_path_add()` in Python), in the order added. This is how a plugin installed outside the engine's folder is found by its id, so a model that uses it holds no path. The discovery facade above scans the same path.
+
+- The engine's own folders are scanned first. A searched directory adds plugins and cannot take a bare id from one the engine already has: a second plugin with the same id is reached only as `id:version`.
+- The search path belongs to the process and is read when an engine is created. A directory added later applies to engines created after the call.
+- A directory that does not exist is passed over. `swmm_plugin_search_path_add()` returns `SWMM_ERR_BADPARAM` for one.
+- The scan is not recursive, and it loads every shared library in a directory to read its plugin information. Name only directories whose contents are trusted.
+
 ### Registering Plugins
 
 Plugins are loaded from the `[PLUGINS]` input-file section:

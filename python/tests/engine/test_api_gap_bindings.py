@@ -14,11 +14,13 @@ import os
 import threading
 import unittest
 from datetime import timedelta
+from pathlib import Path
 
 from openswmm.engine import (
-    BackendInfo, BackendSolver, EngineError, EngineState, ErrorCode, GpuDevice, InputError,
+    BackendInfo, BackendSolver, BadParamError, EngineError, EngineState, ErrorCode, GpuDevice,
+    InputError,
     Solver, abi_tag, backend_info, capabilities, compatibility_key, gpu_active_device, gpu_device,
-    gpu_devices, gpu_set_device, run_with_callback,
+    gpu_devices, gpu_set_device, plugin_search_path_add, run_with_callback,
 )
 
 from tests._paths import SITE_DRAINAGE_INP, artifact_dir
@@ -128,6 +130,22 @@ class TestBackendsAndGpuDevices(_Case):
             self.assertEqual(len(gpu_devices("OMP")), 1)
         with self.assertRaises(EngineError):
             gpu_devices("CPU")
+
+    def test_plugin_search_path_takes_a_folder(self):
+        # A folder is accepted, as text or as a path, and twice; what is not a folder is refused.
+        folder = Path(__file__).resolve().parent
+        here = Path(__file__).resolve()
+        plugin_search_path_add(folder)
+        plugin_search_path_add(str(folder))
+        for bad in ("", folder / "no-such-folder", here):
+            with self.assertRaises(BadParamError):
+                plugin_search_path_add(bad)
+        # An engine created afterwards still opens: the folder holds no plugin library.
+        s = self._solver(SITE_DRAINAGE_INP, "plugin_search_path")
+        try:
+            s.open()
+        finally:
+            self._close_destroy(s)
 
     def test_capabilities_publish_backends(self):
         caps = capabilities()

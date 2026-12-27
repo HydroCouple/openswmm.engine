@@ -1,6 +1,20 @@
 Editing, forcing and live output
 ================================
 
+Plugin search path (2026-12-26)
+-------------------------------
+
+:func:`plugin_search_path_add` adds a folder to the search path for file-format
+(I/O) plugin libraries (C API ``swmm_plugin_search_path_add``). An engine looks
+beside its own library first, then in the folders of the ``OPENSWMM_PLUGIN_PATH``
+environment variable, then in the folders added with this function, in the order
+added. A ``[PLUGINS]`` row or a file-format option can then name a plugin found
+there by its ID or ``id:version``. The list belongs to the process and is read
+when an engine is created, so add a folder before creating the :class:`Solver`
+that should see it. A folder that does not exist raises :class:`BadParamError`.
+The engine loads every shared library in a searched folder to read its plugin
+information: add only folders whose contents you trust.
+
 Compatibility key (2026-12-26)
 ------------------------------
 

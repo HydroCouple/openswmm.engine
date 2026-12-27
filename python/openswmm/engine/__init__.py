@@ -180,7 +180,7 @@ Advanced forcing
 # =============================================================================
 from ._solver import (
     Solver, run, run_with_callback, GEOPACKAGE_PLUGIN_ID, abi_tag, compatibility_key, backend_info,
-    BackendInfo,
+    BackendInfo, plugin_search_path_add,
     InputError, GpuDevice, gpu_set_device, gpu_device, gpu_devices, gpu_active_device,
 )
 from ._exceptions import (
@@ -353,7 +353,7 @@ from ._enums import (
 )
 
 __all__ = [
-    "abi_tag", "compatibility_key",
+    "abi_tag", "compatibility_key", "plugin_search_path_add",
     "backend_info", "BackendInfo", "InputError",
     "GpuDevice", "gpu_set_device", "gpu_device", "gpu_devices", "gpu_active_device",
     # --- DateTime conversion (SWMM DateTime <-> Python datetime) ---

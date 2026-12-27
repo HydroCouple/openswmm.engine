@@ -23,6 +23,18 @@ retroactive.
 
 ## [Unreleased]
 
+- **The engine finds file-format plugins installed outside its own folder.** After the folders
+  beside its library, an engine now scans a plugin search path: each folder of the new
+  `OPENSWMM_PLUGIN_PATH` environment variable (separated by `;` on Windows and `:` elsewhere),
+  then each folder added with the new `swmm_plugin_search_path_add()` (Python
+  `openswmm.engine.plugin_search_path_add()`), in the order added. A `[PLUGINS]` row or a
+  file-format option can name a plugin found there by its id or `id:version`, so a model that
+  uses an installed plugin holds no path. The engine's own folders are scanned first, so a
+  searched folder adds plugins and cannot take a bare id from one the engine already has. The
+  list belongs to the process and is read when an engine is created. A model that names a
+  plugin by path, and a process that sets neither the variable nor the function, behave as
+  before.
+
 - **The engine publishes a stable compatibility key for native components that ship apart from
   it.** `swmm_engine_compatibility_key()` (Python `openswmm.engine.compatibility_key()`, and
   `capabilities()["compatibility_key"]`) returns `openswmm-engine-compat/1:<api>:<toolchain>`.

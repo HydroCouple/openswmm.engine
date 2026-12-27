@@ -281,6 +281,27 @@ def compatibility_key() -> str:
     ...
 
 
+def plugin_search_path_add(directory: _PathLike) -> None:
+    """Add *directory* to the search path for file-format (I/O) plugin libraries.
+
+    An engine looks for plugin libraries beside its own library, then in each folder
+    of the ``OPENSWMM_PLUGIN_PATH`` environment variable, then in each folder added
+    here, in the order added. A ``[PLUGINS]`` row or a file-format option can then
+    name a plugin found there by its ID or ``id:version``, so the model holds no
+    path. A plugin beside the engine keeps its bare ID when a searched folder holds
+    another with the same ID.
+
+    The list belongs to the process and is read when an engine is created, so call
+    this before creating the :class:`Solver` that should see the folder. The search
+    loads every shared library in a folder to read its plugin information: add only
+    folders whose contents you trust. Adding a folder twice keeps one entry.
+
+    :param directory: An existing folder.
+    :raises BadParamError: *directory* is empty or is not a folder.
+    """
+    ...
+
+
 def run(
     inp: _PathLike,
     rpt: Optional[_PathLike] = None,
