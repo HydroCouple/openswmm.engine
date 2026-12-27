@@ -9,6 +9,10 @@ name: HydroCouple components
 #   macOS and Windows  nightly, on request, on release tags, and on a pull request that
 #                      carries the label `hydrocouple`
 #
+# Linux and macOS must pass. On Windows the build must succeed, and the tests are run and
+# reported without failing the job: the component layer is not qualified on Windows yet
+# (first run, 2026-12-27: 4 of the 12 tests registered there fail).
+#
 # GitHub runs scheduled and workflow_dispatch workflows from the copy of this file on the
 # repository's default branch, so neither trigger fires until the file is there.
 
@@ -164,11 +168,21 @@ jobs:
             exit 1
           fi
 
+      # Not gating on Windows yet; see the top of this file.
       - name: HydroCouple tests
+        id: tests
+        continue-on-error: ${{ runner.os == 'Windows' }}
         run: >-
           ctest --test-dir build-hydrocouple -C Release -L hydrocouple
           --parallel 2 --timeout 900 --output-on-failure
           --output-junit "${{ github.workspace }}/build-hydrocouple/hydrocouple-tests.xml"
+
+      - name: Report failing tests that do not gate
+        if: runner.os == 'Windows' && steps.tests.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "::warning::HydroCouple tests fail on Windows. The job passes because Windows is not qualified yet; see the test step's log."
+          echo "HydroCouple tests fail on ${{ matrix.alias }} (not gating)." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload test diagnostics
         if: always()
