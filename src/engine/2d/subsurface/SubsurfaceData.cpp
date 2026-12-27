@@ -113,7 +113,7 @@ double SubsurfaceState::storage() const noexcept {
         if (closure[u] == static_cast<int8_t>(GwClosure::SIGMA)) {
             const double L = zs[u] - hg[u];
             const double Ldsig = (L > 0.0 ? L : 0.0) * dsig;
-            const sigma::Grid& G = sigma::grid(m_layers, sigma_growth[u]);
+            const sigma::Grid& G = sigma::grid(m_layers, layers(u));
             for (int j = 0; j < m_layers; ++j) {
                 col += theta_sigma[static_cast<std::size_t>(j) * static_cast<std::size_t>(n_cells) +
                                    u] *

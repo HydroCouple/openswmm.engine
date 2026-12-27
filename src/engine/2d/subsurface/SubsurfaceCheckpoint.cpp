@@ -192,6 +192,10 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model,
             a(profile, o.top_layer);
             a.fixed(s.sigma_growth);
         }
+        if (o.moving_layers) {
+            std::string profile = "moving sigma layers v1";
+            a(profile);
+        }
         if (!o.face_cap_ratio) { // absent for the RATIO default, so older checkpoints restore
             std::string profile = "sequential face caps v1";
             a(profile);
@@ -257,6 +261,8 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model,
             s.xacc_from_surface, s.xacc_to_surface, s.nacc, s.lacc);
     if (options_.graded_layers) {
         a.fixed(intake_rate_, intake_pond_);
+        if (options_.moving_layers)
+            a.fixed(s.sigma_edge, s.sigma_slope);
         if (a.reading()) // rows are a cache of the column state just replaced
             for (auto& row : intake_rows_)
                 row.time = std::numeric_limits<double>::quiet_NaN();

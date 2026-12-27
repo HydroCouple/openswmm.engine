@@ -21,7 +21,8 @@ void SubsurfaceSolver::prepareClock(double epoch) {
     const bool split = options_.split_zones && options_.capillary_diff && tr_.n_layers == 0;
     if (options_.graded_layers) {
         if (heat_.active())
-            throw std::runtime_error("Ground heat does not support SIGMA_LAYERS GRADED yet.");
+            throw std::runtime_error(
+                "Ground heat does not support SIGMA_LAYERS GRADED or MOVING yet.");
         intake_rows_.resize(state_.n_cells);
         intake_pond_.assign(state_.n_cells, 0.);
         intake_rate_.assign(state_.n_cells, -1.);
@@ -114,7 +115,7 @@ bool SubsurfaceSolver::columnAlone(int i, double end) const {
     if (!zoneSplit(i) || !(L >= kSplitMinThickness) || !(state_.hg[i] >= kSplitMinThickness))
         return false;
     const double q = sigma::tableFlux(paramsOf(i), &state_.theta_sigma[i], state_.m_layers,
-                                      state_.n_cells, L, true, state_.sigma_growth[i]);
+                                      state_.n_cells, L, true, state_.layers(i));
     return std::abs(state_.table_owed[i] / state_.area[i] + q * (end - column_completed_[i])) <=
            kSplitOwedHead * specificYieldOf(i);
 }
@@ -746,7 +747,7 @@ double SubsurfaceSolver::clockAccuracyLimit(int i, unsigned char* largest) const
         recharge = 0;
     else if (length > 0 && closure == GwClosure::SIGMA)
         recharge = sigma::tableFlux(p, &state_.theta_sigma[i], state_.m_layers, state_.n_cells,
-                                    length, options_.capillary_diff, state_.sigma_growth[i]);
+                                    length, options_.capillary_diff, state_.layers(i));
     else if (length > 0 && closure == GwClosure::CLOSED_FORM)
         recharge = rawRecharge(i, p, length);
     if (recharge > 0)

@@ -273,7 +273,7 @@ SWMM_ENGINE_API int swmm_gw2d_option_get(SWMM_Engine engine, const char* key, ch
     else if (ieq(key, "M_LAYERS"))
         v = std::to_string(o.layerCount());
     else if (ieq(key, "SIGMA_LAYERS"))
-        v = o.graded_layers ? "GRADED" : "EQUAL";
+        v = o.moving_layers ? "MOVING" : o.graded_layers ? "GRADED" : "EQUAL";
     else if (ieq(key, "TOP_LAYER"))
         v = o.top_layer_set ? num(o.top_layer) : "AUTO";
     else if (ieq(key, "CAPILLARY_DIFF"))

@@ -596,9 +596,24 @@ int layerPower(int j, int m) noexcept {
 }
 } // namespace
 
-const Grid& grid(int m, double growth) {
+const Grid& grid(int m, const Layers& layers) {
     static thread_local Grid g;
     static thread_local double made_for = 0.0;
+    if (layers.edge) {
+        made_for = 0.0;
+        g.equal = false;
+        g.d.resize(static_cast<std::size_t>(m));
+        g.c.resize(g.d.size());
+        g.e.assign(g.d.size() + 1, 0.0);
+        for (int j = 0; j < m; ++j) {
+            const auto u = static_cast<std::size_t>(j);
+            g.e[u + 1] = at(layers.edge, j, layers.stride);
+            g.d[u] = g.e[u + 1] - g.e[u];
+            g.c[u] = g.e[u] + 0.5 * g.d[u];
+        }
+        return g;
+    }
+    const double growth = layers.growth;
     if (static_cast<int>(g.d.size()) == m && made_for == growth)
         return g;
     made_for = growth;
@@ -637,8 +652,18 @@ double layerGrowth(int m, double top_fraction) noexcept {
     return hi;
 }
 
-double columnStorage(const double* theta, int m, int stride, double L, double growth) noexcept {
-    if (const Grid& G = grid(m, growth); !G.equal) {
+double columnStorage(const double* theta, int m, int stride, double L,
+                     const Layers& layers) noexcept {
+    if (layers.edge) {
+        double sum = 0.0, above = 0.0;
+        for (int j = 0; j < m; ++j) {
+            const double edge = at(layers.edge, j, layers.stride);
+            sum += at(theta, j, stride) * std::max(L, 0.0) * (edge - above);
+            above = edge;
+        }
+        return sum;
+    }
+    if (const Grid& G = grid(m, layers); !G.equal) {
         double sum = 0.0;
         for (int j = 0; j < m; ++j)
             sum += at(theta, j, stride) * std::max(L, 0.0) * G.d[j];
@@ -652,13 +677,13 @@ double columnStorage(const double* theta, int m, int stride, double L, double gr
 }
 
 void seedHydrostatic(const soil::Params& p, double* theta, int m, int stride, double L,
-                     double growth) noexcept {
+                     const Layers& layers) noexcept {
     const double Lc = std::max(L, 0.0);
     const double dsig = 1.0 / static_cast<double>(m);
     for (int j = 0; j < m; ++j) {
         // Layer centre: σ = (j + ½)/m, and ψ is the height ABOVE the table,
         // so ψ = L·(1 − σ). Layer 0 is at the surface (largest suction).
-        const Grid& G = grid(m, growth);
+        const Grid& G = grid(m, layers);
         const double sig = G.equal ? (static_cast<double>(j) + 0.5) * dsig : G.c[j];
         const double psi = Lc * (1.0 - sig);
         at(theta, j, stride) = soil::waterContent(p, psi);
@@ -666,7 +691,7 @@ void seedHydrostatic(const soil::Params& p, double* theta, int m, int stride, do
 }
 
 double columnDtLimit(const soil::Params& p, const double* theta, int m, int stride, double L,
-                     double Ldot, double c_col, double growth) noexcept {
+                     double Ldot, double c_col, const Layers& layers) noexcept {
     const double Lc = std::max(L, kLMin);
     const double dsig = 1.0 / static_cast<double>(m);
     const double dz = Lc * dsig;
@@ -695,7 +720,7 @@ double columnDtLimit(const soil::Params& p, const double* theta, int m, int stri
         const double k_hi = k_pair[2 * j], k_lo = k_pair[2 * j + 1];
         const double c = std::fabs(k_hi - k_lo) / std::max((se_hi - se_lo) * span, 1.0e-12);
 
-        const Grid& G = openswmm::twoD::sigma::grid(m, growth);
+        const Grid& G = openswmm::twoD::sigma::grid(m, layers);
         const double sig = G.equal ? (static_cast<double>(j) + 0.5) * dsig : G.c[j];
         const double grid = std::fabs(sig * Ldot);
         const double denom = c + grid;
@@ -706,7 +731,7 @@ double columnDtLimit(const soil::Params& p, const double* theta, int m, int stri
 }
 
 double tableFlux(const soil::Params& p, const double* theta, int m, int stride, double L,
-                 bool capillary, double growth) noexcept {
+                 bool capillary, const Layers& layers) noexcept {
     const double span = std::max(p.theta_s - p.theta_r, 1.0e-9);
     const double th_bot = std::clamp(at(theta, m - 1, stride), p.theta_r, p.theta_s);
     // The 1e-6 floor is the one the free-drainage flux has always used.
@@ -716,7 +741,7 @@ double tableFlux(const soil::Params& p, const double* theta, int m, int stride, 
         return k; // kinematic column: free drainage
     // Darcy over the half layer from the bottom layer center to psi = 0 at the table, with the
     // implicit column's face conductivity (the table a node at Ks).
-    const Grid& G = grid(m, growth);
+    const Grid& G = grid(m, layers);
     const double half = std::max(G.equal ? 0.5 * std::max(L, 0.0) / static_cast<double>(m)
                                          : 0.5 * std::max(L, 0.0) * G.d[m - 1],
                                  1.0e-12);
@@ -845,7 +870,7 @@ static void advanceImplicitColumn(const soil::Params& p, double* theta, int m, i
                                   const std::vector<double>& w, const std::vector<double>& th_old,
                                   double psi_top) noexcept {
     const double dsig = 1.0 / static_cast<double>(m);
-    const Grid& G = grid(m, st.growth);
+    const Grid& G = grid(m, st.layers);
     const double dz1 = L1 * dsig; // only its sign is read below
     static thread_local std::vector<double> dz, gap, rest_height;
     dz.assign(m, 0.0);
@@ -991,7 +1016,7 @@ static void advancePreparedColumn(const soil::Params& p, double* theta, int m, i
 
     if (!st.courant_bound) {
     } else if (!prepared) {
-        st.dt_limit = columnDtLimit(p, theta, m, stride, L0, Ldot, 1.0, st.growth);
+        st.dt_limit = columnDtLimit(p, theta, m, stride, L0, Ldot, 1.0, st.layers);
     } else if (prepared->fixed_velocity) {
         st.dt_limit = prepared->dt_limit;
     } else {
@@ -1016,7 +1041,7 @@ static void advancePreparedColumn(const soil::Params& p, double* theta, int m, i
     th_old.assign(static_cast<std::size_t>(m), 0.0);
     f.assign(static_cast<std::size_t>(m) + 1, 0.0);
     const double dz0 = L0 * dsig;
-    const Grid& G0 = grid(m, st.growth);
+    const Grid& G0 = grid(m, st.layers);
     for (int j = 0; j < m; ++j) {
         th_old[static_cast<std::size_t>(j)] =
             std::clamp(at(theta, j, stride), p.theta_r, p.theta_s);

@@ -1250,6 +1250,9 @@ int Default2DOutputPlugin::update(const SimulationSnapshot& snap) {
         if (ds_gw_theta_ != H5I_INVALID_HID &&
             snap.gw2d_theta_sigma.size() == static_cast<std::size_t>(n_gw_layers_ * n_faces_))
             extendAndWrite3D(ds_gw_theta_, snap.gw2d_theta_sigma.data(), n_gw_layers_, n_faces_);
+        if (ds_gw_edge_ != H5I_INVALID_HID &&
+            snap.gw2d_sigma_edge.size() == static_cast<std::size_t>(n_gw_layers_ * n_faces_))
+            extendAndWrite3D(ds_gw_edge_, snap.gw2d_sigma_edge.data(), n_gw_layers_, n_faces_);
     }
 
     // P9: optional thermal fields are created only for an active thermal
@@ -2116,6 +2119,16 @@ void Default2DOutputPlugin::createGroundwaterDatasets(const SimulationSnapshot& 
         writeStringAttr(ds_gw_theta_, "layout",
                         "[time, layer, face]; layer 0 at the ground surface; a cell whose "
                         "Mesh2_face_gw_closure is not 2 carries 0 in every layer");
+        // SIGMA_LAYERS MOVING: where the layers are, which changes with time.
+        if (snap.gw2d_sigma_edge.size() == snap.gw2d_theta_sigma.size()) {
+            ds_gw_edge_ = createUnlimitedDataset("Mesh2_face_gw_sigma_edge", 3, zero3, chunk3);
+            attachDimensions(ds_gw_edge_, {kTimeDim, "gw_layer", kFaceDim});
+            writeStringAttr(ds_gw_edge_, "long_name",
+                            "lower edge of each soil layer, as a share of the depth to the table");
+            writeStringAttr(ds_gw_edge_, "units", "1");
+            writeStringAttr(ds_gw_edge_, "mesh", "Mesh2");
+            writeStringAttr(ds_gw_edge_, "location", "face");
+        }
     }
 }
 
@@ -2368,6 +2381,7 @@ std::vector<hid_t*> Default2DOutputPlugin::checkpointDatasets() {
                             &ds_gw_ledger_,
                             &ds_gw_bed_exchange_,
                             &ds_gw_theta_,
+                            &ds_gw_edge_,
                             &ds_heat_water_temp_,
                             &ds_heat_bed_temp_,
                             &ds_heat_bed_energy_,
@@ -2462,6 +2476,7 @@ void Default2DOutputPlugin::closeDatasets() noexcept {
     closeDS(ds_gw_bed_exchange_);
     closeDS(ds_coupling_lid_state_);
     closeDS(ds_gw_theta_);
+    closeDS(ds_gw_edge_);
     closeDS(ds_gw_layer_mass_);
     closeDS(ds_gw_layer_conc_);
     closeDS(ds_gw_boundary_water_);

@@ -468,6 +468,7 @@ private:
     hsize_t n_gw_species_ = 0;
     hid_t ds_gw_bed_exchange_ = H5I_INVALID_HID;
     hid_t ds_gw_theta_ = H5I_INVALID_HID;
+    hid_t ds_gw_edge_ = H5I_INVALID_HID;
     hsize_t n_gw_beds_ = 0;
     hsize_t n_gw_layers_ = 0;
     hid_t ds_gw_layer_mass_ = H5I_INVALID_HID, ds_gw_layer_conc_ = H5I_INVALID_HID;

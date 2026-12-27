@@ -515,6 +515,10 @@ struct SimulationSnapshot {
     // Empty under SIGMA_LAYERS EQUAL, so the output plugin writes Mesh2_face_gw_sigma_growth
     // only for a graded run.
     std::vector<double> gw2d_sigma_growth;
+    // Appended for plugin-ABI compatibility: SIGMA_LAYERS MOVING. Each soil layer's lower edge as a
+    // share of the unsaturated column, [layer][face] like gw2d_theta_sigma; changes with time.
+    // Empty otherwise, so the output plugin writes Mesh2_face_gw_sigma_edge only for such a run.
+    std::vector<double> gw2d_sigma_edge;
 };
 
 } /* namespace openswmm */

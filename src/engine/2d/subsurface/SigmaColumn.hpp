@@ -108,8 +108,12 @@ struct Grid {
     std::vector<double> d, c, e; ///< thickness, centre, upper edge (m+1)
 };
 /// The geometry of an m-layer column. The reference is to a per-thread value that the next call
-/// with other arguments overwrites. No validation: m > 0, growth >= 1.
-const Grid& grid(int m, double growth);
+/// with other arguments overwrites. No validation: m > 0, growth >= 1, edges rising to 1.
+const Grid& grid(int m, const Layers& layers);
+/// Top layer's share of the column.
+inline double topLayer(int m, const Layers& layers) {
+    return layers.edge ? layers.edge[0] : grid(m, layers).d[0];
+}
 /// The growth ratio that makes the top layer `top_fraction` of an m-layer column, or 1 (equal
 /// layers) when equal layers are already that thin (`top_fraction * m >= 1`) or the fraction is
 /// not positive.
@@ -138,7 +142,7 @@ struct ColumnStep {
     /// Capillary column: lower bound on the solved table flux (m/s): what the table can supply
     /// upward (0 for an empty table), under every GW_ET mode.
     double q0_min = -1.0e300;
-    double growth = 1.0; ///< layer growth ratio (see Grid); 1 = equal layers
+    Layers layers; ///< how the column is divided; equal layers by default
     /// Capillary column, >= 0: water depth on the ground (m). The solve then finds the intake:
     /// all of `q_in`, or what the ground takes at the pond's end-of-step pressure if that is
     /// less; the rest is `rejected`. < 0 keeps the fixed-flux top boundary.
@@ -252,13 +256,13 @@ void advanceColumn(const soil::Params& p, double* theta, int m, int stride, Colu
  * @param[in] L Finite column thickness in m.
  * @param[in] Ldot Finite column-thickness rate in m/s, positive for a falling table.
  * @param[in] c_col Finite Courant factor, numerically floored at 1e-6.
- * @param[in] growth Layer growth ratio (see Grid); 1 = equal layers.
+ * @param[in] layers How the column is divided; equal layers by default.
  * @return Interval in s, with L floored at 1e-3 m; a near-zero total celerity
  * leaves the large 1e30 s sentinel scaled by c_col.
  * @note No bounds/physical validation, allocation, state advancement or stored references.
  */
 double columnDtLimit(const soil::Params& p, const double* theta, int m, int stride, double L,
-                     double Ldot, double c_col, double growth = 1.0) noexcept;
+                     double Ldot, double c_col, const Layers& layers = {}) noexcept;
 
 /**
  * @brief Physical flux across the water table, `q₀_phys` (m/s, positive down).
@@ -279,11 +283,11 @@ double columnDtLimit(const soil::Params& p, const double* theta, int m, int stri
  * @param[in] stride Strictly positive distance in doubles between layers.
  * @param[in] L Column thickness, m.
  * @param[in] capillary Whether the column carries capillary diffusion (`CAPILLARY_DIFF`).
- * @param[in] growth Layer growth ratio (see Grid); 1 = equal layers.
+ * @param[in] layers How the column is divided; equal layers by default.
  * @return Flux in m/s, before the caller's availability caps. No allocation or stored state.
  */
 double tableFlux(const soil::Params& p, const double* theta, int m, int stride, double L,
-                 bool capillary, double growth = 1.0) noexcept;
+                 bool capillary, const Layers& layers = {}) noexcept;
 
 /**
  * @brief Seed a column to hydrostatic equilibrium above a table at depth `L`.
@@ -295,13 +299,13 @@ double tableFlux(const soil::Params& p, const double* theta, int m, int stride, 
  * @param[in] stride Strictly positive distance in doubles between layers; 1 packed or n_cells
  * for a layer-major SoA.
  * @param[in] L Finite column thickness in m.
- * @param[in] growth Layer growth ratio (see Grid); 1 = equal layers.
+ * @param[in] layers How the column is divided; equal layers by default.
  * @post Sets each layer's center water content using its height above the table; negative L
  * clamps to zero. Caller owns the array; no allocation or validation, and no other state is
  * updated.
  */
 void seedHydrostatic(const soil::Params& p, double* theta, int m, int stride, double L,
-                     double growth = 1.0) noexcept;
+                     const Layers& layers = {}) noexcept;
 
 /**
  * @brief Total water in the column (m of water) — `Σ θ_j·L·Δσ`.
@@ -311,12 +315,12 @@ void seedHydrostatic(const soil::Params& p, double* theta, int m, int stride, do
  * @param[in] m Strictly positive layer count.
  * @param[in] stride Strictly positive distance in doubles between layers.
  * @param[in] L Finite column thickness, m; negative thickness clamps to zero.
- * @param[in] growth Layer growth ratio (see Grid); 1 = equal layers.
+ * @param[in] layers How the column is divided; equal layers by default.
  * @return Summed water storage in metres of water. Read-only, no allocation/validation; contents
  * are not clamped to residual/saturation here.
  */
 double columnStorage(const double* theta, int m, int stride, double L,
-                     double growth = 1.0) noexcept;
+                     const Layers& layers = {}) noexcept;
 
 } // namespace openswmm::twoD::sigma
 

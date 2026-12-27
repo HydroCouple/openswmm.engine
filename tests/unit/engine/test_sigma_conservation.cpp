@@ -14,6 +14,7 @@
 #include "2d/solver/InertialEdges.hpp"
 #include "2d/subsurface/SubsurfaceSolver.hpp"
 #include "2d/subsurface/SigmaColumn.hpp"
+#include "2d/subsurface/SigmaMoving.hpp"
 #include "2d/data/SurfaceStateData.hpp"
 #include "2d/data/SolverOptions2D.hpp"
 #include <cmath>
@@ -816,8 +817,8 @@ TEST(SigmaImplicitColumn, MovingColumnsConserveWaterAndBalanceTheirReceipts) {
                 st.q0_min = trial % 3 == 1 ? 0. : (trial % 3 == 2 ? -1e-7 : -1e300);
                 st.layer_inflow = &contacts;
                 st.capillary = true;
-                st.growth = trial % 4 == 3 ? 1.6 : 1.; // equal and graded layers
-                const std::vector<double> share = sigma::grid(m, st.growth).d;
+                st.layers = trial % 4 == 3 ? 1.6 : 1.; // equal and graded layers
+                const std::vector<double> share = sigma::grid(m, st.layers).d;
                 sigma::ColumnTransfers r;
                 st.transfers = &r;
                 const auto before = theta;
@@ -880,8 +881,8 @@ TEST(SigmaImplicitColumn, GradedLayersFollowAMovingTableToSecondOrder) {
             st.L_new = 2. + shift;
             st.dt = 60.;
             st.capillary = true;
-            st.growth = sigma::layerGrowth(m, .16 / m);
-            const auto g = sigma::grid(m, st.growth);
+            st.layers = sigma::layerGrowth(m, .16 / m);
+            const auto g = sigma::grid(m, st.layers);
             EXPECT_FALSE(g.equal);
             const auto mean = [&](double L, int j) { // of the resting profile, over layer j
                 double sum = 0;
@@ -926,6 +927,127 @@ TEST(SigmaImplicitColumn, FringeColumnGainingTableWaterRisesByItsYieldUnderEvery
         EXPECT_GT(s.led_source_in, 0);
     }
 }
+// SIGMA_LAYERS MOVING, one column over a table 2 m down in 5 m of soil.
+struct MovingColumn {
+    soil::Params p;
+    double zs = 5., L = 2.;
+    std::vector<double> theta, edge, slope;
+    MovingColumn(const soil::Params& law, int m) : p(law), theta(m), edge(m), slope(m) {
+        sigma::seedMoving(p, theta.data(), edge.data(), slope.data(), m, L);
+    }
+    double water() const {
+        sigma::Layers layers;
+        layers.edge = edge.data();
+        layers.stride = 1;
+        return sigma::columnStorage(theta.data(), static_cast<int>(theta.size()), 1, L, layers) +
+               p.theta_s * (zs - L);
+    }
+    // One update; `external` metres of water reach the table from elsewhere. Checks the balance.
+    sigma::ColumnStep advance(double dt, double rain, double external, double pond = 0.) {
+        const double before = water();
+        double table = 0., deep = 0.;
+        sigma::ColumnStep st;
+        st.L_old = L;
+        st.dt = dt;
+        st.q_in = rain;
+        st.pond = pond;
+        EXPECT_TRUE(sigma::advanceMoving(p, theta.data(), edge.data(), slope.data(),
+                                         static_cast<int>(theta.size()), zs, external, deep, st,
+                                         table));
+        L = zs - table;
+        EXPECT_NEAR(water() - before, st.f_top * dt + external, 1e-13 * before);
+        return st;
+    }
+};
+soil::Params bellingeSoil() {
+    soil::Params p;
+    p.law = SoilChar::VAN_GENUCHTEN;
+    p.Ks = 2.6 / 3.6e6;
+    p.theta_s = .41;
+    p.theta_r = .095;
+    p.alpha = 1.9;
+    p.vg_n = 1.31;
+    return p;
+}
+
+TEST(SigmaMovingColumn, HydrostaticColumnStaysAtRestForEveryLaw) {
+    for (const SoilChar law :
+         {SoilChar::GARDNER, SoilChar::RUSSO, SoilChar::BROOKS_COREY, SoilChar::VAN_GENUCHTEN}) {
+        auto p = bellingeSoil();
+        p.law = law;
+        p.psi_b = .2;
+        p.lambda = .5;
+        MovingColumn c(p, 8);
+        for (int k = 0; k < 200; ++k)
+            c.advance(300., 0., 0.);
+        EXPECT_NEAR(c.L, 2., .01) << static_cast<int>(law);
+        const auto edge = c.edge;
+        c.advance(300., 0., 0.);
+        for (std::size_t j = 0; j < edge.size(); ++j)
+            EXPECT_NEAR(c.edge[j], edge[j], .01) << static_cast<int>(law) << " layer " << j;
+    }
+}
+
+TEST(SigmaMovingColumn, WaterReachingTheTableUnderAThickBottomLayerMovesItByItsYield) {
+    // Rain draws the layers to the ground and leaves a bottom layer of decimetres. A little water
+    // from the side must then raise the table a little, not by what carries it through that layer.
+    MovingColumn c(bellingeSoil(), 8);
+    for (int k = 0; k < 60; ++k)
+        c.advance(60., 3. / 3.6e6, 0.);
+    ASSERT_GT(1. - c.edge[6], .15);
+    const double L = c.L;
+    c.advance(80., 0., 7e-6);
+    EXPECT_LT(c.L, L);
+    EXPECT_NEAR(c.L, L, .01);
+}
+
+TEST(SigmaMovingColumn, ABurstOfRainEntersInLongUpdatesAsInShortOnes) {
+    // 5.2 mm in 34 minutes, more than the soil takes. A solve that did not converge under the
+    // pond once counted as a full soil and let nothing in.
+    for (const int m : {8, 16, 32}) {
+        const auto taken = [&](int updates) {
+            MovingColumn c(bellingeSoil(), m);
+            const double before = c.water();
+            double pond = 0.;
+            for (int k = 0; k < updates; ++k) {
+                const double dt = 2040. / updates;
+                pond += c.advance(dt, 5.2e-3 / 2040., 0., pond).rejected * dt;
+            }
+            return c.water() - before;
+        };
+        const double fine = taken(340);
+        for (const int updates : {1, 2, 3, 5, 34})
+            EXPECT_NEAR(taken(updates), fine, .1 * fine) << m << " layers, " << updates;
+    }
+}
+
+TEST(SigmaMovingColumn, LayersReachTheGroundWithinTheUpdateThatBringsTheRain) {
+    // A column of the Bellinge model before a burst: dry weather has left its layers a centimetre
+    // thick 1.5 m down and 22 cm at the ground. Stopping them on the way let in a third of this.
+    MovingColumn c(bellingeSoil(), 16);
+    c.L = 2.;
+    c.theta = {.29846, .30803, .32554, .34487, .3558,  .36042, .36338, .36563,
+               .36754, .37026, .37415, .37833, .38535, .39625, .4046,  .40868};
+    c.edge = {.10782, .30805, .54917, .67417, .71393, .73624, .75182, .76406,
+              .77494, .79616, .81911, .84188, .89212, .95036, .97676, 1.};
+    c.slope.assign(16, 1.);
+    const double before = c.water();
+    c.advance(2040., 5.6e-3 / 2040., 0.);
+    EXPECT_LT(c.edge[0] * c.L, .05);
+    EXPECT_NEAR(c.water() - before, 4.2e-3, .4e-3); // 340 updates of 6 s: 4.2 mm
+}
+
+TEST(SigmaMovingColumn, ATableThatGoesDownAndUpAgainCarriesNoWaterDown) {
+    // 0.1 mm taken from the table and given back moves it by about 10 cm, across several of its
+    // thin layers. However many there are, it comes back to where it was.
+    for (const int m : {8, 16, 32}) {
+        MovingColumn c(bellingeSoil(), m);
+        for (int k = 0; k < 200; ++k)
+            c.advance(300., 0., k % 2 ? 1e-4 : -1e-4);
+        EXPECT_NEAR(c.L, 2., .05) << m << " layers";
+    }
+}
+
 TEST(SigmaLayerTransport, ReusedWorkspaceRetainsFreshPartialOutputsAfterRefusal) {
     LayerTransportScratch scratch;
     const auto same = [](const LayerTransportResult& a, const LayerTransportResult& b) {

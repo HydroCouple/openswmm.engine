@@ -260,10 +260,11 @@ std::string parseAquiferOptionsLine(const std::vector<std::string>& tokens, GwOp
         return {};
     }
     if (iequals(k, "SIGMA_LAYERS")) {
-        if (!iequals(v, "EQUAL") && !iequals(v, "GRADED"))
-            return input::token_error(ERR_KEYWORD, v,
-                                      "[2D_AQUIFER_OPTIONS] SIGMA_LAYERS (EQUAL or GRADED)");
-        opts.graded_layers = iequals(v, "GRADED");
+        if (!iequals(v, "EQUAL") && !iequals(v, "GRADED") && !iequals(v, "MOVING"))
+            return input::token_error(
+                ERR_KEYWORD, v, "[2D_AQUIFER_OPTIONS] SIGMA_LAYERS (EQUAL, GRADED or MOVING)");
+        opts.moving_layers = iequals(v, "MOVING");
+        opts.graded_layers = opts.moving_layers || iequals(v, "GRADED");
         return {};
     }
     if (iequals(k, "TOP_LAYER")) {
@@ -2127,7 +2128,7 @@ void writeSubsurfaceSections(const SubsurfaceConfig& cfg,
             (cfg.options.graded_layers && cfg.options.m_layers_set))
             kv("M_LAYERS", std::to_string(cfg.options.m_layers));
         if (cfg.options.graded_layers)
-            kv("SIGMA_LAYERS", "GRADED");
+            kv("SIGMA_LAYERS", cfg.options.moving_layers ? "MOVING" : "GRADED");
         if (cfg.options.top_layer_set)
             kv("TOP_LAYER", fmt(cfg.options.top_layer));
         if (cfg.options.capillary_diff != d.capillary_diff)

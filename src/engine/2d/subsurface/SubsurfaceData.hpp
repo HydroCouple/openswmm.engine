@@ -56,6 +56,19 @@
 
 namespace openswmm::twoD {
 
+namespace sigma {
+/// How a column is divided: by a growth ratio, or by its own lower layer edges (fractions of the
+/// column, `stride` apart; SIGMA_LAYERS MOVING), which then take precedence.
+struct Layers {
+    double growth = 1.0;
+    const double* edge = nullptr;
+    int stride = 1;
+    Layers(double ratio = 1.0) noexcept : growth(ratio) {}
+    Layers(const double* lower_edges, int step) noexcept : edge(lower_edges), stride(step) {}
+    bool equal() const noexcept { return !edge && !(growth > 1.0); }
+};
+} // namespace sigma
+
 /// Soil-characteristic law: how `K(ψ)` and `θ(ψ)` are shaped.
 /// (Draft plan §2.5. Broadbridge–White is verification-only and is not a
 /// production selection — it lives in the test harness, not here.)
@@ -166,9 +179,13 @@ struct GwOptions {
     /// `top_layer`, and the capillary column solves the ground under the pond's pressure. EQUAL
     /// (default) keeps equal layers and the fixed-flux top boundary.
     bool graded_layers = false;
+    /// SIGMA_LAYERS MOVING: graded_layers with layers that follow the water (SigmaMoving.hpp).
+    bool moving_layers = false;
     /// The σ layers a model gets: M_LAYERS when given, else 8, or 20 for graded layers, which are
     /// too coarse at the table with fewer.
-    int layerCount() const noexcept { return graded_layers && !m_layers_set ? 20 : m_layers; }
+    int layerCount() const noexcept {
+        return graded_layers && !moving_layers && !m_layers_set ? 20 : m_layers;
+    }
     double top_layer =
         0.01; ///< TOP_LAYER: automatic SI default; authored values are project lengths
     bool top_layer_set = false;
@@ -273,6 +290,13 @@ struct SubsurfaceState {
     /// Closure B: each layer's thickness over that of the layer above it (sigma::Grid), fixed for
     /// the run. 1 = equal layers.
     std::vector<double> sigma_growth;
+    /// SIGMA_LAYERS MOVING, else empty; layer-major like theta_sigma: each layer's lower edge as a
+    /// fraction of the column, and its suction range over its thickness.
+    std::vector<double> sigma_edge, sigma_slope;
+    sigma::Layers layers(std::size_t u) const noexcept {
+        return sigma_edge.empty() ? sigma::Layers(sigma_growth[u])
+                                  : sigma::Layers(&sigma_edge[u], n_cells);
+    }
 
     // ---- per-firing diagnostics + transport donors ------------------------
     std::vector<double> q0_last;    ///< recharge (m/s), + down, − capillary rise

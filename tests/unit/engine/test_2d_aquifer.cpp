@@ -2317,10 +2317,11 @@ TEST(Aquifer2D, GradedLayersTakeLessThanEqualOnesAndBalance) {
     EXPECT_LT(taken[1], .9 * taken[0]);
 }
 
-TEST(Aquifer2D, GradedLayersResumeFromACheckpointBitForBit) {
+void resumeFromACheckpointBitForBit(const std::string& layers) {
+    const std::string option = "SIGMA_LAYERS " + layers + "\n";
     // A session's sources book the intake, against the room the graded column offers them.
     fs::create_directories(kOutDir);
-    auto body = gradedDeck("SIGMA_LAYERS GRADED\n", .1);
+    auto body = gradedDeck(option, .1);
     body.erase(body.find("[JUNCTIONS]"), body.find("[2D_OPTIONS]") - body.find("[JUNCTIONS]"));
     const auto session = [&](const std::string& name) {
         const fs::path inp = kOutDir / (name + ".inp"), rpt = kOutDir / (name + ".rpt");
@@ -2339,7 +2340,7 @@ TEST(Aquifer2D, GradedLayersResumeFromACheckpointBitForBit) {
         EXPECT_TRUE(r.started) << swmm_checkpoint_last_error_msg();
         return r;
     };
-    auto whole = session("graded-whole"), resumed = session("graded-resumed");
+    auto whole = session(layers + "-whole"), resumed = session(layers + "-resumed");
     ASSERT_TRUE(whole.started && resumed.started);
     const auto& a = whole.eng->surfaceRouter2D().subsurface();
     const auto& b = resumed.eng->surfaceRouter2D().subsurface();
@@ -2348,7 +2349,7 @@ TEST(Aquifer2D, GradedLayersResumeFromACheckpointBitForBit) {
         ASSERT_EQ(swmm_engine_step(whole.e, &elapsed), SWMM_OK)
             << k << ": " << swmm_get_last_error_msg(whole.e);
     EXPECT_GT(a.state().led_reject, 0.); // the soil, not the offer, is setting the intake
-    const auto saved = kOutDir / "graded-resume.chk";
+    const auto saved = kOutDir / (layers + "-resume.chk");
     fs::remove(saved);
     ASSERT_EQ(swmm_checkpoint_save(whole.e, saved.string().c_str()), SWMM_OK)
         << swmm_checkpoint_last_error_msg();
@@ -2360,12 +2361,13 @@ TEST(Aquifer2D, GradedLayersResumeFromACheckpointBitForBit) {
     EXPECT_EQ(a.state().hg, b.state().hg);
     EXPECT_EQ(a.state().hu, b.state().hu);
     EXPECT_EQ(a.state().theta_sigma, b.state().theta_sigma);
+    EXPECT_EQ(a.state().sigma_edge, b.state().sigma_edge);
+    EXPECT_EQ(a.state().sigma_slope, b.state().sigma_slope);
     EXPECT_EQ(a.state().led_infil_in, b.state().led_infil_in);
     EXPECT_EQ(a.state().led_reject, b.state().led_reject);
     // A model with equal layers does not read it.
-    const std::string option = "SIGMA_LAYERS GRADED\n";
     body.erase(body.find(option), option.size());
-    auto equal = session("graded-into-equal");
+    auto equal = session(layers + "-into-equal");
     ASSERT_TRUE(equal.started);
     EXPECT_NE(swmm_checkpoint_restore(equal.e, saved.string().c_str()), SWMM_OK);
     finish(equal);
@@ -2375,7 +2377,7 @@ TEST(Aquifer2D, GradedLayersResumeFromACheckpointBitForBit) {
     const double in_session = a.state().storage() - a.state().led_init_storage;
     finish(whole);
     finish(resumed);
-    auto plain = openDeck("graded-plain", gradedDeck("SIGMA_LAYERS GRADED\n", .1));
+    auto plain = openDeck(layers + "-plain", gradedDeck(option, .1));
     ASSERT_TRUE(plain.opened);
     ASSERT_TRUE(run(plain));
     const auto& s = plain.eng->surfaceRouter2D().subsurface().state();
@@ -2384,13 +2386,22 @@ TEST(Aquifer2D, GradedLayersResumeFromACheckpointBitForBit) {
     finish(plain);
 }
 
-TEST(Aquifer2D, GradedLayersResumeFromAHotStart) {
+TEST(Aquifer2D, GradedLayersResumeFromACheckpointBitForBit) {
+    resumeFromACheckpointBitForBit("GRADED");
+}
+
+TEST(Aquifer2D, MovingLayersResumeFromACheckpointBitForBit) {
+    resumeFromACheckpointBitForBit("MOVING");
+}
+
+void resumeFromAHotStart(const std::string& layers) {
+    const std::string option = "SIGMA_LAYERS " + layers + "\n";
     // The layer ratio is found again from the input's starting table, so a continuation of the
     // same model reads the saved layers on the grid that wrote them.
     fs::create_directories(kOutDir);
-    const fs::path hsf = kOutDir / "graded-resume.hsf";
+    const fs::path hsf = kOutDir / (layers + "-resume.hsf");
     fs::remove(hsf);
-    auto body = gradedDeck("SIGMA_LAYERS GRADED\n", .1);
+    auto body = gradedDeck(option, .1);
     // A hot start under the independent clock is an engine checkpoint: no results file, and a
     // network that exchanges with the mesh, or none.
     body.erase(body.find("[JUNCTIONS]"), body.find("[2D_OPTIONS]") - body.find("[JUNCTIONS]"));
@@ -2406,7 +2417,7 @@ TEST(Aquifer2D, GradedLayersResumeFromAHotStart) {
                              nullptr, nullptr) == SWMM_OK;
         return r;
     };
-    auto saved = open("graded-hsf-save", "SAVE");
+    auto saved = open(layers + "-hsf-save", "SAVE");
     ASSERT_TRUE(saved.opened);
     ASSERT_TRUE(run(saved)) << swmm_get_last_error_msg(saved.e);
     ASSERT_EQ(swmm_engine_end(saved.e), SWMM_OK) << swmm_get_last_error_msg(saved.e);
@@ -2415,7 +2426,7 @@ TEST(Aquifer2D, GradedLayersResumeFromAHotStart) {
     finish(saved);
     EXPECT_GT(end.led_infil_in, 0.);
 
-    auto resumed = open("graded-hsf-use", "USE");
+    auto resumed = open(layers + "-hsf-use", "USE");
     ASSERT_TRUE(resumed.opened);
     ASSERT_EQ(swmm_engine_initialize(resumed.e), SWMM_OK) << swmm_get_last_error_msg(resumed.e);
     ASSERT_EQ(swmm_engine_start(resumed.e, 1), SWMM_OK) << swmm_get_last_error_msg(resumed.e);
@@ -2425,7 +2436,76 @@ TEST(Aquifer2D, GradedLayersResumeFromAHotStart) {
     EXPECT_EQ(s.hg, end.hg);
     EXPECT_EQ(s.hu, end.hu);
     EXPECT_EQ(s.theta_sigma, end.theta_sigma);
+    EXPECT_EQ(s.sigma_edge, end.sigma_edge);
+    EXPECT_EQ(s.sigma_slope, end.sigma_slope);
     finish(resumed);
+}
+
+TEST(Aquifer2D, GradedLayersResumeFromAHotStart) {
+    resumeFromAHotStart("GRADED");
+}
+
+TEST(Aquifer2D, MovingLayersResumeFromAHotStart) {
+    resumeFromAHotStart("MOVING");
+}
+
+TEST(Aquifer2D, MovingLayersOptionRoundTripsAndNamesWhatItNeeds) {
+    auto r = openDeck("moving-options", gradedDeck("SIGMA_LAYERS MOVING\n", 0.));
+    ASSERT_TRUE(r.opened);
+    const auto path = kOutDir / "moving-options-saved.inp";
+    ASSERT_EQ(swmm_model_write(r.e, path.string().c_str()), SWMM_OK);
+    auto again = openDeck("moving-options-reopened", readAll(path));
+    ASSERT_TRUE(again.opened);
+    char value[64]{};
+    ASSERT_EQ(swmm_gw2d_option_get(again.e, "SIGMA_LAYERS", value, sizeof(value)), SWMM_OK);
+    EXPECT_STREQ(value, "MOVING");
+    ASSERT_EQ(swmm_gw2d_option_get(again.e, "M_LAYERS", value, sizeof(value)), SWMM_OK);
+    EXPECT_STREQ(value, "8");
+    finish(again);
+    finish(r);
+    for (const char* wrong :
+         {"GW_CLOCK SHARED\n", "CAPILLARY_DIFF NO\n", "ZONE_CLOCKS SPLIT\n", "TOP_LAYER 0.02\n"}) {
+        auto bad =
+            openDeck("moving-needs", gradedDeck(std::string("SIGMA_LAYERS MOVING\n") + wrong, 0.));
+        ASSERT_TRUE(bad.opened) << wrong;
+        EXPECT_FALSE(run(bad)) << wrong;
+        finish(bad);
+    }
+}
+
+TEST(Aquifer2D, MovingLayersFollowThePondAndBalance) {
+    auto r = openDeck("moving-pond", gradedDeck("SIGMA_LAYERS MOVING\n", .1));
+    ASSERT_TRUE(r.opened);
+    ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(r.e, 1), SWMM_OK);
+    r.started = true;
+    const auto& s = r.eng->surfaceRouter2D().subsurface().state();
+    const double before = s.storage(), residual0 = s.continuityResidual();
+    const auto first = s.sigma_edge, hg = s.hg;
+    double elapsed = 0;
+    while (swmm_engine_step(r.e, &elapsed) == SWMM_OK && elapsed > 0) {
+    }
+    const double taken = s.led_infil_in - s.led_reject;
+    EXPECT_GT(taken, 0.);
+    EXPECT_NEAR(s.continuityResidual(), residual0, 1e-12 * before);
+    EXPECT_NEAR(s.storage() - before, taken, 1e-12 * before);
+    EXPECT_NE(s.sigma_edge, first);
+    const auto n = static_cast<std::size_t>(s.n_cells);
+    for (std::size_t i = 0; i < n; ++i) {
+        EXPECT_NEAR(s.hg[i], hg[i], .01) << i; // the front is still far above the table
+        double above = 0.;
+        for (int j = 0; j < s.m_layers; ++j) {
+            const double edge = s.sigma_edge[static_cast<std::size_t>(j) * n + i];
+            EXPECT_GT(edge, above) << i << " layer " << j;
+            above = edge;
+        }
+        EXPECT_EQ(above, 1.) << i;
+    }
+    for (double theta : s.theta_sigma) {
+        EXPECT_GE(theta, .095 - 1e-12);
+        EXPECT_LE(theta, .41 + 1e-12);
+    }
+    finish(r);
 }
 
 TEST(Aquifer2D, AutoBaseStepIsFinerWhenANodeBedExchanges) {
