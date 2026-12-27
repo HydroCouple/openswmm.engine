@@ -111,7 +111,7 @@ constexpr int kReservePasses = 8;
 constexpr double kShiftLayers = 1.0e-10;
 /// SIGMA_LAYERS GRADED: largest table-settlement miss (m of water) taken as the column solver's
 /// own noise and booked into the table's storage.
-constexpr double kSolverNoise = 1.0e-7;
+constexpr double kSolverNoise = 1.0e-6;
 /// Availability share a single face may take of its donor cell per step —
 /// the surface solver's `exchange_beta` idiom, applied to Darcy.
 constexpr double kFaceShare = 0.5;
@@ -361,7 +361,8 @@ std::string SubsurfaceSolver::initialize(const MeshData& mesh, const InertialEdg
         options_.link_seepage = options_.per_subcatch ? GwLinkMode::AUTO : GwLinkMode::TWO_WAY;
     options_.wilting_suction =
         cfg.options.wilting_suction_set ? cfg.options.wilting_suction * uf.length : 150.0;
-    options_.top_layer = cfg.options.top_layer_set ? cfg.options.top_layer * uf.length : 0.02;
+    options_.m_layers = cfg.options.layerCount();
+    options_.top_layer = cfg.options.top_layer_set ? cfg.options.top_layer * uf.length : 0.01;
     if (options_.graded_layers && (!options_.independent_clock || !options_.capillary_diff ||
                                    options_.split_zones || options_.per_subcatch))
         return "SIGMA_LAYERS GRADED requires MODE MESH, GW_CLOCK INDEPENDENT, CAPILLARY_DIFF YES and ZONE_CLOCKS SHARED.";
@@ -3770,16 +3771,17 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
                         }
                     }
                     // SIGMA_LAYERS GRADED: the bracket has closed on a jump no larger than the
-                    // column solver's own noise. Keep the trial and put its miss into the table's
-                    // storage, as keepShifted does; prefer the side whose miss thickens the column.
+                    // column solver's own noise. Keep the side that misses less and put its miss
+                    // into the table's storage, as keepShifted does.
                     if (std::abs(residual) > tolerance && solvesIntake(i)) {
-                        if (residual < 0.0 && hi != hg1) {
-                            const double other = evaluate(hi);
-                            if (other > 0.0 && other < kSolverNoise) {
-                                hg1 = hi;
-                                residual = other;
+                        const double here = hg1, other = residual < 0.0 ? hi : lo;
+                        if (other != here) {
+                            const double miss = evaluate(other);
+                            if (std::abs(miss) < std::abs(residual)) {
+                                hg1 = other;
+                                residual = miss;
                             } else {
-                                residual = evaluate(hg1);
+                                residual = evaluate(here);
                             }
                         }
                         const double shifted = hg1 - residual / ts;
@@ -3796,9 +3798,19 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
             }
             if (receipts && solved_height < 0.0)
                 evaluate(hg1, true);
-            if (solved_height >= 0.0)
+            if (solved_height >= 0.0) {
                 for (double& theta : trial) // the same water on the shifted thickness
                     theta *= (zs - solved_height) / (zs - hg1);
+                if (solvesIntake(i)) {
+                    // Graded layers near the table can be full, and a thinner column no longer
+                    // holds all their water: the first layer above with room takes the rest.
+                    const auto& d = sigma::grid(state_.m_layers, state_.sigma_growth[u]).d;
+                    for (std::size_t j = trial.size() - 1; j > 0 && trial[j] > ts; --j) {
+                        trial[j - 1] += (trial[j] - ts) * d[j] / d[j - 1];
+                        trial[j] = ts;
+                    }
+                }
+            }
             if (!implicit_column || runtime_rk2 || !(future_lid_up > 0.0) ||
                 !(cs.table_flux < 0.0) || reserve_pass == kReservePasses)
                 break;

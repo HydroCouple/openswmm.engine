@@ -816,13 +816,15 @@ TEST(SigmaImplicitColumn, MovingColumnsConserveWaterAndBalanceTheirReceipts) {
                 st.q0_min = trial % 3 == 1 ? 0. : (trial % 3 == 2 ? -1e-7 : -1e300);
                 st.layer_inflow = &contacts;
                 st.capillary = true;
+                st.growth = trial % 4 == 3 ? 1.6 : 1.; // equal and graded layers
+                const std::vector<double> share = sigma::grid(m, st.growth).d;
                 sigma::ColumnTransfers r;
                 st.transfers = &r;
                 const auto before = theta;
                 sigma::advanceColumn(p, theta.data(), m, 1, st);
-                const double dz0 = st.L_old / m, dz1 = st.L_new / m;
                 double old_water = 0, new_water = 0, contact = 0;
                 for (int j = 0; j < m; ++j) {
+                    const double dz0 = st.L_old * share[j], dz1 = st.L_new * share[j];
                     old_water += before[j] * dz0;
                     new_water += dz1 > 0 ? theta[j] * dz1 : 0;
                     contact += contacts[j];
@@ -864,6 +866,43 @@ TEST(SigmaImplicitColumn, MovingColumnsConserveWaterAndBalanceTheirReceipts) {
 // top. With a table face that could only pass water down (GW_ET without capillary rise) the
 // column could not be wetted from below, the water balance had no slope, and the settlement put
 // the table a fringe higher (0.28 m in one firing on the mixed clock fixture).
+TEST(SigmaImplicitColumn, GradedLayersFollowAMovingTableToSecondOrder) {
+    // Nothing flows (Ks is nil), so the water at each elevation stays where it is while the table
+    // and the layers move 0.1 mm. Handing the donor layer's mean across the moving faces instead of
+    // the content at the face halves this error per doubling of the layers, not quarters it, and
+    // lowered a drained table 5 to 27 % too far with 16 layers.
+    soil::Params p;
+    p.Ks = 1e-20;
+    for (double shift : {1e-4, -1e-4}) {
+        const auto error = [&](int m) {
+            sigma::ColumnStep st;
+            st.L_old = 2.;
+            st.L_new = 2. + shift;
+            st.dt = 60.;
+            st.capillary = true;
+            st.growth = sigma::layerGrowth(m, .16 / m);
+            const auto g = sigma::grid(m, st.growth);
+            EXPECT_FALSE(g.equal);
+            const auto mean = [&](double L, int j) { // of the resting profile, over layer j
+                double sum = 0;
+                for (int k = 0; k < 200; ++k)
+                    sum += soil::waterContent(p, 2. - L * (g.e[j] + g.d[j] * (k + .5) / 200));
+                return sum / 200;
+            };
+            std::vector<double> theta(m);
+            for (int j = 0; j < m; ++j)
+                theta[j] = mean(2., j);
+            sigma::advanceColumn(p, theta.data(), m, 1, st);
+            double sum = 0;
+            for (int j = 0; j + 1 < m; ++j) // the last layer takes the table's own handover
+                sum += std::abs(theta[j] - mean(st.L_new, j)) * g.d[j];
+            return sum;
+        };
+        const double coarse = error(32), fine = error(64);
+        EXPECT_LT(fine, coarse / 3) << shift << ": " << coarse << " -> " << fine;
+    }
+}
+
 TEST(SigmaImplicitColumn, FringeColumnGainingTableWaterRisesByItsYieldUnderEveryEtMode) {
     for (const char* et : {"NONE", "BOUNDARY_ET", "CAPILLARY_RISE", "BOTH"}) {
         SCOPED_TRACE(et);

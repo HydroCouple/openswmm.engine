@@ -188,7 +188,7 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model,
           o.force_closed_form, o.per_subcatch, o.dunne, o.gw_et, o.wilting_suction,
           o.wilting_suction_set, o.node_auto, o.link_seepage, o.authored);
         if (o.graded_layers) { // absent for the EQUAL default, so older checkpoints restore
-            std::string profile = "graded sigma layers v1";
+            std::string profile = "graded sigma layers v2";
             a(profile, o.top_layer);
             a.fixed(s.sigma_growth);
         }

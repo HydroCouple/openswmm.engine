@@ -48,12 +48,15 @@
  *   downward, so the advective donor is always the layer above.
  * - **Capillary column (`CAPILLARY_DIFF YES`, the default; S2 2026-11-19)**:
  *   the Darcy fluxes advance by backward Euler in mixed form (Celia,
- *   Bouloutas & Zarba 1990), K̄ the arithmetic mean of the two layers. Every
+ *   Bouloutas & Zarba 1990), K̄ the arithmetic mean of the two layers (graded
+ *   layers: the integral mean over suction, plus a share of the upper layer's K
+ *   on the gravity term where it is the wetter). Every
  *   face, the table face included, vanishes on a hydrostatic profile, so a
  *   column at rest stays there; there is no stability bound.
  * - The grid term is upwinded on its own sign and explicit in both: with
  *   `L̇ > 0` (table falling, column growing) the faces sweep downward and the
- *   donor is the layer below; with `L̇ < 0` it is the layer above.
+ *   donor is the layer below; with `L̇ < 0` it is the layer above. Graded layers take the
+ *   content interpolated to the face instead, which is second order.
  *
  * @section sigma_bc Boundaries and the handover
  *
@@ -97,8 +100,9 @@ namespace openswmm::twoD::sigma {
 /// nonlinear table solver requests these only for its final accepted sweep.
 /// Separate phase records retain redistribution through compression/support;
 /// transport never reconstructs gravity or replays rejected table trials.
-/// Layer geometry as fractions of the column, layer 0 at the ground. Each layer is `growth` times
-/// as thick as the one above it; 1 gives equal layers (`SIGMA_LAYERS EQUAL`).
+/// Layer geometry as fractions of the column, layer 0 at the ground. Each of the first layers is
+/// `growth` times as thick as the one above it, for eight steps; the rest are as thick as the last
+/// of those, but thin again toward the table. 1 gives equal layers (`SIGMA_LAYERS EQUAL`).
 struct Grid {
     bool equal = true;
     std::vector<double> d, c, e; ///< thickness, centre, upper edge (m+1)
@@ -261,7 +265,8 @@ double columnDtLimit(const soil::Params& p, const double* theta, int m, int stri
  *
  * The capillary column's table face at the column's current state: Darcy from the bottom layer
  * center, half a layer above the table, to `ψ = 0`,
- * `q = ½(K(ψ_bot) + K_s)·(1 − ψ_bot/(Δz/2))`, zero on a hydrostatic profile. The column solves this face implicitly; this explicit value is the
+ * `q = ½(K(ψ_bot) + K_s)·(1 − ψ_bot/(Δz/2))` (the integral mean of K with graded layers), zero on
+ * a hydrostatic profile. The column solves this face implicitly; this explicit value is the
  * estimate the caller's availability caps and clock use before the solve. The kinematic column
  * (gravity only) carries information downward only, and its consistent outflow is free drainage
  * `K(ψ_bot)`; a `ψ = 0` condition there piles water onto the bottom layer until the specific

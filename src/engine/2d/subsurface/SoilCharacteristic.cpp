@@ -27,6 +27,7 @@
 #include "SoilCharacteristic.hpp"
 #include "../Math2D.hpp"
 
+#include <vector>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -144,6 +145,86 @@ double relativeConductivity(const Params& p, double psi) noexcept {
 
 double conductivity(const Params& p, double psi) noexcept {
     return p.Ks * relativeConductivity(p, psi);
+}
+
+namespace {
+/// Van Genuchten's flux potential over x = αψ, for one pair of exponents.
+struct PotentialTable {
+    static constexpr int kIntervals = 2400;
+    static constexpr double kLogMin = -23.0, kStep = 36.0 / kIntervals; ///< x from 1e-10 to 4e5
+    double n = 0.0, L = 0.0;
+    std::vector<double> value, slope; ///< ∫Kr dx and x·Kr (its slope in log x) at the nodes
+
+    PotentialTable(double n_, double L_) : n(n_), L(L_) {
+        Params p;
+        p.law = SoilChar::VAN_GENUCHTEN;
+        p.alpha = 1.0;
+        p.vg_n = n;
+        p.vg_L = L;
+        const auto integrand = [&](double u) {
+            const double x = libm::exp(u);
+            return x * curve(p, x).Kr;
+        };
+        value.resize(kIntervals + 1);
+        slope.resize(kIntervals + 1);
+        value[0] = libm::exp(kLogMin); // Kr = 1 below the table
+        slope[0] = integrand(kLogMin);
+        for (int i = 1; i <= kIntervals; ++i) {
+            const double a = kLogMin + (i - 1) * kStep, mid = a + 0.5 * kStep;
+            const double offset = 0.5 * kStep * 0.7745966692414834; // three-point Gauss
+            value[i] = value[i - 1] + kStep / 18.0 *
+                                          (5.0 * integrand(mid - offset) + 8.0 * integrand(mid) +
+                                           5.0 * integrand(mid + offset));
+            slope[i] = integrand(a + kStep);
+        }
+    }
+    double at(double x) const {
+        const double r = (std::log(x) - kLogMin) / kStep;
+        if (r <= 0.0)
+            return x;
+        const int i = std::min(static_cast<int>(r), kIntervals - 1);
+        const double s = std::min(r - i, 1.0), s2 = s * s, s3 = s2 * s;
+        return value[i] * (2.0 * s3 - 3.0 * s2 + 1.0) + slope[i] * kStep * (s3 - 2.0 * s2 + s) +
+               value[i + 1] * (3.0 * s2 - 2.0 * s3) + slope[i + 1] * kStep * (s3 - s2);
+    }
+};
+} // namespace
+
+double fluxPotential(const Params& p, double psi) {
+    if (!(psi > kPsiEps))
+        return psi;
+    switch (p.law) {
+    case SoilChar::GARDNER:
+        return -std::expm1(-p.alpha * psi) / p.alpha;
+    case SoilChar::RUSSO: {
+        const double a = 0.5 * p.alpha * psi;
+        return (1.25 - (0.5 * a * a + 1.5 * a + 1.25) * libm::exp(-2.0 * a)) * 2.0 / p.alpha;
+    }
+    case SoilChar::BROOKS_COREY: {
+        const double pb = std::max(p.psi_b, kPsiEps), e = 1.0 + 3.0 * p.lambda;
+        return psi <= pb ? psi : pb + pb / e * (1.0 - libm::pow(pb / psi, e));
+    }
+    case SoilChar::VAN_GENUCHTEN: {
+        // A model has a few soils; the limit only bounds one that authors a law for every cell.
+        static thread_local std::vector<PotentialTable> tables;
+        static thread_local std::size_t last = 0;
+        const double n = std::max(p.vg_n, 1.0 + 1.0e-6);
+        const auto fits = [&](const PotentialTable& t) { return t.n == n && t.L == p.vg_L; };
+        if (last >= tables.size() || !fits(tables[last])) {
+            const auto it = std::find_if(tables.begin(), tables.end(), fits);
+            last = static_cast<std::size_t>(it - tables.begin());
+            if (it == tables.end()) {
+                if (tables.size() >= 256) {
+                    tables.clear();
+                    last = 0;
+                }
+                tables.emplace_back(n, p.vg_L);
+            }
+        }
+        return tables[last].at(p.alpha * psi) / p.alpha;
+    }
+    }
+    return psi;
 }
 
 Curve curve(const Params& p, double psi) noexcept {

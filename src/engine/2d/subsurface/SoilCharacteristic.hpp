@@ -221,6 +221,15 @@ Curve curve(const Params& p, double psi) noexcept;
 void curveBatch(const Params& p, const double* psi, int n, Curve* out) noexcept;
 
 /**
+ * @brief Flux potential: the integral of the relative conductivity from 0 to @p psi (m).
+ *
+ * Closed form for Gardner, Russo and Brooks–Corey. Van Genuchten's is read from a table of the
+ * dimensionless law (one per `vg_n`, `vg_L` and thread) by cubic interpolation in `log(αψ)` with
+ * exact slopes. Below saturation (ψ < 0) the conductivity is Ks and the potential is ψ itself.
+ */
+double fluxPotential(const Params& p, double psi);
+
+/**
  * @brief Suction head at a given effective saturation — the retention inverse, needed to give
  * the σ column a ψ from its θ. Returns 0 at `Se ≥ 1`.
  *

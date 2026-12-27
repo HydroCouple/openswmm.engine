@@ -153,6 +153,28 @@ constexpr double kSwitchSaturation = 0.5;
 /// saturation kink, where the centered differences used before 2026-11-26 sampled it.
 constexpr double kSlopeOffset = 1.0e-8;
 
+/// Share of a face's gravity flux carried at the conductivity of the layer above where that layer
+/// is the wetter one, as behind a wetting front; the rest is at the face's integral mean. Fitted once to a fine-grid Richards
+/// solution: the integral mean alone passes a wetting front too slowly on coarse layers.
+constexpr double kUpperShare = 0.7;
+
+/// A face's integral-mean relative conductivity between two suctions, with its slopes.
+struct FaceMean {
+    double k = 0.0, d_up = 0.0, d_dn = 0.0;
+};
+/// `a` above and `b` below; `fa`, `fb` their flux potentials, `ka`, `kb` and `da`, `db` their
+/// relative conductivities and slopes. Close suctions take the trapezoid with its slope correction,
+/// because the quotient would lose its digits.
+FaceMean faceMean(double a, double b, double fa, double fb, double ka, double kb, double da,
+                  double db) noexcept {
+    const double d = b - a;
+    if (std::fabs(d) > 1.0e-3 * (std::fabs(a) + std::fabs(b))) {
+        const double k = (fb - fa) / d;
+        return {k, (k - ka) / d, (kb - k) / d};
+    }
+    return {0.5 * (ka + kb) - d / 12.0 * (db - da), 0.5 * da, 0.5 * db};
+}
+
 /**
  * @brief One backward-Euler step of the physical fluxes on fixed layers (S2).
  *
@@ -163,6 +185,10 @@ constexpr double kSlopeOffset = 1.0e-8;
  *     P_j     = (K_{j-1} + K_j)/2 (1 + (psi_j - psi_{j-1})/dz)       interior, down-positive
  *     P_m     = max((K_{m-1} + Ks)/2 (1 - psi_{m-1}/(dz/2)), q0_min)  to psi = 0 at the table
  *     P_0     = the fixed top flux (accepted infiltration less ET)
+ *
+ * Under a ponded ground (`ImplicitForcing::ground`) the means are integral means instead,
+ * K = int K dpsi / (psi_j - psi_{j-1}), and below a wetter layer kUpperShare of the gravity flux
+ * moves at that layer's K. Both leave a hydrostatic profile at rest.
  *
  * The table is a node at psi = 0 with K = Ks, so every face takes the same arithmetic mean; with
  * it the faces are monotone in suction and backward Euler has one root. Every face vanishes on a
@@ -188,6 +214,7 @@ bool implicitSolve(const soil::Params& p, int m, const double* dz, const double*
         /// The law at the accepted state (dse) and at the trial state (trial_*): K, dK/dψ at
         /// the capped suction the fluxes see, dSe/dψ at the suction itself.
         std::vector<double> dse, trial_k, trial_dk, trial_dse;
+        std::vector<double> pot, face_k; ///< flux potentials; face conductivities of a lagged solve
         /// Batch scratch: the curves of one state, its saturations, and the layers whose
         /// suction the retention inverse must supply with their saturations in and out.
         std::vector<soil::Curve> curves;
@@ -202,7 +229,7 @@ bool implicitSolve(const soil::Params& p, int m, const double* dz, const double*
                     &s.upper,    &s.rhs,       &s.cp,        &s.step,      &s.dse,      &s.trial_k,
                     &s.trial_dk, &s.trial_dse, &s.se_out,    &s.batch_se,  &s.batch_psi})
         v->resize(n);
-    for (auto* v : {&s.flux, &s.up, &s.dn})
+    for (auto* v : {&s.flux, &s.up, &s.dn, &s.pot, &s.face_k})
         v->resize(n + 1);
     s.curves.resize(n);
     s.need.reserve(n);
@@ -268,8 +295,11 @@ bool implicitSolve(const soil::Params& p, int m, const double* dz, const double*
     invertListed(s.sat, s.psi);
     lawBatch(s.psi, s.k, s.dk, s.dse, s.se_out);
     static thread_local std::vector<double> k_start;
-    if (f.lag)
+    static thread_local std::vector<double> dk_start;
+    if (f.lag) {
         k_start = s.k;
+        dk_start = s.dk;
+    }
 
     bool converged = false;
     // The table face's bound is held on one branch through a Newton pass, chosen from the
@@ -280,27 +310,72 @@ bool implicitSolve(const soil::Params& p, int m, const double* dz, const double*
     double darcy = 0.0;
     bool top_free = false;
     const double ga = 2.0 * p.Ks / dz[0]; // conductance of the half layer under the ground
+    // Integral means (f.ground). Face j's flux at the suctions in s.ph, with its slopes into
+    // s.up[j] and s.dn[j]; j = 0 is the half layer under the ground, j = m the one at the table.
+    double ground_k = 0.0; // face 0's gravity term, K of the half layer
+    const auto mean = [&](int j, const std::vector<double>& k, const std::vector<double>& dk) {
+        const bool top = j == 0, table = j == m;
+        const double a = top ? 0.0 : s.ph[j - 1], b = table ? 0.0 : s.ph[j];
+        const double ka = top ? 1.0 : k[j - 1] / p.Ks, kb = table ? 1.0 : k[j] / p.Ks;
+        return faceMean(a, b, top ? 0.0 : s.pot[j - 1], table ? 0.0 : s.pot[j], ka, kb,
+                        top ? 0.0 : dk[j - 1] / p.Ks, table ? 0.0 : dk[j] / p.Ks);
+    };
+    const auto integralFlux = [&](int j, const std::vector<double>& k,
+                                  const std::vector<double>& dk) {
+        const double b = j == m ? 0.0 : s.ph[j];
+        const double run = j == m ? 0.5 * dz[m - 1] : gap[j];
+        const double drive = 1.0 + (b - s.ph[j - 1]) / run;
+        if (f.lag) {
+            s.up[j] = -s.face_k[j] / run;
+            s.dn[j] = s.face_k[j] / run;
+            return s.face_k[j] * drive;
+        }
+        const FaceMean e = mean(j, k, dk);
+        const double share = drive > 1.0 ? kUpperShare : 0.0; // wetter above than below
+        s.up[j] = p.Ks * (e.d_up * (drive - share) - e.k / run + share * dk[j - 1] / p.Ks);
+        s.dn[j] = p.Ks * (e.d_dn * (drive - share) + e.k / run);
+        return p.Ks * (e.k * drive + share * (k[j - 1] / p.Ks - e.k));
+    };
     const auto held = [&](const std::vector<double>& sat, int j) {
         return sat[j] <= 0.0 && s.res[j] > 0.0;
     };
     // The residual of a state whose conductivities `k` the law pass already holds.
     const auto evaluate = [&](const std::vector<double>& sat, const std::vector<double>& psi,
-                              const std::vector<double>& k_now) {
+                              const std::vector<double>& k_now, const std::vector<double>& dk_now) {
         const std::vector<double>& k = f.lag ? k_start : k_now;
         for (int j = 0; j < m; ++j)
             s.ph[j] = std::min(psi[j], kSuctionCap);
+        if (f.ground)
+            for (int j = 0; j < m; ++j)
+                s.pot[j] = soil::fluxPotential(p, s.ph[j]);
         if (f.ponded) {
             // One relation, continuous in the state: the ground at the pond's end-of-step pressure,
             // held between nothing and all that was offered.
-            const double driven = (p.Ks + ga * (f.pond + f.offered * h + s.ph[0])) / (1.0 + ga * h);
+            const double pressure = f.pond + f.offered * h;
+            double driven;
+            if (f.lag) {
+                const double g0 = 2.0 * s.face_k[0] / dz[0];
+                driven = (s.face_k[0] + ga * pressure + g0 * s.ph[0]) / (1.0 + ga * h);
+                ground_k = g0;
+            } else {
+                const FaceMean e = mean(0, k, dk_now);
+                driven = (p.Ks * e.k + ga * (pressure + s.pot[0])) / (1.0 + ga * h);
+                ground_k = p.Ks * e.d_dn + ga * k[0] / p.Ks; // its slope in ψ of the top layer
+            }
             top_free = driven > 0.0 && driven < f.offered;
             s.flux[0] = std::clamp(driven, 0.0, f.offered) - f.et;
         } else {
             s.flux[0] = f.top;
         }
-        for (int j = 1; j < m; ++j)
-            s.flux[j] = 0.5 * (k[j - 1] + k[j]) * (1.0 + (s.ph[j] - s.ph[j - 1]) / gap[j]);
-        darcy = 0.5 * (k[m - 1] + p.Ks) * (1.0 - 2.0 * s.ph[m - 1] / dz[m - 1]);
+        if (f.ground) {
+            for (int j = 1; j < m; ++j)
+                s.flux[j] = integralFlux(j, k, dk_now);
+            darcy = integralFlux(m, k, dk_now);
+        } else {
+            for (int j = 1; j < m; ++j)
+                s.flux[j] = 0.5 * (k[j - 1] + k[j]) * (1.0 + (s.ph[j] - s.ph[j - 1]) / gap[j]);
+            darcy = 0.5 * (k[m - 1] + p.Ks) * (1.0 - 2.0 * s.ph[m - 1] / dz[m - 1]);
+        }
         s.flux[n] = clamped ? f.q0_min : darcy;
         for (int j = 0; j < m; ++j)
             s.res[j] = (p.theta_r + span * sat[j]) * dz[j] - w[j] - h * (s.flux[j] - s.flux[j + 1]);
@@ -342,18 +417,21 @@ bool implicitSolve(const soil::Params& p, int m, const double* dz, const double*
                 s.chain[j] = free ? dpsi_dse : 0.0;
             }
         }
-        s.dn[0] = f.ponded && top_free ? ga / (1.0 + ga * h) : 0.0; // else the top flux is fixed
-        for (int j = 1; j < m; ++j) {
+        s.dn[0] = f.ponded && top_free ? ground_k / (1.0 + ga * h) : 0.0; // else it is fixed
+        if (f.ground && clamped)
+            s.up[n] = 0.0;
+        for (int j = f.ground ? m : 1; j < m; ++j) { // integral means have theirs already
             const double g = 1.0 + (s.ph[j] - s.ph[j - 1]) / gap[j];
-            const double kf =
-                f.lag ? 0.5 * (k_start[j - 1] + k_start[j]) : 0.5 * (s.k[j - 1] + s.k[j]);
+            const double kf = 0.5 * (s.k[j - 1] + s.k[j]);
             s.up[j] = 0.5 * s.dk[j - 1] * g - kf / gap[j]; // dP_j/dpsi_{j-1}
             s.dn[j] = 0.5 * s.dk[j] * g + kf / gap[j];     // dP_j/dpsi_j
         }
-        const double kb = 0.5 * ((f.lag ? k_start[m - 1] : s.k[m - 1]) + p.Ks);
-        s.up[n] = clamped ? 0.0
-                          : 0.5 * s.dk[m - 1] * (1.0 - 2.0 * s.ph[m - 1] / dz[m - 1]) -
-                                2.0 * kb / dz[m - 1];
+        if (!f.ground) {
+            const double kb = 0.5 * (s.k[m - 1] + p.Ks);
+            s.up[n] = clamped ? 0.0
+                              : 0.5 * s.dk[m - 1] * (1.0 - 2.0 * s.ph[m - 1] / dz[m - 1]) -
+                                    2.0 * kb / dz[m - 1];
+        }
         for (int j = 0; j < m; ++j) {
             s.diag[j] = s.store[j] - h * (s.dn[j] - s.up[j + 1]) * s.chain[j];
             s.lower[j] = j > 0 ? -h * s.up[j] * s.chain[j - 1] : 0.0;
@@ -418,7 +496,19 @@ bool implicitSolve(const soil::Params& p, int m, const double* dz, const double*
         s.dse.swap(s.trial_dse);
     };
 
-    double merit = evaluate(s.sat, s.psi, s.k);
+    if (f.lag) { // the conductance of each face that gives its flux at the starting state
+        for (int j = 0; j < m; ++j) {
+            s.ph[j] = std::min(s.psi[j], kSuctionCap);
+            s.pot[j] = soil::fluxPotential(p, s.ph[j]);
+        }
+        for (int j = 0; j <= m; ++j) {
+            const double k = mean(j, k_start, dk_start).k;
+            const double drive = j == 0 || j == m ? 0.0 : 1.0 + (s.ph[j] - s.ph[j - 1]) / gap[j];
+            const double share = drive > 1.0 ? kUpperShare / drive : 0.0;
+            s.face_k[j] = p.Ks * k + share * (j > 0 ? k_start[j - 1] - p.Ks * k : 0.0);
+        }
+    }
+    double merit = evaluate(s.sat, s.psi, s.k, s.dk);
     if (!converged && dz[0] < kThinLayer) {
         // In a column squeezed to a sliver the stored contents carry suction differences far
         // larger than its layers, and the faces would carry them as huge fluxes; the solution
@@ -426,17 +516,17 @@ bool implicitSolve(const soil::Params& p, int m, const double* dz, const double*
         for (int j = 0; j < m; ++j)
             s.trial_psi[j] = rest_height[j];
         lawBatch(s.trial_psi, s.trial_k, s.trial_dk, s.trial_dse, s.trial_sat);
-        const double rest = evaluate(s.trial_sat, s.trial_psi, s.trial_k);
+        const double rest = evaluate(s.trial_sat, s.trial_psi, s.trial_k, s.trial_dk);
         if (rest < merit) {
             accept();
             merit = rest;
         } else {
-            merit = evaluate(s.sat, s.psi, s.k);
+            merit = evaluate(s.sat, s.psi, s.k, s.dk);
         }
     }
     if (darcy < f.q0_min) {
         clamped = true;
-        merit = evaluate(s.sat, s.psi, s.k);
+        merit = evaluate(s.sat, s.psi, s.k, s.dk);
     }
     bool ok = std::isfinite(merit);
     for (int pass = 0; ok && pass < 2; ++pass) {
@@ -454,7 +544,7 @@ bool implicitSolve(const soil::Params& p, int m, const double* dz, const double*
             double lambda = 1.0;
             for (int ls = 0; ls <= kLineSearchHalvings; ++ls, lambda *= 0.5) {
                 advance(lambda);
-                const double next = evaluate(s.trial_sat, s.trial_psi, s.trial_k);
+                const double next = evaluate(s.trial_sat, s.trial_psi, s.trial_k, s.trial_dk);
                 if (next < merit) {
                     accept();
                     merit = next;
@@ -466,7 +556,7 @@ bool implicitSolve(const soil::Params& p, int m, const double* dz, const double*
                     break; // at roundoff: only a full step that still helps
             }
             if (!moved) {
-                merit = evaluate(s.sat, s.psi, s.k); // restore the fluxes of the kept state
+                merit = evaluate(s.sat, s.psi, s.k, s.dk); // restore the fluxes of the kept state
                 ok = converged;
                 break;
             }
@@ -477,7 +567,7 @@ bool implicitSolve(const soil::Params& p, int m, const double* dz, const double*
         if (!ok || consistent)
             break;
         clamped = !clamped; // the other branch, once
-        merit = evaluate(s.sat, s.psi, s.k);
+        merit = evaluate(s.sat, s.psi, s.k, s.dk);
         ok = pass == 0 && std::isfinite(merit);
     }
     if (ok && !clamped && darcy < f.q0_min - 1.0e-12 * p.Ks)
@@ -497,6 +587,15 @@ bool implicitSolve(const soil::Params& p, int m, const double* dz, const double*
 
 // ---------------------------------------------------------------------------
 
+namespace {
+/// Power of the growth ratio in layer j's thickness: layers grow for kGrowingSteps, are equal
+/// below, and thin again toward the table, where the water content bends most.
+int layerPower(int j, int m) noexcept {
+    constexpr int kGrowingSteps = 8, kLastPower = 3;
+    return std::min({j, kGrowingSteps, m - 1 - j + kLastPower});
+}
+} // namespace
+
 const Grid& grid(int m, double growth) {
     static thread_local Grid g;
     static thread_local double made_for = 0.0;
@@ -506,9 +605,9 @@ const Grid& grid(int m, double growth) {
     g.equal = !(growth > 1.0);
     g.d.assign(static_cast<std::size_t>(m), 1.0 / m);
     if (!g.equal) {
-        double sum = 0.0, v = 1.0;
-        for (int j = 0; j < m; ++j, v *= growth)
-            sum += g.d[static_cast<std::size_t>(j)] = v;
+        double sum = 0.0;
+        for (int j = 0; j < m; ++j)
+            sum += g.d[static_cast<std::size_t>(j)] = std::pow(growth, layerPower(j, m));
         for (double& d : g.d)
             d /= sum;
     }
@@ -530,9 +629,9 @@ double layerGrowth(int m, double top_fraction) noexcept {
     double lo = 1.0, hi = 1.0 / top_fraction;
     for (int k = 0; k < 200; ++k) {
         const double r = 0.5 * (lo + hi);
-        double sum = 0.0, v = top_fraction;
-        for (int j = 0; j < m; ++j, v *= r)
-            sum += v;
+        double sum = 0.0;
+        for (int j = 0; j < m; ++j)
+            sum += top_fraction * std::pow(r, layerPower(j, m));
         (sum < 1.0 ? lo : hi) = r;
     }
     return hi;
@@ -625,6 +724,8 @@ double tableFlux(const soil::Params& p, const double* theta, int m, int stride, 
     // rest, so a capillary fringe seeded hydrostatic stays put.
     if (p.law == SoilChar::BROOKS_COREY && psi < p.psi_b)
         psi = std::min(p.psi_b, half);
+    if (!G.equal && psi > 0.0) // the integral mean of a ponded column (implicitSolve)
+        return p.Ks * soil::fluxPotential(p, psi) / psi * (1.0 - psi / half);
     return 0.5 * (k + p.Ks) * (1.0 - psi / half);
 }
 
@@ -777,7 +878,12 @@ static void advanceImplicitColumn(const soil::Params& p, double* theta, int m, i
     grid.assign(n + 1, 0.0);
     for (int jf = 1; jf < m; ++jf) {
         const double zdot = (G.equal ? static_cast<double>(jf) * dsig : G.e[jf]) * Ldot;
-        grid[jf] = -(zdot > 0.0 ? th_old[jf] : th_old[jf - 1]) * zdot;
+        // The water content at the moving face. The donor layer's own mean instead (EQUAL layers)
+        // is first order: on a falling table it lifts too much water into the column.
+        const double at_face = G.equal ? (zdot > 0.0 ? th_old[jf] : th_old[jf - 1])
+                                       : (G.d[jf] * th_old[jf - 1] + G.d[jf - 1] * th_old[jf]) /
+                                             (G.d[jf - 1] + G.d[jf]);
+        grid[jf] = -at_face * zdot;
     }
     grid[n] = -(st.handover_theta >= 0.0 ? st.handover_theta : th_old[n - 1]) * Ldot;
     w_start.assign(n, 0.0);

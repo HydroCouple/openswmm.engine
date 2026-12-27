@@ -2204,7 +2204,58 @@ TEST(Aquifer2D, GradedLayersOptionRoundTripsAndNamesWhatItNeeds) {
     }
 }
 
-TEST(Aquifer2D, GradedLayersStartTwoCentimetresThickAndKeepAColumnAtRest) {
+TEST(Aquifer2D, GradedLayersDefaultToTwentyAndKeepAnAuthoredCount) {
+    const auto layers = [](const char* options, const char* saved) {
+        auto r = openDeck("graded-count", gradedDeck(options, 0.));
+        EXPECT_TRUE(r.opened) << options;
+        char value[64]{};
+        EXPECT_EQ(swmm_gw2d_option_get(r.e, "M_LAYERS", value, sizeof(value)), SWMM_OK);
+        const auto path = kOutDir / saved;
+        EXPECT_EQ(swmm_model_write(r.e, path.string().c_str()), SWMM_OK);
+        auto again = openDeck("graded-count-again", readAll(path));
+        char kept[64]{};
+        EXPECT_EQ(swmm_gw2d_option_get(again.e, "M_LAYERS", kept, sizeof(kept)), SWMM_OK);
+        EXPECT_STREQ(value, kept) << options;
+        finish(again);
+        finish(r);
+        return std::string(value);
+    };
+    EXPECT_EQ(layers("", "graded-count-equal.inp"), "8");
+    EXPECT_EQ(layers("SIGMA_LAYERS GRADED\n", "graded-count-auto.inp"), "20");
+    EXPECT_EQ(layers("SIGMA_LAYERS GRADED\nM_LAYERS 8\n", "graded-count-8.inp"), "8");
+}
+
+TEST(SoilFluxPotential, IsTheIntegralOfTheRelativeConductivity) {
+    namespace soil = openswmm::twoD::soil;
+    using openswmm::twoD::SoilChar;
+    for (const SoilChar law :
+         {SoilChar::GARDNER, SoilChar::RUSSO, SoilChar::BROOKS_COREY, SoilChar::VAN_GENUCHTEN})
+        for (const double n : {1.09, 1.31, 2.68}) {
+            soil::Params p;
+            p.law = law;
+            p.alpha = 1.9;
+            p.vg_n = n;
+            // Simpson in log(suction), from a suction where the soil is still saturated.
+            const double start = 1e-12;
+            double sum = start, a = std::log(start);
+            for (const double psi : {0.01, 0.2, 1.0, 30.0}) {
+                const int pieces = 20000;
+                const double h = (std::log(psi) - a) / pieces;
+                const auto f = [&](double u) {
+                    return std::exp(u) * soil::relativeConductivity(p, std::exp(u));
+                };
+                for (int i = 0; i < pieces; ++i)
+                    sum += h / 6 * (f(a + i * h) + 4 * f(a + (i + .5) * h) + f(a + (i + 1) * h));
+                a = std::log(psi);
+                EXPECT_NEAR(soil::fluxPotential(p, psi), sum, 2e-7 * sum)
+                    << static_cast<int>(law) << " n " << n << " psi " << psi;
+            }
+            EXPECT_EQ(soil::fluxPotential(p, 0.), 0.);
+            EXPECT_EQ(soil::fluxPotential(p, -.3), -.3); // saturated under pressure
+        }
+}
+
+TEST(Aquifer2D, GradedLayersStartOneCentimetreThickAndKeepAColumnAtRest) {
     // No pond over hydrostatic columns: nothing moves, exactly.
     for (const char* layers : {"M_LAYERS 8\n", "M_LAYERS 16\n", "M_LAYERS 8\nTOP_LAYER 0.3\n"}) {
         auto r =
@@ -2221,7 +2272,7 @@ TEST(Aquifer2D, GradedLayersStartTwoCentimetresThickAndKeepAColumnAtRest) {
             // 8 equal layers of a 2 m column are 25 cm: already thinner than a 30 cm top layer.
             EXPECT_EQ(g.equal, thick) << layers;
             if (!thick)
-                EXPECT_NEAR(g.d[0] * (s.zs[i] - s.hg[i]), 0.02, 1e-12) << layers;
+                EXPECT_NEAR(g.d[0] * (s.zs[i] - s.hg[i]), 0.01, 1e-12) << layers;
         }
         const auto hg = s.hg, hu = s.hu, theta = s.theta_sigma;
         double elapsed = 0;

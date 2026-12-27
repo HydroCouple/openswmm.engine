@@ -160,13 +160,17 @@ struct GwOptions {
     double budget_fraction = 0.5, head_tolerance = 0.05;
     SoilChar soil_char = SoilChar::RUSSO;
     GwClosure closure = GwClosure::AUTO;
-    int m_layers = 8; ///< σ layers under closure B (global default)
+    int m_layers = 8; ///< σ layers under closure B (global default; see layerCount)
+    bool m_layers_set = false;
     /// SIGMA_LAYERS GRADED: each SIGMA column's layers grow in thickness from a top layer of
     /// `top_layer`, and the capillary column solves the ground under the pond's pressure. EQUAL
     /// (default) keeps equal layers and the fixed-flux top boundary.
     bool graded_layers = false;
+    /// The σ layers a model gets: M_LAYERS when given, else 8, or 20 for graded layers, which are
+    /// too coarse at the table with fewer.
+    int layerCount() const noexcept { return graded_layers && !m_layers_set ? 20 : m_layers; }
     double top_layer =
-        0.02; ///< TOP_LAYER: automatic SI default; authored values are project lengths
+        0.01; ///< TOP_LAYER: automatic SI default; authored values are project lengths
     bool top_layer_set = false;
     /// Closure B: the implicit capillary (Darcy) column, default since 2026-11-19 (S2); NO keeps
     /// the explicit gravity-only (kinematic) column.

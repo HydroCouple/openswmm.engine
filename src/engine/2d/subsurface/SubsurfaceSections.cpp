@@ -256,6 +256,7 @@ std::string parseAquiferOptionsLine(const std::vector<std::string>& tokens, GwOp
         if (!inum(v, m) || m < 2 || m > 128)
             return input::token_error(ERR_NUMBER, v, "[2D_AQUIFER_OPTIONS] M_LAYERS (2..128)");
         opts.m_layers = m;
+        opts.m_layers_set = true;
         return {};
     }
     if (iequals(k, "SIGMA_LAYERS")) {
@@ -267,7 +268,7 @@ std::string parseAquiferOptionsLine(const std::vector<std::string>& tokens, GwOp
     }
     if (iequals(k, "TOP_LAYER")) {
         if (iequals(v, "AUTO")) {
-            opts.top_layer = 0.02;
+            opts.top_layer = 0.01;
             opts.top_layer_set = false;
             return {};
         }
@@ -2122,7 +2123,8 @@ void writeSubsurfaceSections(const SubsurfaceConfig& cfg,
             kv("SOIL_CHAR", soilCharToken(cfg.options.soil_char));
         if (cfg.options.closure != d.closure)
             kv("CLOSURE", gwClosureToken(cfg.options.closure));
-        if (cfg.options.m_layers != d.m_layers)
+        if (cfg.options.m_layers != d.m_layers ||
+            (cfg.options.graded_layers && cfg.options.m_layers_set))
             kv("M_LAYERS", std::to_string(cfg.options.m_layers));
         if (cfg.options.graded_layers)
             kv("SIGMA_LAYERS", "GRADED");
