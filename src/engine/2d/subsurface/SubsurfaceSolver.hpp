@@ -1174,6 +1174,13 @@ public:
      * and no storage, clock or diagnostic changes occur.
      */
     double specificYieldOf(int cell) const noexcept;
+    /// Head change (m) a cell of the independent clock may see between updates: a share of
+    /// GW_HEAD_TOLERANCE times its saturated height. A table within a centimetre of its bed only
+    /// passes on what drains to it, and may move by that centimetre.
+    double headAllowance(int cell) const noexcept {
+        const double hg = state_.hg[static_cast<std::size_t>(cell)];
+        return hg > .01 ? options_.budget_fraction * options_.head_tolerance * hg : .01;
+    }
     double unreservedDrainableWater(int cell) const noexcept;
     double unreservedDrainableWater(int cell, double specific_yield) const noexcept;
     double pendingSaturatedMassExport(int cell, int species) const noexcept;

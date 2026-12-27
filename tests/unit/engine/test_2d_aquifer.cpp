@@ -2488,18 +2488,21 @@ struct ClockRecorder final : openswmm::twoD::GwClock::Owner {
 
 TEST(Aquifer2D, ClockAccuracyAllowanceIsPerCell) {
     using openswmm::twoD::GwClock;
-    // Accuracy asks for 20 s. A check may come a 60 s surface step late, so
-    // what is left is under the 1 s base and both cells start there.
+    // Accuracy asks for 20 s. A check may come a 60 s surface step late, more than half of
+    // that, so both cells take half (the 8 s rung) and ask the surface to check there.
     const std::vector<double> bounds{1e30, 1e30}, accuracy{20., 20.};
     const GwClock::Options options{0., 1., 3600., 60.};
     const GwClock surface(options, bounds, {}, accuracy);
-    EXPECT_EQ(surface.rung(0), 0);
+    EXPECT_EQ(surface.rung(0), 3);
+    EXPECT_EQ(surface.producerStep(), 8.);
+    EXPECT_EQ(surface.checkedCells(), 2u);
     EXPECT_EQ(surface.accuracyAllowance(1), 60.);
     // A 4 s allowance leaves cell 0 the 16 s rung. Cell 1 keeps the surface step.
     const std::vector<double> allowance{4., 60.};
     const GwClock mixed(options, bounds, {}, accuracy, {}, allowance);
     EXPECT_EQ(mixed.rung(0), 4);
-    EXPECT_EQ(mixed.rung(1), 0);
+    EXPECT_EQ(mixed.rung(1), 3);
+    EXPECT_EQ(mixed.checkedCells(), 1u); // cell 0 can wait for the check that comes
     EXPECT_EQ(mixed.accuracyAllowance(0), 4.);
     EXPECT_EQ(mixed.margin(), 60.); // stability keeps the surface step
     // Physical stability does not use it: 30 s less the 60 s wait is a stiff cell.
@@ -2656,19 +2659,20 @@ TEST(Aquifer2D, ClockBedSideSelectsItsOwnRung) {
     EXPECT_EQ(clock.producerStep(), .125);
 
     // 5 s asked by each. The surface side waits out the cell's 1 s allowance (4 s, rung 5),
-    // the bed side the 4 s surface step (1 s, rung 3). Bed cells loosen on the wanted grid.
+    // the bed side half its limit, less than its 4 s allowance (2 s, rung 4). Bed cells loosen on
+    // the wanted grid.
     owner.limits = {5., 1e30, 5.};
     owner.bed_limits = {1e30, 5., 1e30};
     owner.fired.clear();
     clock.check(2., owner, true);
     EXPECT_EQ(owner.fired.size(), 9u); // cell 1 eight times, cell 0 once
     EXPECT_EQ(clock.rung(0), 3);       // 2 s is not on the 4 s grid
-    EXPECT_EQ(clock.rung(1), 3);
+    EXPECT_EQ(clock.rung(1), 4);
     EXPECT_EQ(clock.producerStep(), 1.);
     clock.check(4., owner, true);
     EXPECT_EQ(clock.rung(0), 5);
-    EXPECT_EQ(clock.rung(1), 3);
-    EXPECT_EQ(clock.producerStep(), 1.); // cell 1 is on its floor
+    EXPECT_EQ(clock.rung(1), 4);
+    EXPECT_EQ(clock.producerStep(), 2.); // cell 1 is checked at its rung
 
     // With no limit left the bed cell leaves its floor and no check is asked for.
     owner.bed_limits = {1e30, 1e30, 1e30};

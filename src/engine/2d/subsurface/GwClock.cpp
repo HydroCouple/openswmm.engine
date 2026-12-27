@@ -107,13 +107,18 @@ int GwClock::select(double bound, double accuracy, int floor, double allowance, 
     // gave a coarser one); physical stability remains exact.
     if (!(accuracy > 0))
         throw std::invalid_argument("GW clock: invalid accuracy limit");
-    const double limit_accuracy = std::max(period(floor), accuracy - allowance);
+    // The allowance takes at most half the limit. Where it would take more, the producer checks
+    // at the rung instead of whenever it comes (checkRung), so the firing is at most a period
+    // late and still within the limit. Such a cell used to fall to its floor, and one of them
+    // then set the pace of the whole surface.
+    const double limit_accuracy =
+        std::max(period(floor), accuracy - std::min(allowance, accuracy / 2));
     if (accuracy < cap && period(k) > limit_accuracy) {
         const int accurate = std::max(floor, quantize(limit_accuracy));
         if (accurate < k)
-            limit = accuracy - allowance > period(floor) ? Limit::accuracy
-                    : accuracy > period(floor)           ? Limit::floor_margin
-                                                         : Limit::floor;
+            limit = accuracy <= period(floor)  ? Limit::floor
+                    : allowance > accuracy / 2 ? Limit::floor_margin
+                                               : Limit::accuracy;
         k = std::min(k, accurate);
     }
     if (why)
@@ -184,10 +189,11 @@ GwClock::GwClock(Options options, std::span<const double> bounds, std::vector<Fa
         incident_[r].push_back(e);
     }
     for (int i = 0; i < static_cast<int>(bounds.size()); ++i) {
+        Limit why;
         cells_.push_back({time_, bounds[i],
                           select(bounds[i], accuracy.empty() ? 1e30 : accuracy[i], floorRung(i),
-                                 accuracyAllowance(i))});
-        schedule(i, cells_.back().rung, time_);
+                                 accuracyAllowance(i), &why)});
+        schedule(i, cells_.back().rung, why == Limit::floor_margin, time_);
         const auto k = static_cast<std::size_t>(floorRung(i));
         if (floor_cells_.size() <= k)
             floor_cells_.resize(k + 1);
@@ -195,15 +201,16 @@ GwClock::GwClock(Options options, std::span<const double> bounds, std::vector<Fa
     }
 }
 
-void GwClock::schedule(int id, int k, double after) {
+void GwClock::schedule(int id, int k, bool tight, double after) {
     auto& cell = cells_[id];
-    if (std::isfinite(due_[id]) && checkRung(id, cell.rung) >= 0)
-        --checked_[checkRung(id, cell.rung)];
+    if (std::isfinite(due_[id]) && checkRung(id, cell.rung, cell.tight) >= 0)
+        --checked_[checkRung(id, cell.rung, cell.tight)];
     (cell.rung < 0 ? fine_ : coarse_).erase({due_[id], id});
     if (cell.rung >= 0)
         limits_.erase({latest_[id], id});
     cell.rung = k;
-    if (const int check = checkRung(id, k); check >= 0) {
+    cell.tight = tight;
+    if (const int check = checkRung(id, k, tight); check >= 0) {
         if (checked_.size() <= static_cast<std::size_t>(check))
             checked_.resize(static_cast<std::size_t>(check) + 1);
         ++checked_[check];
@@ -270,6 +277,7 @@ void GwClock::event(double t, std::vector<int> ids, std::optional<double> extern
         bool bed_side;
         int k = select(i, bound, owner.accuracy(i), bedCell(i) ? owner.bedAccuracy(i) : 1e30, &why,
                        &bed_side);
+        const bool tight = why == Limit::floor_margin;
         if (c.last == t) {
             c.committed_bound = bound;
             const int wanted = k;
@@ -284,18 +292,18 @@ void GwClock::event(double t, std::vector<int> ids, std::optional<double> extern
                                  std::fma(std::round((due_[i] - options_.epoch) / period(k)),
                                           period(k), options_.epoch) != due_[i])))
                 k = c.rung;
-            schedule(i, k, t);
+            schedule(i, k, tight, t);
             owner.selected(i, k < wanted ? Limit::held : why, k, wanted, bed_side);
         } else if (k < c.rung) {
             // If the old coarse firing is already owed at the imminent check,
             // preserve it. Substituting a deadline later than the old deadline
             // can skip that firing even though the requested rung is finer.
             if (due_[i] > t) {
-                schedule(i, k, t);
+                schedule(i, k, tight, t);
                 owner.selected(i, why, k, k, bed_side);
             } else if (k < 0) {
                 landing.insert(i);
-                schedule(i, k, t); // honour finer interior ticks and the owed endpoint
+                schedule(i, k, tight, t); // honour finer interior ticks and the owed endpoint
                 owner.selected(i, why, k, k, bed_side);
             }
         }
@@ -375,7 +383,7 @@ void GwClock::refresh(Owner& owner) {
         // Rebuild the hard limit even when an edited bound leaves the rung
         // unchanged. Only tighten a held owner's selected period.
         const int held = cells_[i].rung;
-        schedule(i, std::min(k, held), time_);
+        schedule(i, std::min(k, held), why == Limit::floor_margin, time_);
         owner.selected(i, k > held ? Limit::held : why, std::min(k, held), k, bed_side);
     }
 }
@@ -383,12 +391,12 @@ void GwClock::refresh(Owner& owner) {
 void GwClock::checkpoint(detail::CompletedSourceArchive& ar) {
     // The clock record accompanies its owner's pending state.
     // Validate identity and all clock fields on a private copy before adoption.
-    std::string tag = "Independent groundwater clock v4 bed side selects its own rung";
+    const std::string version = "Independent groundwater clock v5 tight limits check at their rung";
+    std::string tag = version;
     auto options = options_;
     ar(tag, options.epoch, options.base_step, options.max_step, options.surface_max_step);
-    if (tag != "Independent groundwater clock v4 bed side selects its own rung" ||
-        options.epoch != options_.epoch || options.base_step != options_.base_step ||
-        options.max_step != options_.max_step ||
+    if (tag != version || options.epoch != options_.epoch ||
+        options.base_step != options_.base_step || options.max_step != options_.max_step ||
         options.surface_max_step != options_.surface_max_step)
         throw std::runtime_error("GW clock: checkpoint options differ");
     auto topology = faces_;
@@ -403,7 +411,7 @@ void GwClock::checkpoint(detail::CompletedSourceArchive& ar) {
     if (count != cells_.size() || !std::isfinite(t) || t < options_.epoch)
         throw std::runtime_error("GW clock: invalid checkpoint time or shape");
     for (auto& c : cells)
-        ar(c.last, c.committed_bound, c.rung);
+        ar(c.last, c.committed_bound, c.rung, c.tight);
     ar.fixed(face_last);
     if (!ar.reading())
         return;
@@ -423,7 +431,7 @@ void GwClock::checkpoint(detail::CompletedSourceArchive& ar) {
             c.rung > select(c.committed_bound) ||
             exceeds(t, c.last + std::min(c.committed_bound, options_.max_step)))
             throw std::runtime_error("GW clock: invalid checkpoint cell");
-        restored.schedule(i, c.rung, t);
+        restored.schedule(i, c.rung, c.tight, t);
     }
     for (std::size_t e = 0; e < faces_.size(); ++e) {
         const auto [l, r] = faces_[e];

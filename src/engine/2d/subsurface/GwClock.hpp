@@ -27,8 +27,8 @@ public:
         double start, end;
     };
     // The term of select() that set a rung. Diagnostic: reported to the owner
-    // and never read back. floor_margin is an accuracy limit above the cell's
-    // floor period but within its allowance of it; held is a looser rung
+    // and never read back. floor_margin is an accuracy limit under twice the
+    // cell's allowance, so the producer checks at its rung; held is a looser rung
     // refused because the cell fired before its deadline, or is a grid-bound
     // cell whose deadline is off that rung's grid; initial is a
     // rung from construction or a restore.
@@ -125,6 +125,7 @@ private:
     struct Cell {
         double last, committed_bound;
         int rung;
+        bool tight = false; // an accuracy limit too short for the allowance set the rung
     };
     using Queue = std::set<std::pair<double, int>>;
     Options options_;
@@ -149,13 +150,13 @@ private:
                bool* bed_side) const;
     // The rung whose period the producer must check at while the cell holds
     // `rung`; -1 when the cell can wait for whatever check comes.
-    int checkRung(int id, int rung) const {
+    int checkRung(int id, int rung, bool tight) const {
         if (rung < 0)
             return bedCell(id) ? 0 : floorRung(id);
-        return rung == 0 || rung == floorRung(id) ? rung : -1;
+        return tight || rung == 0 || rung == floorRung(id) ? rung : -1;
     }
     double next(double after, int rung) const;
-    void schedule(int id, int rung, double after);
+    void schedule(int id, int rung, bool tight, double after);
     void event(double t, std::vector<int> ids, std::optional<double> external_through, Owner& owner,
                std::set<int>& landing);
 };

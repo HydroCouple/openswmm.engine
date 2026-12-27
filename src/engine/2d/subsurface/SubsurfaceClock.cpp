@@ -712,10 +712,14 @@ void SubsurfaceSolver::clockBudgets(int i, double through, std::vector<ClockBudg
             }
         }
     }
-    result.push_back(
-        {std::max(0., in), std::max(0., out),
-         budget(sigma ? yield * A * (state_.zs[i] - state_.hg[i]) : infiltrationStorageDeficit(i)),
-         budget(unreservedDrainableWater(i, yield))});
+    const double room =
+        sigma ? yield * A * (state_.zs[i] - state_.hg[i]) : infiltrationStorageDeficit(i);
+    const double move = headAllowance(i) * yield * A;
+    result.push_back({std::max(0., in), std::max(0., out),
+                      std::min(move, options_.budget_fraction * std::max(0., room)),
+                      // Sized by the head alone: what leaves is capped by the water there is, and
+                      // a share of that water would hold an emptying cell at its finest step.
+                      move});
 }
 
 double SubsurfaceSolver::clockAccuracyLimit(int i, unsigned char* largest) const {
@@ -782,9 +786,7 @@ double SubsurfaceSolver::clockAccuracyLimit(int i, unsigned char* largest) const
                                        : GwClockTelemetry::kHeadBoundary;
     }
     const double speed = std::max(incoming, outgoing) / (A * yield);
-    return speed > 0 ? options_.budget_fraction * options_.head_tolerance *
-                           std::max(.01, state_.hg[i]) / speed
-                     : 1e30;
+    return speed > 0 ? headAllowance(i) / speed : 1e30;
 }
 
 void SubsurfaceSolver::recordClockAmount(int cell, GwSlot type, std::size_t index, double amount,
