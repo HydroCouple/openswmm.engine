@@ -187,6 +187,11 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model,
         a(o.soil_char, o.closure, o.m_layers, o.capillary_diff, o.c_gw, o.c_col,
           o.force_closed_form, o.per_subcatch, o.dunne, o.gw_et, o.wilting_suction,
           o.wilting_suction_set, o.node_auto, o.link_seepage, o.authored);
+        if (o.graded_layers) { // absent for the EQUAL default, so older checkpoints restore
+            std::string profile = "graded sigma layers v1";
+            a(profile, o.top_layer);
+            a.fixed(s.sigma_growth);
+        }
         if (!o.face_cap_ratio) { // absent for the RATIO default, so older checkpoints restore
             std::string profile = "sequential face caps v1";
             a(profile);
@@ -250,6 +255,12 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model,
             s.et_soil_cumulative, s.et_unused_cumulative, s.et_surface_last, s.et_potential_last,
             s.et_stress, s.et_refresh, s.qlink_last, s.dt_cell, s.tier, s.eacc_L, s.eacc_R,
             s.xacc_from_surface, s.xacc_to_surface, s.nacc, s.lacc);
+    if (options_.graded_layers) {
+        a.fixed(intake_rate_, intake_pond_);
+        if (a.reading()) // rows are a cache of the column state just replaced
+            for (auto& row : intake_rows_)
+                row.time = std::numeric_limits<double>::quiet_NaN();
+    }
 
     a(s.led_recharge, s.led_lateral, s.led_deep, s.led_node, s.led_reject, s.led_dunne,
       s.led_caprise, s.led_et, s.led_infil_in, s.led_link, s.led_subcatch_in, s.led_init_storage,

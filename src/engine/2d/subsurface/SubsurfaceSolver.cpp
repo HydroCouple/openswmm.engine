@@ -2413,11 +2413,6 @@ void SubsurfaceSolver::bookInfiltrationMass(int cell, int species, double mass) 
 std::string SubsurfaceSolver::configureSourceReceipts(const std::vector<int>& cells) {
     if (sourceReceiptOwnershipBound())
         return "Aquifer source receipts already configured.";
-    // A checkpoint session's or hot start's sources would book intake themselves, without the
-    // ground the graded column solves; graded layers alone are less accurate than equal ones.
-    if (options_.graded_layers && !cells.empty())
-        return "SIGMA_LAYERS GRADED is not supported in a checkpoint session or with a hot start "
-               "file yet.";
     for (int i : cells) {
         if (i < 0 || i >= state_.n_cells || state_.xacc_from_surface[i] != 0 ||
             state_.xacc_to_surface[i] != 0)
@@ -2474,6 +2469,13 @@ double SubsurfaceSolver::infiltrationHeadroom(int cell) const noexcept {
     return infiltrationHeadroom(cell, infiltrationStorageDeficit(cell));
 }
 
+double SubsurfaceSolver::sourceIntakeHeadroom(int cell, double end) const noexcept {
+    if (!state_.active || !covers(cell))
+        return 0.0;
+    return infiltrationHeadroom(cell, solvesIntake(cell) ? intakeAllowance(cell, end)
+                                                         : infiltrationStorageDeficit(cell));
+}
+
 double SubsurfaceSolver::columnStorageDeficit(int cell) const noexcept {
     const auto u = static_cast<std::size_t>(cell);
     const double L = std::max(0.0, state_.zs[u] - state_.hg[u]);
@@ -2489,7 +2491,7 @@ double SubsurfaceSolver::columnStorageDeficit(int cell) const noexcept {
 
 bool SubsurfaceSolver::solvesIntake(int cell) const noexcept {
     const auto u = static_cast<std::size_t>(cell);
-    return options_.graded_layers && clock_state_ && !source_owned_[u] &&
+    return options_.graded_layers && clock_state_ &&
            static_cast<GwClosure>(state_.closure[u]) == GwClosure::SIGMA;
 }
 const SubsurfaceSolver::IntakeRow& SubsurfaceSolver::intakeRow(int cell) const noexcept {

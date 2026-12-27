@@ -879,6 +879,9 @@ public:
      * rates.
      */
     double infiltrationHeadroom(int cell) const noexcept;
+    /// The same room (m3) for a reviewed source interval ending at `end` (s): a cell that solves
+    /// its own intake offers what its column could take by then.
+    double sourceIntakeHeadroom(int cell, double end) const noexcept;
     /**
      * @brief Read-only soil/interface rate (m/s) for the actual donor pond head. Group headroom
      * is allocated separately; no front or held rate advances.

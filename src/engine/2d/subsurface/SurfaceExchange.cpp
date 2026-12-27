@@ -130,7 +130,7 @@ std::string SurfaceExchange::plan(const SubsurfaceSolver& gw, double start, doub
     std::map<int, double> headroom;
     std::map<int, long double> remaining, allocated;
     for (const auto& [cell, sum] : demand)
-        remaining[cell] = headroom[cell] = gw.infiltrationHeadroom(cell);
+        remaining[cell] = headroom[cell] = gw.sourceIntakeHeadroom(cell, end);
     for (auto& a : proposed) {
         const int c = a.request.cell;
         const long double scale = demand[c] > headroom[c] ? headroom[c] / demand[c] : 1;
@@ -205,7 +205,7 @@ std::string SurfaceExchange::commit(SubsurfaceSolver& gw,
         receipts.push_back({a.request, start_, end_, x.volume, x.mass});
     }
     for (const auto& [cell, sum] : totals)
-        if (sum > gw.infiltrationHeadroom(cell))
+        if (sum > gw.sourceIntakeHeadroom(cell, end_))
             return "Receiver headroom changed; cancel and recompute source trials before withdrawal.";
 
     // Validation and local preflight allocation precede receiver mutations; receipt
@@ -215,7 +215,7 @@ std::string SurfaceExchange::commit(SubsurfaceSolver& gw,
         gw.retainSourceReceipt(r);
         gw.bookInfiltrationFromSurface(r.request.cell, r.volume);
         gw.state().wetting_front[r.request.cell] += r.volume / gw.state().area[r.request.cell];
-        gw.state().infil_remaining[r.request.cell] = gw.infiltrationHeadroom(r.request.cell);
+        gw.state().infil_remaining[r.request.cell] = gw.sourceIntakeHeadroom(r.request.cell, end_);
         for (int s = 0; s < ns; ++s)
             gw.bookInfiltrationMass(r.request.cell, s, r.mass[s]);
     }

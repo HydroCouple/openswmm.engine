@@ -2266,37 +2266,115 @@ TEST(Aquifer2D, GradedLayersTakeLessThanEqualOnesAndBalance) {
     EXPECT_LT(taken[1], .9 * taken[0]);
 }
 
-TEST(Aquifer2D, GradedLayersAreRefusedInACheckpointSessionAndWithAHotStart) {
-    // Their sources book intake themselves, so the graded column's ground would not be solved.
+TEST(Aquifer2D, GradedLayersResumeFromACheckpointBitForBit) {
+    // A session's sources book the intake, against the room the graded column offers them.
     fs::create_directories(kOutDir);
     auto body = gradedDeck("SIGMA_LAYERS GRADED\n", .1);
-    const fs::path hsf = kOutDir / "graded-refused.hsf";
-    auto hot = openDeck("graded-hot-start",
-                        body + "\n[FILES]\nSAVE HOTSTART \"" + hsf.generic_string() + "\"\n");
-    ASSERT_TRUE(hot.opened);
-    EXPECT_FALSE(run(hot));
-    EXPECT_NE(std::string(swmm_get_last_error_msg(hot.e)).find("SIGMA_LAYERS GRADED"),
-              std::string::npos)
-        << swmm_get_last_error_msg(hot.e);
-    finish(hot);
-
     body.erase(body.find("[JUNCTIONS]"), body.find("[2D_OPTIONS]") - body.find("[JUNCTIONS]"));
-    const fs::path inp = kOutDir / "graded-session.inp", rpt = kOutDir / "graded-session.rpt";
-    std::ofstream(inp) << body;
-    fs::remove(rpt); // a managed session wants a fresh report destination
-    DeckRun r;
-    r.e = swmm_engine_create();
-    SWMM_CheckpointSessionOptions options{};
-    options.struct_size = sizeof options;
-    options.schema_version = 1;
-    options.output = SWMM_CHECKPOINT_OUTPUT_NONE;
-    ASSERT_EQ(swmm_engine_open(r.e, inp.string().c_str(), rpt.string().c_str(), nullptr, nullptr),
-              SWMM_OK);
-    EXPECT_NE(swmm_checkpoint_start_session(r.e, &options), SWMM_OK);
-    EXPECT_NE(std::string(swmm_checkpoint_last_error_msg()).find("SIGMA_LAYERS GRADED"),
-              std::string::npos)
+    const auto session = [&](const std::string& name) {
+        const fs::path inp = kOutDir / (name + ".inp"), rpt = kOutDir / (name + ".rpt");
+        std::ofstream(inp) << body;
+        fs::remove(rpt); // a managed session wants a fresh report destination
+        DeckRun r;
+        r.e = swmm_engine_create();
+        r.eng = static_cast<openswmm::SWMMEngine*>(r.e);
+        SWMM_CheckpointSessionOptions options{};
+        options.struct_size = sizeof options;
+        options.schema_version = 1;
+        options.output = SWMM_CHECKPOINT_OUTPUT_NONE;
+        r.opened = swmm_engine_open(r.e, inp.string().c_str(), rpt.string().c_str(), nullptr,
+                                    nullptr) == SWMM_OK;
+        r.started = swmm_checkpoint_start_session(r.e, &options) == SWMM_OK;
+        EXPECT_TRUE(r.started) << swmm_checkpoint_last_error_msg();
+        return r;
+    };
+    auto whole = session("graded-whole"), resumed = session("graded-resumed");
+    ASSERT_TRUE(whole.started && resumed.started);
+    const auto& a = whole.eng->surfaceRouter2D().subsurface();
+    const auto& b = resumed.eng->surfaceRouter2D().subsurface();
+    double elapsed = 1;
+    for (int k = 0; k < 150; ++k)
+        ASSERT_EQ(swmm_engine_step(whole.e, &elapsed), SWMM_OK)
+            << k << ": " << swmm_get_last_error_msg(whole.e);
+    EXPECT_GT(a.state().led_reject, 0.); // the soil, not the offer, is setting the intake
+    const auto saved = kOutDir / "graded-resume.chk";
+    fs::remove(saved);
+    ASSERT_EQ(swmm_checkpoint_save(whole.e, saved.string().c_str()), SWMM_OK)
         << swmm_checkpoint_last_error_msg();
-    finish(r);
+    ASSERT_EQ(swmm_checkpoint_restore(resumed.e, saved.string().c_str()), SWMM_OK)
+        << swmm_checkpoint_last_error_msg();
+    for (auto e : {whole.e, resumed.e})
+        for (int k = 0; k < 150; ++k)
+            ASSERT_EQ(swmm_engine_step(e, &elapsed), SWMM_OK);
+    EXPECT_EQ(a.state().hg, b.state().hg);
+    EXPECT_EQ(a.state().hu, b.state().hu);
+    EXPECT_EQ(a.state().theta_sigma, b.state().theta_sigma);
+    EXPECT_EQ(a.state().led_infil_in, b.state().led_infil_in);
+    EXPECT_EQ(a.state().led_reject, b.state().led_reject);
+    // A model with equal layers does not read it.
+    const std::string option = "SIGMA_LAYERS GRADED\n";
+    body.erase(body.find(option), option.size());
+    auto equal = session("graded-into-equal");
+    ASSERT_TRUE(equal.started);
+    EXPECT_NE(swmm_checkpoint_restore(equal.e, saved.string().c_str()), SWMM_OK);
+    finish(equal);
+    // To the end of the run, a session takes what an ordinary run of the same column takes.
+    for (int k = 0; k < 400 && swmm_engine_step(whole.e, &elapsed) == SWMM_OK && elapsed > 0; ++k) {
+    }
+    const double in_session = a.state().storage() - a.state().led_init_storage;
+    finish(whole);
+    finish(resumed);
+    auto plain = openDeck("graded-plain", gradedDeck("SIGMA_LAYERS GRADED\n", .1));
+    ASSERT_TRUE(plain.opened);
+    ASSERT_TRUE(run(plain));
+    const auto& s = plain.eng->surfaceRouter2D().subsurface().state();
+    EXPECT_NEAR(in_session, s.storage() - s.led_init_storage,
+                .02 * (s.storage() - s.led_init_storage));
+    finish(plain);
+}
+
+TEST(Aquifer2D, GradedLayersResumeFromAHotStart) {
+    // The layer ratio is found again from the input's starting table, so a continuation of the
+    // same model reads the saved layers on the grid that wrote them.
+    fs::create_directories(kOutDir);
+    const fs::path hsf = kOutDir / "graded-resume.hsf";
+    fs::remove(hsf);
+    auto body = gradedDeck("SIGMA_LAYERS GRADED\n", .1);
+    // A hot start under the independent clock is an engine checkpoint: no results file, and a
+    // network that exchanges with the mesh, or none.
+    body.erase(body.find("[JUNCTIONS]"), body.find("[2D_OPTIONS]") - body.find("[JUNCTIONS]"));
+    const auto open = [&](const std::string& tag, const std::string& files) {
+        const fs::path inp = kOutDir / (tag + ".inp");
+        std::ofstream(inp) << body << "\n[FILES]\n"
+                           << files << " HOTSTART \"" << hsf.generic_string() << "\"\n";
+        DeckRun r;
+        r.e = swmm_engine_create();
+        r.eng = static_cast<openswmm::SWMMEngine*>(r.e);
+        r.opened =
+            swmm_engine_open(r.e, inp.string().c_str(), (kOutDir / (tag + ".rpt")).string().c_str(),
+                             nullptr, nullptr) == SWMM_OK;
+        return r;
+    };
+    auto saved = open("graded-hsf-save", "SAVE");
+    ASSERT_TRUE(saved.opened);
+    ASSERT_TRUE(run(saved)) << swmm_get_last_error_msg(saved.e);
+    ASSERT_EQ(swmm_engine_end(saved.e), SWMM_OK) << swmm_get_last_error_msg(saved.e);
+    saved.started = false;
+    const auto end = saved.eng->surfaceRouter2D().subsurface().state();
+    finish(saved);
+    EXPECT_GT(end.led_infil_in, 0.);
+
+    auto resumed = open("graded-hsf-use", "USE");
+    ASSERT_TRUE(resumed.opened);
+    ASSERT_EQ(swmm_engine_initialize(resumed.e), SWMM_OK) << swmm_get_last_error_msg(resumed.e);
+    ASSERT_EQ(swmm_engine_start(resumed.e, 1), SWMM_OK) << swmm_get_last_error_msg(resumed.e);
+    resumed.started = true;
+    const auto& s = resumed.eng->surfaceRouter2D().subsurface().state();
+    EXPECT_EQ(s.sigma_growth, end.sigma_growth);
+    EXPECT_EQ(s.hg, end.hg);
+    EXPECT_EQ(s.hu, end.hu);
+    EXPECT_EQ(s.theta_sigma, end.theta_sigma);
+    finish(resumed);
 }
 
 TEST(Aquifer2D, AutoBaseStepIsFinerWhenANodeBedExchanges) {
