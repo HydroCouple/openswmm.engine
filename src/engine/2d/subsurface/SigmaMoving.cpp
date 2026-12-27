@@ -245,6 +245,55 @@ struct Soil {
         }
         return u;
     }
+    /// head() of every layer above the bottom one and footHead() of that, with `reach` the head
+    /// range of each layer. The searches are those of find(), a step of each in turn, so that the
+    /// processor works on all of them at once. `near` may be `u`.
+    void heads(int m, const double* se, const double* reach, const double* near, const double* rest,
+               double* u) const {
+        static thread_local std::vector<double> wet, dry;
+        static thread_local std::vector<int> open;
+        wet.resize(m);
+        dry.resize(m);
+        open.clear();
+        for (int j = 0; j < m; ++j) {
+            const double top = 0.5 * reach[j] - entry;
+            if (se[j] >= 1.0 - 1.0e-12) {
+                u[j] = std::max(top, rest[j]);
+                continue;
+            }
+            wet[j] = top;
+            dry[j] = -1.0e6 * length;
+            u[j] = std::clamp(near[j], dry[j], wet[j]);
+            open.push_back(j);
+        }
+        for (int i = 0; i < 60 && !open.empty(); ++i) {
+            std::size_t left = 0;
+            for (std::size_t n = 0; n < open.size(); ++n) {
+                const int j = open[n];
+                double held, rise;
+                if (j + 1 < m) {
+                    const Store at = store(u[j], reach[j]);
+                    held = at.mean, rise = at.slope;
+                } else {
+                    const Foot at = foot(u[j], 0.5 * reach[j]);
+                    held = at.mean, rise = at.slope;
+                }
+                const double miss = held - se[j];
+                if (std::fabs(miss) < 1.0e-11)
+                    continue;
+                (miss > 0.0 ? wet[j] : dry[j]) = u[j];
+                const double top = 0.5 * reach[j] - entry;
+                const double next = rise > 0.0 ? u[j] - miss / rise : wet[j] + 1.0;
+                u[j] = next < wet[j] && next > dry[j]
+                           ? next
+                           : top + length * 1.0e-3 -
+                                 std::sqrt((top - wet[j] + length * 1.0e-3) *
+                                           (top - dry[j] + length * 1.0e-3));
+                open[left++] = j;
+            }
+            open.resize(left);
+        }
+    }
 };
 
 /// Integral-mean conductivity between two heads, given their potentials.
@@ -258,6 +307,7 @@ struct Work {
     std::vector<double> w0, at, nearer, carry, carry_up, carry_dn, carry_L, stretch, flux, res, up,
         dn, dL, store, trial, start, first; // the solve
     std::vector<double> lower, diag, upper, r1, r2;
+    std::vector<double> se, reach, rest, guess; // Soil::heads
     std::vector<Integrals::Value> flow;
 };
 Work& work() {
@@ -345,15 +395,22 @@ static void moveLayers(const soil::Params& p, double* theta, double* edge, doubl
     k.flux.resize(m + 1);
     k.goal.resize(m + 1);
     k.flow.resize(m);
+    for (auto* v : {&k.se, &k.reach, &k.rest, &k.guess})
+        v->resize(m);
     const auto heads = [&](bool first) {
         for (int j = 0; j < m; ++j) {
             const double d = k.z[j + 1] - k.z[j];
-            const double se = std::clamp((k.water[j] / d - s.low) / s.span, 1.0e-6, 1.0);
-            const double near = first ? s.pointHead(se) : k.u[j];
-            const double rest = 0.5 * (k.z[j] + k.z[j + 1]) - L;
-            k.u[j] = j + 1 < m ? s.head(se, slope[j] * d, near, rest)
-                               : s.footHead(se, 0.5 * slope[j] * d, near, rest);
+            k.se[j] = std::clamp((k.water[j] / d - s.low) / s.span, 1.0e-6, 1.0);
+            k.reach[j] = slope[j] * d;
+            k.rest[j] = 0.5 * (k.z[j] + k.z[j + 1]) - L;
         }
+        if (first) {
+            soil::suctionAtSaturationBatch(p, k.se.data(), m, k.guess.data());
+            for (int j = 0; j < m; ++j)
+                k.guess[j] = -k.guess[j];
+        }
+        s.heads(m, k.se.data(), k.reach.data(), first ? k.guess.data() : k.u.data(),
+                k.rest.data(), k.u.data());
     };
     for (int j = 0; j < m; ++j) {
         k.z[j + 1] = edge[j] * L;
@@ -737,17 +794,16 @@ bool advanceMoving(const soil::Params& p, double* theta, double* edge, double* s
                     &k.up, &k.dn, &k.dL})
         v->resize(m + 1);
     k.flow.resize(m);
-    const auto headOf = [&](int j, double L, bool first) {
-        const double d = (edge[j] - (j ? edge[j - 1] : 0.0)) * L;
-        const double se = std::clamp((theta[j] - s.low) / s.span, 1.0e-6, 1.0);
-        const double near = first ? s.pointHead(se) : k.u[j];
-        const double rest = edge[j] * L - 0.5 * d - L;
-        return j + 1 < m ? s.head(se, slope[j] * d, near, rest)
-                         : s.footHead(se, 0.5 * slope[j] * d, near, rest);
+    const auto topHead = [&](double L) {
+        const double d = edge[0] * L;
+        const double se = std::clamp((theta[0] - s.low) / s.span, 1.0e-6, 1.0);
+        const double rest = edge[0] * L - 0.5 * d - L;
+        return m > 1 ? s.head(se, slope[0] * d, s.pointHead(se), rest)
+                     : s.footHead(se, 0.5 * slope[0] * d, s.pointHead(se), rest);
     };
     // Evaporation at the top layer's starting suction, as in the graded column.
     const double stress =
-        soil::feddesStress(std::max(0.0, -headOf(0, st.L_old, true)), st.wilting_suction);
+        soil::feddesStress(std::max(0.0, -topHead(st.L_old)), st.wilting_suction);
     const double et = std::min(std::max(st.q_et, 0.0) * stress,
                                std::max(theta[0] - s.low, 0.0) * edge[0] * st.L_old / st.dt);
     const double offered = std::max(st.q_in, 0.0), steady = -external / st.dt;
@@ -777,9 +833,13 @@ bool advanceMoving(const soil::Params& p, double* theta, double* edge, double* s
         const double below = steady + loss;
         moveLayers(p, theta, edge, slope, m, c.L, step, c.pond + offered * step);
         for (int j = 0; j < m; ++j) {
+            const double d = (edge[j] - (j ? edge[j - 1] : 0.0)) * c.L;
             k.water[j] = theta[j] * (edge[j] - (j ? edge[j - 1] : 0.0)) * c.L;
-            k.u[j] = headOf(j, c.L, false);
+            k.se[j] = std::clamp((theta[j] - s.low) / s.span, 1.0e-6, 1.0);
+            k.reach[j] = slope[j] * d;
+            k.rest[j] = edge[j] * c.L - 0.5 * d - c.L;
         }
+        s.heads(m, k.se.data(), k.reach.data(), k.u.data(), k.rest.data(), k.u.data());
         bool ok = solvePiece(s, p.theta_s, edge, slope, m, zs, step, offered, et, below, c, moved);
         for (int j = 0; ok && j < m; ++j) {
             k.z[j + 1] = edge[j] * c.L;
