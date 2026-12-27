@@ -1590,8 +1590,10 @@ const std::vector<FieldRow>& fieldTable() {
          nullptr},
         {"2D_AQUIFER_OPTIONS", "WILTING_SUCTION", Q::Length, S::Raw, R::Linear,
          "convert2D when authored (AUTO is 150 m)", nullptr},
+        {"2D_AQUIFER_OPTIONS", "TOP_LAYER", Q::Length, S::Raw, R::Linear,
+         "convert2D when authored (AUTO is 0.02 m)", nullptr},
         {"2D_AQUIFER_OPTIONS",
-         "GW_CLOCK GW_BASE_STEP GW_MAX_STEP GW_CHECK_MARGIN ZONE_CLOCKS GW_BINDS_SURFACE_DT GW_BUDGET_FRACTION GW_HEAD_TOLERANCE SOIL_CHAR CLOSURE M_LAYERS GW_FACE_CAP CAPILLARY_DIFF FORCE_CLOSED_FORM DUNNE C_GW C_COL MODE NODE_ENROLMENT LINK_SEEPAGE GW_ET",
+         "GW_CLOCK GW_BASE_STEP GW_MAX_STEP GW_CHECK_MARGIN ZONE_CLOCKS GW_BINDS_SURFACE_DT GW_BUDGET_FRACTION GW_HEAD_TOLERANCE SOIL_CHAR CLOSURE M_LAYERS SIGMA_LAYERS GW_FACE_CAP CAPILLARY_DIFF FORCE_CLOSED_FORM DUNNE C_GW C_COL MODE NODE_ENROLMENT LINK_SEEPAGE GW_ET",
          Q::None, S::Raw, R::None, "seconds, fractions, switches and safety factors", nullptr},
         {"2D_AQUIFER_NODE", "KC", Q::Rainfall, S::Raw, R::Linear,
          "convert2D: GwUnitFactors rate (SubsurfaceSolver.cpp:472)", nullptr},
@@ -2023,6 +2025,8 @@ std::map<std::string, int> convert2D(Context& c) {
         n["2D_AQUIFER"] = k;
         if (A.options.wilting_suction_set)
             n["2D_AQUIFER_OPTIONS"] = c.one(A.options.wilting_suction, Quantity::Length);
+        if (A.options.top_layer_set)
+            n["2D_AQUIFER_OPTIONS"] += c.one(A.options.top_layer, Quantity::Length);
         int kn = 0;
         for (auto& b : A.node_beds)
             kn += c.one(b.Kc, Quantity::Rainfall) + c.one(b.dC, Quantity::Length) +

@@ -28,6 +28,8 @@
 
 #include "SubsurfaceData.hpp"
 
+#include "SigmaColumn.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -59,6 +61,7 @@ void SubsurfaceState::resize(int n, int m) {
     hg.assign(nn, 0.0);
     hu.assign(nn, 0.0);
     theta_sigma.assign(nn * static_cast<std::size_t>(m_layers), 0.0);
+    sigma_growth.assign(nn, 1.0);
 
     q0_last.assign(nn, 0.0);
     qnode_last.assign(nn, 0.0);
@@ -110,10 +113,11 @@ double SubsurfaceState::storage() const noexcept {
         if (closure[u] == static_cast<int8_t>(GwClosure::SIGMA)) {
             const double L = zs[u] - hg[u];
             const double Ldsig = (L > 0.0 ? L : 0.0) * dsig;
+            const sigma::Grid& G = sigma::grid(m_layers, sigma_growth[u]);
             for (int j = 0; j < m_layers; ++j) {
                 col += theta_sigma[static_cast<std::size_t>(j) * static_cast<std::size_t>(n_cells) +
                                    u] *
-                       Ldsig;
+                       (G.equal ? Ldsig : (L > 0.0 ? L : 0.0) * G.d[static_cast<std::size_t>(j)]);
             }
         } else {
             col = hu[u];

@@ -258,6 +258,28 @@ std::string parseAquiferOptionsLine(const std::vector<std::string>& tokens, GwOp
         opts.m_layers = m;
         return {};
     }
+    if (iequals(k, "SIGMA_LAYERS")) {
+        if (!iequals(v, "EQUAL") && !iequals(v, "GRADED"))
+            return input::token_error(ERR_KEYWORD, v,
+                                      "[2D_AQUIFER_OPTIONS] SIGMA_LAYERS (EQUAL or GRADED)");
+        opts.graded_layers = iequals(v, "GRADED");
+        return {};
+    }
+    if (iequals(k, "TOP_LAYER")) {
+        if (iequals(v, "AUTO")) {
+            opts.top_layer = 0.02;
+            opts.top_layer_set = false;
+            return {};
+        }
+        double top = 0.0;
+        if (!num(v, top) || !std::isfinite(top) || !(top > 0.0))
+            return input::token_error(ERR_NUMBER, v,
+                                      "[2D_AQUIFER_OPTIONS] TOP_LAYER (AUTO or a positive "
+                                      "finite project length)");
+        opts.top_layer = top;
+        opts.top_layer_set = true;
+        return {};
+    }
     if (iequals(k, "GW_FACE_CAP")) {
         if (iequals(v, "RATIO"))
             opts.face_cap_ratio = true;
@@ -2102,6 +2124,10 @@ void writeSubsurfaceSections(const SubsurfaceConfig& cfg,
             kv("CLOSURE", gwClosureToken(cfg.options.closure));
         if (cfg.options.m_layers != d.m_layers)
             kv("M_LAYERS", std::to_string(cfg.options.m_layers));
+        if (cfg.options.graded_layers)
+            kv("SIGMA_LAYERS", "GRADED");
+        if (cfg.options.top_layer_set)
+            kv("TOP_LAYER", fmt(cfg.options.top_layer));
         if (cfg.options.capillary_diff != d.capillary_diff)
             kv("CAPILLARY_DIFF", cfg.options.capillary_diff ? "YES" : "NO");
         if (cfg.options.face_cap_ratio != d.face_cap_ratio)

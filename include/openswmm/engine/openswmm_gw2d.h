@@ -356,6 +356,7 @@ SWMM_ENGINE_API int swmm_gw2d_get_species_ledger(SWMM_Engine engine, int species
 
 /**
  * @brief Read one option as text. Keys: SOIL_CHAR, CLOSURE, M_LAYERS,
+ *  SIGMA_LAYERS (EQUAL | GRADED), TOP_LAYER (AUTO | positive project length),
  *  CAPILLARY_DIFF, C_GW, C_COL, FORCE_CLOSED_FORM, MODE, DUNNE, GW_ET,
  *  NODE_ENROLMENT (AUTO | ROWS), LINK_SEEPAGE (DEFAULT | ONE_WAY | TWO_WAY | NONE),
  *  WILTING_SUCTION (AUTO | positive project length), GW_CLOCK, GW_BASE_STEP

@@ -1581,6 +1581,25 @@ private:
                            bool peek);
     double columnStorageDeficit(int cell) const noexcept;
     double infiltrationStorageDeficit(int cell) const noexcept;
+    /// SIGMA_LAYERS GRADED: a cell whose column solve finds its own intake under the pond's
+    /// pressure (sigma::ColumnStep::pond). Cells whose intake a subcatchment source owns keep the
+    /// fixed-flux boundary.
+    bool solvesIntake(int cell) const noexcept;
+    /// For such a cell: most water (m3) its column could take by time t since its last solve, from
+    /// a wetting front at each layer in turn: the room above the layer plus Darcy flow through
+    /// the wetted depth; no faster than the last solve's rate while the soil limited it.
+    double intakeAllowance(int cell, double t) const noexcept;
+    /// A column's state as the allowance reads it, per layer from the ground: room above (m),
+    /// suction (m) and centre depth (m); `front` is the room (m) through the first layer with more
+    /// than 5 % of its span free. Rebuilt when the cell has been updated or its table has moved.
+    struct IntakeRow {
+        double time = -1., head = -1., front = 0.;
+        std::vector<double> room, pull, depth;
+    };
+    const IntakeRow& intakeRow(int cell) const noexcept;
+    std::vector<double> intake_rate_; // m/s the last solve took when the soil limited it, else < 0
+    mutable std::vector<IntakeRow> intake_rows_; // each row written by its own cell only
+    std::vector<double> intake_pond_;            // m, at the last publication
     // ZONE_CLOCKS SPLIT: a cell with an implicit (SIGMA) bulk column, whose two zones may be
     // updated at different times. Every other cell updates both together.
     bool zoneSplit(int cell) const noexcept;

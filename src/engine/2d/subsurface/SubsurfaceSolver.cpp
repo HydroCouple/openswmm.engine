@@ -109,6 +109,9 @@ constexpr int kReservePasses = 8;
 /// Largest table move, in layers, by which an implicit SIGMA trial's balance miss is booked to
 /// the table instead of re-solving the column (fireCell).
 constexpr double kShiftLayers = 1.0e-10;
+/// SIGMA_LAYERS GRADED: largest table-settlement miss (m of water) taken as the column solver's
+/// own noise and booked into the table's storage.
+constexpr double kSolverNoise = 1.0e-7;
 /// Availability share a single face may take of its donor cell per step —
 /// the surface solver's `exchange_beta` idiom, applied to Darcy.
 constexpr double kFaceShare = 0.5;
@@ -358,6 +361,10 @@ std::string SubsurfaceSolver::initialize(const MeshData& mesh, const InertialEdg
         options_.link_seepage = options_.per_subcatch ? GwLinkMode::AUTO : GwLinkMode::TWO_WAY;
     options_.wilting_suction =
         cfg.options.wilting_suction_set ? cfg.options.wilting_suction * uf.length : 150.0;
+    options_.top_layer = cfg.options.top_layer_set ? cfg.options.top_layer * uf.length : 0.02;
+    if (options_.graded_layers && (!options_.independent_clock || !options_.capillary_diff ||
+                                   options_.split_zones || options_.per_subcatch))
+        return "SIGMA_LAYERS GRADED requires MODE MESH, GW_CLOCK INDEPENDENT, CAPILLARY_DIFF YES and ZONE_CLOCKS SHARED.";
     node_beds_ = cfg.node_beds;
     mesh_ = &mesh;
     edges_ = &edges;
@@ -383,8 +390,14 @@ std::string SubsurfaceSolver::initialize(const MeshData& mesh, const InertialEdg
         const double L = std::max(state_.zs[u] - state_.hg[u], 0.0);
         const soil::Params p = paramsOf(i);
         if (static_cast<GwClosure>(state_.closure[u]) == GwClosure::SIGMA) {
-            sigma::seedHydrostatic(p, &state_.theta_sigma[u], state_.m_layers, n, L);
-            state_.hu[u] = sigma::columnStorage(&state_.theta_sigma[u], state_.m_layers, n, L);
+            // The top layer is TOP_LAYER thick at this starting table; the ratio then stays.
+            if (options_.graded_layers && L > 0.0)
+                state_.sigma_growth[u] =
+                    sigma::layerGrowth(state_.m_layers, options_.top_layer / L);
+            const double growth = state_.sigma_growth[u];
+            sigma::seedHydrostatic(p, &state_.theta_sigma[u], state_.m_layers, n, L, growth);
+            state_.hu[u] =
+                sigma::columnStorage(&state_.theta_sigma[u], state_.m_layers, n, L, growth);
         } else {
             state_.hu[u] = soil::equilibriumStorage(p, L);
         }
@@ -566,6 +579,11 @@ double SubsurfaceSolver::columnBound(int i, const soil::Params& p, double L, dou
     const int m = state_.m_layers, n = state_.n_cells;
     constexpr std::size_t kScalars = 12;
     const std::size_t width = static_cast<std::size_t>(m) + kScalars;
+    // SIGMA_LAYERS GRADED: the column is implicit and its update is due when the booked intake
+    // could fill the front layer (clockBudgets), so the wave-speed interval, which collapses as
+    // a thin column fills, does not apply.
+    if (options_.graded_layers)
+        return std::max(options_.c_col, 1.0e-6) * 1.0e30;
     const auto compute = [&] {
         return sigma::columnDtLimit(p, &state_.theta_sigma[static_cast<std::size_t>(i)], m, n, L,
                                     Ldot, options_.c_col);
@@ -2280,6 +2298,9 @@ void SubsurfaceSolver::initTransport(const RowLayoutLite& rows, const GwTranspor
         if (options_.per_subcatch)
             throw std::runtime_error(
                 "LAYERED groundwater transport requires a spatial SIGMA mesh.");
+        if (options_.graded_layers)
+            throw std::runtime_error(
+                "UNSAT_TRANSPORT LAYERED does not support SIGMA_LAYERS GRADED yet.");
         for (int i = 0; i < state_.n_cells; ++i)
             if (covers(i) && static_cast<GwClosure>(state_.closure[i]) != GwClosure::SIGMA)
                 throw std::runtime_error(
@@ -2392,6 +2413,11 @@ void SubsurfaceSolver::bookInfiltrationMass(int cell, int species, double mass) 
 std::string SubsurfaceSolver::configureSourceReceipts(const std::vector<int>& cells) {
     if (sourceReceiptOwnershipBound())
         return "Aquifer source receipts already configured.";
+    // A checkpoint session's or hot start's sources would book intake themselves, without the
+    // ground the graded column solves; graded layers alone are less accurate than equal ones.
+    if (options_.graded_layers && !cells.empty())
+        return "SIGMA_LAYERS GRADED is not supported in a checkpoint session or with a hot start "
+               "file yet.";
     for (int i : cells) {
         if (i < 0 || i >= state_.n_cells || state_.xacc_from_surface[i] != 0 ||
             state_.xacc_to_surface[i] != 0)
@@ -2456,8 +2482,62 @@ double SubsurfaceSolver::columnStorageDeficit(int cell) const noexcept {
     if (cl == GwClosure::ENSLAVED)
         col = soil::equilibriumStorage(paramsOf(cell), L);
     if (cl == GwClosure::SIGMA)
-        col = sigma::columnStorage(&state_.theta_sigma[u], state_.m_layers, state_.n_cells, L);
+        col = sigma::columnStorage(&state_.theta_sigma[u], state_.m_layers, state_.n_cells, L,
+                                   state_.sigma_growth[u]);
     return std::max(0.0, (state_.theta_s[u] * L - col) * state_.area[u]);
+}
+
+bool SubsurfaceSolver::solvesIntake(int cell) const noexcept {
+    const auto u = static_cast<std::size_t>(cell);
+    return options_.graded_layers && clock_state_ && !source_owned_[u] &&
+           static_cast<GwClosure>(state_.closure[u]) == GwClosure::SIGMA;
+}
+const SubsurfaceSolver::IntakeRow& SubsurfaceSolver::intakeRow(int cell) const noexcept {
+    const auto u = static_cast<std::size_t>(cell);
+    const int m = state_.m_layers;
+    IntakeRow& row = intake_rows_[u];
+    if (row.time != cell_completed_[u] || row.head != state_.hg[u]) {
+        const auto p = paramsOf(cell);
+        const sigma::Grid& G = sigma::grid(m, state_.sigma_growth[u]);
+        const double L = std::max(0., state_.zs[u] - state_.hg[u]);
+        row.room.resize(m);
+        row.pull.resize(m);
+        row.depth.resize(m);
+        row.front = -1.;
+        double room = 0.;
+        for (int j = 0; j < m; ++j) {
+            const double theta = state_.theta_sigma[std::size_t(j) * state_.n_cells + u];
+            const double Se = std::clamp((theta - p.theta_r) / (p.theta_s - p.theta_r), 1e-6, 1.0);
+            row.room[j] = room;
+            row.pull[j] = soil::suctionAtSaturation(p, Se);
+            row.depth[j] = std::max(1e-9, L * G.c[j]);
+            const double own = std::max(0., p.theta_s - theta) * L * G.d[j];
+            // The front: the first layer with real room left. An update is due once it could fill.
+            if (row.front < 0. && p.theta_s - theta > 0.05 * (p.theta_s - p.theta_r))
+                row.front = room + own;
+            room += own;
+        }
+        if (row.front < 0.)
+            row.front = room;
+        row.time = cell_completed_[u];
+        row.head = state_.hg[u];
+    }
+    return row;
+}
+double SubsurfaceSolver::intakeAllowance(int cell, double t) const noexcept {
+    const auto u = static_cast<std::size_t>(cell);
+    const int m = state_.m_layers;
+    const IntakeRow& row = intakeRow(cell);
+    const double T = std::max(0., t - cell_completed_[u]);
+    double most = columnStorageDeficit(cell) / state_.area[u];
+    for (int j = 0; j < m; ++j)
+        most =
+            std::min(most, row.room[j] + T * state_.Ks[u] *
+                                             (1. + (intake_pond_[u] + row.pull[j]) / row.depth[j]));
+    // While the soil limited the last solve, it will not take water faster before the next.
+    if (intake_rate_[u] >= 0.)
+        most = std::min(most, intake_rate_[u] * T);
+    return most * state_.area[u];
 }
 
 double SubsurfaceSolver::infiltrationStorageDeficit(int cell) const noexcept {
@@ -2465,10 +2545,16 @@ double SubsurfaceSolver::infiltrationStorageDeficit(int cell) const noexcept {
     double deficit = columnStorageDeficit(cell);
     // Do not promise future drainage from the explicit top layer. Its actual
     // headroom is renewed only after the column has advanced.
-    if (static_cast<GwClosure>(state_.closure[u]) == GwClosure::SIGMA)
-        deficit = std::min(deficit, std::max(0.0, state_.theta_s[u] - state_.theta_sigma[u]) *
+    if (static_cast<GwClosure>(state_.closure[u]) == GwClosure::SIGMA) {
+        const double growth = state_.sigma_growth[u];
+        deficit = std::min(
+            deficit, growth > 1.0 ? std::max(0.0, state_.theta_s[u] - state_.theta_sigma[u]) *
+                                        std::max(0.0, state_.zs[u] - state_.hg[u]) *
+                                        sigma::grid(state_.m_layers, growth).d[0] * state_.area[u]
+                                  : std::max(0.0, state_.theta_s[u] - state_.theta_sigma[u]) *
                                         std::max(0.0, state_.zs[u] - state_.hg[u]) /
                                         state_.m_layers * state_.area[u]);
+    }
     return deficit;
 }
 
@@ -2544,11 +2630,17 @@ void SubsurfaceSolver::publishCellInfiltration(int i, SurfaceStateData& surf, do
     const auto u = static_cast<std::size_t>(i);
     const double A = state_.area[u];
     const bool through = passesIntakeToTable(i);
-    const double remaining =
-        through ? intakeHeadroom(i, infiltrationStorageDeficit(i)) : infiltrationHeadroom(i);
-    state_.infil_remaining[u] = remaining;
     const double pond = u < surf.depth.size() ? std::max(0.0, surf.depth[u]) : 0.0;
+    const bool solved = solvesIntake(i);
+    if (solved)
+        intake_pond_[u] = pond;
+    const double remaining = through  ? intakeHeadroom(i, infiltrationStorageDeficit(i))
+                             : solved ? infiltrationHeadroom(i, intakeAllowance(i, time + interval))
+                                      : infiltrationHeadroom(i);
+    state_.infil_remaining[u] = remaining;
     double rate = remaining > 0.0 ? sourceInfiltrationCapacity(i, pond, interval) : 0.0;
+    if (solved && remaining > 0.0)
+        rate = 1.0e300; // the allowance below is the capacity
     if (through)
         // The table's losses over the interval are not known yet; each booking is
         // limited by intakeHeadroom() instead. A saturated column still conducts Ks.
@@ -2595,7 +2687,10 @@ double SubsurfaceSolver::sourceInfiltrationCapacity(int i, double pond,
             const double Se = std::clamp(
                 (state_.theta_sigma[u] - p.theta_r) / (p.theta_s - p.theta_r), 1e-6, 1.0);
             const double suction = soil::suctionAtSaturation(p, Se);
-            rate = p.Ks * (1.0 + (pond + suction) / (0.5 * L / state_.m_layers));
+            const double growth = state_.sigma_growth[u];
+            const double half = growth > 1.0 ? 0.5 * L * sigma::grid(state_.m_layers, growth).d[0]
+                                             : 0.5 * L / state_.m_layers;
+            rate = p.Ks * (1.0 + (pond + suction) / half);
         } else if (cl == GwClosure::ENSLAVED) {
             rate = p.Ks * (1.0 + pond / L);
         } else {
@@ -2623,7 +2718,8 @@ double SubsurfaceSolver::acceptSurfaceInfiltration(int cell, double requested, b
                         !std::isfinite(state_.infil_capacity[u])))
         return 0.0;
     // Booking changes pending receipts, but not this firing's physical storage.
-    const double deficit = infiltrationStorageDeficit(cell);
+    const double deficit = solvesIntake(cell) ? intakeAllowance(cell, producer_end_)
+                                              : infiltrationStorageDeficit(cell);
     const bool through = passesIntakeToTable(cell);
     // The room after the booking differs only in the surface intake, so the other pending
     // inflows are read once. Zeros are left out: adding them changes no bit of the sum.
@@ -3004,6 +3100,12 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
                                  std::max(0., contact_volume) + future_lid_up;
 
     const double q_in = infil_vol / (A * column_dt); // m/s at the top
+    // SIGMA_LAYERS GRADED: the intake is decided by the update's first column solve and held
+    // through the table settlement, whose trials would otherwise each solve the ground again;
+    // they also repeat that solve's step halving and fallback (sigma::ColumnStep).
+    double fixed_intake = -1.0, fixed_rate = -1.0;
+    int column_level = 0;
+    bool column_lag = false;
     state_.qplus_last[u] = q_in;
     book(state_.led_infil_in, infil_vol);
 
@@ -3041,7 +3143,7 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
         // column solves this face itself; there q0 is the Darcy estimate at
         // the old state, used only by the caps and the table predictor below.
         q0 = sigma::tableFlux(p, &state_.theta_sigma[u], state_.m_layers, n, L0,
-                              options_.capillary_diff);
+                              options_.capillary_diff, state_.sigma_growth[u]);
     } else if (cl == GwClosure::ENSLAVED) {
         q0 = q_in - q_et;
     } else if (L0 > 0.0) {
@@ -3476,6 +3578,13 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
                 cs.transfers = &column_transfers;
             cs.wilting_suction = options_.wilting_suction;
             cs.capillary = options_.capillary_diff;
+            cs.growth = state_.sigma_growth[u];
+            if (solvesIntake(i)) {
+                cs.pond = u < surf.depth.size() ? std::max(0.0, surf.depth[u]) : 0.0;
+                cs.fixed_intake = fixed_intake;
+                cs.start_level = column_level;
+                cs.force_lag = column_lag;
+            }
             cs.courant_bound = false; // dt_limit is not read here
             // Most firings need only one trial, or one trial plus its receipt capture.
             // Avoid preparing unused invariants on those paths.
@@ -3486,6 +3595,14 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
                     sigma::prepareColumn(p, original.data(), state_.m_layers, 1, cs,
                                          column_preparation);
                 sigma::advanceColumn(p, trial.data(), state_.m_layers, 1, cs, column_preparation);
+            }
+            if (cs.pond >= 0.0) {
+                column_level = std::max(column_level, cs.start_level);
+                column_lag = column_lag || cs.force_lag;
+            }
+            if (cs.pond >= 0.0 && fixed_intake < 0.0) {
+                fixed_intake = cs.f_top;
+                fixed_rate = cs.ground_rate;
             }
             if (euler)
                 for (double& theta : trial)
@@ -3650,6 +3767,26 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
                             side = -1;
                         }
                     }
+                    // SIGMA_LAYERS GRADED: the bracket has closed on a jump no larger than the
+                    // column solver's own noise. Keep the trial and put its miss into the table's
+                    // storage, as keepShifted does; prefer the side whose miss thickens the column.
+                    if (std::abs(residual) > tolerance && solvesIntake(i)) {
+                        if (residual < 0.0 && hi != hg1) {
+                            const double other = evaluate(hi);
+                            if (other > 0.0 && other < kSolverNoise) {
+                                hg1 = hi;
+                                residual = other;
+                            } else {
+                                residual = evaluate(hg1);
+                            }
+                        }
+                        const double shifted = hg1 - residual / ts;
+                        if (std::abs(residual) < kSolverNoise && shifted > 0.0 && shifted < zs) {
+                            solved_height = hg1;
+                            hg1 = shifted;
+                            residual = 0.0;
+                        }
+                    }
                     if (std::abs(residual) > tolerance)
                         throw std::runtime_error(
                             "SIGMA table/column water settlement did not converge.");
@@ -3680,10 +3817,13 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
         for (int j = 0; j < state_.m_layers; ++j)
             state_.theta_sigma[static_cast<std::size_t>(j) * n + u] = trial[j];
         rejected = cs.rejected;
+        if (solvesIntake(i))
+            intake_rate_[u] = fixed_rate;
         state_.et_stress[u] = et_boundary ? cs.et_stress : std::numeric_limits<double>::quiet_NaN();
         state_.qet_last[u] = cs.et_taken;
         book(state_.led_et, cs.et_taken * A * column_dt);
-        state_.hu[u] = sigma::columnStorage(trial.data(), state_.m_layers, 1, zs - hg1);
+        state_.hu[u] = sigma::columnStorage(trial.data(), state_.m_layers, 1, zs - hg1,
+                                            state_.sigma_growth[u]);
     } else if (cl == GwClosure::ENSLAVED) {
         // No state to advance — the column IS its equilibrium. Rejection is
         // whatever the (now saturated) table cannot accept.
@@ -5987,8 +6127,9 @@ std::string SubsurfaceSolver::rk2ProfileError() const {
                 if (!std::isfinite(theta) || theta < state_.theta_r[i] || theta > state_.theta_s[i])
                     return "Coupled RK2 SIGMA water content is inadmissible.";
             }
-            const double water = sigma::columnStorage(&state_.theta_sigma[i], state_.m_layers,
-                                                      state_.n_cells, state_.zs[i] - state_.hg[i]);
+            const double water =
+                sigma::columnStorage(&state_.theta_sigma[i], state_.m_layers, state_.n_cells,
+                                     state_.zs[i] - state_.hg[i], state_.sigma_growth[i]);
             if (!std::isfinite(state_.hu[i]) ||
                 std::abs(state_.hu[i] - water) > 1e-12 * std::max(1., std::abs(water)))
                 return "Coupled RK2 SIGMA bulk water differs from its layer inventories.";

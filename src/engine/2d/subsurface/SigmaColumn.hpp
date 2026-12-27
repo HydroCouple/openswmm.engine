@@ -97,6 +97,20 @@ namespace openswmm::twoD::sigma {
 /// nonlinear table solver requests these only for its final accepted sweep.
 /// Separate phase records retain redistribution through compression/support;
 /// transport never reconstructs gravity or replays rejected table trials.
+/// Layer geometry as fractions of the column, layer 0 at the ground. Each layer is `growth` times
+/// as thick as the one above it; 1 gives equal layers (`SIGMA_LAYERS EQUAL`).
+struct Grid {
+    bool equal = true;
+    std::vector<double> d, c, e; ///< thickness, centre, upper edge (m+1)
+};
+/// The geometry of an m-layer column. The reference is to a per-thread value that the next call
+/// with other arguments overwrites. No validation: m > 0, growth >= 1.
+const Grid& grid(int m, double growth);
+/// The growth ratio that makes the top layer `top_fraction` of an m-layer column, or 1 (equal
+/// layers) when equal layers are already that thin (`top_fraction * m >= 1`) or the fraction is
+/// not positive.
+double layerGrowth(int m, double top_fraction) noexcept;
+
 struct ColumnTransfers {
     double old_length = 0, new_length = 0, infiltration = 0, evaporation = 0;
     std::vector<double> old_water, new_water, faces, compression, support, grid, contacts;
@@ -120,6 +134,22 @@ struct ColumnStep {
     /// Capillary column: lower bound on the solved table flux (m/s): what the table can supply
     /// upward (0 for an empty table), under every GW_ET mode.
     double q0_min = -1.0e300;
+    double growth = 1.0; ///< layer growth ratio (see Grid); 1 = equal layers
+    /// Capillary column, >= 0: water depth on the ground (m). The solve then finds the intake:
+    /// all of `q_in`, or what the ground takes at the pond's end-of-step pressure if that is
+    /// less; the rest is `rejected`. < 0 keeps the fixed-flux top boundary.
+    double pond = -1.0;
+    /// With `pond`: >= 0 holds the intake (m/s) at this value and the ground is not solved. A
+    /// caller that solves the same step again for another table height passes back the first
+    /// solve's `f_top`, so its trials differ only through the table.
+    double fixed_intake = -1.0;
+    /// With `pond`, in and out: the step halving the solve starts at, and whether every piece
+    /// uses the lagged-conductivity solve. Passed back like `fixed_intake`, so later trials
+    /// follow the first one's path.
+    int start_level = 0;
+    bool force_lag = false;
+    double ground_rate =
+        -1.0;               ///< out, with `pond`: intake (m/s) when the soil limited it, else < 0
     bool capillary = false; ///< CAPILLARY_DIFF: the implicit capillary (Darcy) column
     /// false leaves `dt_limit` at its default: the bound costs 2m retention inverses, a third
     /// of a firing on Bellinge, and the cell kernel does not read it.
@@ -218,12 +248,13 @@ void advanceColumn(const soil::Params& p, double* theta, int m, int stride, Colu
  * @param[in] L Finite column thickness in m.
  * @param[in] Ldot Finite column-thickness rate in m/s, positive for a falling table.
  * @param[in] c_col Finite Courant factor, numerically floored at 1e-6.
+ * @param[in] growth Layer growth ratio (see Grid); 1 = equal layers.
  * @return Interval in s, with L floored at 1e-3 m; a near-zero total celerity
  * leaves the large 1e30 s sentinel scaled by c_col.
  * @note No bounds/physical validation, allocation, state advancement or stored references.
  */
 double columnDtLimit(const soil::Params& p, const double* theta, int m, int stride, double L,
-                     double Ldot, double c_col) noexcept;
+                     double Ldot, double c_col, double growth = 1.0) noexcept;
 
 /**
  * @brief Physical flux across the water table, `q₀_phys` (m/s, positive down).
@@ -243,10 +274,11 @@ double columnDtLimit(const soil::Params& p, const double* theta, int m, int stri
  * @param[in] stride Strictly positive distance in doubles between layers.
  * @param[in] L Column thickness, m.
  * @param[in] capillary Whether the column carries capillary diffusion (`CAPILLARY_DIFF`).
+ * @param[in] growth Layer growth ratio (see Grid); 1 = equal layers.
  * @return Flux in m/s, before the caller's availability caps. No allocation or stored state.
  */
 double tableFlux(const soil::Params& p, const double* theta, int m, int stride, double L,
-                 bool capillary) noexcept;
+                 bool capillary, double growth = 1.0) noexcept;
 
 /**
  * @brief Seed a column to hydrostatic equilibrium above a table at depth `L`.
@@ -258,11 +290,13 @@ double tableFlux(const soil::Params& p, const double* theta, int m, int stride, 
  * @param[in] stride Strictly positive distance in doubles between layers; 1 packed or n_cells
  * for a layer-major SoA.
  * @param[in] L Finite column thickness in m.
+ * @param[in] growth Layer growth ratio (see Grid); 1 = equal layers.
  * @post Sets each layer's center water content using its height above the table; negative L
  * clamps to zero. Caller owns the array; no allocation or validation, and no other state is
  * updated.
  */
-void seedHydrostatic(const soil::Params& p, double* theta, int m, int stride, double L) noexcept;
+void seedHydrostatic(const soil::Params& p, double* theta, int m, int stride, double L,
+                     double growth = 1.0) noexcept;
 
 /**
  * @brief Total water in the column (m of water) — `Σ θ_j·L·Δσ`.
@@ -272,10 +306,12 @@ void seedHydrostatic(const soil::Params& p, double* theta, int m, int stride, do
  * @param[in] m Strictly positive layer count.
  * @param[in] stride Strictly positive distance in doubles between layers.
  * @param[in] L Finite column thickness, m; negative thickness clamps to zero.
+ * @param[in] growth Layer growth ratio (see Grid); 1 = equal layers.
  * @return Summed water storage in metres of water. Read-only, no allocation/validation; contents
  * are not clamped to residual/saturation here.
  */
-double columnStorage(const double* theta, int m, int stride, double L) noexcept;
+double columnStorage(const double* theta, int m, int stride, double L,
+                     double growth = 1.0) noexcept;
 
 } // namespace openswmm::twoD::sigma
 

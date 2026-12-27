@@ -9896,6 +9896,10 @@ void SWMMEngine::fillSurfaceSnapshot(SimulationSnapshot& snap) const noexcept {
                 snap.gw2d_closure[c] = static_cast<int>(g.closure[c]);
             snap.gw2d_m_layers = g.m_layers;
             snap.gw2d_theta_sigma = g.theta_sigma;
+            if (surface_router_.subsurface().options().graded_layers)
+                snap.gw2d_sigma_growth = g.sigma_growth;
+            else
+                snap.gw2d_sigma_growth.clear();
             snap.gw2d_ledger = {g.led_recharge,
                                 g.led_lateral,
                                 g.led_deep,
@@ -9952,6 +9956,7 @@ void SWMMEngine::fillSurfaceSnapshot(SimulationSnapshot& snap) const noexcept {
             snap.gw2d_bed_elev.clear();
             snap.gw2d_closure.clear();
             snap.gw2d_theta_sigma.clear();
+            snap.gw2d_sigma_growth.clear();
             snap.gw2d_m_layers = 0;
             snap.gw2d_ledger.clear();
             snap.gw2d_bed_exchange_cum.clear();

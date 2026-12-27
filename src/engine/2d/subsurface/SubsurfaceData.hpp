@@ -161,6 +161,13 @@ struct GwOptions {
     SoilChar soil_char = SoilChar::RUSSO;
     GwClosure closure = GwClosure::AUTO;
     int m_layers = 8; ///< σ layers under closure B (global default)
+    /// SIGMA_LAYERS GRADED: each SIGMA column's layers grow in thickness from a top layer of
+    /// `top_layer`, and the capillary column solves the ground under the pond's pressure. EQUAL
+    /// (default) keeps equal layers and the fixed-flux top boundary.
+    bool graded_layers = false;
+    double top_layer =
+        0.02; ///< TOP_LAYER: automatic SI default; authored values are project lengths
+    bool top_layer_set = false;
     /// Closure B: the implicit capillary (Darcy) column, default since 2026-11-19 (S2); NO keeps
     /// the explicit gravity-only (kinematic) column.
     bool capillary_diff = true;
@@ -259,6 +266,9 @@ struct SubsurfaceState {
     /// so a fixed-layer sweep walks contiguous cells and vectorizes ACROSS
     /// columns (the σ pivot's key win over the draft's per-cell MOC column).
     std::vector<double> theta_sigma;
+    /// Closure B: each layer's thickness over that of the layer above it (sigma::Grid), fixed for
+    /// the run. 1 = equal layers.
+    std::vector<double> sigma_growth;
 
     // ---- per-firing diagnostics + transport donors ------------------------
     std::vector<double> q0_last;    ///< recharge (m/s), + down, − capillary rise

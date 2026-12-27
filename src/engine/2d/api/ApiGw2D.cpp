@@ -272,6 +272,10 @@ SWMM_ENGINE_API int swmm_gw2d_option_get(SWMM_Engine engine, const char* key, ch
         v = gwClosureToken(o.closure);
     else if (ieq(key, "M_LAYERS"))
         v = std::to_string(o.m_layers);
+    else if (ieq(key, "SIGMA_LAYERS"))
+        v = o.graded_layers ? "GRADED" : "EQUAL";
+    else if (ieq(key, "TOP_LAYER"))
+        v = o.top_layer_set ? num(o.top_layer) : "AUTO";
     else if (ieq(key, "CAPILLARY_DIFF"))
         v = yn(o.capillary_diff);
     else if (ieq(key, "GW_FACE_CAP"))

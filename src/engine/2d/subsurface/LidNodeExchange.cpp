@@ -1011,8 +1011,8 @@ RichardsBedAcceptance acceptRichardsBedsAcrossSteps(SubsurfaceSolver& gw, Surfac
     const auto storage = [](const SubsurfaceState& s, int i) {
         double unsat = s.hu[i];
         if (static_cast<GwClosure>(s.closure[i]) == GwClosure::SIGMA)
-            unsat =
-                sigma::columnStorage(&s.theta_sigma[i], s.m_layers, s.n_cells, s.zs[i] - s.hg[i]);
+            unsat = sigma::columnStorage(&s.theta_sigma[i], s.m_layers, s.n_cells,
+                                         s.zs[i] - s.hg[i], s.sigma_growth[i]);
         return (s.theta_s[i] * s.hg[i] + unsat) * s.area[i];
     };
     long double scale = 1, balance = 0;

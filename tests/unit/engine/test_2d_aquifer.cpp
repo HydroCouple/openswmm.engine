@@ -2158,6 +2158,147 @@ TEST(Aquifer2D, SplitZonesUpdateTogetherInACheckpointSessionAndResumeBitForBit) 
     finish(resumed);
 }
 
+// Bellinge's soil over a table 2 m down, as the infiltration accuracy study's columns
+// (tests/output/gw_infiltration_accuracy_2026-12-26).
+std::string gradedDeck(const std::string& options, double pond) {
+    return deck("[2D_AQUIFER_OPTIONS]\nGW_CLOCK INDEPENDENT\nCLOSURE SIGMA\n"
+                "SOIL_CHAR VAN_GENUCHTEN\nNODE_ENROLMENT ROWS\nLINK_SEEPAGE NONE\n" +
+                    options + "\n[2D_AQUIFER]\n* 2.6 5 0.41 0.095 1.9 N 1.31 HG0 3\n\n",
+                "", pond, 50.);
+}
+
+TEST(Aquifer2D, GradedLayersOptionRoundTripsAndNamesWhatItNeeds) {
+    auto r = openDeck("graded-options", gradedDeck("", 0.));
+    ASSERT_TRUE(r.opened);
+    char value[64]{};
+    ASSERT_EQ(swmm_gw2d_option_get(r.e, "SIGMA_LAYERS", value, sizeof(value)), SWMM_OK);
+    EXPECT_STREQ(value, "EQUAL");
+    ASSERT_EQ(swmm_gw2d_option_get(r.e, "TOP_LAYER", value, sizeof(value)), SWMM_OK);
+    EXPECT_STREQ(value, "AUTO");
+    EXPECT_NE(swmm_gw2d_option_set(r.e, "SIGMA_LAYERS", "FINE"), SWMM_OK);
+    EXPECT_NE(swmm_gw2d_option_set(r.e, "TOP_LAYER", "0"), SWMM_OK);
+    EXPECT_NE(swmm_gw2d_option_set(r.e, "TOP_LAYER", "nan"), SWMM_OK);
+    ASSERT_EQ(swmm_gw2d_option_set(r.e, "SIGMA_LAYERS", "GRADED"), SWMM_OK);
+    ASSERT_EQ(swmm_gw2d_option_set(r.e, "TOP_LAYER", "0.012500000000000001"), SWMM_OK);
+    const auto path = kOutDir / "graded-options-saved.inp";
+    ASSERT_EQ(swmm_model_write(r.e, path.string().c_str()), SWMM_OK);
+    auto again = openDeck("graded-options-reopened", readAll(path));
+    ASSERT_TRUE(again.opened);
+    for (const char* key : {"SIGMA_LAYERS", "TOP_LAYER"}) {
+        char original[64]{};
+        ASSERT_EQ(swmm_gw2d_option_get(r.e, key, original, sizeof(original)), SWMM_OK);
+        ASSERT_EQ(swmm_gw2d_option_get(again.e, key, value, sizeof(value)), SWMM_OK);
+        EXPECT_STREQ(original, value) << key;
+    }
+    finish(again);
+    finish(r);
+
+    // The graded column is the implicit one under the independent clock, zones together.
+    for (const char* missing :
+         {"GW_CLOCK SHARED\n", "CAPILLARY_DIFF NO\n", "ZONE_CLOCKS SPLIT\n"}) {
+        auto bad = openDeck("graded-needs",
+                            gradedDeck(std::string("SIGMA_LAYERS GRADED\n") + missing, 0.));
+        ASSERT_TRUE(bad.opened) << missing;
+        EXPECT_FALSE(run(bad)) << missing;
+        finish(bad);
+    }
+}
+
+TEST(Aquifer2D, GradedLayersStartTwoCentimetresThickAndKeepAColumnAtRest) {
+    // No pond over hydrostatic columns: nothing moves, exactly.
+    for (const char* layers : {"M_LAYERS 8\n", "M_LAYERS 16\n", "M_LAYERS 8\nTOP_LAYER 0.3\n"}) {
+        auto r =
+            openDeck("graded-rest",
+                     gradedDeck(std::string("SIGMA_LAYERS GRADED\nGW_MAX_STEP 16\n") + layers, 0.));
+        ASSERT_TRUE(r.opened);
+        ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+        ASSERT_EQ(swmm_engine_start(r.e, 1), SWMM_OK);
+        r.started = true;
+        const auto& s = r.eng->surfaceRouter2D().subsurface().state();
+        const bool thick = std::string(layers).find("TOP_LAYER") != std::string::npos;
+        for (int i = 0; i < s.n_cells; ++i) {
+            const auto& g = openswmm::twoD::sigma::grid(s.m_layers, s.sigma_growth[i]);
+            // 8 equal layers of a 2 m column are 25 cm: already thinner than a 30 cm top layer.
+            EXPECT_EQ(g.equal, thick) << layers;
+            if (!thick)
+                EXPECT_NEAR(g.d[0] * (s.zs[i] - s.hg[i]), 0.02, 1e-12) << layers;
+        }
+        const auto hg = s.hg, hu = s.hu, theta = s.theta_sigma;
+        double elapsed = 0;
+        while (swmm_engine_step(r.e, &elapsed) == SWMM_OK && elapsed > 0) {
+        }
+        for (std::size_t i = 0; i < hg.size(); ++i) {
+            EXPECT_NEAR(s.hg[i], hg[i], 1e-12) << layers << i;
+            EXPECT_NEAR(s.hu[i], hu[i], 1e-12) << layers << i;
+        }
+        for (std::size_t k = 0; k < theta.size(); ++k)
+            EXPECT_NEAR(s.theta_sigma[k], theta[k], 1e-12) << layers << k;
+        finish(r);
+    }
+}
+
+TEST(Aquifer2D, GradedLayersTakeLessThanEqualOnesAndBalance) {
+    // A 10 cm pond for half an hour. Eight equal 25 cm layers take in too much (the study's
+    // finding); graded ones take less, hand back what the ground refused, and lose no water.
+    double taken[2]{};
+    for (const bool graded : {false, true}) {
+        auto r = openDeck(graded ? "graded-pond" : "equal-pond",
+                          gradedDeck(graded ? "SIGMA_LAYERS GRADED\n" : "", .1));
+        ASSERT_TRUE(r.opened);
+        ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+        ASSERT_EQ(swmm_engine_start(r.e, 1), SWMM_OK);
+        r.started = true;
+        const auto& s = r.eng->surfaceRouter2D().subsurface().state();
+        const double before = s.storage(), residual0 = s.continuityResidual();
+        double elapsed = 0;
+        while (swmm_engine_step(r.e, &elapsed) == SWMM_OK && elapsed > 0) {
+        }
+        taken[graded] = s.led_infil_in - s.led_reject;
+        EXPECT_GT(taken[graded], 0.);
+        EXPECT_NEAR(s.continuityResidual(), residual0, 1e-12 * before) << graded;
+        EXPECT_NEAR(s.storage() - before, taken[graded], 1e-12 * before) << graded;
+        for (double theta : s.theta_sigma) {
+            EXPECT_GE(theta, .095 - 1e-12);
+            EXPECT_LE(theta, .41 + 1e-12);
+        }
+        finish(r);
+    }
+    EXPECT_LT(taken[1], .9 * taken[0]);
+}
+
+TEST(Aquifer2D, GradedLayersAreRefusedInACheckpointSessionAndWithAHotStart) {
+    // Their sources book intake themselves, so the graded column's ground would not be solved.
+    fs::create_directories(kOutDir);
+    auto body = gradedDeck("SIGMA_LAYERS GRADED\n", .1);
+    const fs::path hsf = kOutDir / "graded-refused.hsf";
+    auto hot = openDeck("graded-hot-start",
+                        body + "\n[FILES]\nSAVE HOTSTART \"" + hsf.generic_string() + "\"\n");
+    ASSERT_TRUE(hot.opened);
+    EXPECT_FALSE(run(hot));
+    EXPECT_NE(std::string(swmm_get_last_error_msg(hot.e)).find("SIGMA_LAYERS GRADED"),
+              std::string::npos)
+        << swmm_get_last_error_msg(hot.e);
+    finish(hot);
+
+    body.erase(body.find("[JUNCTIONS]"), body.find("[2D_OPTIONS]") - body.find("[JUNCTIONS]"));
+    const fs::path inp = kOutDir / "graded-session.inp", rpt = kOutDir / "graded-session.rpt";
+    std::ofstream(inp) << body;
+    fs::remove(rpt); // a managed session wants a fresh report destination
+    DeckRun r;
+    r.e = swmm_engine_create();
+    SWMM_CheckpointSessionOptions options{};
+    options.struct_size = sizeof options;
+    options.schema_version = 1;
+    options.output = SWMM_CHECKPOINT_OUTPUT_NONE;
+    ASSERT_EQ(swmm_engine_open(r.e, inp.string().c_str(), rpt.string().c_str(), nullptr, nullptr),
+              SWMM_OK);
+    EXPECT_NE(swmm_checkpoint_start_session(r.e, &options), SWMM_OK);
+    EXPECT_NE(std::string(swmm_checkpoint_last_error_msg()).find("SIGMA_LAYERS GRADED"),
+              std::string::npos)
+        << swmm_checkpoint_last_error_msg();
+    finish(r);
+}
+
 TEST(Aquifer2D, AutoBaseStepIsFinerWhenANodeBedExchanges) {
     // GW_BASE_STEP AUTO: 0.125 s with an exchanging node bed, 1 s otherwise,
     // and an authored value always wins. Only the authored value is written.

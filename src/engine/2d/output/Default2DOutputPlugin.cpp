@@ -1881,6 +1881,23 @@ void Default2DOutputPlugin::createGroundwaterDatasets(const SimulationSnapshot& 
         H5Dclose(ds);
         H5Sclose(space);
     }
+    // SIGMA_LAYERS GRADED: the layer thicknesses a reader needs for Mesh2_face_gw_theta_sigma.
+    // Layer j of an m-layer column spans growth^j / (1 + growth + ... + growth^(m-1)) of it.
+    if (snap.gw2d_sigma_growth.size() == static_cast<std::size_t>(n_faces_)) {
+        hid_t space = H5Screate_simple(1, &n_faces_, nullptr);
+        hid_t ds = io::createHdf5Dataset(file_id_, "Mesh2_face_gw_sigma_growth", H5T_NATIVE_DOUBLE,
+                                         space, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+        checkpointWriteStatus(H5Dwrite(ds, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT,
+                                       snap.gw2d_sigma_growth.data()));
+        attachDimensions(ds, {kFaceDim});
+        writeStringAttr(ds, "long_name",
+                        "soil layer thickness over that of the layer above it (1 = equal layers)");
+        writeStringAttr(ds, "units", "1");
+        writeStringAttr(ds, "mesh", "Mesh2");
+        writeStringAttr(ds, "location", "face");
+        H5Dclose(ds);
+        H5Sclose(space);
+    }
     // T7.5: the transported tuple. `[time, species, face]` concentrations
     // for each zone, and a per-species ledger — the species twin of the
     // water's `groundwater_ledger`, written to the same cadence.

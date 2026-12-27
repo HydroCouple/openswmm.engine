@@ -510,6 +510,11 @@ struct SimulationSnapshot {
     // level is the deepest); a green half of a coarse leaf is -(level + 1). Empty when AMR is
     // OFF, so the output plugin writes Mesh2_face_level only for a dynamic run.
     std::vector<int8_t> surface_level;
+    // Appended for plugin-ABI compatibility: SIGMA_LAYERS GRADED. Per face, each soil layer's
+    // thickness over that of the layer above it; 1 where the column has equal layers. Static.
+    // Empty under SIGMA_LAYERS EQUAL, so the output plugin writes Mesh2_face_gw_sigma_growth
+    // only for a graded run.
+    std::vector<double> gw2d_sigma_growth;
 };
 
 } /* namespace openswmm */

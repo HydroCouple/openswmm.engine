@@ -74,11 +74,13 @@ inline double at(const double* t, int j, int stride) noexcept {
  * @param[out] overflow Water cascaded out of the bottom layer to the table, m.
  * @param[out] draw Water drawn up from the table, m.
  */
-void settleLayerBounds(std::vector<double>& w, int m, double w_max, double w_min,
-                       ColumnTransfers* r, double& overflow, double& draw) noexcept {
+void settleLayerBounds(std::vector<double>& w, int m, double th_max, double th_min,
+                       const double* dz, ColumnTransfers* r, double& overflow,
+                       double& draw) noexcept {
     double carry = 0.0;
     for (int j = 0; j < m; ++j) {
         double wj = w[static_cast<std::size_t>(j)] + carry;
+        const double w_max = th_max * dz[j];
         carry = 0.0;
         if (wj > w_max) {
             carry = wj - w_max;
@@ -96,6 +98,7 @@ void settleLayerBounds(std::vector<double>& w, int m, double w_max, double w_min
     draw = 0.0;
     for (int j = m - 1; j >= 0; --j) {
         double wj = w[static_cast<std::size_t>(j)] - draw;
+        const double w_min = th_min * dz[j];
         draw = 0.0;
         if (wj < w_min) {
             draw = w_min - wj;
@@ -116,11 +119,18 @@ void settleLayerBounds(std::vector<double>& w, int m, double w_max, double w_min
 /// and the lower bound on the solved table flux.
 struct ImplicitForcing {
     double top = 0.0, q0_min = -1.0e300;
+    bool ponded = false; ///< the ground is at the pond's pressure, between nothing and `offered`
+    double offered = 0.0, pond = 0.0, et = 0.0;
+    bool ground = false; ///< called by solveGround: pressurised layers take their own (zero) slopes
+    bool lag = false;    ///< conductivities held at the start of the step
 };
 
 /// Work of the S2 solves of one step.
 struct ImplicitTotals {
     int solves = 0, iterations = 0;
+    double psi0 = 0.0, flux0 = 0.0;
+    bool limited = false; ///< the soil, not the offer, set the intake
+    bool lagged = false;  ///< a piece used the lagged-conductivity solve
 };
 
 constexpr int kNewtonIterations = 40;
@@ -168,7 +178,8 @@ constexpr double kSlopeOffset = 1.0e-8;
  * @param[in,out] totals Solve and iteration counts, added to.
  * @return Whether the residual converged. The step is applied either way.
  */
-bool implicitSolve(const soil::Params& p, int m, double dz, double h, const ImplicitForcing& f,
+bool implicitSolve(const soil::Params& p, int m, const double* dz, const double* gap,
+                   const double* rest_height, double h, const ImplicitForcing& f,
                    std::vector<double>& w, std::vector<double>& faces,
                    ImplicitTotals& totals) noexcept {
     struct Work {
@@ -219,10 +230,11 @@ bool implicitSolve(const soil::Params& p, int m, double dz, double h, const Impl
             const soil::Curve& c = s.curves[j];
             se[j] = c.Se;
             const soil::Curve& slope = psi[j] < kSlopeOffset ? slope_sat : c;
-            dse[j] = slope.dSe;
+            const bool pressed = f.ground && psi[j] < 0.0;
+            dse[j] = pressed ? 0.0 : slope.dSe;
             if (psi[j] < kSuctionCap) {
                 k[j] = p.Ks * c.Kr;
-                dk[j] = p.Ks * slope.dKr;
+                dk[j] = pressed || f.lag ? 0.0 : p.Ks * slope.dKr;
             } else {
                 k[j] = k_cap;
                 dk[j] = 0.0;
@@ -242,12 +254,12 @@ bool implicitSolve(const soil::Params& p, int m, double dz, double h, const Impl
     };
     s.need.clear();
     for (int j = 0; j < m; ++j) {
-        const double se = std::max((w[j] / dz - p.theta_r) / span, 0.0);
+        const double se = std::max((w[j] / dz[j] - p.theta_r) / span, 0.0);
         if (se >= 1.0 - 1.0e-12) {
             // A saturated layer starts at the suction nearest rest it can hold: air entry, or
             // its height above the table when that is less.
             s.sat[j] = 1.0;
-            s.psi[j] = std::min(entry, dz * (static_cast<double>(m - j) - 0.5));
+            s.psi[j] = std::min(entry, rest_height[j]);
         } else {
             s.sat[j] = se;
             s.need.push_back(j);
@@ -255,6 +267,9 @@ bool implicitSolve(const soil::Params& p, int m, double dz, double h, const Impl
     }
     invertListed(s.sat, s.psi);
     lawBatch(s.psi, s.k, s.dk, s.dse, s.se_out);
+    static thread_local std::vector<double> k_start;
+    if (f.lag)
+        k_start = s.k;
 
     bool converged = false;
     // The table face's bound is held on one branch through a Newton pass, chosen from the
@@ -263,28 +278,39 @@ bool implicitSolve(const soil::Params& p, int m, double dz, double h, const Impl
     // switching branch every iterate there cycles.
     bool clamped = false;
     double darcy = 0.0;
+    bool top_free = false;
+    const double ga = 2.0 * p.Ks / dz[0]; // conductance of the half layer under the ground
     const auto held = [&](const std::vector<double>& sat, int j) {
         return sat[j] <= 0.0 && s.res[j] > 0.0;
     };
     // The residual of a state whose conductivities `k` the law pass already holds.
     const auto evaluate = [&](const std::vector<double>& sat, const std::vector<double>& psi,
-                              const std::vector<double>& k) {
+                              const std::vector<double>& k_now) {
+        const std::vector<double>& k = f.lag ? k_start : k_now;
         for (int j = 0; j < m; ++j)
             s.ph[j] = std::min(psi[j], kSuctionCap);
-        s.flux[0] = f.top;
+        if (f.ponded) {
+            // One relation, continuous in the state: the ground at the pond's end-of-step pressure,
+            // held between nothing and all that was offered.
+            const double driven = (p.Ks + ga * (f.pond + f.offered * h + s.ph[0])) / (1.0 + ga * h);
+            top_free = driven > 0.0 && driven < f.offered;
+            s.flux[0] = std::clamp(driven, 0.0, f.offered) - f.et;
+        } else {
+            s.flux[0] = f.top;
+        }
         for (int j = 1; j < m; ++j)
-            s.flux[j] = 0.5 * (k[j - 1] + k[j]) * (1.0 + (s.ph[j] - s.ph[j - 1]) / dz);
-        darcy = 0.5 * (k[m - 1] + p.Ks) * (1.0 - 2.0 * s.ph[m - 1] / dz);
+            s.flux[j] = 0.5 * (k[j - 1] + k[j]) * (1.0 + (s.ph[j] - s.ph[j - 1]) / gap[j]);
+        darcy = 0.5 * (k[m - 1] + p.Ks) * (1.0 - 2.0 * s.ph[m - 1] / dz[m - 1]);
         s.flux[n] = clamped ? f.q0_min : darcy;
         for (int j = 0; j < m; ++j)
-            s.res[j] = (p.theta_r + span * sat[j]) * dz - w[j] - h * (s.flux[j] - s.flux[j + 1]);
+            s.res[j] = (p.theta_r + span * sat[j]) * dz[j] - w[j] - h * (s.flux[j] - s.flux[j + 1]);
         double sum = 0.0;
         converged = true;
         for (int j = 0; j < m; ++j) {
             if (held(sat, j))
                 continue;
             sum += s.res[j] * s.res[j];
-            const double scale = (p.theta_r + span * sat[j]) * dz + std::fabs(w[j]) +
+            const double scale = (p.theta_r + span * sat[j]) * dz[j] + std::fabs(w[j]) +
                                  h * (std::fabs(s.flux[j]) + std::fabs(s.flux[j + 1]));
             if (!(std::fabs(s.res[j]) <= kResidualTolerance * scale))
                 converged = false;
@@ -298,12 +324,12 @@ bool implicitSolve(const soil::Params& p, int m, double dz, double h, const Impl
             // s.dk[j] is dK/dψ at the capped suction, already zero when the layer is not free.
             s.by_suction[j] = s.sat[j] >= kSwitchSaturation;
             if (s.by_suction[j]) {
-                s.store[j] = span * s.dse[j] * dz; // dθ/dψ · dz
+                s.store[j] = span * s.dse[j] * dz[j]; // dθ/dψ · dz
                 s.chain[j] = free ? 1.0 : 0.0;
             } else {
                 // dψ/dSe: the reciprocal of the retention slope at this layer's suction, or,
                 // where that slope sits on a clamp, a relative difference of the inverse.
-                s.store[j] = span * dz;
+                s.store[j] = span * dz[j];
                 double dpsi_dse = 0.0;
                 if (s.dse[j] < -1.0e-300 && std::isfinite(1.0 / s.dse[j])) {
                     dpsi_dse = 1.0 / s.dse[j];
@@ -316,16 +342,18 @@ bool implicitSolve(const soil::Params& p, int m, double dz, double h, const Impl
                 s.chain[j] = free ? dpsi_dse : 0.0;
             }
         }
-        s.dn[0] = 0.0; // the top flux is fixed
+        s.dn[0] = f.ponded && top_free ? ga / (1.0 + ga * h) : 0.0; // else the top flux is fixed
         for (int j = 1; j < m; ++j) {
-            const double g = 1.0 + (s.ph[j] - s.ph[j - 1]) / dz;
-            const double kf = 0.5 * (s.k[j - 1] + s.k[j]);
-            s.up[j] = 0.5 * s.dk[j - 1] * g - kf / dz; // dP_j/dpsi_{j-1}
-            s.dn[j] = 0.5 * s.dk[j] * g + kf / dz;     // dP_j/dpsi_j
+            const double g = 1.0 + (s.ph[j] - s.ph[j - 1]) / gap[j];
+            const double kf =
+                f.lag ? 0.5 * (k_start[j - 1] + k_start[j]) : 0.5 * (s.k[j - 1] + s.k[j]);
+            s.up[j] = 0.5 * s.dk[j - 1] * g - kf / gap[j]; // dP_j/dpsi_{j-1}
+            s.dn[j] = 0.5 * s.dk[j] * g + kf / gap[j];     // dP_j/dpsi_j
         }
-        const double kb = 0.5 * (s.k[m - 1] + p.Ks);
-        s.up[n] =
-            clamped ? 0.0 : 0.5 * s.dk[m - 1] * (1.0 - 2.0 * s.ph[m - 1] / dz) - 2.0 * kb / dz;
+        const double kb = 0.5 * ((f.lag ? k_start[m - 1] : s.k[m - 1]) + p.Ks);
+        s.up[n] = clamped ? 0.0
+                          : 0.5 * s.dk[m - 1] * (1.0 - 2.0 * s.ph[m - 1] / dz[m - 1]) -
+                                2.0 * kb / dz[m - 1];
         for (int j = 0; j < m; ++j) {
             s.diag[j] = s.store[j] - h * (s.dn[j] - s.up[j + 1]) * s.chain[j];
             s.lower[j] = j > 0 ? -h * s.up[j] * s.chain[j - 1] : 0.0;
@@ -391,12 +419,12 @@ bool implicitSolve(const soil::Params& p, int m, double dz, double h, const Impl
     };
 
     double merit = evaluate(s.sat, s.psi, s.k);
-    if (!converged && dz < kThinLayer) {
+    if (!converged && dz[0] < kThinLayer) {
         // In a column squeezed to a sliver the stored contents carry suction differences far
         // larger than its layers, and the faces would carry them as huge fluxes; the solution
         // there is near rest, so start from rest when that fits better.
         for (int j = 0; j < m; ++j)
-            s.trial_psi[j] = dz * (static_cast<double>(m - j) - 0.5);
+            s.trial_psi[j] = rest_height[j];
         lawBatch(s.trial_psi, s.trial_k, s.trial_dk, s.trial_dse, s.trial_sat);
         const double rest = evaluate(s.trial_sat, s.trial_psi, s.trial_k);
         if (rest < merit) {
@@ -460,6 +488,8 @@ bool implicitSolve(const soil::Params& p, int m, double dz, double h, const Impl
     for (int j = 0; j < m; ++j)
         w[j] += h * (s.flux[j] - s.flux[j + 1]);
     ++totals.solves;
+    totals.psi0 = s.psi[0];
+    totals.flux0 = s.flux[0];
     return ok;
 }
 
@@ -467,7 +497,54 @@ bool implicitSolve(const soil::Params& p, int m, double dz, double h, const Impl
 
 // ---------------------------------------------------------------------------
 
-double columnStorage(const double* theta, int m, int stride, double L) noexcept {
+const Grid& grid(int m, double growth) {
+    static thread_local Grid g;
+    static thread_local double made_for = 0.0;
+    if (static_cast<int>(g.d.size()) == m && made_for == growth)
+        return g;
+    made_for = growth;
+    g.equal = !(growth > 1.0);
+    g.d.assign(static_cast<std::size_t>(m), 1.0 / m);
+    if (!g.equal) {
+        double sum = 0.0, v = 1.0;
+        for (int j = 0; j < m; ++j, v *= growth)
+            sum += g.d[static_cast<std::size_t>(j)] = v;
+        for (double& d : g.d)
+            d /= sum;
+    }
+    g.c.assign(static_cast<std::size_t>(m), 0.0);
+    g.e.assign(static_cast<std::size_t>(m) + 1, 0.0);
+    for (int j = 0; j < m; ++j) {
+        const auto u = static_cast<std::size_t>(j);
+        g.e[u + 1] = g.e[u] + g.d[u];
+        g.c[u] = g.e[u] + 0.5 * g.d[u];
+    }
+    g.e[static_cast<std::size_t>(m)] = 1.0;
+    return g;
+}
+
+double layerGrowth(int m, double top_fraction) noexcept {
+    if (!(top_fraction > 0.0) || top_fraction * m >= 1.0)
+        return 1.0;
+    // top * (1 + r + ... + r^(m-1)) = 1 has one root above 1; bisect it.
+    double lo = 1.0, hi = 1.0 / top_fraction;
+    for (int k = 0; k < 200; ++k) {
+        const double r = 0.5 * (lo + hi);
+        double sum = 0.0, v = top_fraction;
+        for (int j = 0; j < m; ++j, v *= r)
+            sum += v;
+        (sum < 1.0 ? lo : hi) = r;
+    }
+    return hi;
+}
+
+double columnStorage(const double* theta, int m, int stride, double L, double growth) noexcept {
+    if (const Grid& G = grid(m, growth); !G.equal) {
+        double sum = 0.0;
+        for (int j = 0; j < m; ++j)
+            sum += at(theta, j, stride) * std::max(L, 0.0) * G.d[j];
+        return sum;
+    }
     const double dz = std::max(L, 0.0) / static_cast<double>(m);
     double s = 0.0;
     for (int j = 0; j < m; ++j)
@@ -475,20 +552,22 @@ double columnStorage(const double* theta, int m, int stride, double L) noexcept 
     return s;
 }
 
-void seedHydrostatic(const soil::Params& p, double* theta, int m, int stride, double L) noexcept {
+void seedHydrostatic(const soil::Params& p, double* theta, int m, int stride, double L,
+                     double growth) noexcept {
     const double Lc = std::max(L, 0.0);
     const double dsig = 1.0 / static_cast<double>(m);
     for (int j = 0; j < m; ++j) {
         // Layer centre: σ = (j + ½)/m, and ψ is the height ABOVE the table,
         // so ψ = L·(1 − σ). Layer 0 is at the surface (largest suction).
-        const double sig = (static_cast<double>(j) + 0.5) * dsig;
+        const Grid& G = grid(m, growth);
+        const double sig = G.equal ? (static_cast<double>(j) + 0.5) * dsig : G.c[j];
         const double psi = Lc * (1.0 - sig);
         at(theta, j, stride) = soil::waterContent(p, psi);
     }
 }
 
 double columnDtLimit(const soil::Params& p, const double* theta, int m, int stride, double L,
-                     double Ldot, double c_col) noexcept {
+                     double Ldot, double c_col, double growth) noexcept {
     const double Lc = std::max(L, kLMin);
     const double dsig = 1.0 / static_cast<double>(m);
     const double dz = Lc * dsig;
@@ -517,17 +596,18 @@ double columnDtLimit(const soil::Params& p, const double* theta, int m, int stri
         const double k_hi = k_pair[2 * j], k_lo = k_pair[2 * j + 1];
         const double c = std::fabs(k_hi - k_lo) / std::max((se_hi - se_lo) * span, 1.0e-12);
 
-        const double sig = (static_cast<double>(j) + 0.5) * dsig;
+        const Grid& G = openswmm::twoD::sigma::grid(m, growth);
+        const double sig = G.equal ? (static_cast<double>(j) + 0.5) * dsig : G.c[j];
         const double grid = std::fabs(sig * Ldot);
         const double denom = c + grid;
         if (denom > kTiny)
-            lim = std::min(lim, dz / denom);
+            lim = std::min(lim, (G.equal ? dz : Lc * G.d[j]) / denom);
     }
     return std::max(c_col, 1.0e-6) * lim;
 }
 
 double tableFlux(const soil::Params& p, const double* theta, int m, int stride, double L,
-                 bool capillary) noexcept {
+                 bool capillary, double growth) noexcept {
     const double span = std::max(p.theta_s - p.theta_r, 1.0e-9);
     const double th_bot = std::clamp(at(theta, m - 1, stride), p.theta_r, p.theta_s);
     // The 1e-6 floor is the one the free-drainage flux has always used.
@@ -537,7 +617,10 @@ double tableFlux(const soil::Params& p, const double* theta, int m, int stride, 
         return k; // kinematic column: free drainage
     // Darcy over the half layer from the bottom layer center to psi = 0 at the table, with the
     // implicit column's face conductivity (the table a node at Ks).
-    const double half = std::max(0.5 * std::max(L, 0.0) / static_cast<double>(m), 1.0e-12);
+    const Grid& G = grid(m, growth);
+    const double half = std::max(G.equal ? 0.5 * std::max(L, 0.0) / static_cast<double>(m)
+                                         : 0.5 * std::max(L, 0.0) * G.d[m - 1],
+                                 1.0e-12);
     // A saturated Brooks-Corey layer may hold any suction up to air entry; take the one nearest
     // rest, so a capillary fringe seeded hydrostatic stays put.
     if (p.law == SoilChar::BROOKS_COREY && psi < p.psi_b)
@@ -593,6 +676,52 @@ void prepareColumn(const soil::Params& p, const double* theta, int m, int stride
     }
 }
 
+/// Longest step (s) the lagged-conductivity fallback may take.
+constexpr double kLagStep = 120.0;
+
+/// One backward-Euler step with the ground boundary found by the solve (ColumnStep::pond): all
+/// offered water enters unless the ground would need more pressure than the pond gives; then the
+/// ground is at the pond's end-of-step pressure and what does not enter stays on the pond. If the
+/// solve fails and the step is short enough, it is repeated with conductivities held at the start
+/// of the step. `first` marks an update's first piece, which starts from the caller's pond; later
+/// pieces carry the pond on. Returns whether the solve converged.
+static bool solveGround(const soil::Params& p, int m, const double* dz, const double* gap,
+                        const double* rest_height, double h, const ColumnStep& st,
+                        std::vector<double>& w, std::vector<double>& faces, ImplicitTotals& totals,
+                        bool first) noexcept {
+    static thread_local double pond = 0.0;
+    static thread_local std::vector<double> w0, faces0;
+    if (first)
+        pond = st.pond;
+    w0 = w;
+    faces0 = faces;
+    ImplicitForcing f;
+    f.q0_min = st.q0_min;
+    f.ground = true;
+    f.ponded = true; // intake = the offered water, or what the pond's pressure drives, if less
+    f.offered = std::max(st.q_in, 0.0);
+    f.et = st.et_taken;
+    f.pond = pond;
+    if (st.fixed_intake >= 0.0) { // decided by this update's first solve
+        f.ponded = false;
+        f.top = st.fixed_intake - f.et;
+    }
+    bool ok = false;
+    for (int attempt = st.force_lag && h <= kLagStep ? 1 : 0; attempt < 2 && !ok; ++attempt) {
+        f.lag = attempt == 1;
+        if (f.lag && h > kLagStep)
+            break;
+        w = w0;
+        faces = faces0;
+        ok = implicitSolve(p, m, dz, gap, rest_height, h, f, w, faces, totals);
+        totals.lagged = totals.lagged || (f.lag && ok);
+    }
+    const double accepted = totals.flux0 + f.et;
+    totals.limited = f.ponded && accepted < f.offered * (1.0 - 1.0e-12);
+    pond += (f.offered - accepted) * h;
+    return ok;
+}
+
 /**
  * @brief S2: one step of a capillary column.
  *
@@ -615,9 +744,28 @@ static void advanceImplicitColumn(const soil::Params& p, double* theta, int m, i
                                   const std::vector<double>& w, const std::vector<double>& th_old,
                                   double psi_top) noexcept {
     const double dsig = 1.0 / static_cast<double>(m);
-    const double dz0 = L0 * dsig, dz1 = L1 * dsig;
+    const Grid& G = grid(m, st.growth);
+    const double dz1 = L1 * dsig; // only its sign is read below
+    static thread_local std::vector<double> dz, gap, rest_height;
+    dz.assign(m, 0.0);
+    gap.assign(m, 0.0);
+    rest_height.assign(m, 0.0);
+    for (int j = 0; j < m; ++j) {
+        dz[j] = G.equal ? dz1 : L1 * G.d[j];
+        gap[j] = G.equal ? dz1 : j > 0 ? L1 * (G.c[j] - G.c[j - 1]) : 0.0;
+        rest_height[j] = G.equal ? dz1 * (static_cast<double>(m - j) - 0.5) : L1 * (1.0 - G.c[j]);
+    }
+    const double dz0 = L0 * G.d[0];
+    const bool solve_top = st.pond >= 0.0;
     {
-        const double headroom = std::max(p.theta_s - th_old[0], 0.0) * dz0 / st.dt;
+        double headroom = std::max(p.theta_s - th_old[0], 0.0) * dz0 / st.dt;
+        if (solve_top) { // the whole column's room; the solve decides the rest
+            headroom = 0.0;
+            for (int j = 0; j < m; ++j)
+                headroom += std::max(p.theta_s - th_old[j], 0.0) * L0 * G.d[j] / st.dt;
+            if (dz1 > 0.0)
+                headroom = 1.0e300;
+        }
         st.f_top = std::min(std::max(st.q_in, 0.0), headroom);
         st.rejected = std::max(st.q_in, 0.0) - st.f_top;
         const double avail = std::max(th_old[0] - p.theta_r, 0.0) * dz0 / st.dt;
@@ -628,7 +776,7 @@ static void advanceImplicitColumn(const soil::Params& p, double* theta, int m, i
     static thread_local std::vector<double> grid, w_start, w_end, faces;
     grid.assign(n + 1, 0.0);
     for (int jf = 1; jf < m; ++jf) {
-        const double zdot = static_cast<double>(jf) * dsig * Ldot;
+        const double zdot = (G.equal ? static_cast<double>(jf) * dsig : G.e[jf]) * Ldot;
         grid[jf] = -(zdot > 0.0 ? th_old[jf] : th_old[jf - 1]) * zdot;
     }
     grid[n] = -(st.handover_theta >= 0.0 ? st.handover_theta : th_old[n - 1]) * Ldot;
@@ -637,18 +785,21 @@ static void advanceImplicitColumn(const soil::Params& p, double* theta, int m, i
         w_start[j] = w[j] + st.dt * (grid[j] - grid[j + 1]) +
                      (st.layer_inflow ? (*st.layer_inflow)[static_cast<std::size_t>(j)] : 0.0);
     double overflow = 0.0, draw = 0.0;
-    settleLayerBounds(w_start, m, p.theta_s * dz1, p.theta_r * dz1, st.transfers, overflow, draw);
+    settleLayerBounds(w_start, m, p.theta_s, p.theta_r, dz.data(), st.transfers, overflow, draw);
 
     ImplicitForcing forcing;
     forcing.top = st.f_top - st.et_taken;
     forcing.q0_min = st.q0_min;
     ImplicitTotals totals;
     int solves = 0, iterations = 0;
+    int used_level_out = 0;
     if (dz1 > 0.0) {
 #if defined(OPENSWMM_RUNOFF_PROFILE)
         int prof_level = -1; // the halving level that converged; -1 = none did
 #endif
-        for (int level = 0; level <= kSubstepHalvings; ++level) {
+        int used_level = kSubstepHalvings;
+        for (int level = solve_top ? std::min(st.start_level, kSubstepHalvings) : 0;
+             level <= kSubstepHalvings; ++level) {
             const int pieces = 1 << level;
             const double h = st.dt / static_cast<double>(pieces);
             w_end = w_start;
@@ -658,18 +809,23 @@ static void advanceImplicitColumn(const soil::Params& p, double* theta, int m, i
             totals = {};
             bool ok = true;
             for (int k = 0; k < pieces; ++k)
-                if (!implicitSolve(p, m, dz1, h, forcing, w_end, faces, totals)) {
+                if (!(solve_top ? solveGround(p, m, dz.data(), gap.data(), rest_height.data(), h,
+                                              st, w_end, faces, totals, k == 0)
+                                : implicitSolve(p, m, dz.data(), gap.data(), rest_height.data(), h,
+                                                forcing, w_end, faces, totals))) {
                     ok = false;
                     if (level < kSubstepHalvings)
                         break;
                 }
             if (ok) {
+                used_level = level;
 #if defined(OPENSWMM_RUNOFF_PROFILE)
                 prof_level = level;
 #endif
                 break;
             }
         }
+        used_level_out = used_level;
 #if defined(OPENSWMM_RUNOFF_PROFILE)
         if (prof_level < 0)
             OPENSWMM_RUNOFF_PROFILE_COUNT(sigma_column_failed);
@@ -687,8 +843,15 @@ static void advanceImplicitColumn(const soil::Params& p, double* theta, int m, i
     }
 
     double overflow_end = 0.0, draw_end = 0.0;
-    settleLayerBounds(w_end, m, p.theta_s * dz1, p.theta_r * dz1, st.transfers, overflow_end,
+    settleLayerBounds(w_end, m, p.theta_s, p.theta_r, dz.data(), st.transfers, overflow_end,
                       draw_end);
+    if (solve_top) {
+        st.f_top = std::min(std::max(0.0, faces[0] / st.dt + st.et_taken), std::max(st.q_in, 0.0));
+        st.rejected = std::max(0.0, std::max(st.q_in, 0.0) - (faces[0] / st.dt + st.et_taken));
+        st.start_level = dz1 > 0.0 ? used_level_out : st.start_level;
+        st.force_lag = st.force_lag || totals.lagged;
+        st.ground_rate = totals.limited ? std::max(0.0, totals.flux0 + st.et_taken) : -1.0;
+    }
     st.table_flux = faces[n] / st.dt;
     st.f_bot = st.table_flux + grid[n];
     st.overflow_to_sat = (overflow + overflow_end) / st.dt;
@@ -706,7 +869,7 @@ static void advanceImplicitColumn(const soil::Params& p, double* theta, int m, i
         r.new_water = w_end;
     }
     for (int j = 0; j < m; ++j)
-        at(theta, j, stride) = dz1 > 0.0 ? w_end[static_cast<std::size_t>(j)] / dz1 : p.theta_s;
+        at(theta, j, stride) = dz1 > 0.0 ? w_end[static_cast<std::size_t>(j)] / dz[j] : p.theta_s;
     st.theta_bot = at(theta, m - 1, stride);
 }
 
@@ -722,7 +885,7 @@ static void advancePreparedColumn(const soil::Params& p, double* theta, int m, i
 
     if (!st.courant_bound) {
     } else if (!prepared) {
-        st.dt_limit = columnDtLimit(p, theta, m, stride, L0, Ldot, 1.0);
+        st.dt_limit = columnDtLimit(p, theta, m, stride, L0, Ldot, 1.0, st.growth);
     } else if (prepared->fixed_velocity) {
         st.dt_limit = prepared->dt_limit;
     } else {
@@ -747,10 +910,12 @@ static void advancePreparedColumn(const soil::Params& p, double* theta, int m, i
     th_old.assign(static_cast<std::size_t>(m), 0.0);
     f.assign(static_cast<std::size_t>(m) + 1, 0.0);
     const double dz0 = L0 * dsig;
+    const Grid& G0 = grid(m, st.growth);
     for (int j = 0; j < m; ++j) {
         th_old[static_cast<std::size_t>(j)] =
             std::clamp(at(theta, j, stride), p.theta_r, p.theta_s);
-        w[static_cast<std::size_t>(j)] = th_old[static_cast<std::size_t>(j)] * dz0;
+        w[static_cast<std::size_t>(j)] =
+            th_old[static_cast<std::size_t>(j)] * (G0.equal ? dz0 : L0 * G0.d[j]);
     }
 
     if (st.transfers) {
@@ -891,7 +1056,10 @@ static void advancePreparedColumn(const soil::Params& p, double* theta, int m, i
     }
 
     double overflow = 0.0, draw = 0.0;
-    settleLayerBounds(w_new, m, p.theta_s * dz1, p.theta_r * dz1, st.transfers, overflow, draw);
+    static thread_local std::vector<double> equal_dz;
+    equal_dz.assign(static_cast<std::size_t>(m), dz1);
+    settleLayerBounds(w_new, m, p.theta_s, p.theta_r, equal_dz.data(), st.transfers, overflow,
+                      draw);
     st.overflow_to_sat = overflow / st.dt; // m/s down across the table
     st.deficit_from_sat = draw / st.dt;    // m/s up across the table
     if (st.transfers)
