@@ -327,6 +327,10 @@ OPENSWMM_KERNEL_FN Real vfrEtaFromMeanDepth(Real z1, Real z2, Real z3, Real mean
             lo = eta;
         const Real df = Real(1.0) - dz3 * dz3 / (relief * d32); // A_wet/A
         Real next = (df > Real(1.0e-12)) ? eta - f / df : Real(0.5) * (lo + hi);
+        // eta is now one end of the bracket, so a converged step lies on or outside that end:
+        // accept it before the safeguard, which would bisect back to it from the other end.
+        if (df > Real(1.0e-12) && std::abs(next - eta) < vfrNewtonTolerance(relief))
+            return next;
         if (next <= lo || next >= hi)
             next = Real(0.5) * (lo + hi); // safeguard
         if (std::abs(next - eta) < vfrNewtonTolerance(relief))

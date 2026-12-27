@@ -32,6 +32,12 @@ retroactive.
   (Hydraulics Reference §9.5.10, §9.10.2). CPU marcher only; a model that selects a device backend
   runs on the CPU with a message (`OPENSWMM_GPU_CAP_SWE_VERTEX_FIT`).
 
+- **`CELL_CLOSURE VFR` costs much less on quadrilateral cells.** The water level of a partly wet
+  cell is found from its volume by a safeguarded Newton iteration, which rejected its own converged
+  answer and bisected back to it, 20 to 40 extra trials in most partly wet quadrilaterals. It now
+  stops when it converges. Results change by round-off; triangles, which mostly use a closed form,
+  gain little; `FLAT`, the default, is unaffected.
+
 - **The 2D surface can be driven by wind (`[2D_OPTIONS] WIND_STRESS YES`).** A 10 m wind, read
   from two `[TIMESERIES]` (speed in `WIND_SPEED_UNITS`; the bearing it blows from, interpolated on
   the shorter arc), adds the surface stress ρa·Cd·|W|·W/ρw to the FULL_SWE cell momentum (and the

@@ -237,6 +237,10 @@ OPENSWMM_KERNEL_FN Real quadEtaFromMeanDepth(const Real* zs, std::type_identity_
             lo = eta;
         const Real df = quadMeanDepthSlope(zs, A1, A2, eta, eps);
         Real next = (df > Real(1.0e-12)) ? eta - f / df : Real(0.5) * (lo + hi);
+        // eta is now one end of the bracket, so a converged step lies on or outside that end:
+        // accept it before the safeguard, which would bisect back to it from the other end.
+        if (df > Real(1.0e-12) && std::abs(next - eta) < quadVfrNewtonTolerance(relief))
+            return next;
         if (next <= lo || next >= hi)
             next = Real(0.5) * (lo + hi); // safeguard
         if (std::abs(next - eta) < quadVfrNewtonTolerance(relief))

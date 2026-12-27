@@ -610,7 +610,10 @@ fn vfrEta(z1: f32, z2: f32, z3: f32, h: f32, eps: f32) -> f32 {
     if (f > 0.0) { hi = eta; } else { lo = eta; }
     let df = 1.0 - dz3 * dz3 / (relief * d32);
     var next = 0.5 * (lo + hi);
-    if (df > 1.0e-12) { next = eta - f / df; }
+    if (df > 1.0e-12) {
+      next = eta - f / df;
+      if (abs(next - eta) <= NEWTON_TOL * relief) { return next; } // converged, before the safeguard
+    }
     if (next <= lo || next >= hi) { next = 0.5 * (lo + hi); }
     if (abs(next - eta) <= NEWTON_TOL * relief) { return next; }
     eta = next;
@@ -654,7 +657,10 @@ fn quadEta(i: u32, h: f32, eps: f32) -> f32 {
     if (f > 0.0) { hi = eta; } else { lo = eta; }
     let df = quadSlope(i, eta, eps);
     var next = 0.5 * (lo + hi);
-    if (df > 1.0e-12) { next = eta - f / df; }
+    if (df > 1.0e-12) {
+      next = eta - f / df;
+      if (abs(next - eta) <= NEWTON_TOL * relief) { return next; } // converged, before the safeguard
+    }
     if (next <= lo || next >= hi) { next = 0.5 * (lo + hi); }
     if (abs(next - eta) <= NEWTON_TOL * relief) { return next; }
     eta = next;

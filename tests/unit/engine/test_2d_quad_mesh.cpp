@@ -42,6 +42,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <cmath>
 #include <random>
 #include <string>
@@ -499,6 +500,92 @@ TEST(QuadVfr, RoundTripMonotoneAndRegularised) {
 
 // A planar quad (four coplanar vertices) reduces to the flat closure exactly
 // once wet, and the split's diagonal choice cannot matter.
+namespace {
+
+/// A double that counts its multiplications, to measure the work of a closure call.
+struct CountedReal {
+    double v = 0.0;
+    static inline long multiplications = 0;
+    CountedReal() = default;
+    CountedReal(double x) : v(x) {}
+    operator double() const { return v; }
+};
+#define OPENSWMM_COUNTED_OP(op, count)                                                             \
+    CountedReal operator op(CountedReal a, CountedReal b) {                                        \
+        CountedReal::multiplications += count;                                                     \
+        return a.v op b.v;                                                                         \
+    }                                                                                              \
+    [[maybe_unused]] CountedReal operator op(CountedReal a, double b) {                            \
+        return a op CountedReal(b);                                                                \
+    }                                                                                              \
+    [[maybe_unused]] CountedReal operator op(double a, CountedReal b) {                            \
+        return CountedReal(a) op b;                                                                \
+    }
+OPENSWMM_COUNTED_OP(+, 0)
+OPENSWMM_COUNTED_OP(-, 0)
+OPENSWMM_COUNTED_OP(*, 1)
+OPENSWMM_COUNTED_OP(/, 0)
+#undef OPENSWMM_COUNTED_OP
+CountedReal& operator+=(CountedReal& a, CountedReal b) { return a = a + b; }
+
+} // namespace
+
+// A trial sets one end of the bracket to the present stage, so a converged Newton step (zero, or
+// round-off) lies on or outside that end. The inverse must accept it, not bisect back to it from
+// the far end: that took 20 to 40 more trials in most partly wet cells.
+TEST(QuadVfr, InverseStopsWhenNewtonHasConverged) {
+    using R = CountedReal;
+    const double beds[][4] = {{0.0, 0.3, 1.0, 0.5}, {9.30, 9.29, 9.21, 9.24}, {0.0, 0.02, 0.05, 0.01},
+                              {100.0, 103.0, 107.0, 101.0}};
+    const double x[4] = {0, 20, 20, 0}, y[4] = {0, 0, 20, 20};
+    const double eps = 0.01;
+    for (const auto& z : beds) {
+        double zs[6], A1, A2;
+        quadVfrPrecompute(x, y, z, zs, A1, A2);
+        R zr[6];
+        for (int k = 0; k < 6; ++k)
+            zr[k] = zs[k];
+        const double low = std::min(zs[0], zs[3]), top = std::max(zs[2], zs[5]);
+        long most = 0, trials = 0;
+        int calls = 0;
+        for (double s = 0.05; s < 1.0; s += 0.01) {
+            const double eta = low + s * (top - low);
+            const double h = quadMeanDepthFromEta(zs, A1, A2, eta, eps);
+            // The work of one trial at the solution: one depth and one slope.
+            R::multiplications = 0;
+            (void)quadMeanDepthFromEta<R>(zr, A1, A2, eta, eps);
+            (void)quadMeanDepthSlope<R>(zr, A1, A2, eta, eps);
+            const long one = R::multiplications;
+            R::multiplications = 0;
+            const double found = quadEtaFromMeanDepth<R>(zr, A1, A2, h, eps);
+            const long n = R::multiplications / one;
+            EXPECT_NEAR(quadMeanDepthFromEta(zs, A1, A2, found, eps), h, 1e-13 * (1.0 + top - low));
+            most = std::max(most, n);
+            trials += n;
+            ++calls;
+        }
+        RecordProperty("most_trials", static_cast<int>(most));
+        EXPECT_LE(most, 15) << "bed " << z[0];
+        EXPECT_LE(static_cast<double>(trials) / calls, 9.0) << "bed " << z[0];
+    }
+}
+
+TEST(TriangleVfr, InverseStopsWhenNewtonHasConverged) {
+    using R = CountedReal;
+    for (double z2 : {0.05, 0.4, 0.8}) {
+        long most = 0;
+        for (double eta = z2 + 0.01; eta < 1.0; eta += 0.01) {
+            const double h = vfrMeanDepthFromEta(0.0, z2, 1.0, eta, 0.01);
+            R::multiplications = 0;
+            const double found = vfrEtaFromMeanDepth<R>(0.0, z2, 1.0, h, 0.01);
+            most = std::max(most, R::multiplications);
+            EXPECT_NEAR(found, eta, 1e-10);
+        }
+        // Six multiplications a trial on the upper branch, and about fifteen before it.
+        EXPECT_LE(most, 15 + 6 * 9) << "z2 " << z2;
+    }
+}
+
 TEST(QuadVfr, PlanarQuadIsExactPlane) {
     double x[4] = {0, 2, 2, 0}, y[4] = {0, 0, 1, 1};
     double z[4] = {0.0, 0.2, 0.5, 0.3}; // z = 0.1x + 0.3y — planar
