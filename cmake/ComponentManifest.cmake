@@ -18,7 +18,9 @@
 #
 # The values must equal what the component reports about itself at run time
 # (IPluginComponentInfo). tests/unit/engine/test_component_manifests.cpp checks that.
-# No compatibility key is written: the key for native components is not decided yet.
+# No compatibility key is written: these plugins are compiled into the engine library. A component
+# built as its own library would carry the API piece of the engine's compatibility key
+# (cmake/EngineAbi.cmake) as "compatibility": {"engineApi": ...} of its part.
 
 # Quote a CMake string as a JSON string.
 function(_openswmm_json_string out value)

@@ -179,7 +179,8 @@ Advanced forcing
 # Engine lifecycle & errors
 # =============================================================================
 from ._solver import (
-    Solver, run, run_with_callback, GEOPACKAGE_PLUGIN_ID, abi_tag, backend_info, BackendInfo,
+    Solver, run, run_with_callback, GEOPACKAGE_PLUGIN_ID, abi_tag, compatibility_key, backend_info,
+    BackendInfo,
     InputError, GpuDevice, gpu_set_device, gpu_device, gpu_devices, gpu_active_device,
 )
 from ._exceptions import (
@@ -352,7 +353,7 @@ from ._enums import (
 )
 
 __all__ = [
-    "abi_tag",
+    "abi_tag", "compatibility_key",
     "backend_info", "BackendInfo", "InputError",
     "GpuDevice", "gpu_set_device", "gpu_device", "gpu_devices", "gpu_active_device",
     # --- DateTime conversion (SWMM DateTime <-> Python datetime) ---

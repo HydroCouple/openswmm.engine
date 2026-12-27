@@ -264,6 +264,23 @@ def abi_tag() -> str:
     ...
 
 
+def compatibility_key() -> str:
+    """Return the stable compatibility key of the engine loaded by these bindings.
+
+    The key is ``openswmm-engine-compat/1:<api>:<toolchain>``. The text before the
+    last colon is the API piece: the public headers and the optional modules that
+    change the exported API, the same on every platform. The text after it is the
+    toolchain piece: platform, processor, pointer size, C++ ABI and C++ library.
+    The key stays the same from one engine version to the next until one of those
+    changes, so it is what a separately shipped native component is matched on.
+    Plugin loading still compares :func:`abi_tag`.
+    ``compatibility_key().rpartition(":")`` splits the two pieces.
+    This query creates no solver and is valid before opening a model.
+    The wheel's ``openswmm/engine/_abi.json`` records the same key.
+    """
+    ...
+
+
 def run(
     inp: _PathLike,
     rpt: Optional[_PathLike] = None,

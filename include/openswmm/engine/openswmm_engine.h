@@ -213,6 +213,22 @@ SWMM_ENGINE_API SWMM_Engine swmm_engine_create(void);
  * automatically change the tag. Comment-only header changes may conservatively change it too. */
 SWMM_ENGINE_API const char* swmm_engine_abi_tag(void);
 
+/** @brief Identify what a separately shipped native component must match to fit this engine.
+ * @return Borrowed immutable UTF-8 key, valid while the library remains loaded; never free it.
+ * @details The key is `openswmm-engine-compat/1:<api>:<toolchain>`. The text before the last
+ * colon is the API piece: one SHA-256 of the public headers, read without regard to line endings,
+ * and of the optional modules that change the exported API. It is the same on every platform. The
+ * text after the last colon is the toolchain piece: the platform, processor, pointer size, C++ ABI
+ * and C++ library of this build, with the C library on Linux and the runtime library on Windows.
+ * Unlike swmm_engine_abi_tag() the key does not change with the compiler's patch version, so a
+ * component built once keeps fitting later engine releases until the public headers, those modules
+ * or the toolchain change.
+ * @note Thread-safe, requires no engine handle and performs no allocation or file IO. Equal to
+ * OPENSWMM_ENGINE_COMPATIBILITY_KEY from the installed openswmm_abi_tag.h and to
+ * `compatibility.key` in the installed engine-abi.json. Plugin loading does not consult it: the
+ * loader compares swmm_engine_abi_tag(). */
+SWMM_ENGINE_API const char* swmm_engine_compatibility_key(void);
+
 /**
  * @brief Load a model and prepare its plugin configuration in SWMM_STATE_OPENED.
  *

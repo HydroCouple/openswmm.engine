@@ -23,6 +23,24 @@ retroactive.
 
 ## [Unreleased]
 
+- **The engine publishes a stable compatibility key for native components that ship apart from
+  it.** `swmm_engine_compatibility_key()` (Python `openswmm.engine.compatibility_key()`, and
+  `capabilities()["compatibility_key"]`) returns `openswmm-engine-compat/1:<api>:<toolchain>`.
+  The API piece, `openswmm-engine-compat/1:<SHA-256>`, covers the public headers and the optional
+  modules that change the exported API; the headers are read as text with LF line endings, so it
+  is the same on every platform. The toolchain piece names the platform, processor, pointer size,
+  C++ ABI and C++ library of one build, with the C library on Linux and the runtime library on
+  Windows, for example `macos-arm64-64-itanium-libc++1`. The compiler's version is left out, so
+  the key stays the same until a public header, one of those modules or the toolchain changes.
+  `engine-abi.json` gains a `compatibility` object (`key`, `api`, `toolchain`) and the installed
+  `openswmm_abi_tag.h` gains `OPENSWMM_ENGINE_COMPATIBILITY_KEY`, `_API` and `_TOOLCHAIN`. A
+  HydroCouple component manifest carries the API piece as `compatibility.engineApi`. Plugin
+  loading is unchanged: the loader still compares `OPENSWMM_ENGINE_ABI_TAG`, whose form is the
+  same. `test_engine_abi` checks the three places against each other, and
+  `test_engine_compatibility_key` checks that two build folders give one key, that a changed
+  header or module changes the API piece, and that line endings do not. Checked on macOS with
+  Apple Clang and Clang (libc++, and libstdc++ headers) and with Emscripten; the Linux and Windows
+  forms have not been produced by a build yet.
 - **The build writes a HydroCouple component manifest for each built-in I/O plugin.**
   `openswmm_write_component_manifest` (`cmake/ComponentManifest.cmake`) writes
   `<id>.hydrocouple-component.json` (schema `hydrocouple.component/1`) at configure time for the

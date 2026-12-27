@@ -17,8 +17,8 @@ from datetime import timedelta
 
 from openswmm.engine import (
     BackendInfo, BackendSolver, EngineError, EngineState, ErrorCode, GpuDevice, InputError,
-    Solver, abi_tag, backend_info, capabilities, gpu_active_device, gpu_device, gpu_devices,
-    gpu_set_device, run_with_callback,
+    Solver, abi_tag, backend_info, capabilities, compatibility_key, gpu_active_device, gpu_device,
+    gpu_devices, gpu_set_device, run_with_callback,
 )
 
 from tests._paths import SITE_DRAINAGE_INP, artifact_dir
@@ -132,6 +132,10 @@ class TestBackendsAndGpuDevices(_Case):
     def test_capabilities_publish_backends(self):
         caps = capabilities()
         self.assertEqual(caps["abi_tag"], abi_tag())
+        self.assertEqual(caps["compatibility_key"], compatibility_key())
+        api, _, toolchain = compatibility_key().rpartition(":")
+        self.assertRegex(api, r"^openswmm-engine-compat/1:[0-9a-f]{64}$")
+        self.assertRegex(toolchain, r"^[a-z0-9_.+-]+$")
         self.assertEqual(set(caps["backends"]), {"fv_network", "surface_2d"})
         self.assertEqual(set(caps["backends"]["fv_network"]), {"CPU", "OMP", "CUDA", "HIP", "SYCL", "METAL"})
         self.assertTrue(caps["backends"]["fv_network"]["CPU"]["usable"])

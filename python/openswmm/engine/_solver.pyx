@@ -218,6 +218,23 @@ def abi_tag() -> str:
     """
     return swmm_engine_abi_tag().decode("utf-8")
 
+
+def compatibility_key() -> str:
+    """Return the stable compatibility key of the engine loaded by these bindings.
+
+    The key is ``openswmm-engine-compat/1:<api>:<toolchain>``. The text before the
+    last colon is the API piece: the public headers and the optional modules that
+    change the exported API, the same on every platform. The text after it is the
+    toolchain piece: platform, processor, pointer size, C++ ABI and C++ library.
+    The key stays the same from one engine version to the next until one of those
+    changes, so it is what a separately shipped native component is matched on.
+    Plugin loading still compares :func:`abi_tag`.
+    ``compatibility_key().rpartition(":")`` splits the two pieces.
+    This query creates no solver and is valid before opening a model.
+    The wheel's ``openswmm/engine/_abi.json`` records the same key.
+    """
+    return swmm_engine_compatibility_key().decode("utf-8")
+
 #: Registered id of the built-in GeoPackage model writer/reader plugin. Pass to
 #: :meth:`Solver.write_with_plugin` (or use :meth:`Solver.write_geopackage`).
 GEOPACKAGE_PLUGIN_ID = "org.hydrocouple.openswmm.plugins.geopackage"

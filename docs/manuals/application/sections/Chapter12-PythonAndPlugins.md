@@ -153,6 +153,39 @@ Dynamic I/O plugins must export `openswmm_plugin_abi_tag` in addition to
 the installed SDK/build identity before calling the C++ factory. Rebuild older
 plugins against the matching installed engine SDK after this ABI change.
 
+That tag names one build of the engine: it holds the compiler's full version,
+so it differs between two builds of the same headers. A plugin or component
+that is built once and shipped apart from the engine is described by the
+engine's **compatibility key** instead,
+`openswmm-engine-compat/1:<api>:<toolchain>`. It has two pieces, divided at its
+last colon:
+
+- The **API piece**, `openswmm-engine-compat/1:<SHA-256>`, covers the public
+  headers, read as text so that line endings do not matter, and the optional
+  modules that change the exported API (2D, GeoPackage, HDF5 model I/O and the
+  2D results writer). It is the same on every platform.
+- The **toolchain piece** names one build: its platform, processor, pointer
+  size, C++ ABI and C++ library, with the C library on Linux and the runtime
+  library on Windows. Examples are `macos-arm64-64-itanium-libc++1`,
+  `linux-x86_64-64-itanium-libstdc++.cxx11-glibc` and
+  `windows-x86_64-64-msvc14-md`.
+
+The compiler's version is not part of the key, so it stays the same from one
+engine release to the next until a public header, one of those modules or the
+toolchain changes. The engine publishes it in three places that agree:
+`swmm_engine_compatibility_key()` (`openswmm.engine.compatibility_key()` in
+Python), the `compatibility` object of the installed
+`share/openswmm/engine-abi.json` (`key`, `api` and `toolchain`), and
+`OPENSWMM_ENGINE_COMPATIBILITY_KEY`, `OPENSWMM_ENGINE_COMPATIBILITY_API` and
+`OPENSWMM_ENGINE_COMPATIBILITY_TOOLCHAIN` in the installed
+`openswmm_abi_tag.h`. A plugin's CMake build reads the JSON file; its source
+uses the macros. In a HydroCouple component manifest the API piece is the
+part's `compatibility.engineApi`, and the toolchain piece belongs to one
+downloadable file. The key says that two binaries lay out their C++ types the
+same way. It does not say which operating system, C library or runtime
+version a file needs at the least. The loader does not read the key: it
+compares `openswmm_plugin_abi_tag` as before.
+
 ## Where to go next
 
 - @ref engine_manual_ch5_api "Engine Manual, Chapter 5" — the C API, the

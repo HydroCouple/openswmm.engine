@@ -1,6 +1,22 @@
 Editing, forcing and live output
 ================================
 
+Compatibility key (2026-12-26)
+------------------------------
+
+:func:`compatibility_key` returns the engine's stable compatibility key,
+``openswmm-engine-compat/1:<api>:<toolchain>`` (C API
+``swmm_engine_compatibility_key``), and :func:`capabilities` gains
+``compatibility_key``. The API piece covers the public headers and the optional
+modules and is the same on every platform; the toolchain piece names the
+platform, processor, pointer size, C++ ABI and C++ library of the build.
+``compatibility_key().rpartition(":")`` splits them. Unlike :func:`abi_tag` the
+key does not hold the compiler's version, so it stays the same from one engine
+version to the next until the headers, the modules or the toolchain change. It
+is what a separately shipped native component is matched on; plugin loading
+still compares the ABI tag. The wheel's ``openswmm/engine/_abi.json`` records
+the key under ``compatibility``.
+
 Error rows, cancel, GPU devices and history records (2026-12-19)
 -----------------------------------------------------------------
 

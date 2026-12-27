@@ -88,12 +88,22 @@ endfunction()
 
 # ---- Unit test targets ----
 add_gtest_unit(test_engine_abi test_engine_abi.cpp)
+# The compatibility key the library returns must be the one this build tree published.
+target_compile_definitions(test_engine_abi PRIVATE
+    OPENSWMM_ENGINE_ABI_MANIFEST="${OPENSWMM_ENGINE_ABI_MANIFEST}")
 add_test(NAME test_engine_abi_features
     COMMAND ${CMAKE_COMMAND}
         "-DENGINE_ROOT=${PROJECT_SOURCE_DIR}"
         "-DEVIDENCE=${PROJECT_SOURCE_DIR}/tests/verification/extension_sdk_2026-10/feature-abi"
         -P "${PROJECT_SOURCE_DIR}/tests/cmake/test_engine_abi_features.cmake")
 set_tests_properties(test_engine_abi_features PROPERTIES LABELS "unit;abi")
+# Two build folders of one tree publish one compatibility key; a changed header changes it.
+add_test(NAME test_engine_compatibility_key
+    COMMAND ${CMAKE_COMMAND}
+        "-DENGINE_ROOT=${PROJECT_SOURCE_DIR}"
+        "-DEVIDENCE=${PROJECT_SOURCE_DIR}/tests/output/stable_compat_key/two_configure_check"
+        -P "${PROJECT_SOURCE_DIR}/tests/cmake/test_engine_compatibility_key.cmake")
+set_tests_properties(test_engine_compatibility_key PROPERTIES LABELS "unit;abi")
 add_gtest_unit(test_engine_outfalls
     test_outfall_export_receipts.cpp
     test_outfall_stage_data.cpp

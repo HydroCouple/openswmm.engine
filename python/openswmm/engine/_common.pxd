@@ -53,6 +53,7 @@ cdef extern from "openswmm_engine.h":
 
     # --- Engine lifecycle ---
     cdef const char* swmm_engine_abi_tag() noexcept nogil
+    cdef const char* swmm_engine_compatibility_key() noexcept nogil
     # Compute backends (a backend's plugin, device and the 1D device scope)
     ctypedef struct SWMM_BackendInfo:
         int usable

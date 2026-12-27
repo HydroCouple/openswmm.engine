@@ -37,6 +37,7 @@ from ._coupling import Coupling as Coupling, DomainSources as DomainSources, Run
 from ._solver import (
     Solver as Solver,
     abi_tag as abi_tag,
+    compatibility_key as compatibility_key,
     backend_info as backend_info,
     BackendInfo as BackendInfo,
     InputError as InputError,

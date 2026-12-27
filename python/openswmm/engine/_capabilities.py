@@ -42,8 +42,9 @@ GPU_BACKENDS = ("OMP", "CUDA", "HIP", "SYCL")
 
 
 def capabilities() -> dict[str, Any]:
-    """Describe this engine build: version, ABI tag, catalog revision, optional features,
-    threads, compute backends and their devices, checkpoint support and process components.
+    """Describe this engine build: version, ABI tag, compatibility key, catalog revision, optional
+    features, threads, compute backends and their devices, checkpoint support and process
+    components.
 
     The values describe the build, not a particular model, and are all JSON
     types, so a server or job system can publish them unchanged.
@@ -59,7 +60,7 @@ def capabilities() -> dict[str, Any]:
     from ._enums import BackendSolver
     from ._output2d import Output2DReader
     from ._process_components import ProcessComponents
-    from ._solver import Solver, abi_tag, backend_info, gpu_devices
+    from ._solver import Solver, abi_tag, backend_info, compatibility_key, gpu_devices
     from ._transport import thread_info
 
     solver = Solver()
@@ -71,6 +72,7 @@ def capabilities() -> dict[str, Any]:
     return {
         "version": openswmm.__version__,
         "abi_tag": abi_tag(),
+        "compatibility_key": compatibility_key(),
         "catalog_revision": catalog.revision(),
         "c_exports": catalog.load()["c_exports"],
         "features": {
