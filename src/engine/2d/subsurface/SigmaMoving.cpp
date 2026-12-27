@@ -48,6 +48,7 @@ constexpr int kNewton = 40;
 constexpr double kFollows =
     0.7; ///< a table movement that halving the piece leaves above this is sudden
 constexpr double kShortest = 0.1; ///< s, shortest piece of an update
+constexpr double kFirst = 60.0;   ///< s, first piece of an update that brings water to the ground
 constexpr double kStill = 0.02;   ///< layers this close to their place (of a thickness) stay
 
 /// The integrals from 0 to a suction of the effective saturation and of the relative conductivity,
@@ -409,8 +410,8 @@ static void moveLayers(const soil::Params& p, double* theta, double* edge, doubl
             for (int j = 0; j < m; ++j)
                 k.guess[j] = -k.guess[j];
         }
-        s.heads(m, k.se.data(), k.reach.data(), first ? k.guess.data() : k.u.data(),
-                k.rest.data(), k.u.data());
+        s.heads(m, k.se.data(), k.reach.data(), first ? k.guess.data() : k.u.data(), k.rest.data(),
+                k.u.data());
     };
     for (int j = 0; j < m; ++j) {
         k.z[j + 1] = edge[j] * L;
@@ -802,8 +803,7 @@ bool advanceMoving(const soil::Params& p, double* theta, double* edge, double* s
                      : s.footHead(se, 0.5 * slope[0] * d, s.pointHead(se), rest);
     };
     // Evaporation at the top layer's starting suction, as in the graded column.
-    const double stress =
-        soil::feddesStress(std::max(0.0, -topHead(st.L_old)), st.wilting_suction);
+    const double stress = soil::feddesStress(std::max(0.0, -topHead(st.L_old)), st.wilting_suction);
     const double et = std::min(std::max(st.q_et, 0.0) * stress,
                                std::max(theta[0] - s.low, 0.0) * edge[0] * st.L_old / st.dt);
     const double offered = std::max(st.q_in, 0.0), steady = -external / st.dt;
@@ -823,7 +823,10 @@ bool advanceMoving(const soil::Params& p, double* theta, double* edge, double* s
     // The update in pieces, as long as the solve converges and the table stays near its layers.
     Column c{st.L_old, std::max(st.pond, 0.0)};
     constexpr double far = 1.0e30;
-    double done = 0.0, h = st.dt, moved = far;
+    // Dry weather leaves thick layers at the ground, and water reaching them needs short pieces to
+    // start with: in one long piece a coarse layer takes in less than half of what the soil would.
+    const bool wets = offered > 0.0 || c.pond > 0.0;
+    double done = 0.0, h = wets ? std::min(st.dt, kFirst) : st.dt, moved = far;
     while (done < st.dt) {
         const bool last = h >= st.dt - done;
         const double step = last ? st.dt - done : h;

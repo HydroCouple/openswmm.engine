@@ -1037,6 +1037,28 @@ TEST(SigmaMovingColumn, LayersReachTheGroundWithinTheUpdateThatBringsTheRain) {
     EXPECT_NEAR(c.water() - before, 4.2e-3, .4e-3); // 340 updates of 6 s: 4.2 mm
 }
 
+TEST(SigmaMovingColumn, RainAfterADryTimeEntersInOneLongUpdateAsInManyShortOnes) {
+    // Dry weather leaves a top layer of decimetres. When the rain starts depends on the clock, so
+    // one update over all of it must take in what many short ones do.
+    const auto taken = [](int updates) {
+        MovingColumn c(bellingeSoil(), 8);
+        for (int k = 0; k < 8; ++k)
+            c.advance(2048., 0., 0.);
+        EXPECT_GT(c.edge[0] * c.L, .3);
+        double in = 0., pond = 0.;
+        for (int k = 0; k < updates; ++k) {
+            const double dt = 2048. / updates;
+            const auto st = c.advance(dt, 7e-3 / 2048., 0., pond);
+            in += st.f_top * dt;
+            pond += st.rejected * dt;
+        }
+        return in;
+    };
+    const double fine = taken(256);
+    for (const int updates : {1, 2, 4, 16})
+        EXPECT_NEAR(taken(updates), fine, .06 * fine) << updates;
+}
+
 TEST(SigmaMovingColumn, ATableThatGoesDownAndUpAgainCarriesNoWaterDown) {
     // 0.1 mm taken from the table and given back moves it by about 10 cm, across several of its
     // thin layers. However many there are, it comes back to where it was.
