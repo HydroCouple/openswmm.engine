@@ -1362,7 +1362,7 @@ static void write_evaporation(sqlite3* db, const SimulationContext& ctx,
  *     catalogues must match.
  */
 static void write_climate_settings(sqlite3* db, const SimulationContext& ctx,
-                                   const std::string& sim_id) {
+                                   const std::string& sim_id, const std::string& container) {
     auto stmt =
         prepare(db, "INSERT INTO climate_settings (simulation_id, temp_source, temp_ts_name, "
                     "temp_file, temp_file_start, wind_type, wind_speed, snow_divt, snow_ati_wt, "
@@ -1387,10 +1387,8 @@ static void write_climate_settings(sqlite3* db, const SimulationContext& ctx,
 
     // A climate file the container holds a copy of is named by its file name alone.
     if (!opts.temp_file.empty()) {
-        const char* container = sqlite3_db_filename(db, "main");
-        const std::string stored = external_inputs::storedToken("temperature/FILE", opts.temp_file,
-                                                                io::parentDir(ctx.inp_file_path),
-                                                                container ? container : "");
+        const std::string stored = external_inputs::storedToken(
+            "temperature/FILE", opts.temp_file, io::parentDir(ctx.inp_file_path), container);
         bind_text(stmt.get(), 4, stored.empty() ? opts.temp_file.str() : stored);
     } else
         bind_null(stmt.get(), 4);
@@ -3333,11 +3331,13 @@ static bool holds_model(sqlite3* db, const std::string& simulation_id) {
 static constexpr const char* kSavePartition = "save:staging";
 
 static void write_partition(sqlite3* db, const SimulationContext& ctx,
-                            const std::string& simulation_id, int srs_id, const std::string& folder,
-                            const external_inputs::Bundle& inputs);
+                            const std::string& simulation_id, int srs_id,
+                            const std::string& container, const external_inputs::Bundle& inputs);
 
-void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& simulation_id,
-                 int srs_id, std::vector<std::string>* warnings) {
+/// write_model() into @p db, with the paths stored as they are in the GeoPackage @p container.
+static void write_model_for(sqlite3* db, const SimulationContext& ctx,
+                            const std::string& simulation_id, int srs_id,
+                            const std::string& container, std::vector<std::string>* warnings) {
     // The .gpkg is the engine's CANONICAL store: values are persisted in
     // internal units (feet/cfs/ft³) exactly as the engine holds them after
     // open, NO display conversion. The read path sets ctx.gpkg_units_internal
@@ -3383,12 +3383,8 @@ void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& s
 
     // The model's input files, read before anything is written, so a file that cannot be read
     // fails the save with the container unchanged.
-    const char* destination = sqlite3_db_filename(db, "main");
-    const auto inputs = external_inputs::collect(
-        ctx, destination && *destination ? destination : ctx.inp_file_path);
-    // Files the model writes are named relative to the .gpkg's folder.
-    const std::string folder =
-        destination && *destination ? io::parentDir(destination) : std::string();
+    const auto inputs =
+        external_inputs::collect(ctx, container.empty() ? ctx.inp_file_path : container);
     if (warnings)
         warnings->insert(warnings->end(), inputs.missing.begin(), inputs.missing.end());
 
@@ -3404,7 +3400,7 @@ void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& s
     // triggers are left out of them (ScenarioDirty.hpp).
     if (simulation_id != kSavePartition && holds_model(db, simulation_id)) {
         auto triggers = scn::pauseDirtyTriggers(db);
-        write_partition(db, ctx, kSavePartition, srs_id, folder, inputs);
+        write_partition(db, ctx, kSavePartition, srs_id, container, inputs);
         ensure_simulation_row(db, simulation_id);
         scn::resumeDirtyTriggers(db, triggers);
         scn::syncPartition(db, kSavePartition, simulation_id);
@@ -3416,12 +3412,30 @@ void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& s
         scn::resumeDirtyTriggers(db, triggers);
     } else if (simulation_id != scn::kWorkingCopy) {
         const auto triggers = scn::pauseDirtyTriggers(db);
-        write_partition(db, ctx, simulation_id, srs_id, folder, inputs);
+        write_partition(db, ctx, simulation_id, srs_id, container, inputs);
         scn::resumeDirtyTriggers(db, triggers);
     } else {
-        write_partition(db, ctx, simulation_id, srs_id, folder, inputs);
+        write_partition(db, ctx, simulation_id, srs_id, container, inputs);
     }
     txn.commit();
+}
+
+void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& simulation_id,
+                 int srs_id, std::vector<std::string>* warnings) {
+    const char* file = sqlite3_db_filename(db, "main");
+    write_model_for(db, ctx, simulation_id, srs_id, file ? file : "", warnings);
+}
+
+DbPtr stage_model(const SimulationContext& ctx, const std::string& container,
+                  const std::string& simulation_id) {
+    // An unnamed database lives in the page cache and spills to a private file SQLite deletes.
+    auto db = open_database("");
+    exec(db.get(), "PRAGMA cache_size=-262144"); // KiB
+    create_schema(db.get());
+    exec(db.get(), "PRAGMA journal_mode=MEMORY"); // write_external_content rolls back savepoints
+    exec(db.get(), "PRAGMA synchronous=OFF");
+    write_model_for(db.get(), ctx, simulation_id, 0, container, nullptr);
+    return db;
 }
 
 /**
@@ -3430,12 +3444,14 @@ void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& s
  * @param[in] ctx The model.
  * @param[in] simulation_id The partition.
  * @param[in] srs_id SRS ID of the geometry.
- * @param[in] folder Folder of the .gpkg, for the files the model writes.
+ * @param[in] container Path of the .gpkg the rows are for; the files the model writes are named
+ *     relative to its folder.
  * @param[in] inputs The model's input files, read before the transaction.
  */
 static void write_partition(sqlite3* db, const SimulationContext& ctx,
-                            const std::string& simulation_id, int srs_id, const std::string& folder,
-                            const external_inputs::Bundle& inputs) {
+                            const std::string& simulation_id, int srs_id,
+                            const std::string& container, const external_inputs::Bundle& inputs) {
+    const std::string folder = container.empty() ? std::string() : io::parentDir(container);
     for (const char* table : {"options",
                               "nodes",
                               "storages",
@@ -3545,7 +3561,7 @@ static void write_partition(sqlite3* db, const SimulationContext& ctx,
     write_subcatch_loadings(db, ctx, simulation_id);
     write_patterns(db, ctx, simulation_id);
     write_evaporation(db, ctx, simulation_id);
-    write_climate_settings(db, ctx, simulation_id);
+    write_climate_settings(db, ctx, simulation_id, container);
     write_snowpacks(db, ctx, simulation_id);
     write_adjustments(db, ctx, simulation_id);
     write_lid_controls(db, ctx, simulation_id);

@@ -12,6 +12,7 @@
 #include "GeoPackageSchema.hpp"
 #include "core/RunId.hpp"
 #include "GeoPackageWriter.hpp"
+#include "ScenarioHash.hpp"
 #include "ScenarioHistory.hpp"
 
 #include "core/SimulationContext.hpp"
@@ -174,8 +175,20 @@ int GeoPackageOutputPlugin::prepare(const SimulationContext& ctx) {
         db_ = open_database(db_path_);
         create_schema(db_.get());
 
-        // Write model input
-        write_model(db_.get(), ctx, simulation_id_);
+        // A model the file already holds is not written again: the run points at it. The check
+        // only saves work, so a failure in it leaves the model to be written as usual.
+        scn::ObjectHashes stored_model;
+        try {
+            if (scn::holdsRunModels(db_.get())) {
+                const auto staged = stage_model(ctx, db_path_, simulation_id_);
+                auto objects = scn::hashPartition(staged.get(), simulation_id_);
+                if (scn::keepStoredModel(db_.get(), scn::modelHash(objects)))
+                    stored_model = std::move(objects);
+            }
+        } catch (const std::exception&) {
+        }
+        if (stored_model.empty())
+            write_model(db_.get(), ctx, simulation_id_);
 
         // Register simulation run
         auto now = std::chrono::system_clock::now();
@@ -189,7 +202,7 @@ int GeoPackageOutputPlugin::prepare(const SimulationContext& ctx) {
         std::ostringstream ts;
         ts << std::put_time(&utc, "%Y-%m-%dT%H:%M:%SZ");
 
-        // write_model() created the row. Update it in place: replacing it would
+        // write_model() created the row, if it ran. Update it in place: replacing it would
         // delete it first and cascade its hot start slots and climate rows away.
         // The row also names who started the run, when the caller said
         // (swmm_engine_set_run_actor), and what drives it (swmm_engine_set_run_controller).
@@ -239,11 +252,15 @@ int GeoPackageOutputPlugin::prepare(const SimulationContext& ctx) {
             bind_text(clear.get(), 1, simulation_id_);
             checked_model_step(db_.get(), clear.get());
         }
-        // Record which model the run used. In a project with history the model is kept once,
-        // as a snapshot the run points at. A failure here leaves the run its own copy.
-        try {
-            scn::linkRun(db_.get(), simulation_id_, ctx.inp_file_path);
-        } catch (const std::exception&) {
+        // Record which model the run used. The file keeps a model once, as a snapshot its runs
+        // point at. A failure here leaves the run its own copy, when it wrote one.
+        if (!stored_model.empty()) {
+            scn::linkRun(db_.get(), simulation_id_, ctx.inp_file_path, &stored_model);
+        } else {
+            try {
+                scn::linkRun(db_.get(), simulation_id_, ctx.inp_file_path);
+            } catch (const std::exception&) {
+            }
         }
         // A run started from a restart record names it as its parent.
         if (!ctx.restart_receipt.run_id.empty()) {

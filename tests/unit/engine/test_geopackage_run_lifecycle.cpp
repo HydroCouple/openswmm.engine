@@ -344,6 +344,138 @@ TEST(GeoPackageRunLifecycle, RunFromAnInpRecordsItsDigestAndItsModelHash) {
     EXPECT_EQ(db.scalar("SELECT count(*) FROM simulations WHERE status = 'snapshot'"), "0");
 }
 
+/**
+ * @brief Write a model whose gage reads a rain file of 20,000 records, with results to @p gpkg.
+ * @param roughness Roughness of its one conduit.
+ */
+fs::path writeRainModel(const fs::path& dir, const fs::path& gpkg, const std::string& roughness) {
+    if (!fs::exists(dir / "rain.dat")) {
+        std::ofstream rain(dir / "rain.dat");
+        for (int i = 0; i < 20000; ++i)
+            rain << "STA1 2020 1 " << 1 + i / 1440 << ' ' << i / 60 % 24 << ' ' << i % 60 << ' '
+                 << 0.01 * (1 + i % 7) << '\n';
+    }
+    const fs::path inp = writeModel(dir,
+                                    "IO_OUTPUT_WRITER " + std::string(kGeoPackagePlugin) +
+                                        "\nIO_OUTPUT_PATH " + gpkg.string(),
+                                    "");
+    std::ostringstream text;
+    text << std::ifstream(inp).rdbuf();
+    std::string model = text.str();
+    model.replace(model.find("0.013"), 5, roughness);
+    std::ofstream(inp) << model
+                       << "\n[RAINGAGES]\nG1 INTENSITY 0:01 1.0 FILE \"rain.dat\" STA1 IN\n\n"
+                          "[SUBCATCHMENTS]\nS1 G1 J1 5 50 500 0.5 0\n\n"
+                          "[SUBAREAS]\nS1 0.01 0.1 0.05 0.05 25 OUTLET\n\n"
+                          "[INFILTRATION]\nS1 3.0 0.5 4 7 0\n";
+    return inp;
+}
+
+// In a file without history a second run of the same model stores no model: the first run's copy
+// becomes a snapshot both runs point at.
+TEST(GeoPackageRunLifecycle, RunsOfOneModelShareItWithoutHistory) {
+    const fs::path dir = caseDir("shared_without_history");
+    const fs::path gpkg = dir / "results.gpkg";
+    const fs::path inp = writeRainModel(dir, gpkg, "0.013");
+    std::string why, hash, rows_of_one;
+    const auto model_rows = [](Db& db) {
+        std::string out;
+        for (const auto& table : scn::modelTables())
+            if (db.scalar("SELECT 1 FROM sqlite_master WHERE name = '" + table + "'") == "1")
+                out += table + "=" + db.scalar("SELECT count(*) FROM \"" + table + "\"") + " ";
+        return out;
+    };
+    const auto pages = [](Db& db) {
+        db.scalar("PRAGMA wal_checkpoint(TRUNCATE)");
+        return std::stoll(db.scalar("PRAGMA page_count"));
+    };
+    ASSERT_EQ(runModel(inp, &why), SWMM_OK) << why;
+    {
+        Db db(gpkg);
+        hash = hashOf(db, runsOf(db)[0]);
+        rows_of_one = model_rows(db);
+        EXPECT_EQ(db.scalar("SELECT count(*) FROM raingage_data"), "20000");
+    }
+    ASSERT_EQ(runModel(inp, &why), SWMM_OK) << why;
+    long long after_two = 0;
+    {
+        Db db(gpkg);
+        const auto runs = runsOf(db);
+        ASSERT_EQ(runs.size(), 2u);
+        EXPECT_EQ(model_rows(db), rows_of_one);
+        for (const auto& run : runs) {
+            EXPECT_EQ(db.scalar("SELECT model_hash || '|' || model_snapshot || '|' || "
+                                "(revision_id IS NULL) FROM simulations WHERE simulation_id = '" +
+                                run + "'"),
+                      hash + "|m:" + hash + "|1");
+            EXPECT_NE(db.scalar("SELECT count(*) FROM result_timeseries WHERE simulation_id = '" +
+                                run + "'"),
+                      "0");
+        }
+        EXPECT_EQ(hashOf(db, "m:" + hash), hash);
+        EXPECT_EQ(db.scalar("PRAGMA foreign_key_check"), "");
+        after_two = pages(db);
+    }
+    // The model is not written and removed again: the file grows by the results alone.
+    ASSERT_EQ(runModel(inp, &why), SWMM_OK) << why;
+    {
+        Db db(gpkg);
+        EXPECT_EQ(model_rows(db), rows_of_one);
+        EXPECT_LT(pages(db) - after_two, 50);
+    }
+    // Each run's model is read from the snapshot, and the file opens as a model.
+    SWMM_Gpkg handle = swmm_gpkg_open(gpkg.string().c_str());
+    ASSERT_NE(handle, nullptr);
+    EXPECT_EQ(swmm_gpkg_simulation_count(handle), 3);
+    char id[128] = "";
+    ASSERT_EQ(swmm_gpkg_simulation_id(handle, 1, id, sizeof(id)), SWMM_GPKG_OK);
+    EXPECT_EQ(swmm_gpkg_node_count(handle, id), 2);
+    swmm_gpkg_close(handle);
+    ASSERT_EQ(openswmm::scn_test::saveAsGeoPackage(gpkg, dir / "reread.gpkg", true), "");
+    Db reread(dir / "reread.gpkg");
+    EXPECT_EQ(reread.scalar("SELECT count(*) FROM raingage_data"), "20000");
+
+    // The runs join the history when the file is given one.
+    Db db(gpkg);
+    EXPECT_EQ(scn::adoptHistory(db.get()), 1);
+    EXPECT_EQ(scn::log(db.get(), "")[0].runs, runsOf(db));
+}
+
+// Runs of an edited model without history keep both models, and the rain once.
+TEST(GeoPackageRunLifecycle, AnEditedModelSharesItsRainWithoutHistory) {
+    const fs::path dir = caseDir("edited_without_history");
+    const fs::path gpkg = dir / "results.gpkg";
+    std::string why;
+    for (const char* roughness : {"0.013", "0.015", "0.013"})
+        ASSERT_EQ(runModel(writeRainModel(dir, gpkg, roughness), &why), SWMM_OK) << why;
+    Db db(gpkg);
+    const auto runs = runsOf(db);
+    ASSERT_EQ(runs.size(), 3u);
+    EXPECT_EQ(db.scalar("SELECT count(*) FROM raingage_data"), "20000");
+    EXPECT_EQ(db.scalar("SELECT count(*) FROM external_input_files"), "1");
+    std::vector<std::string> hashes;
+    for (std::size_t i = 0; i < runs.size(); ++i) {
+        const std::string partition = scn::modelPartition(db.get(), runs[i]);
+        hashes.push_back(db.scalar("SELECT model_hash FROM simulations WHERE simulation_id = '" +
+                                   runs[i] + "'"));
+        EXPECT_EQ(partition, "m:" + hashes[i]);
+        const scn::SharedTableViews shared(db.get(), partition);
+        EXPECT_EQ(
+            db.scalar("SELECT roughness FROM conduits WHERE simulation_id = '" + partition + "'"),
+            i == 1 ? "0.015" : "0.013");
+        EXPECT_EQ(db.scalar("SELECT count(*) FROM raingage_data WHERE simulation_id = '" +
+                            partition + "'"),
+                  "20000");
+    }
+    EXPECT_EQ(hashes[0], hashes[2]);
+    EXPECT_NE(hashes[0], hashes[1]);
+    EXPECT_EQ(db.scalar("PRAGMA foreign_key_check"), "");
+    EXPECT_EQ(scn::adoptHistory(db.get()), 3);
+    EXPECT_EQ(db.scalar("SELECT count(*) FROM simulations WHERE status = 'completed' AND "
+                        "revision_id IS NULL"),
+              "0");
+}
+
 // In a project with history a run points at the revision's snapshot and stores no model rows,
 // the first time and every time after.
 TEST(GeoPackageRunLifecycle, ARerunOfAProjectWithHistoryStoresNoModelRows) {

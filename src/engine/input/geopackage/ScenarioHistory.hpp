@@ -237,9 +237,12 @@ CommitResult commit(sqlite3* db, const std::string& message, const Actor& who,
  * @param[in,out] db Open writable database, in a transaction with deferred foreign keys.
  * @param[in] partition Partition to store.
  * @param[in] objects Its object hashes.
+ * @param[in] base Model hash of the stored snapshot to share unchanged tables with; empty for
+ *     the head's.
  * @return snapshot_id, model_hash, snapshot_reused and rows are set.
  */
-CommitResult storeSnapshot(sqlite3* db, const std::string& partition, const ObjectHashes& objects);
+CommitResult storeSnapshot(sqlite3* db, const std::string& partition, const ObjectHashes& objects,
+                           const std::string& base = {});
 
 /**
  * @brief Write a revision of a stored snapshot with the given parents, inside the caller's
@@ -355,22 +358,48 @@ struct RunLink {
 };
 
 /**
- * @brief Tie a run to the model it used, after write_model() stored that model under the run.
+ * @brief True when the file holds a model an earlier run used, or a snapshot of one.
+ * @param[in] db Open database with the provenance tables.
+ */
+bool holdsRunModels(sqlite3* db);
+
+/**
+ * @brief Make sure a model the file holds is kept as a snapshot.
+ *
+ * @details In a file without history the first run holds its own copy of its model. When a
+ *          second run uses the same model, that copy becomes a snapshot and the first run points
+ *          at it.
+ *
+ * @param[in,out] db Open writable database with the provenance tables, not in a transaction.
+ * @param[in] model_hash Canonical hash of the model.
+ * @return True when a snapshot with the hash is stored; false when the file does not hold the
+ *     model, and nothing was written.
+ */
+bool keepStoredModel(sqlite3* db, const std::string& model_hash);
+
+/**
+ * @brief Tie a run to the model it used, after write_model() stored that model under the run or
+ *        keepStoredModel() found it stored.
  *
  * @details Writes simulations.model_hash, and inp_hash when the run started from an .inp file.
  *          In a file with history (the working copy has a base revision) the model is kept
  *          once: when a snapshot with the hash exists, the run's own model rows are deleted;
  *          otherwise they become a snapshot with a revision of kind run-snapshot on the base,
  *          which no scenario points at, authored by whoever the run's row names as starting
- *          it (else kEngineAuthor). Either way model_snapshot and revision_id are set. A
- *          file without history keeps the run's own copy, as before.
+ *          it (else kEngineAuthor). Either way model_snapshot and revision_id are set. In a
+ *          file without history the first run keeps its own copy; from the second on the
+ *          models are kept as snapshots that share their unchanged tables, model_snapshot is
+ *          set and revision_id is not.
  *
  * @param[in,out] db Open writable database, not in a transaction.
  * @param[in] run_id simulation_id of the run.
  * @param[in] input_path File the engine opened; hashed when its extension is .inp.
+ * @param[in] stored_model Object hashes of the run's model when keepStoredModel() found it and
+ *     the run wrote no model rows; nullptr to hash the rows the run wrote.
  * @return What was written to the run's row.
  */
-RunLink linkRun(sqlite3* db, const std::string& run_id, const std::string& input_path);
+RunLink linkRun(sqlite3* db, const std::string& run_id, const std::string& input_path,
+                const ObjectHashes* stored_model = nullptr);
 
 /**
  * @brief Give a file written before the provenance tables a history (idempotent).
@@ -378,7 +407,8 @@ RunLink linkRun(sqlite3* db, const std::string& run_id, const std::string& input
  * @details Its runs, oldest first, and then its saved model each become a revision of kind
  *          import when their model differs from the state before; the first starts the
  *          scenario kFirstScenario. Identical models share one snapshot. Each run's own model
- *          rows are deleted and its row points at the snapshot and the revision. The working
+ *          rows are deleted and its row points at the snapshot and the revision; a run that
+ *          already points at a snapshot keeps it. The working
  *          copy ends up based on the last revision. A file that has a revision is left as it
  *          is.
  *

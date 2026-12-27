@@ -27,10 +27,10 @@
 #ifndef OPENSWMM_GEOPACKAGE_WRITER_HPP
 #define OPENSWMM_GEOPACKAGE_WRITER_HPP
 
+#include "GpkgUtils.hpp"
+
 #include <string>
 #include <vector>
-
-struct sqlite3;
 
 namespace openswmm {
 struct SimulationContext;
@@ -54,6 +54,21 @@ namespace openswmm::gpkg {
  */
 void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& simulation_id,
                  int srs_id = 0, std::vector<std::string>* warnings = nullptr);
+
+/**
+ * @brief Write the model into a scratch database, as write_model() would into a GeoPackage.
+ *
+ * @details The rows are those write_model() stores in @p container, so their hash says whether
+ *          the container already holds the model, without a write to it.
+ *
+ * @param ctx            Simulation context containing the parsed model.
+ * @param container      Path of the GeoPackage the model would be written to.
+ * @param simulation_id  Partition of the scratch database to write.
+ * @returns The scratch database; it is gone when the handle closes.
+ * @throws GpkgError when the model cannot be written.
+ */
+DbPtr stage_model(const SimulationContext& ctx, const std::string& container,
+                  const std::string& simulation_id);
 
 /**
  * @brief Convenience: create a new GeoPackage file, write schema + model.

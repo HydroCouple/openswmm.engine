@@ -549,7 +549,8 @@ Status status(sqlite3* db) {
     return out;
 }
 
-CommitResult storeSnapshot(sqlite3* db, const std::string& partition, const ObjectHashes& objects) {
+CommitResult storeSnapshot(sqlite3* db, const std::string& partition, const ObjectHashes& objects,
+                           const std::string& base) {
     CommitResult result;
     result.model_hash = modelHash(objects);
     result.snapshot_id = "m:" + result.model_hash;
@@ -569,14 +570,14 @@ CommitResult storeSnapshot(sqlite3* db, const std::string& partition, const Obje
         }
     }
     ensureSimulationRow(db, result.snapshot_id, "snapshot", result.model_hash);
-    // The tables whose rows equal those of the head's base snapshot are shared with the snapshot
-    // that holds them, not copied.
+    // The tables whose rows equal those of the base snapshot (the head's unless one is named) are
+    // shared with the snapshot that holds them, not copied.
     const auto existing = existingTables(db);
     std::vector<std::string> model;
     for (const auto& table : modelTables())
         if (existing.count(table))
             model.push_back(table);
-    const std::string base_hash = readHead(db).base_model_hash;
+    const std::string base_hash = base.empty() ? readHead(db).base_model_hash : base;
     const auto shared = base_hash.empty() ? std::map<std::string, std::string>{}
                                           : shareable(db, partition, "m:" + base_hash, model);
     for (const auto& table : model)
@@ -865,7 +866,67 @@ SharedTableViews::~SharedTableViews() {
                      nullptr);
 }
 
-RunLink linkRun(sqlite3* db, const std::string& run_id, const std::string& input_path) {
+namespace {
+
+/// True when a snapshot with the hash is stored and not pruned.
+bool holdsSnapshot(sqlite3* db, const std::string& model_hash) {
+    if (scalar(db, "SELECT 1 FROM prov_snapshots WHERE snapshot_id = ?1", "m:" + model_hash)
+            .empty())
+        return false;
+    try {
+        requireStored(db, "m:" + model_hash);
+    } catch (const HistoryError&) {
+        return false;
+    }
+    return true;
+}
+
+/// Hash of the newest stored snapshot that is not pruned; empty when there is none.
+std::string newestSnapshot(sqlite3* db) {
+    return scalar(db, "SELECT model_hash FROM prov_snapshots WHERE pruned_at IS NULL "
+                      "ORDER BY rowid DESC LIMIT 1");
+}
+
+/// Turn the copy of its model a run holds into a snapshot the run points at. A copy that no
+/// longer has the hash the run recorded is left alone.
+bool snapshotRun(sqlite3* db, const std::string& run_id, const std::string& model_hash) {
+    const ObjectHashes objects = hashPartition(db, run_id);
+    if (modelHash(objects) != model_hash)
+        return false;
+    const CommitResult stored = storeSnapshot(db, run_id, objects, newestSnapshot(db));
+    clearPartition(db, run_id);
+    setRunModel(db, run_id, {stored.model_hash, stored.snapshot_id, {}, {}});
+    return true;
+}
+
+/// The runs that hold their own copy of a model of known hash.
+constexpr const char* kOwnCopy = "SELECT simulation_id FROM simulations WHERE model_hash IS NOT "
+                                 "NULL AND model_snapshot IS NULL AND status IS NOT 'model' AND "
+                                 "status IS NOT 'snapshot' AND ";
+
+} // namespace
+
+bool holdsRunModels(sqlite3* db) {
+    return !newestSnapshot(db).empty() || !scalar(db, std::string(kOwnCopy) + "1 LIMIT 1").empty();
+}
+
+bool keepStoredModel(sqlite3* db, const std::string& model_hash) {
+    if (holdsSnapshot(db, model_hash))
+        return true;
+    if (!readHead(db).base_revision_id.empty())
+        return false; // linkRun() stores it with a revision
+    gpkg::Transaction transaction(db);
+    exec(db, "PRAGMA defer_foreign_keys=ON");
+    const std::string run = scalar(
+        db, std::string(kOwnCopy) + "model_hash = ?1 ORDER BY rowid DESC LIMIT 1", model_hash);
+    if (run.empty() || !snapshotRun(db, run, model_hash))
+        return false;
+    transaction.commit();
+    return true;
+}
+
+RunLink linkRun(sqlite3* db, const std::string& run_id, const std::string& input_path,
+                const ObjectHashes* stored_model) {
     RunLink link;
     // inp_hash keeps its meaning: the digest of the .inp file, when there was one.
     std::string extension = io::utf8_path(input_path).extension().string();
@@ -882,9 +943,30 @@ RunLink linkRun(sqlite3* db, const std::string& run_id, const std::string& input
 
     gpkg::Transaction transaction(db);
     exec(db, "PRAGMA defer_foreign_keys=ON");
-    const ObjectHashes objects = hashPartition(db, run_id);
+    const ObjectHashes objects = stored_model ? *stored_model : hashPartition(db, run_id);
     link.model_hash = modelHash(objects);
-    const Head head = existingTables(db).count("prov_head") ? readHead(db) : Head{};
+    const bool provenance = existingTables(db).count("prov_head") != 0;
+    const Head head = provenance ? readHead(db) : Head{};
+    if (provenance && head.base_revision_id.empty()) {
+        // No history: the first run keeps its own copy. From the second on each model is kept
+        // once, and a table two models share is stored once.
+        std::string base = newestSnapshot(db);
+        if (base.empty()) {
+            const std::string run = scalar(
+                db, std::string(kOwnCopy) + "simulation_id <> ?1 ORDER BY rowid DESC LIMIT 1",
+                run_id);
+            if (!run.empty()) {
+                const std::string hash =
+                    scalar(db, "SELECT model_hash FROM simulations WHERE simulation_id = ?1", run);
+                if (snapshotRun(db, run, hash))
+                    base = hash;
+            }
+        }
+        if (!base.empty()) {
+            link.model_snapshot = storeSnapshot(db, run_id, objects, base).snapshot_id;
+            clearPartition(db, run_id);
+        }
+    }
     if (!head.base_revision_id.empty()) {
         const CommitResult stored = storeSnapshot(db, run_id, objects);
         clearPartition(db, run_id);
@@ -925,9 +1007,12 @@ int adoptHistory(sqlite3* db) {
     // One model state after another: a state that differs from the one before is a revision.
     auto adopt = [&](const std::string& partition, const std::string& message,
                      const std::string& at, bool run) {
-        if (scalar(db, "SELECT 1 FROM options WHERE simulation_id = ?1 LIMIT 1", partition).empty())
+        // A run in a file without history may point at a snapshot no revision names yet.
+        const std::string held = run ? modelPartition(db, partition) : partition;
+        const bool snapshot = held != partition;
+        if (snapshot ? !holdsSnapshot(db, held.substr(2)) : !hasRows(db, "options", partition))
             return;
-        const ObjectHashes objects = hashPartition(db, partition);
+        const ObjectHashes objects = snapshot ? storedHashes(db, held) : hashPartition(db, held);
         const CommitResult stored = storeSnapshot(db, partition, objects);
         const Head head = readHead(db);
         std::string revision = head.base_revision_id;
@@ -943,7 +1028,8 @@ int adoptHistory(sqlite3* db) {
     std::vector<std::pair<std::string, std::string>> runs;
     {
         auto s = prepare(db, "SELECT simulation_id, created_at FROM simulations WHERE status IS "
-                             "NOT 'model' AND status IS NOT 'snapshot' AND model_snapshot IS NULL "
+                             "NOT 'model' AND status IS NOT 'snapshot' AND (model_snapshot IS NULL "
+                             "OR revision_id IS NULL) "
                              "ORDER BY created_at, rowid");
         while (sqlite3_step(s.get()) == SQLITE_ROW)
             runs.emplace_back(textOf(s.get(), 0), textOf(s.get(), 1));
