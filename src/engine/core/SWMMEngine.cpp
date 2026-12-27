@@ -2438,6 +2438,8 @@ int SWMMEngine::start(int save_results) noexcept {
     if (perf::enabled())
         perf::sec_start_iface += perf::since(_pt_iface0);
 
+    prepareResultSeries();
+
     // Phase 4: call prepare() on all plugins (opens output files/headers)
     if (!plugins_.empty()) {
         perf::ScopedTimer _pt(perf::sec_start_plugins);
@@ -5491,7 +5493,21 @@ void SWMMEngine::stepSurfaceQuality(double dt_runoff) noexcept {
     if (ctx_.n_pollutants() > 0) {
         const auto mcf = pollutantSurfaceMcf(ctx_);
         auto b = pollutantSurfaceBlock(ctx_, landuse_solver_, surface_quality_, mcf);
+        auto& series = ctx_.result_series;
+        const bool parts = !series.washoff.empty() || !series.ponded.empty();
+        if (parts) {
+            std::fill(series.washoff.begin(), series.washoff.end(), 0.0);
+            std::fill(series.ponded.begin(), series.ponded.end(), 0.0);
+            b.washoff_part = &series.washoff;
+            b.ponded_part = &series.ponded;
+        }
         surfacespecies::step(ctx_, b, dt_runoff, old_runoff_time_);
+        if (parts) {
+            const std::size_t np = mcf.size();
+            for (std::size_t row = 0; row < series.washoff.size(); row += np)
+                for (std::size_t p = 0; p < np; ++p)
+                    series.washoff_total[row + p] += series.washoff[row + p] * mcf[p] * dt_runoff;
+        }
     }
 }
 
@@ -5902,6 +5918,8 @@ void SWMMEngine::stepRouting(double dt_routing) {
             perf::ProcessTimer t_rdii(perf::ProcessPhase::step_rdii);
             rdii_.applyRdiiInflows(ctx_, routing_secs);
         }
+        if (!ctx_.result_series.rdii_nodes.empty())
+            stepRdiiSeries(routing_secs, dt_routing);
     }
 
     // B2b. Interface file inflows (from upstream model coupling) — legacy
@@ -7715,6 +7733,253 @@ static double buildupNorm(const SimulationContext& ctx, const landuse::LanduseSo
                               : frac * ctx.subcatches.curb_length[ui];
 }
 
+// ============================================================================
+// The optional time series of [REPORT] SERIES
+// ============================================================================
+
+void SWMMEngine::prepareResultSeries() {
+    auto& series = ctx_.result_series;
+    series = {};
+    rdii_.keepParts({}, 0);
+    const auto& asked = ctx_.options.rpt_series;
+
+    // The reported objects a family is asked for.
+    auto selected = [&](const std::vector<std::string>& names, const NameIndex& index,
+                        const std::vector<char>& reported) {
+        if (names.empty())
+            return reported;
+        std::vector<char> on(reported.size(), 0);
+        for (const auto& name : names) {
+            const int i = index.find(name);
+            if (i < 0)
+                ctx_.warnings.push_back(format_warning(WARN_REPORT_OBJECT_UNDEFINED, name));
+            else if (static_cast<std::size_t>(i) < on.size())
+                on[static_cast<std::size_t>(i)] = reported[static_cast<std::size_t>(i)];
+        }
+        return on;
+    };
+    auto summary = [&](const char* type, std::vector<SeriesVariable> variables) {
+        SeriesTable table;
+        table.object_type = type;
+        table.variables = std::move(variables);
+        series.summary_tables.push_back(std::move(table));
+    };
+
+    const bool rdii_file = rdii_iface_file_.isOpen() && !rdii_iface_file_.isWriting();
+    if (const auto family = asked.find("RDII"); family != asked.end() &&
+                                                !ctx_.options.ignore_rdii &&
+                                                (rdii_file || ctx_.rdii_assigns.count() > 0)) {
+        SeriesTable nodes;
+        nodes.object_type = "NODE";
+        nodes.variables = {{"rdii_inflow", "STATE", "FLOW_UNITS", "FLOW_UNITS"}};
+        for (int i = 0; i < ctx_.n_nodes(); ++i)
+            if (ctx_.nodes.rpt_flag[static_cast<std::size_t>(i)]) {
+                nodes.ids.push_back(ctx_.node_names.name_of(i));
+                series.rdii_nodes.push_back(i);
+            }
+        series.rdii_volume.assign(nodes.ids.size(), 0.0);
+        series.rdii_peak.assign(nodes.ids.size(), 0.0);
+        series.add(std::move(nodes));
+        summary("NODE",
+                {{"rdii_volume", "STAT", "ft3", "ft3"}, {"rdii_peak", "STAT", "cfs", "cfs"}});
+
+        // An interface file holds each node's flow only.
+        SeriesTable parts;
+        parts.object_type = "RDII";
+        for (const char* name :
+             {"rdii_flow", "rdii_flow_short", "rdii_flow_medium", "rdii_flow_long"})
+            parts.variables.push_back({name, "STATE", "FLOW_UNITS", "FLOW_UNITS"});
+        std::vector<int> rows;
+        if (!rdii_file) {
+            const auto on = selected(family->second, ctx_.node_names, ctx_.nodes.rpt_flag);
+            std::map<std::pair<int, int>, int> row_of; // repeated assignments share a row
+            for (int g = 0; g < ctx_.rdii_assigns.count(); ++g) {
+                const auto ug = static_cast<std::size_t>(g);
+                const int node = ctx_.rdii_assigns.node_idx[ug];
+                const int uh = rdii_.findUnitHyd(ctx_.rdii_assigns.uh_name[ug]);
+                if (node < 0 || uh < 0 || !on[static_cast<std::size_t>(node)]) {
+                    rows.push_back(-1);
+                    continue;
+                }
+                const auto [at, fresh] =
+                    row_of.try_emplace({node, uh}, static_cast<int>(parts.ids.size()));
+                if (fresh) {
+                    parts.ids.push_back(ctx_.node_names.name_of(node));
+                    parts.sub_ids.push_back(ctx_.rdii_assigns.uh_name[ug]);
+                }
+                rows.push_back(at->second);
+            }
+        }
+        if (!parts.ids.empty()) {
+            rdii_.keepParts(std::move(rows), static_cast<int>(parts.ids.size()));
+            series.rdii_part_volume.assign(parts.ids.size(), 0.0);
+            series.rdii_part_peak.assign(parts.ids.size(), 0.0);
+            series.add(std::move(parts));
+            summary("RDII",
+                    {{"rdii_volume", "STAT", "ft3", "ft3"}, {"rdii_peak", "STAT", "cfs", "cfs"}});
+        }
+    }
+
+    const int np = ctx_.n_pollutants(), nlu = ctx_.n_landuses();
+    // A runoff file replaces the surface quality steps, so there is no washoff to split.
+    if (const auto family = asked.find("LANDUSES"); family != asked.end() && np > 0 &&
+                                                    !ctx_.options.ignore_quality &&
+                                                    ctx_.files.runoff_mode != FileMode::USE) {
+        series.mcf = pollutantSurfaceMcf(ctx_);
+        const auto n_sc = static_cast<std::size_t>(ctx_.n_subcatches());
+        series.ponded.assign(n_sc * static_cast<std::size_t>(np), 0.0);
+        series.washoff.assign(series.ponded.size() * static_cast<std::size_t>(nlu), 0.0);
+        series.washoff_total = series.washoff;
+
+        // Mass in the units the report uses: kg or lbs, or a number of counts.
+        auto variables = [&](std::initializer_list<const char*> kinds, const char* category) {
+            std::vector<SeriesVariable> out;
+            for (const char* kind : kinds)
+                for (int p = 0; p < np; ++p) {
+                    const bool counts = ctx_.pollutants.units[static_cast<std::size_t>(p)] ==
+                                        MassUnits::COUNTS_PER_L;
+                    const std::string name = kind;
+                    const char* rate =
+                        name == "washoff" || name == "washoff_load" || name == "ponded_load" ? "/s"
+                                                                                             : "";
+                    out.push_back({name + ":" + ctx_.pollutant_names.name_of(p), category,
+                                   std::string(counts ? "counts" : "kg") + rate,
+                                   std::string(counts ? "counts" : "lbs") + rate});
+                }
+            return out;
+        };
+        SeriesTable coverage, subcatches;
+        coverage.object_type = "COVERAGE";
+        coverage.variables = variables({"buildup", "washoff"}, "STATE");
+        subcatches.object_type = "SUBCATCH";
+        subcatches.variables = variables({"buildup", "washoff_load", "ponded_load"}, "STATE");
+        const auto on = selected(family->second, ctx_.subcatch_names, ctx_.subcatches.rpt_flag);
+        for (int sc = 0; sc < ctx_.n_subcatches(); ++sc) {
+            const auto us = static_cast<std::size_t>(sc);
+            if (!ctx_.subcatches.rpt_flag[us])
+                continue;
+            subcatches.ids.push_back(ctx_.subcatch_names.name_of(sc));
+            series.landuse_subcatches.push_back(sc);
+            for (int lu = 0; on[us] && lu < nlu; ++lu) {
+                const auto at = us * static_cast<std::size_t>(nlu) + static_cast<std::size_t>(lu);
+                if (at >= ctx_.subcatches.coverage.size() || ctx_.subcatches.coverage[at] <= 0.0)
+                    continue;
+                coverage.ids.push_back(ctx_.subcatch_names.name_of(sc));
+                coverage.sub_ids.push_back(ctx_.landuse_names.name_of(lu));
+                series.coverages.push_back({sc, lu});
+            }
+        }
+        series.add(std::move(subcatches));
+        if (!coverage.ids.empty()) {
+            series.add(std::move(coverage));
+            summary("COVERAGE", variables({"total_washoff", "remaining_buildup"}, "STAT"));
+        }
+    }
+}
+
+void SWMMEngine::stepRdiiSeries(double routing_secs, double dt_routing) {
+    auto& series = ctx_.result_series;
+    rdii_.selectParts(routing_secs);
+    for (std::size_t i = 0; i < series.rdii_nodes.size(); ++i) {
+        const double q = ctx_.nodes.rdii_inflow[static_cast<std::size_t>(series.rdii_nodes[i])];
+        series.rdii_volume[i] += q * dt_routing;
+        series.rdii_peak[i] = std::max(series.rdii_peak[i], q);
+    }
+    const auto& parts = rdii_.parts();
+    for (std::size_t i = 0; i < series.rdii_part_volume.size(); ++i) {
+        const double q = parts[i * 3] + parts[i * 3 + 1] + parts[i * 3 + 2];
+        series.rdii_part_volume[i] += q * dt_routing;
+        series.rdii_part_peak[i] = std::max(series.rdii_part_peak[i], q);
+    }
+}
+
+std::vector<double> SWMMEngine::resultSeriesValues() const {
+    const auto& series = ctx_.result_series;
+    std::vector<double> out(series.size, 0.0);
+    const auto np = static_cast<std::size_t>(ctx_.n_pollutants());
+    const auto nlu = static_cast<std::size_t>(ctx_.n_landuses());
+    const double flow = ucf::UCF(ucf::FLOW, ctx_.options);
+    auto buildup = [&](std::size_t sc, std::size_t lu, std::size_t p) {
+        return surface_quality_.buildup[(sc * nlu + lu) * np + p] *
+               buildupNorm(ctx_, landuse_solver_, sc, static_cast<int>(lu), static_cast<int>(p));
+    };
+    for (const auto& table : series.tables) {
+        double* row = out.data() + table.first;
+        const std::size_t nv = table.variables.size();
+        if (table.object_type == "NODE") {
+            for (std::size_t i = 0; i < table.ids.size(); ++i)
+                row[i] =
+                    ctx_.nodes.rdii_inflow[static_cast<std::size_t>(series.rdii_nodes[i])] * flow;
+        } else if (table.object_type == "RDII") {
+            const double* part = rdii_.parts().data();
+            for (std::size_t i = 0; i < table.ids.size(); ++i, row += nv, part += 3) {
+                row[0] = (part[0] + part[1] + part[2]) * flow;
+                for (std::size_t k = 0; k < 3; ++k)
+                    row[1 + k] = part[k] * flow;
+            }
+        } else if (table.object_type == "SUBCATCH") {
+            for (const int sc : series.landuse_subcatches) {
+                const auto us = static_cast<std::size_t>(sc);
+                for (std::size_t p = 0; p < np; ++p) {
+                    const double ponded = series.ponded[us * np + p];
+                    double load = ponded;
+                    for (std::size_t lu = 0; lu < nlu; ++lu) {
+                        row[p] += buildup(us, lu, p);
+                        load += series.washoff[(us * nlu + lu) * np + p];
+                    }
+                    row[np + p] = load * series.mcf[p];
+                    row[2 * np + p] = ponded * series.mcf[p];
+                }
+                row += nv;
+            }
+        } else { // COVERAGE
+            for (const auto& c : series.coverages) {
+                const auto us = static_cast<std::size_t>(c.subcatch);
+                const auto lu = static_cast<std::size_t>(c.landuse);
+                for (std::size_t p = 0; p < np; ++p) {
+                    row[p] = buildup(us, lu, p);
+                    row[np + p] = series.washoff[(us * nlu + lu) * np + p] * series.mcf[p];
+                }
+                row += nv;
+            }
+        }
+    }
+    return out;
+}
+
+void SWMMEngine::finishResultSeries() {
+    auto& series = ctx_.result_series;
+    series.summaries.clear();
+    const auto np = static_cast<std::size_t>(ctx_.n_pollutants());
+    const auto nlu = static_cast<std::size_t>(ctx_.n_landuses());
+    for (const auto& table : series.tables) {
+        for (std::size_t i = 0; i < table.ids.size(); ++i) {
+            const std::string sub = table.sub_ids.empty() ? std::string() : table.sub_ids[i];
+            auto add = [&](const std::string& variable, double value) {
+                series.summaries.push_back({table.object_type, table.ids[i], sub, variable, value});
+            };
+            if (table.object_type == "NODE") {
+                add("rdii_volume", series.rdii_volume[i]);
+                add("rdii_peak", series.rdii_peak[i]);
+            } else if (table.object_type == "RDII") {
+                add("rdii_volume", series.rdii_part_volume[i]);
+                add("rdii_peak", series.rdii_part_peak[i]);
+            } else if (table.object_type == "COVERAGE") {
+                const auto us = static_cast<std::size_t>(series.coverages[i].subcatch);
+                const int lu = series.coverages[i].landuse;
+                for (std::size_t p = 0; p < np; ++p) {
+                    const std::size_t at = (us * nlu + static_cast<std::size_t>(lu)) * np + p;
+                    const std::string& name = ctx_.pollutant_names.name_of(static_cast<int>(p));
+                    add("total_washoff:" + name, series.washoff_total[at]);
+                    add("remaining_buildup:" + name,
+                        surface_quality_.buildup[at] *
+                            buildupNorm(ctx_, landuse_solver_, us, lu, static_cast<int>(p)));
+                }
+            }
+        }
+    }
+}
+
 std::vector<double> SWMMEngine::legacyRunoffSection() const {
     const int nsc = ctx_.n_subcatches(), np = ctx_.n_pollutants(), nlu = ctx_.n_landuses();
     std::vector<double> x;
@@ -8747,6 +9012,7 @@ void SWMMEngine::postOutputSnapshot(double /*dt_step*/) {
             // data directly (2D surface_* fields stay SI-native, untouched).
             const auto du = ucf::DisplayUnits::from(ctx_.options);
             convertSnapshotToDisplay(snap, du);
+            snap.series = resultSeriesValues();
 
             // Averages mode: overwrite node/link arrays with the float32
             // display-unit averages (legacy output_saveAvgResults). Must be
@@ -10835,6 +11101,7 @@ int SWMMEngine::report() noexcept {
 #endif
 
     // Phase 4: write summary reports via all report plugins
+    finishResultSeries();
     const int pluginResult = plugins_.empty() ? 0 : plugins_.write_summary_all(ctx_);
     ctx_.state = EngineState::REPORTED;
     if (pluginResult != 0) {

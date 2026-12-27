@@ -500,6 +500,9 @@ struct SimulationSnapshot {
     // Appended for plugin-ABI compatibility: the sealed lids of the 2D-coupled nodes with
     // SurDepth > 0, in ascending node order; `coupling_lid_node_names` is the parallel name
     // list. Codes: 1 sealed, 2 blown out, 3 closing. Empty (null) without sealed lids.
+    /// The optional series of [REPORT] SERIES, in display units, as SimulationContext::
+    /// result_series lays them out. Empty when the model asks for none.
+    std::vector<double> series;
     std::vector<double> coupling_lid_state;
     const std::vector<std::string>* coupling_lid_node_names = nullptr;
     // Appended for plugin-ABI compatibility: AMR DYNAMIC. Per authored face, the level of the

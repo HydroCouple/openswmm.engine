@@ -282,6 +282,12 @@ struct DisplayUnits {
     }
 };
 
+/// The [OPTIONS] FLOW_UNITS word of a FlowUnits code.
+inline const char* flowUnitsName(int flow_units) {
+    static constexpr const char* words[] = {"CFS", "GPM", "MGD", "CMS", "LPS", "MLD"};
+    return flow_units >= 0 && flow_units < 6 ? words[flow_units] : "";
+}
+
 } // namespace ucf
 } // namespace openswmm
 

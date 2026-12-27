@@ -57,6 +57,36 @@ SWMM_ENGINE_API int swmm_output_has_subcatch_variable(SWMM_Output handle, int co
     return to_reader(handle)->has_subcatch_variable(code) ? 1 : 0;
 }
 
+SWMM_ENGINE_API int swmm_output_has_node_variable(SWMM_Output handle, int code) {
+    CHECK_READER(handle);
+    return to_reader(handle)->has_node_variable(code) ? 1 : 0;
+}
+SWMM_ENGINE_API int swmm_output_column_count(SWMM_Output handle) {
+    CHECK_READER(handle);
+    return static_cast<int>(to_reader(handle)->columns().size());
+}
+SWMM_ENGINE_API int swmm_output_get_column(SWMM_Output handle, int index, SWMM_OutputColumn* out) {
+    if (!out || index < 0 || index >= swmm_output_column_count(handle))
+        return -1;
+    const auto& c = to_reader(handle)->columns()[static_cast<std::size_t>(index)];
+    *out = {c.object_type.c_str(), c.object_id.c_str(),
+            c.sub_id.empty() ? nullptr : c.sub_id.c_str(), c.variable.c_str(), c.units.c_str()};
+    return 0;
+}
+SWMM_ENGINE_API int swmm_output_get_column_series(SWMM_Output handle, int index, int start_period,
+                                                  int end_period, float* values) {
+    if (index < 0 || index >= swmm_output_column_count(handle))
+        return -1;
+    return to_reader(handle)->get_system_series(openswmm::OutputReader::SYSTEM_RESULTS + index,
+                                                start_period, end_period, values)
+               ? 0
+               : -1;
+}
+SWMM_ENGINE_API int swmm_output_get_column_result(SWMM_Output handle, int period, float* values) {
+    CHECK_READER(handle);
+    return to_reader(handle)->get_column_result(period, values) ? 0 : -1;
+}
+
 /* =========================================================================
  * Lifecycle
  * ========================================================================= */

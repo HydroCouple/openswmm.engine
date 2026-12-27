@@ -44,6 +44,7 @@
 
 #include "Constants.hpp"
 #include "FilePathPair.hpp"
+#include <map>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -902,6 +903,12 @@ struct SimulationOptions {
      *  SWMM 5.x deck). DW: each conduit's CFL-allowable step and its share
      *  of converged steps; FV: the local step each conduit actually took. */
     bool rpt_link_steps = false;
+
+    /** @brief Optional time series asked for by [REPORT] SERIES (OpenSWMM extension; not written
+     *  to a SWMM 5.x deck).
+     *  @details Family (ResultSeries.hpp kSeriesFamilies) to the names it is asked for: none for
+     *  ALL. A family that is not here is off. */
+    std::map<std::string, std::vector<std::string>> rpt_series;
 
     /** @brief Named subcatchments to report (used when rpt_subcatchments == 2). */
     std::vector<std::string> rpt_subcatch_names;

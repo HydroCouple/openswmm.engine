@@ -161,6 +161,33 @@ static int parse_report_list(const std::vector<std::string>& tok, std::size_t st
     return 2;
 }
 
+/// SERIES family ALL | NONE | names: the optional time series a run writes. Rows of one family
+/// add up; ALL and NONE replace what came before.
+static void parse_series(SimulationContext& ctx, const std::vector<std::string>& tok) {
+    const std::string family = Tokenizer::to_upper(tok[1]);
+    if (!isSeriesFamily(family)) {
+        ctx.errors.push_back(format_error(ERR_KEYWORD, tok[1]));
+        return;
+    }
+    if (tok.size() < 3) {
+        ctx.errors.push_back(format_error(ERR_ITEMS));
+        return;
+    }
+    std::vector<std::string> names;
+    const int mode = parse_report_list(tok, 2, names);
+    auto& asked = ctx.options.rpt_series;
+    if (mode == 0) {
+        asked.erase(family);
+    } else if (mode == 1) {
+        asked[family].clear();
+    } else {
+        const auto [row, fresh] = asked.try_emplace(family);
+        // Names add nothing to an earlier ALL.
+        if (fresh || !row->second.empty())
+            row->second.insert(row->second.end(), names.begin(), names.end());
+    }
+}
+
 // ============================================================================
 // handle_report()
 // ============================================================================
@@ -184,8 +211,8 @@ void handle_report(SimulationContext& ctx, const std::vector<std::string>& lines
         if (tok.size() < 2)
             continue;
 
-        // This engine's own LINK_STEPS is taken as written (it begins with the legacy LINK); any
-        // other key is read as legacy report_readOptions reads ReportWords, with findmatch, and is
+        // This engine's own LINK_STEPS and SERIES are taken as written (LINK_STEPS begins with the
+        // legacy LINK); any other key is read as legacy report_readOptions reads ReportWords, with findmatch, and is
         // ERROR 205 when it begins with none of them.
         static constexpr std::string_view kReportWords[] = {
             "DISABLED",  "INPUT",   "SUBCATCH", "NODE",      "LINK",       "CONTINUITY",
@@ -194,6 +221,10 @@ void handle_report(SimulationContext& ctx, const std::vector<std::string>& lines
             "DISABLED",  "INPUT",    "SUBCATCHMENTS", "NODES",     "LINKS",      "CONTINUITY",
             "FLOWSTATS", "CONTROLS", "AVERAGES",      "NODESTATS", "STATS_COUNT"};
         std::string keyword = Tokenizer::to_upper(tok[0]);
+        if (keyword == "SERIES") {
+            parse_series(ctx, tok);
+            continue;
+        }
         if (keyword != "LINK_STEPS") {
             const int k = legacy_findmatch(tok[0], kReportWords);
             if (k < 0) {

@@ -1190,6 +1190,16 @@ cdef extern from "openswmm_statistics.h":
                                       int capacity)
     cdef int swmm_summary_labels_read(SWMM_Engine e, int table, char* buf, int buflen,
                                       int* needed)
+    # Optional series of [REPORT] SERIES.
+    ctypedef struct SWMM_ResultSeries:
+        const char* object_type
+        const char* object_id
+        const char* sub_id
+        const char* variable
+        const char* units
+    cdef int swmm_result_series_count(SWMM_Engine e)
+    cdef int swmm_result_series_get(SWMM_Engine e, int index, SWMM_ResultSeries* out)
+    cdef int swmm_result_series_values(SWMM_Engine e, double* values, int count)
 
 cdef extern from "openswmm_spatial.h":
     # CRS

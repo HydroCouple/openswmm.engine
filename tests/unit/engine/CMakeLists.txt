@@ -2058,6 +2058,9 @@ if(OPENSWMM_WITH_GEOPACKAGE)
     # A run's time series as blocks, and the calls that read them.
     add_gtest_unit(test_engine_geopackage_result_blocks test_geopackage_result_blocks.cpp)
     target_link_libraries(test_engine_geopackage_result_blocks PRIVATE openswmm_geopackage)
+    # The optional series of [REPORT] SERIES: RDII parts and washoff by land use.
+    add_gtest_unit(test_engine_report_series test_report_series.cpp)
+    target_link_libraries(test_engine_report_series PRIVATE openswmm_geopackage)
     # What controls did during a run, kept with the run (#399).
     add_gtest_unit(test_engine_run_control_record test_run_control_record.cpp)
     target_link_libraries(test_engine_run_control_record PRIVATE openswmm_geopackage)

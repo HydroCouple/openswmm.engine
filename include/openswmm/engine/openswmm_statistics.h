@@ -657,6 +657,52 @@ SWMM_ENGINE_API int swmm_summary_values_read(SWMM_Engine engine, int table, doub
 SWMM_ENGINE_API int swmm_summary_labels_read(SWMM_Engine engine, int table, char* buf, int buflen,
                                              int* needed);
 
+/* =========================================================================
+ * Optional series of [REPORT] SERIES
+ * ========================================================================= */
+
+/** @brief One optional series of a run. Strings belong to the engine, until the next start. */
+typedef struct SWMM_ResultSeries {
+    const char* object_type; /**< NODE, RDII, SUBCATCH or COVERAGE. */
+    const char* object_id;   /**< The node or subcatchment. */
+    const char* sub_id;   /**< Its unit hydrograph group or land use; NULL for the whole object. */
+    const char* variable; /**< For example rdii_flow or washoff:TSS. */
+    const char* units;    /**< Units of the values. */
+} SWMM_ResultSeries;
+
+/**
+ * @brief Number of optional series the run writes.
+ *
+ * [REPORT] SERIES, or the option keys RPT_SERIES_RDII and RPT_SERIES_LANDUSES, ask for them; the
+ * list is made when the run starts.
+ *
+ * @param[in] engine Engine handle.
+ * @return The count, 0 before the run starts or when it asks for none; -1 for a null handle.
+ */
+SWMM_ENGINE_API int swmm_result_series_count(SWMM_Engine engine);
+
+/**
+ * @brief Read what one optional series holds.
+ * @param[in] engine Engine handle.
+ * @param[in] index 0 to count - 1.
+ * @param[out] out Filled on success.
+ * @return SWMM_OK; SWMM_ERR_BADHANDLE, SWMM_ERR_BADINDEX or SWMM_ERR_BADPARAM.
+ */
+SWMM_ENGINE_API int swmm_result_series_get(SWMM_Engine engine, int index, SWMM_ResultSeries* out);
+
+/**
+ * @brief Read the present value of every optional series.
+ *
+ * RDII flows are those of the latest routing step; buildup and washoff those of the latest runoff
+ * step, before LID units.
+ *
+ * @param[in] engine Engine handle, after the run has started.
+ * @param[out] values Caller-owned array of count doubles.
+ * @param[in] count Its capacity; at least swmm_result_series_count().
+ * @return SWMM_OK; SWMM_ERR_BADHANDLE or SWMM_ERR_BADPARAM.
+ */
+SWMM_ENGINE_API int swmm_result_series_values(SWMM_Engine engine, double* values, int count);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

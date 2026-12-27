@@ -82,6 +82,7 @@ void RDIIGroupSoA::resize(int n) {
         lead[static_cast<size_t>(g)] = g;
     tick_depths.assign(un, {});
     tick_rdii.assign(un, 0.0);
+    tick_response.assign(un, {});
 }
 
 // ---------------------------------------------------------------------------
@@ -667,6 +668,8 @@ void RDIISolver::emitTick(SimulationContext& ctx, double T) {
     const double tick_date = ctx.options.start_date + T / constants::SEC_PER_DAY;
 
     std::fill(node_rdii_flow_.begin(), node_rdii_flow_.end(), 0.0);
+    const std::size_t parts_start = grid_parts_.size();
+    grid_parts_.resize(parts_start + parts_.size(), 0.0f);
 
     // 1. Each unit hydrograph's lead assignment processes the rain chunks up to
     //    the tick and convolves once; the other assignments of that unit
@@ -738,6 +741,7 @@ void RDIISolver::emitTick(SimulationContext& ctx, double T) {
 
         // --- legacy getUnitHydConvol: convolve past rain with UH ordinates.
         double rdii_group = 0.0;
+        std::array<double, 3> response{};
         for (int k = 0; k < 3; ++k) {
             auto& rd = groups_.uh_data[ug * 3 + static_cast<size_t>(k)];
             if (!rd.has_past_rain || rd.max_periods <= 0)
@@ -755,6 +759,7 @@ void RDIISolver::emitTick(SimulationContext& ctx, double T) {
                     double t = (static_cast<double>(p) - 0.5) * static_cast<double>(ri);
                     double u = uhOrdinate(uh, m, k, t) * uh.r[m % 12][k];
                     rdii_group += u * v;
+                    response[static_cast<size_t>(k)] += u * v;
                 }
                 p++;
                 i_buf--;
@@ -763,6 +768,7 @@ void RDIISolver::emitTick(SimulationContext& ctx, double T) {
             }
         }
         groups_.tick_rdii[ug] = rdii_group;
+        groups_.tick_response[ug] = response;
     }
 
     // 2. Every assignment books its lead's chunk rain over its own sewer area
@@ -788,6 +794,11 @@ void RDIISolver::emitTick(SimulationContext& ctx, double T) {
         int ni = groups_.node_idx[ug];
         if (ni >= 0 && ni < static_cast<int>(node_rdii_flow_.size()))
             node_rdii_flow_[static_cast<std::size_t>(ni)] += rdii_cfs;
+        if (!parts_.empty() && part_row_[ug] >= 0)
+            for (std::size_t k = 0; k < 3; ++k)
+                grid_parts_[parts_start + static_cast<std::size_t>(part_row_[ug]) * 3 + k] +=
+                    static_cast<float>(groups_.tick_response[ul][k] * area_ft2 /
+                                       ucf::Ucf[ucf::RAINFALL][unit_sys]);
     }
 
     // Threshold + float32 quantization per node (legacy getNodeRdii writes
@@ -809,6 +820,11 @@ void RDIISolver::emitTick(SimulationContext& ctx, double T) {
         node_rdii_flow_[un] = static_cast<double>(qf);
         grid_flows_.push_back(qf);
     }
+    // A node flow too small to route has no parts either.
+    for (std::size_t r = 0; r < part_node_.size(); ++r)
+        if (node_rdii_flow_[static_cast<std::size_t>(part_node_[r])] == 0.0)
+            std::fill_n(grid_parts_.begin() + static_cast<std::ptrdiff_t>(parts_start + r * 3), 3,
+                        0.0f);
 
     // [FILES] SAVE RDII — legacy saveRdiiFlows(): one record per tick with
     // RDII, dated at the tick (currentDate) with this tick's REAL4 flows.
@@ -841,6 +857,34 @@ void RDIISolver::applyRdiiInflows(SimulationContext& ctx, double elapsed_sec) co
         if (un < ctx.nodes.rdii_inflow.size())
             ctx.nodes.rdii_inflow[un] += q;
     }
+}
+
+void RDIISolver::keepParts(std::vector<int> rows, int n_rows) {
+    part_row_ = std::move(rows);
+    parts_.assign(static_cast<std::size_t>(n_rows) * 3, 0.0);
+    part_node_.assign(static_cast<std::size_t>(n_rows), 0);
+    for (std::size_t g = 0; g < part_row_.size(); ++g)
+        if (part_row_[g] >= 0)
+            part_node_[static_cast<std::size_t>(part_row_[g])] = groups_.node_idx[g];
+    grid_parts_.clear();
+    grid_parts_first_ = grid_node_.empty() ? 0 : grid_flows_.size() / grid_node_.size();
+}
+
+void RDIISolver::selectParts(double elapsed_sec) {
+    if (parts_.empty() || grid_step_ <= 0.0 || elapsed_sec < 0.0)
+        return;
+    const std::size_t width = parts_.size(), held = grid_parts_.size() / width;
+    const auto tick = static_cast<std::size_t>(std::floor(elapsed_sec / grid_step_));
+    if (tick > grid_parts_first_) {
+        const std::size_t past = std::min(tick - grid_parts_first_, held);
+        grid_parts_.erase(grid_parts_.begin(),
+                          grid_parts_.begin() + static_cast<std::ptrdiff_t>(past * width));
+        grid_parts_first_ += past;
+    }
+    if (tick == grid_parts_first_ && !grid_parts_.empty())
+        std::copy_n(grid_parts_.begin(), width, parts_.begin());
+    else
+        std::fill(parts_.begin(), parts_.end(), 0.0);
 }
 
 // ---------------------------------------------------------------------------

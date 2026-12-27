@@ -743,6 +743,8 @@ public:
      *     lifecycle/readiness check.
      */
     const SimulationContext& context() const noexcept { return ctx_; }
+    /// The optional series' values now, in display units, as ResultSeries::tables lays them out.
+    std::vector<double> resultSeriesValues() const;
 
     /**
      * @brief Borrow this engine's LID solver.
@@ -1810,6 +1812,13 @@ private:
      * @param dt_runoff  Runoff substep duration (seconds).
      */
     void stepSurfaceQuality(double dt_runoff) noexcept;
+
+    /// Set up the time series [REPORT] SERIES asks for (ctx_.result_series).
+    void prepareResultSeries();
+    /// Take the RDII parts at this routing step and add them to their volumes and peaks.
+    void stepRdiiSeries(double routing_secs, double dt_routing);
+    /// The run's totals and peaks for the summary writers.
+    void finishResultSeries();
 
     /**
      * @brief Book surface constituent transfers using completed post-LID volumes.

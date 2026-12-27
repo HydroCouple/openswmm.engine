@@ -12,6 +12,7 @@
 #include "GeoPackageSchema.hpp"
 #include "core/RunId.hpp"
 #include "GeoPackageWriter.hpp"
+#include "ResultBlocks.hpp"
 #include <version.h>
 
 #include "core/SimulationContext.hpp"
@@ -69,6 +70,8 @@ int GeoPackageReportPlugin::prepare(const SimulationContext& ctx) {
             if (sqlite3_step(insert.get()) != SQLITE_DONE)
                 throw GpkgError(sqlite3_errmsg(db_.get()));
         }
+
+        registerSeriesVariables(db_.get(), ctx.result_series);
 
         // Cache variable IDs
         auto stmt =
@@ -158,6 +161,25 @@ int GeoPackageReportPlugin::write_summary(const SimulationContext& ctx) {
                 insert("SUBCATCH", name, "precip_volume", ctx.subcatches.stat_precip_vol[i]);
             if (i < (int)ctx.subcatches.stat_runoff_vol.size())
                 insert("SUBCATCH", name, "runoff_volume", ctx.subcatches.stat_runoff_vol[i]);
+        }
+
+        // Totals and peaks of the optional series
+        auto part = gpkg::prepare(
+            db_.get(), "INSERT OR REPLACE INTO result_part_summary (simulation_id, object_type, "
+                       "object_id, sub_id, variable_id, value) VALUES (?, ?, ?, ?, ?, ?)");
+        for (const auto& s : ctx.result_series.summaries) {
+            if (s.sub_id.empty()) {
+                insert(s.object_type, s.id, s.variable, s.value);
+                continue;
+            }
+            sqlite3_reset(part.get());
+            bind_text(part.get(), 1, simulation_id_);
+            bind_text(part.get(), 2, s.object_type);
+            bind_text(part.get(), 3, s.id);
+            bind_text(part.get(), 4, s.sub_id);
+            bind_int(part.get(), 5, lookup_variable(s.variable, s.object_type));
+            bind_double(part.get(), 6, s.value);
+            checked_model_step(db_.get(), part.get());
         }
 
         // Update simulation continuity errors

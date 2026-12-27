@@ -35,6 +35,7 @@
 #include "OutputReader.hpp"
 #include "core/FileIO.hpp" // issue #7: UTF-8 paths on Windows
 #include "core/Constants.hpp"
+#include "../../../include/openswmm/engine/openswmm_output.h"
 
 #include <cmath>
 #include <cstdlib>
@@ -97,7 +98,56 @@ bool OutputReader::open(const char* path) {
         static_cast<long>(n_links_) * n_link_vars_ * static_cast<long>(sizeof(float)) +
         static_cast<long>(n_system_vars_) * static_cast<long>(sizeof(float));
 
+    if (std::fseek(file_, 0, SEEK_END) != 0 ||
+        !readDirectory(std::ftell(file_) - 6 * static_cast<long>(sizeof(int32_t)))) {
+        close();
+        return false;
+    }
     return true;
+}
+
+long OutputReader::directoryBytes(long offset) const {
+    char tag[sizeof DIRECTORY_TAG];
+    int32_t body = 0;
+    if (n_system_vars_ <= SYSTEM_RESULTS || std::fseek(file_, offset, SEEK_SET) != 0 ||
+        std::fread(tag, 1, sizeof tag, file_) != sizeof tag ||
+        std::memcmp(tag, DIRECTORY_TAG, sizeof tag) != 0 || !readInt4(body) || body < 0)
+        return 0;
+    return static_cast<long>(sizeof tag + 2 * sizeof(int32_t)) + body;
+}
+
+bool OutputReader::readDirectory(long end) {
+    columns_.clear();
+    const long offset = periodOffset(n_periods_), bytes = directoryBytes(offset);
+    if (bytes == 0)
+        return true;
+    int32_t count = 0;
+    if (offset + bytes != end || !readInt4(count) || count != n_system_vars_ - SYSTEM_RESULTS)
+        return false;
+    std::string body(static_cast<std::size_t>(end - std::ftell(file_)), '\0');
+    if (std::fread(body.data(), 1, body.size(), file_) != body.size())
+        return false;
+    std::size_t at = 0;
+    auto text = [&](std::string& out) {
+        int32_t length = 0;
+        if (body.size() - at < sizeof length)
+            return false;
+        std::memcpy(&length, body.data() + at, sizeof length);
+        at += sizeof length;
+        if (length < 0 || static_cast<std::size_t>(length) > body.size() - at)
+            return false;
+        out.assign(body, at, static_cast<std::size_t>(length));
+        at += static_cast<std::size_t>(length);
+        return true;
+    };
+    for (int32_t k = 0; k < count; ++k) {
+        Column c;
+        if (!text(c.object_type) || !text(c.object_id) || !text(c.sub_id) || !text(c.variable) ||
+            !text(c.units))
+            return false;
+        columns_.push_back(std::move(c));
+    }
+    return at == body.size();
 }
 
 bool OutputReader::openLive(const char* path) {
@@ -169,10 +219,10 @@ int OutputReader::refresh() {
         int32_t periods = 0, err = 0, magic = 0;
         if (readInt4(id_pos) && readInt4(input_pos) && readInt4(output_pos) && readInt4(periods) &&
             readInt4(err) && readInt4(magic) && magic == MAGIC_NUMBER &&
-            static_cast<long>(output_pos) == output_start_pos_ &&
-            output_start_pos_ + static_cast<long>(periods) * bytes_per_period_ + kFooterBytes ==
-                size) {
+            static_cast<long>(output_pos) == output_start_pos_ && periods >= 0 &&
+            periodOffset(periods) + directoryBytes(periodOffset(periods)) + kFooterBytes == size) {
             n_periods_ = static_cast<int>(periods);
+            readDirectory(size - kFooterBytes);
             error_code_ = static_cast<int>(err);
             live_ = false;
             return n_periods_;
@@ -180,10 +230,15 @@ int OutputReader::refresh() {
     }
 
     // Still being written: count whole records. A partially flushed last
-    // record is simply not counted yet.
+    // record is simply not counted yet. A long directory is not periods: it
+    // starts with its tag, so the count stops there.
     const long avail = size - output_start_pos_;
+    const int known = n_periods_;
     n_periods_ =
         (bytes_per_period_ > 0 && avail > 0) ? static_cast<int>(avail / bytes_per_period_) : 0;
+    for (int p = known; n_system_vars_ > SYSTEM_RESULTS && p < n_periods_; ++p)
+        if (directoryBytes(periodOffset(p)) > 0)
+            n_periods_ = p;
     return n_periods_;
 }
 
@@ -197,6 +252,7 @@ void OutputReader::close() {
     link_ids_.clear();
     pollut_ids_.clear();
     pollut_units_.clear();
+    columns_.clear();
     n_periods_ = 0;
     live_ = false;
 }
@@ -247,6 +303,14 @@ int OutputReader::subcatchColumn(int code) const {
             return int(i);
     return -1;
 }
+int OutputReader::nodeColumn(int code) const {
+    // The columns every file has are at their codes; an optional one is found by its code.
+    if (code < SWMM_OUT_NODE_RDII_INFLOW)
+        return code < std::min(n_node_vars_, 6 + n_polluts_) ? code : -1;
+    const auto at = std::find(node_codes_.begin(), node_codes_.end(), code);
+    return at == node_codes_.end() ? -1 : static_cast<int>(at - node_codes_.begin());
+}
+
 bool OutputReader::get_subcatch_result(int period, int var, float* values) const {
     var = subcatchColumn(var);
     if (!file_ || !values)
@@ -266,6 +330,7 @@ bool OutputReader::get_subcatch_result(int period, int var, float* values) const
 }
 
 bool OutputReader::get_node_result(int period, int var, float* values) const {
+    var = nodeColumn(var);
     if (!file_ || !values)
         return false;
     if (period < 0 || period >= n_periods_)
@@ -310,6 +375,13 @@ bool OutputReader::get_system_result(int period, int var, float* value) const {
     if (!seekToVar(period, 3, 0, var))
         return false;
     return readReal4(*value);
+}
+
+bool OutputReader::get_column_result(int period, float* values) const {
+    if (!file_ || !values || period < 0 || period >= n_periods_ || columns_.empty())
+        return false;
+    return seekToVar(period, 3, 0, SYSTEM_RESULTS) &&
+           std::fread(values, sizeof(float), columns_.size(), file_) == columns_.size();
 }
 
 bool OutputReader::readResultBlock(int period, int objectType, int count, int variables,
@@ -362,6 +434,7 @@ bool OutputReader::get_subcatch_series(int obj_idx, int var, int start_period, i
 
 bool OutputReader::get_node_series(int obj_idx, int var, int start_period, int end_period,
                                    float* values) const {
+    var = nodeColumn(var);
     if (!file_ || !values)
         return false;
     if (obj_idx < 0 || obj_idx >= n_nodes_)
@@ -455,12 +528,14 @@ bool OutputReader::get_node_attribute(int obj_idx, int period, float* values, in
 
     if (!seekToVar(period, 1, obj_idx, 0))
         return false;
-    for (int v = 0; v < n_node_vars_; ++v) {
+    // As for subcatchments: an optional column is read by its code.
+    const int legacy = std::min(n_node_vars_, 6 + n_polluts_);
+    for (int v = 0; v < legacy; ++v) {
         if (!readReal4(values[v]))
             return false;
     }
     if (count)
-        *count = n_node_vars_;
+        *count = legacy;
     return true;
 }
 
@@ -690,10 +765,16 @@ bool OutputReader::readVariableCodes() {
         // Node vars
         if (!readInt4(nv))
             return false;
-        n_node_vars_ = static_cast<int>(nv);
-        if (std::fseek(file_, static_cast<long>(nv) * static_cast<long>(sizeof(int32_t)),
-                       SEEK_CUR) != 0)
+        if (nv < 0 || nv > 1000000)
             return false;
+        n_node_vars_ = static_cast<int>(nv);
+        node_codes_.resize(static_cast<std::size_t>(nv));
+        for (auto& code : node_codes_) {
+            int32_t v;
+            if (!readInt4(v))
+                return false;
+            code = v;
+        }
 
         // Link vars
         if (!readInt4(nv))

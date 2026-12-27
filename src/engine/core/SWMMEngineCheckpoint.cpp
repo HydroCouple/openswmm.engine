@@ -2076,6 +2076,8 @@ void SWMMEngine::checkCheckpointProfile(bool attaching_surface) const {
                     (rpt_path_.empty() ||
                      dynamic_cast<DefaultReportPlugin*>(plugins_.report_plugins().front())),
                 "Binary output checkpoint supports only the built-in binary writer.");
+    require(ctx_.options.rpt_series.empty(),
+            "Engine checkpoint does not recover the time series of [REPORT] SERIES.");
     require(
         ctx_.rdii_assigns.count() == 0 && ctx_.files.rainfall_mode == FileMode::NONE &&
             ctx_.files.runoff_mode == FileMode::NONE && ctx_.files.rdii_mode == FileMode::NONE &&

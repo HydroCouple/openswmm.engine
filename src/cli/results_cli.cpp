@@ -90,7 +90,7 @@ int exportRun(const std::string& project, const std::string& run, const std::str
     std::ofstream out(std::filesystem::path(path), std::ios::binary);
     if (!out)
         return fail("cannot write " + path);
-    out << "object_type,object_id,variable,units,date_time,value\n";
+    out << "object_type,object_id,part,variable,units,date_time,value\n";
     std::vector<double> times(static_cast<std::size_t>(facts.step_count)), values(times.size());
     swmm_gpkg_read_result_times(g, run.c_str(), times.data(), facts.step_count);
     std::vector<std::string> dates;
@@ -99,7 +99,7 @@ int exportRun(const std::string& project, const std::string& run, const std::str
     long long rows = 0;
     // Flow units 0 to 2 (CFS, GPM, MGD) are a US run's.
     const bool us = facts.flow_units >= 0 && facts.flow_units <= 2;
-    for (const char* type : {"SUBCATCH", "NODE", "LINK", "SYSTEM"}) {
+    for (const char* type : {"SUBCATCH", "NODE", "LINK", "SYSTEM", "RDII", "COVERAGE"}) {
         SWMM_GpkgResultObjects objects = nullptr;
         SWMM_GpkgResultVariables variables = nullptr;
         if (swmm_gpkg_result_objects(g, run.c_str(), type, &objects) != SWMM_GPKG_OK ||
@@ -115,11 +115,12 @@ int exportRun(const std::string& project, const std::string& run, const std::str
                 swmm_gpkg_result_variable_get(variables, v, &variable);
                 const char* units = us ? variable.units_us : variable.units;
                 const std::string head = std::string(type) + "," + csvField(object.object_id) +
-                                         "," + csvField(variable.name) + "," +
+                                         "," + csvField(object.sub_id ? object.sub_id : "") + "," +
+                                         csvField(variable.name) + "," +
                                          csvField(units ? units : "") + ",";
-                const int n =
-                    swmm_gpkg_read_result_ts(g, run.c_str(), type, object.object_id, variable.name,
-                                             times.data(), values.data(), facts.step_count);
+                const int n = swmm_gpkg_read_result_part_ts(
+                    g, run.c_str(), type, object.object_id, object.sub_id, variable.name,
+                    times.data(), values.data(), facts.step_count);
                 char number[32];
                 for (int i = 0; i < n; ++i) {
                     std::snprintf(number, sizeof number, "%.9g", values[i]);

@@ -364,6 +364,28 @@ SWMM_ENGINE_API int swmm_gpkg_read_result_ts(SWMM_Gpkg gpkg, const char* simulat
     }
 }
 
+SWMM_ENGINE_API int swmm_gpkg_read_result_part_ts(SWMM_Gpkg gpkg, const char* simulation_id,
+                                                  const char* object_type, const char* object_id,
+                                                  const char* sub_id, const char* variable_name,
+                                                  double* times, double* values, int max_count) {
+    if (!gpkg || !simulation_id || !object_type || !object_id || !variable_name || !times ||
+        !values || max_count <= 0)
+        return SWMM_GPKG_ERR;
+    auto* h = as_handle(gpkg);
+    try {
+        const int vid = lookup_variable_id(h->db.get(), variable_name, object_type);
+        if (vid < 0) {
+            h->error_msg = "Unknown variable";
+            return 0;
+        }
+        return readSeries(h->db.get(), simulation_id, object_type, object_id, vid, times, values,
+                          max_count, sub_id ? sub_id : "");
+    } catch (const std::exception& e) {
+        h->error_msg = e.what();
+        return SWMM_GPKG_ERR;
+    }
+}
+
 // ---------- Read: What a run reports ----------------------------------------
 
 SWMM_ENGINE_API int swmm_gpkg_result_objects(SWMM_Gpkg gpkg, const char* simulation_id,
@@ -663,6 +685,42 @@ SWMM_ENGINE_API int swmm_gpkg_control_action_get(SWMM_GpkgControlActions actions
 
 SWMM_ENGINE_API void swmm_gpkg_control_actions_free(SWMM_GpkgControlActions actions) {
     delete static_cast<ControlActionList*>(actions);
+}
+
+SWMM_ENGINE_API int swmm_gpkg_read_part_summary(SWMM_Gpkg gpkg, const char* simulation_id,
+                                                const char* object_type, const char* object_id,
+                                                const char* sub_id, const char* variable_name,
+                                                double* value) {
+    if (!sub_id || !*sub_id)
+        return swmm_gpkg_read_summary(gpkg, simulation_id, object_type, object_id, variable_name,
+                                      value);
+    if (!gpkg || !simulation_id || !object_type || !object_id || !variable_name || !value)
+        return SWMM_GPKG_ERR;
+    auto* h = as_handle(gpkg);
+    try {
+        const int vid = lookup_variable_id(h->db.get(), variable_name, object_type);
+        // A file no newer engine has run into has no such table.
+        if (vid >= 0 && has_table(h->db.get(), "result_part_summary")) {
+            auto stmt = prepare(h->db.get(),
+                                "SELECT value FROM result_part_summary WHERE simulation_id = ? "
+                                "AND object_type = ? AND object_id = ? AND sub_id = ? AND "
+                                "variable_id = ?");
+            bind_text(stmt.get(), 1, simulation_id);
+            bind_text(stmt.get(), 2, object_type);
+            bind_text(stmt.get(), 3, object_id);
+            bind_text(stmt.get(), 4, sub_id);
+            bind_int(stmt.get(), 5, vid);
+            if (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+                *value = column_double(stmt.get(), 0);
+                return SWMM_GPKG_OK;
+            }
+        }
+        h->error_msg = "Summary value not found";
+        return SWMM_GPKG_ERR;
+    } catch (const std::exception& e) {
+        h->error_msg = e.what();
+        return SWMM_GPKG_ERR;
+    }
 }
 
 SWMM_ENGINE_API int swmm_gpkg_run_events(SWMM_Gpkg gpkg, const char* simulation_id,

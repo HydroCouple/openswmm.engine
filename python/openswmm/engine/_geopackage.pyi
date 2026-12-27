@@ -279,7 +279,8 @@ class GeoPackage:
         ...
 
     def read_result_ts(
-        self, sim_id: str, obj_type: str, obj_id: str, variable: str
+        self, sim_id: str, obj_type: str, obj_id: str, variable: str,
+        sub_id: Optional[str] = ...
     ) -> Tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
         """Read a result timeseries as NumPy arrays. GIL is released for
         the duration of the SQL execution.
@@ -293,6 +294,9 @@ class GeoPackage:
         @type obj_id: str
         @param variable: Variable name.
         @type variable: str
+        @param sub_id: A part of the object, as L{result_objects} gives it: a
+            unit hydrograph group for C{"RDII"}, a land use for C{"COVERAGE"}.
+        @type sub_id: str or None
         @return: Tuple C{(times, values)} as NumPy C{float64} arrays.
         @rtype: Tuple[np.ndarray, np.ndarray]
         @see: L{result_ts_count}
@@ -304,7 +308,8 @@ class GeoPackage:
     # ====================================================================
 
     def read_summary(
-        self, sim_id: str, obj_type: str, obj_id: str, variable: str
+        self, sim_id: str, obj_type: str, obj_id: str, variable: str,
+        sub_id: Optional[str] = ...
     ) -> float:
         """Read a single summary statistic value.
 
@@ -316,6 +321,9 @@ class GeoPackage:
         @type obj_id: str
         @param variable: Variable name (e.g. C{"max_depth"}).
         @type variable: str
+        @param sub_id: A part of the object, as L{result_objects} gives it: a
+            unit hydrograph group for C{"RDII"}, a land use for C{"COVERAGE"}.
+        @type sub_id: str or None
         @return: Statistic value.
         @rtype: float
         @raise KeyError: If the summary record is not found.

@@ -483,7 +483,14 @@ static void read_options(sqlite3* db, SimulationContext& ctx, const std::string&
             ctx.options.rpt_averages = (val == "YES");
         else if (key == "RPT_LINK_STEPS")
             ctx.options.rpt_link_steps = (val == "YES");
-        else if (key == "RPT_SUBCATCHMENTS") {
+        else if (key.rfind("RPT_SERIES_", 0) == 0) {
+            auto& names = ctx.options.rpt_series[key.substr(11)];
+            std::string token;
+            std::istringstream ss(val == "ALL" ? std::string() : val);
+            while (std::getline(ss, token, ','))
+                if (!token.empty())
+                    names.push_back(token);
+        } else if (key == "RPT_SUBCATCHMENTS") {
             if (val == "NONE")
                 ctx.options.rpt_subcatchments = 0;
             else if (val == "ALL")

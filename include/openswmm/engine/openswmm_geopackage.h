@@ -359,6 +359,50 @@ SWMM_ENGINE_API int swmm_gpkg_result_ts_count(SWMM_Gpkg gpkg, const char* simula
                                               const char* object_type, const char* object_id,
                                               const char* variable_name);
 
+/**
+ * @brief Read one series of a part of an object.
+ *
+ * For the optional series of [REPORT] SERIES: object type RDII holds a node's flow by unit
+ * hydrograph group, COVERAGE a subcatchment's buildup and washoff by land use.
+ *
+ * @param[in] gpkg Non-null live GeoPackage handle; caller serializes access.
+ * @param[in] simulation_id Non-null run ID.
+ * @param[in] object_type Non-null object type, as for swmm_gpkg_result_objects().
+ * @param[in] object_id Non-null object ID.
+ * @param[in] sub_id The part, as swmm_gpkg_result_object_get() gives it; NULL or empty reads the
+ *     object itself, as swmm_gpkg_read_result_ts() does.
+ * @param[in] variable_name Non-null variable name, for example rdii_flow or washoff:TSS.
+ * @param[out] times Non-null max_count-double array for report dates, days since 12/30/1899.
+ * @param[out] values Non-null max_count-double array, in the run's display units.
+ * @param[in] max_count Positive array capacity; the run's step count is enough.
+ * @return Steps copied, 0 when the run has no such series; SWMM_GPKG_ERR for null required
+ *     arguments, a nonpositive capacity or a caught database error.
+ */
+SWMM_ENGINE_API int swmm_gpkg_read_result_part_ts(SWMM_Gpkg gpkg, const char* simulation_id,
+                                                  const char* object_type, const char* object_id,
+                                                  const char* sub_id, const char* variable_name,
+                                                  double* times, double* values, int max_count);
+
+/**
+ * @brief Read one summary value of a part of an object.
+ *
+ * RDII has rdii_volume (ft3) and rdii_peak (cfs); COVERAGE has total_washoff:<pollutant> and
+ * remaining_buildup:<pollutant>, in kg or lbs, or a number of counts.
+ *
+ * @param[in] gpkg Non-null live GeoPackage handle; caller serializes access.
+ * @param[in] simulation_id Non-null run ID.
+ * @param[in] object_type Non-null object type.
+ * @param[in] object_id Non-null object ID.
+ * @param[in] sub_id The part; NULL or empty reads swmm_gpkg_read_summary()'s value.
+ * @param[in] variable_name Non-null variable name.
+ * @param[out] value Non-null; unchanged unless found.
+ * @return SWMM_GPKG_OK, or SWMM_GPKG_ERR when the value is not found or an argument is null.
+ */
+SWMM_ENGINE_API int swmm_gpkg_read_part_summary(SWMM_Gpkg gpkg, const char* simulation_id,
+                                                const char* object_type, const char* object_id,
+                                                const char* sub_id, const char* variable_name,
+                                                double* value);
+
 /** @brief Opaque list of the objects a run reports; free with swmm_gpkg_result_objects_free(). */
 typedef void* SWMM_GpkgResultObjects;
 

@@ -128,11 +128,11 @@ TEST(ScenarioCli, ResultsExportWritesARunsSeries) {
     std::string line, first;
     int lines = 0;
     std::getline(csv, line);
-    EXPECT_EQ(line, "object_type,object_id,variable,units,date_time,value");
+    EXPECT_EQ(line, "object_type,object_id,part,variable,units,date_time,value");
     while (std::getline(csv, line))
         if (++lines == 1)
             first = line;
-    EXPECT_TRUE(first.starts_with("SUBCATCH,S1,rainfall,in/hr,2020-01-01 00:15:00,")) << first;
+    EXPECT_TRUE(first.starts_with("SUBCATCH,S1,,rainfall,in/hr,2020-01-01 00:15:00,")) << first;
     EXPECT_NE(r.output.find("Wrote " + std::to_string(lines) + " rows"), std::string::npos)
         << r.output;
     EXPECT_EQ(lines % 96, 0);

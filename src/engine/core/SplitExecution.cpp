@@ -234,8 +234,8 @@ void validateMaterialSplitInput(const SimulationContext& ctx) {
     require(!ctx.options.ignore_routing && !ctx.options.ignore_2d &&
                 ctx.options.node_continuity == NodeContinuity::EXPLICIT &&
                 !ctx.options.skip_steady_state && !ctx.options.rpt_averages &&
-                ctx.plugin_specs.empty() && ctx.process_component_specs.empty() &&
-                !ctx.files.has_any(),
+                ctx.options.rpt_series.empty() && ctx.plugin_specs.empty() &&
+                ctx.process_component_specs.empty() && !ctx.files.has_any(),
             "Private material role excludes other runtime owners");
 #else
     throw std::invalid_argument("Material split requires the native surface build");

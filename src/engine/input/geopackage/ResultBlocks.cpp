@@ -10,6 +10,7 @@
  */
 
 #include "ResultBlocks.hpp"
+#include "core/ResultSeries.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -66,12 +67,13 @@ double valueAt(const void* data, const Layout& layout, std::size_t i) {
 
 /// An object's position in the run's order; -1 for an object it does not report.
 int positionOf(sqlite3* db, const Layout& layout, const std::string& type,
-               const std::string& object) {
+               const std::string& object, const std::string& sub_id) {
     auto s = prepare(db, "SELECT position FROM result_objects WHERE run_key = ?1 AND "
-                         "object_type = ?2 AND object_id = ?3 AND sub_id = ''");
+                         "object_type = ?2 AND object_id = ?3 AND sub_id = ?4");
     sqlite3_bind_int64(s.get(), 1, layout.run_key);
     bind_text(s.get(), 2, type);
     bind_text(s.get(), 3, object);
+    bind_text(s.get(), 4, sub_id);
     return sqlite3_step(s.get()) == SQLITE_ROW ? column_int(s.get(), 0) : -1;
 }
 
@@ -162,17 +164,19 @@ ResultWriter::ResultWriter(sqlite3* db, const std::string& simulation_id, bool d
 }
 
 void ResultWriter::objects(const std::string& type, const std::vector<std::string>& ids,
-                           std::vector<std::size_t> indexes) {
+                           std::vector<std::size_t> indexes,
+                           const std::vector<std::string>& sub_ids) {
     if (ids.empty())
         return;
-    auto s = prepare(db_, "INSERT INTO result_objects (run_key, object_type, position, object_id) "
-                          "VALUES (?1, ?2, ?3, ?4)");
+    auto s = prepare(db_, "INSERT INTO result_objects (run_key, object_type, position, object_id, "
+                          "sub_id) VALUES (?1, ?2, ?3, ?4, ?5)");
     for (std::size_t i = 0; i < ids.size(); ++i) {
         sqlite3_reset(s.get());
         sqlite3_bind_int64(s.get(), 1, run_key_);
         bind_text(s.get(), 2, type);
         bind_int(s.get(), 3, static_cast<int>(i));
         bind_text(s.get(), 4, ids[i]);
+        bind_text(s.get(), 5, sub_ids.empty() ? std::string() : sub_ids[i]);
         checked_model_step(db_, s.get());
     }
     groups_[type].indexes = std::move(indexes);
@@ -180,6 +184,29 @@ void ResultWriter::objects(const std::string& type, const std::vector<std::strin
 
 void ResultWriter::beginStep(double time) {
     times_.push_back(time);
+}
+
+double* ResultWriter::rowsFor(Group& group, int variable) {
+    const std::size_t n = group.indexes.size(), before = (times_.size() - 1) * n;
+    auto& kept = group.variables[variable];
+    // Steps that did not have the variable hold no value.
+    kept.resize(before, kNone);
+    kept.resize(before + n);
+    return kept.data() + before;
+}
+
+void ResultWriter::putRows(const std::string& type, int variable, const std::vector<double>& values,
+                           std::size_t stride, std::size_t offset) {
+    const auto group = groups_.find(type);
+    if (variable < 0 || group == groups_.end())
+        return;
+    const std::size_t n = group->second.indexes.size();
+    if ((n - 1) * stride + offset >= values.size())
+        return;
+    double* out = rowsFor(group->second, variable);
+    const double* in = values.data() + offset;
+    for (std::size_t i = 0; i < n; ++i)
+        out[i] = in[i * stride];
 }
 
 void ResultWriter::put(const std::string& type, int variable, const std::vector<double>& values,
@@ -191,12 +218,8 @@ void ResultWriter::put(const std::string& type, int variable, const std::vector<
     // The indexes rise, so the last is the largest.
     if (indexes.back() * stride + offset >= values.size())
         return;
-    const std::size_t n = indexes.size(), before = (times_.size() - 1) * n;
-    auto& kept = group->second.variables[variable];
-    // Steps that did not have the variable hold no value.
-    kept.resize(before, kNone);
-    kept.resize(before + n);
-    double* out = kept.data() + before;
+    const std::size_t n = indexes.size();
+    double* out = rowsFor(group->second, variable);
     const std::size_t* index = indexes.data();
     const double* in = values.data() + offset;
     for (std::size_t i = 0; i < n; ++i)
@@ -267,6 +290,34 @@ void ResultWriter::write() {
     wait_ = std::max(kShortestWait, kWaitPerWrite * (written_at_ - start));
 }
 
+void registerSeriesVariables(sqlite3* db, const ResultSeries& series) {
+    auto existing = prepare(db, "SELECT category FROM variables WHERE name = ?1 AND "
+                                "object_type = ?2");
+    auto s = prepare(db, "INSERT INTO variables (name, object_type, category, units, units_us) "
+                         "VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(name, object_type) DO UPDATE "
+                         "SET units = excluded.units, units_us = excluded.units_us");
+    for (const auto* tables : {&series.tables, &series.summary_tables})
+        for (const auto& table : *tables)
+            for (const auto& v : table.variables) {
+                sqlite3_reset(existing.get());
+                bind_text(existing.get(), 1, v.name);
+                bind_text(existing.get(), 2, table.object_type);
+                if (sqlite3_step(existing.get()) == SQLITE_ROW &&
+                    column_text(existing.get(), 0) != v.category)
+                    throw GpkgError("GeoPackage output: species '" + v.name +
+                                    "' has the name of a [REPORT] SERIES variable of " +
+                                    table.object_type + ". Rename the species.");
+                sqlite3_reset(existing.get());
+                sqlite3_reset(s.get());
+                bind_text(s.get(), 1, v.name);
+                bind_text(s.get(), 2, table.object_type);
+                bind_text(s.get(), 3, v.category);
+                bind_text(s.get(), 4, v.units);
+                bind_text(s.get(), 5, v.units_us);
+                checked_model_step(db, s.get());
+            }
+}
+
 void deleteResults(sqlite3* db, const std::string& simulation_id) {
     // The other tables follow result_runs by their foreign keys.
     for (const char* table : {"result_runs", "result_timeseries"}) {
@@ -329,14 +380,17 @@ std::vector<double> resultTimes(sqlite3* db, const std::string& run) {
 }
 
 int seriesLength(sqlite3* db, const std::string& run, const std::string& type,
-                 const std::string& object, int variable) {
+                 const std::string& object, int variable, const std::string& sub_id) {
     if (const auto layout = layoutOf(db, run)) {
-        if (positionOf(db, *layout, type, object) < 0 || !hasBlocks(db, *layout, type, variable))
+        if (positionOf(db, *layout, type, object, sub_id) < 0 ||
+            !hasBlocks(db, *layout, type, variable))
             return 0;
         auto s = prepare(db, "SELECT count(*) FROM result_steps WHERE run_key = ?1");
         sqlite3_bind_int64(s.get(), 1, layout->run_key);
         return sqlite3_step(s.get()) == SQLITE_ROW ? column_int(s.get(), 0) : 0;
     }
+    if (!sub_id.empty())
+        return 0; // rows hold whole objects only
     auto s = prepare(db, "SELECT count(*) FROM result_timeseries WHERE simulation_id = ? AND "
                          "object_type = ? AND object_id = ? AND variable_id = ?");
     bind_text(s.get(), 1, run);
@@ -347,12 +401,13 @@ int seriesLength(sqlite3* db, const std::string& run, const std::string& type,
 }
 
 int readSeries(sqlite3* db, const std::string& run, const std::string& type,
-               const std::string& object, int variable, double* times, double* values,
-               int capacity) {
+               const std::string& object, int variable, double* times, double* values, int capacity,
+               const std::string& sub_id) {
     const auto layout = layoutOf(db, run);
     if (!layout)
-        return readRows(db, run, type, object, variable, times, values, capacity);
-    const int position = positionOf(db, *layout, type, object);
+        return sub_id.empty() ? readRows(db, run, type, object, variable, times, values, capacity)
+                              : 0;
+    const int position = positionOf(db, *layout, type, object, sub_id);
     if (position < 0 || !hasBlocks(db, *layout, type, variable))
         return 0;
     // The dates first: a run being written has blocks for every date it lists.

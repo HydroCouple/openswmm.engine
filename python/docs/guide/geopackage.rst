@@ -67,7 +67,7 @@ Reading results
      - Number of topology edges for a run.
    * - ``result_ts_count(...)``
      - Number of records matching a result query.
-   * - ``read_result_ts(sim_id, obj_type, obj_id, variable)``
+   * - ``read_result_ts(sim_id, obj_type, obj_id, variable, sub_id=None)``
      - Result time series as numpy ``(timestamps, values)`` (GIL released).
    * - ``result_objects(sim_id, obj_type)`` / ``result_variables(sim_id, obj_type)``
      - The objects and the variables a run reports.
@@ -79,13 +79,23 @@ Reading results
      - One variable of every reported object as a pandas data frame.
    * - ``run_facts(sim_id)``
      - A run's dates, report step, flow units, continuity errors and engine.
-   * - ``read_summary(sim_id, obj_type, obj_id, variable)``
+   * - ``read_summary(sim_id, obj_type, obj_id, variable, sub_id=None)``
      - A single summary statistic value.
 
 Object types are ``"NODE"``, ``"LINK"``, ``"SUBCATCH"`` and ``"SYSTEM"``, whose one object is
 ``"system"``. A run's time series are stored as blocks of numbers, which SQL cannot read: use
 these calls, or write a CSV file with
 ``openswmm results export results.gpkg RUN -o rows.csv``.
+
+A model whose ``[REPORT]`` has ``SERIES RDII`` or ``SERIES LANDUSES`` also gives the types
+``"RDII"`` (a node's flow by unit hydrograph group) and ``"COVERAGE"`` (a subcatchment's buildup
+and washoff by land use). Their ``sub_id`` names the part, and a data frame of them has
+``(object ID, part)`` columns:
+
+.. code-block:: python
+
+    times, tss = gpkg.read_result_ts(run, "COVERAGE", "S1", "washoff:TSS", "Residential")
+    by_land_use = gpkg.result_frame(run, "COVERAGE", "washoff:TSS")["S1"]
 
 ----
 

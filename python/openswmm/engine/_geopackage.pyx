@@ -139,6 +139,12 @@ cdef extern from "openswmm_geopackage.h":
         char engine_version[64]
     int swmm_gpkg_run_facts(SWMM_Gpkg gpkg, const char* sim_id, SWMM_GpkgRunFacts* out) nogil
 
+    int swmm_gpkg_read_result_part_ts(SWMM_Gpkg gpkg, const char* sim_id,
+        const char* obj_type, const char* obj_id, const char* sub_id, const char* variable,
+        double* times, double* values, int max_count) nogil
+    int swmm_gpkg_read_part_summary(SWMM_Gpkg gpkg, const char* sim_id,
+        const char* obj_type, const char* obj_id, const char* sub_id, const char* variable,
+        double* value)
     int swmm_gpkg_read_summary(SWMM_Gpkg gpkg, const char* sim_id,
                                 const char* obj_type, const char* obj_id,
                                 const char* var_name, double* value) nogil
@@ -474,7 +480,7 @@ cdef class GeoPackage:
             variable.encode('utf-8'))
 
     def read_result_ts(self, str sim_id, str obj_type, str obj_id,
-                       str variable):
+                       str variable, str sub_id=None):
         """Read a result timeseries as NumPy arrays.
 
         @param sim_id: Simulation identifier.
@@ -486,14 +492,19 @@ cdef class GeoPackage:
         @type obj_id: str
         @param variable: Variable name.
         @type variable: str
+        @param sub_id: A part of the object, as L{result_objects} gives it: a
+            unit hydrograph group for C{"RDII"}, a land use for C{"COVERAGE"}.
+        @type sub_id: str or None
         @return: Tuple C{(times, values)} as NumPy C{float64} arrays.
         @rtype: tuple
         @see: L{result_ts_count}
         """
-        cdef int n = swmm_gpkg_result_ts_count(
+        # A part is in the run's blocks, which have every report step.
+        cdef int n = (swmm_gpkg_read_result_times(self._h(), sim_id.encode('utf-8'), NULL, 0)
+                      if sub_id else swmm_gpkg_result_ts_count(
             self._h(), sim_id.encode('utf-8'),
             obj_type.encode('utf-8'), obj_id.encode('utf-8'),
-            variable.encode('utf-8'))
+            variable.encode('utf-8')))
         if n <= 0:
             return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float64)
 
@@ -505,11 +516,13 @@ cdef class GeoPackage:
         cdef bytes b_otype = obj_type.encode('utf-8')
         cdef bytes b_oid = obj_id.encode('utf-8')
         cdef bytes b_var = variable.encode('utf-8')
+        cdef bytes b_sub = (sub_id or '').encode('utf-8')
         cdef SWMM_Gpkg gpkg = self._h()
         cdef const char* p_sim = b_sim
         cdef const char* p_otype = b_otype
         cdef const char* p_oid = b_oid
         cdef const char* p_var = b_var
+        cdef const char* p_sub = b_sub
         cdef double* p_times = <double*>times.data
         cdef double* p_values = <double*>values.data
         cdef int read
@@ -517,9 +530,16 @@ cdef class GeoPackage:
         # releasing the GIL so another thread can do useful work meanwhile.
         with self._lock:
             with nogil:
-                read = swmm_gpkg_read_result_ts(
-                    gpkg, p_sim, p_otype, p_oid, p_var,
-                    p_times, p_values, n)
+                if p_sub[0]:
+                    read = swmm_gpkg_read_result_part_ts(
+                        gpkg, p_sim, p_otype, p_oid, p_sub, p_var,
+                        p_times, p_values, n)
+                else:
+                    read = swmm_gpkg_read_result_ts(
+                        gpkg, p_sim, p_otype, p_oid, p_var,
+                        p_times, p_values, n)
+        if read < 0:
+            raise _gpkg_error("read_result_ts", self.last_error)
         return times[:read], values[:read]
 
     # ====================================================================
@@ -634,7 +654,8 @@ cdef class GeoPackage:
         @type obj_type: str
         @param variable: Variable name.
         @type variable: str
-        @return: One row per report date (to the second), one column per object ID.
+        @return: One row per report date (to the second), one column per object ID;
+            for a type stored in parts, one per C{(object ID, part)}.
         @rtype: pandas.DataFrame
         @raise ImportError: If pandas is not installed.
         """
@@ -645,9 +666,9 @@ cdef class GeoPackage:
                                  name="date_time")
         columns = {}
         for o in self.result_objects(sim_id, obj_type):
-            values = self.read_result_ts(sim_id, obj_type, o.object_id, variable)[1]
+            values = self.read_result_ts(sim_id, obj_type, o.object_id, variable, o.sub_id)[1]
             if len(values) == len(index):
-                columns[o.object_id] = values
+                columns[o.object_id if o.sub_id is None else (o.object_id, o.sub_id)] = values
         return pd.DataFrame(columns, index=index)
 
     def run_facts(self, str sim_id):
@@ -672,7 +693,7 @@ cdef class GeoPackage:
     # ====================================================================
 
     def read_summary(self, str sim_id, str obj_type, str obj_id,
-                     str variable) -> float:
+                     str variable, str sub_id=None) -> float:
         """Read a single summary statistic value.
 
         @param sim_id: Simulation identifier.
@@ -683,15 +704,25 @@ cdef class GeoPackage:
         @type obj_id: str
         @param variable: Variable name (e.g. C{"max_depth"}).
         @type variable: str
+        @param sub_id: A part of the object, as L{result_objects} gives it: a
+            unit hydrograph group for C{"RDII"}, a land use for C{"COVERAGE"}.
+        @type sub_id: str or None
         @return: Statistic value.
         @rtype: float
         @raise KeyError: If the summary record is not found.
         """
         cdef double v = 0.0
-        cdef int rc = swmm_gpkg_read_summary(
-            self._h(), sim_id.encode('utf-8'),
-            obj_type.encode('utf-8'), obj_id.encode('utf-8'),
-            variable.encode('utf-8'), &v)
+        cdef int rc
+        if sub_id:
+            rc = swmm_gpkg_read_part_summary(
+                self._h(), sim_id.encode('utf-8'),
+                obj_type.encode('utf-8'), obj_id.encode('utf-8'),
+                sub_id.encode('utf-8'), variable.encode('utf-8'), &v)
+        else:
+            rc = swmm_gpkg_read_summary(
+                self._h(), sim_id.encode('utf-8'),
+                obj_type.encode('utf-8'), obj_id.encode('utf-8'),
+                variable.encode('utf-8'), &v)
         if rc != 0:
             raise KeyError(f"Summary not found: {obj_type}/{obj_id}/{variable}")
         return v

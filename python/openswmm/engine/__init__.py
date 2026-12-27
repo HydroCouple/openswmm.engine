@@ -235,7 +235,7 @@ from ._gages import Gages
 from ._hotstart import HotStart, RestartSettings, inspect_restart_file, probe_restart_file
 from ._massbalance import MassBalance
 from ._statistics import Statistics
-from ._output_reader import OutputReader
+from ._output_reader import OutputReader, ReportSeries
 from ._output2d import Output2DReader
 from ._results import Results, ResultField, SeriesField, SurfaceField, SurfaceResults, ResultMesh
 from ._capabilities import capabilities
@@ -386,7 +386,7 @@ __all__ = [
     "Nodes", "Links", "Subcatchments", "Gages",
     "Aquifers", "Snowpacks",
     # --- Simulation state & I/O ---
-    "HotStart", "RestartSettings", "inspect_restart_file", "probe_restart_file", "MassBalance", "Statistics", "OutputReader", "Output2DReader",
+    "HotStart", "RestartSettings", "inspect_restart_file", "probe_restart_file", "MassBalance", "Statistics", "OutputReader", "ReportSeries", "Output2DReader",
     "Results", "ResultField", "SeriesField", "SurfaceField", "SurfaceResults", "ResultMesh",
     "capabilities",
     # --- Hydrology, water quality, and time-varying inputs ---

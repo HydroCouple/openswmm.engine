@@ -446,6 +446,13 @@ static void write_options(sqlite3* db, const SimulationContext& ctx, const std::
     insert("RPT_LINK_STEPS", opts.rpt_link_steps ? "YES" : "NO");
     insert("RPT_STATS_COUNT",
            opts.rpt_stats_count > 0 ? std::to_string(opts.rpt_stats_count) : std::string("ALL"));
+    // Only what is asked for, so a model that asks for none is stored as before.
+    for (const auto& [family, asked] : opts.rpt_series) {
+        std::string names;
+        for (const auto& n : asked)
+            names += (names.empty() ? "" : ",") + n;
+        insert("RPT_SERIES_" + family, names.empty() ? "ALL" : names);
+    }
     if (opts.rpt_subcatchments == 0)
         insert("RPT_SUBCATCHMENTS", "NONE");
     else if (opts.rpt_subcatchments == 1)

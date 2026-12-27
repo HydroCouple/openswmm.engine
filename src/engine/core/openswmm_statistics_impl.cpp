@@ -541,4 +541,44 @@ SWMM_ENGINE_API int swmm_summary_labels_read(SWMM_Engine engine, int table, char
     return SWMM_OK;
 }
 
+// ============================================================================
+// Optional series of [REPORT] SERIES
+// ============================================================================
+
+SWMM_ENGINE_API int swmm_result_series_count(SWMM_Engine engine) {
+    return engine ? static_cast<int>(to_engine(engine)->context().result_series.size) : -1;
+}
+
+SWMM_ENGINE_API int swmm_result_series_get(SWMM_Engine engine, int index, SWMM_ResultSeries* out) {
+    CHECK_HANDLE(engine);
+    const auto& ctx = to_engine(engine)->context();
+    CHECK_INDEX(index >= 0 && index < static_cast<int>(ctx.result_series.size));
+    if (!out)
+        return SWMM_ERR_BADPARAM;
+    const int flow_units = static_cast<int>(ctx.options.flow_units);
+    const bool us = openswmm::ucf::getUnitSystem(flow_units) == 0;
+    for (const auto& table : ctx.result_series.tables) {
+        const std::size_t at = static_cast<std::size_t>(index) - table.first;
+        if (at >= table.size())
+            continue;
+        const std::size_t row = at / table.variables.size();
+        const auto& v = table.variables[at % table.variables.size()];
+        const std::string& units = us ? v.units_us : v.units;
+        *out = {table.object_type.c_str(), table.ids[row].c_str(),
+                table.sub_ids.empty() ? nullptr : table.sub_ids[row].c_str(), v.name.c_str(),
+                units == "FLOW_UNITS" ? openswmm::ucf::flowUnitsName(flow_units) : units.c_str()};
+        break;
+    }
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_result_series_values(SWMM_Engine engine, double* values, int count) {
+    CHECK_HANDLE(engine);
+    const auto now = to_engine(engine)->resultSeriesValues();
+    if ((!values && !now.empty()) || count < static_cast<int>(now.size()))
+        return SWMM_ERR_BADPARAM;
+    std::copy(now.begin(), now.end(), values);
+    return SWMM_OK;
+}
+
 } /* extern "C" */

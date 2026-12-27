@@ -204,7 +204,7 @@ class TestObservedData(GeoPackageCase):
 class TestRunResults(GeoPackageCase):
     """A run's time series, against the binary output file of the same run."""
 
-    def run_model(self):
+    def run_model(self, edits=()):
         """Run the provenance fixture with results in both files.
 
         :returns: The GeoPackage's path, the binary file's path and the run ID.
@@ -221,12 +221,17 @@ class TestRunResults(GeoPackageCase):
             "[OPTIONS]\n",
             "[OPTIONS]\nIO_OUTPUT_WRITER org.hydrocouple.openswmm.plugins.geopackage\n"
             "IO_OUTPUT_PATH test.gpkg\n", 1)
+        for old in edits:
+            self.assertIn(old, model)
+            model = model.replace(old, edits[old], 1)
         inp, rpt, out = (os.path.join(folder, "model." + e) for e in ("inp", "rpt", "out"))
         with open(inp, "w", encoding="utf-8") as f:
             f.write(model)
         with Solver(inp, rpt, out) as solver:
             while solver.step().total_seconds() > 0:
                 pass
+            self.live = (solver.statistics.report_series(),
+                         solver.statistics.report_series_values())
         with GeoPackage(gpkg) as g:
             return gpkg, out, g.simulation_ids()[0]
 
@@ -282,6 +287,55 @@ class TestRunResults(GeoPackageCase):
             self.assertEqual(str(frame.index[0]), "2020-01-01 00:15:00")
             np.testing.assert_array_equal(
                 frame.iloc[40].to_numpy(), g.read_result_step(run, "LINK", "flow", 40))
+
+    def test_report_series(self):
+        """The optional series of [REPORT] SERIES agree in the engine and both files."""
+        from openswmm.engine import OutNodeVar, OutputReader
+
+        extra = {
+            "[REPORT]\n": "[REPORT]\nSERIES RDII ALL\nSERIES LANDUSES S1\n",
+            "DRY_DAYS             0": "DRY_DAYS             5",
+            "[COVERAGES]": "[BUILDUP]\nRES TSS POW 50 5 1 AREA\nCOM TSS POW 40 5 1 AREA\n\n"
+                           "[WASHOFF]\nRES TSS EXP 5 1.2 0 0\nCOM TSS EMC 60 0 0 0\n\n"
+                           "[HYDROGRAPHS]\nUH1 RG1\nUH1 ALL SHORT 0.05 0.5 2\n\n"
+                           "[RDII]\nJ1 UH1 10\n\n[COVERAGES]",
+        }
+        gpkg, out, run = self.run_model(extra)
+        listed, last = self.live
+        with GeoPackage(gpkg) as g, OutputReader(out) as reader:
+            series = reader.report_series()
+            self.assertEqual(series, [s for s in listed if s.object_type != "NODE"])
+            self.assertEqual(series[0], ("RDII", "J1", "UH1", "rdii_flow", "CFS"))
+            self.assertEqual({s.sub_id for s in series if s.object_type == "COVERAGE"},
+                             {"RES", "COM"})
+            table = np.array([reader.report_series_at(p) for p in range(96)])
+            for k, s in enumerate(series):
+                values = reader.report_series_values(k)
+                np.testing.assert_array_equal(values, table[:, k])
+                stored = g.read_result_ts(run, s.object_type, s.object_id, s.variable,
+                                          s.sub_id)[1]
+                np.testing.assert_array_equal(stored.astype(np.float32), values)
+            washoff = [reader.report_series_values(k).max() for k, s in enumerate(series)
+                       if s.object_type == "COVERAGE" and s.variable == "washoff:TSS"]
+            self.assertEqual(len(washoff), 2)
+            self.assertGreater(min(washoff), 0.0)
+            self.assertTrue(reader.has_node_variable(OutNodeVar.RDII_INFLOW))
+            np.testing.assert_array_equal(
+                reader.node_series("J1", OutNodeVar.RDII_INFLOW),
+                reader.report_series_values(0))
+            np.testing.assert_allclose(last[-len(series):], table[-1], rtol=1e-6)
+            with self.assertRaises(IndexError):
+                reader.report_series_values(len(series))
+            with self.assertRaises(IndexError):
+                reader.report_series_at(96)
+            self.assertEqual(len(g.read_result_ts(run, "COVERAGE", "S1", "washoff:TSS",
+                                                  "nope")[1]), 0)
+            try:
+                import pandas  # noqa: F401
+            except ImportError:
+                return
+            frame = g.result_frame(run, "COVERAGE", "washoff:TSS")
+            self.assertEqual(list(frame.columns), [("S1", "RES"), ("S1", "COM")])
 
 
 # ============================================================================

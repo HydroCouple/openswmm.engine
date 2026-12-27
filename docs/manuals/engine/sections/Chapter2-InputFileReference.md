@@ -293,6 +293,8 @@ STATS_COUNT      ALL / n
 SUBCATCHMENTS    ALL / NONE / &lt;list of subcatchment names&gt;
 NODES                ALL / NONE / &lt;list of node names&gt;
 LINKS                ALL / NONE / &lt;list of link names&gt;
+SERIES RDII         ALL / NONE / &lt;list of node names&gt;
+SERIES LANDUSES    ALL / NONE / &lt;list of subcatchment names&gt;
 
 Remarks:
 Setting DISABLED to YES disables all reporting (except for error and warning messages) regardless of what other reporting options are chosen.  The default is NO.
@@ -305,7 +307,8 @@ STATS_COUNT (OpenSWMM extension, in openswmm-legacy and OpenSWMM 6.0) caps how m
 SUBCATCHMENTS gives a list of subcatchments whose results are to be reported. The default is NONE.
 NODES gives a list of nodes whose results are to be reported. The default is NONE.
 LINKS gives a list of links whose results are to be reported. The default is NONE.
-The SUBCATCHMENTS, NODES and LINKS lines can be repeated multiple times.
+The SUBCATCHMENTS, NODES, LINKS and SERIES lines can be repeated multiple times.
+SERIES (OpenSWMM extension) adds optional time series to the binary output file and to results stored in a GeoPackage. Without the line neither file changes. RDII gives the RDII inflow of every reported node and, for the nodes named, the part from each unit hydrograph group and its short-, medium- and long-term responses. LANDUSES gives each reported subcatchment's pollutant buildup and washoff loads and, for the subcatchments named, the buildup and washoff of each land use in [COVERAGES]. Washoff is what leaves the land surface, before any LID unit; the load a subcatchment receives with rainfall and run-on is reported apart (ponded_load), as no land use gives it. Values are those of the latest routing step (RDII) or runoff step (LANDUSES) at each report time, and are not averaged by AVERAGES. A named object must also be a reported one. A family the model has no data for, or that IGNORE_RDII, IGNORE_QUALITY or a used runoff interface file turns off, adds nothing. EPA SWMM 5 stops at the line with ERROR 205, and a file written for it omits the line. Earlier programs read an output file with these series as before and do not see them.
 A key that begins with one of these keys is that key (`NODESZ` is NODES), and any other key is ERROR 205, as in SWMM 5. The SWMM 5.0 line `LID Name Subcatch Fname` is such a key: EPA SWMM 5.2 and this engine refuse it, and a LID unit's report file is named in [LID_USAGE]. A name in the lists that is not an object of the model is WARNING 109 and is ignored, where SWMM 5 stops with ERROR 209.
 ### Section: [FILES] {#engine_manual_sect_FILES}
 

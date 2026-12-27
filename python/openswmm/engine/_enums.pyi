@@ -612,6 +612,8 @@ class OutNodeVar(IntEnum):
     @cvar TOTAL_INFLOW: Total inflow rate.
     @cvar OVERFLOW: Overflow / flooding rate.
     @cvar POLLUT_BASE: Base index for pollutant concentrations.
+    @cvar RDII_INFLOW: RDII inflow, in runs that asked for C{[REPORT] SERIES RDII}; see
+        L{OutputReader.has_node_variable}.
     """
 
     DEPTH = 0
@@ -621,6 +623,7 @@ class OutNodeVar(IntEnum):
     TOTAL_INFLOW = 4
     OVERFLOW = 5
     POLLUT_BASE = 6
+    RDII_INFLOW = 65536
 
 
 class OutLinkVar(IntEnum):

@@ -153,6 +153,13 @@ private:
     std::string simulation_id_;
     DbPtr db_;
     std::optional<ResultWriter> results_; ///< From prepare() to finalize().
+    /// Where each variable of the optional series is in SimulationSnapshot::series.
+    struct SeriesColumn {
+        std::string type;
+        int variable;
+        std::size_t stride, offset;
+    };
+    std::vector<SeriesColumn> series_;
 
     // Cached variable IDs
     std::unordered_map<std::string, int> variable_ids_;

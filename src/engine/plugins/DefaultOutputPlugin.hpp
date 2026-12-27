@@ -242,6 +242,10 @@ private:
     bool frozen_ground_ = false; ///< the file carries the frozen-ground extension columns
     int n_node_vars_ = 0;
     int n_link_vars_ = 0;
+    /// The optional series of [REPORT] SERIES: the first n_node_series_ values are the node
+    /// column SWMM_OUT_NODE_RDII_INFLOW, the other n_extra_ follow the system variables.
+    std::size_t n_node_series_ = 0;
+    std::size_t n_extra_ = 0;
     int flow_units_code_ = 0;
     long id_start_pos_ = 0;
     long input_start_pos_ = 0;
@@ -270,6 +274,7 @@ private:
      * columns and ignore_quality handling. Requires an open empty writable stream and
      * prepared unit factors; updates file offsets/counts. fwrite/ftell errors are not checked. */
     void writeHeader(const SimulationContext& ctx);
+    void writeSeriesDirectory(const SimulationContext& ctx);
     /** @brief Write one native-int byte length followed by identifier bytes without a terminator.
      * @param id Required NUL-terminated string; length must fit int. Requires an open
      * writable stream. Neither fwrite result nor string encoding is validated. */

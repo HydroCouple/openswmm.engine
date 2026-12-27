@@ -945,6 +945,18 @@ CREATE TABLE IF NOT EXISTS result_summary (
     PRIMARY KEY (simulation_id, object_type, object_id, variable_id)
 );
 
+-- Summaries of a part of an object, as result_objects names it: RDII by unit hydrograph group,
+-- washoff and buildup by land use.
+CREATE TABLE IF NOT EXISTS result_part_summary (
+    simulation_id  TEXT NOT NULL REFERENCES simulations(simulation_id) ON DELETE CASCADE,
+    object_type    TEXT NOT NULL,
+    object_id      TEXT NOT NULL,
+    sub_id         TEXT NOT NULL,
+    variable_id    INTEGER NOT NULL,
+    value          REAL NOT NULL,
+    PRIMARY KEY (simulation_id, object_type, object_id, sub_id, variable_id)
+) WITHOUT ROWID;
+
 -- What controls did during a run, in the order they did it: rule actions and settings made
 -- through the API (#399). Times are seconds from the start date and the date in days since
 -- 12/30/1899. A status set through the API is 1 open, 0 closed.

@@ -165,6 +165,7 @@ struct RDIIGroupSoA {
 
     std::vector<std::vector<double>> tick_depths; ///< Lead: rain depth of each chunk this tick
     std::vector<double> tick_rdii;                ///< Lead: convolved RDII this tick (rain units)
+    std::vector<std::array<double, 3>> tick_response; ///< Lead: tick_rdii by response
 
     std::vector<int> rain_interval; ///< Rain processing interval (sec) per group
 
@@ -266,6 +267,19 @@ public:
      * lateral totals afterward. Serial read relative to advance/init is required. */
     void applyRdiiInflows(SimulationContext& ctx, double elapsed_sec) const;
 
+    /** @brief Keep each asked assignment's flow by response, for [REPORT] SERIES RDII.
+     * Call after init() and before the first tick; init() turns it off.
+     * @param rows Row of each assignment, -1 to leave it out; assignments may share a row.
+     * @param n_rows Number of rows; 0 keeps nothing. */
+    void keepParts(std::vector<int> rows, int n_rows);
+
+    /** @brief Take the parts at the routing time applyRdiiInflows() uses, and drop older ticks.
+     * @param elapsed_sec Nondecreasing routing START seconds. */
+    void selectParts(double elapsed_sec);
+
+    /** @brief The parts taken last: cfs, [row * 3 + response]. */
+    const std::vector<double>& parts() const { return parts_; }
+
     std::vector<UnitHydParams> uh_params;
 
     /// Exponential decay params per UH group × response.
@@ -323,6 +337,11 @@ private:
     double next_tick_ = 0.0;        ///< Next un-emitted tick (elapsed sec)
     std::vector<int> grid_node_;    ///< Column → node index (sorted unique)
     std::vector<float> grid_flows_; ///< Emitted rows × grid_node_.size(), REAL4
+    std::vector<int> part_row_;     ///< Assignment → row of parts_, -1 for none
+    std::vector<int> part_node_;    ///< Row of parts_ → node
+    std::vector<double> parts_;     ///< The parts at the routing time (cfs)
+    std::vector<float> grid_parts_; ///< Ticks from grid_parts_first_ on × parts_.size()
+    std::size_t grid_parts_first_ = 0;
     rdii_iface::RdiiInterfaceFile* save_file_ = nullptr; ///< [FILES] SAVE RDII sink, not owned
 
     /** @brief Consume queued rain chunks and append one generated strict-grid row.

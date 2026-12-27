@@ -83,6 +83,7 @@
 #include "Constants.hpp"
 #include "ControlRecorder.hpp"
 #include "FilePathPair.hpp"
+#include "ResultSeries.hpp"
 #include "../data/ArdConfigData.hpp"
 #include "../data/BedZoneData.hpp"
 #include "../data/ChannelThermalData.hpp"
@@ -840,6 +841,9 @@ struct SimulationContext {
     ExtInflowData ext_inflows;
     DwfData dwf_inflows;
     RDIIAssignData rdii_assigns;
+
+    /** @brief The optional time series of the run; filled when it starts. */
+    ResultSeries result_series;
     UnitHydData unit_hyds;    ///< Parsed [HYDROGRAPHS] data
     RDIIDecayData rdii_decay; ///< Parsed [RDII_DECAY] data (exponential IA model)
     PatternData patterns;

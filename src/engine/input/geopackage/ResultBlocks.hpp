@@ -27,6 +27,10 @@
 #include <string>
 #include <vector>
 
+namespace openswmm {
+struct ResultSeries;
+}
+
 namespace openswmm::gpkg {
 
 inline constexpr int kBlockObjects = 128;
@@ -45,8 +49,9 @@ public:
     ResultWriter(sqlite3* db, const std::string& simulation_id, bool doubles);
 
     /// Declare the objects of one type: their IDs and the index of each in the arrays put() gets.
+    /// @p sub_ids names the part each row holds, for a type stored in parts.
     void objects(const std::string& type, const std::vector<std::string>& ids,
-                 std::vector<std::size_t> indexes);
+                 std::vector<std::size_t> indexes, const std::vector<std::string>& sub_ids = {});
 
     /// Begin a report step. @p time is the report date in days since 12/30/1899.
     void beginStep(double time);
@@ -55,6 +60,10 @@ public:
     /// An array too short for the objects, or a variable below 0, is not stored.
     void put(const std::string& type, int variable, const std::vector<double>& values,
              std::size_t stride = 1, std::size_t offset = 0);
+
+    /// As put(), with a value for each declared object in turn: values[i * stride + offset].
+    void putRows(const std::string& type, int variable, const std::vector<double>& values,
+                 std::size_t stride, std::size_t offset);
 
     /// True when a block is full, or the newest steps have waited long enough.
     bool due() const;
@@ -67,6 +76,9 @@ private:
         std::vector<std::size_t> indexes;
         std::map<int, std::vector<double>> variables; ///< Steps in order, each every object.
     };
+
+    /// Room for one variable of the current step.
+    double* rowsFor(Group& group, int variable);
 
     template <typename Real> void writeBlocks(const std::string& type, const Group& group);
 
@@ -82,6 +94,10 @@ private:
     StmtPtr step_stmt_;
     StmtPtr block_stmt_;
 };
+
+/// Add the variables of the run's optional series and their summaries to the catalog.
+/// @throws GpkgError when a species already has one of the names.
+void registerSeriesVariables(sqlite3* db, const ResultSeries& series);
 
 /// Delete a run's time series, in either form.
 void deleteResults(sqlite3* db, const std::string& simulation_id);
@@ -112,14 +128,14 @@ std::vector<ResultVariable> resultVariables(sqlite3* db, const std::string& run,
 /// A run's report dates, in days since 12/30/1899.
 std::vector<double> resultTimes(sqlite3* db, const std::string& run);
 
-/// Steps of one series; 0 when the run has no such series.
+/// Steps of one series; 0 when the run has no such series. @p sub_id names a part of the object.
 int seriesLength(sqlite3* db, const std::string& run, const std::string& type,
-                 const std::string& object, int variable);
+                 const std::string& object, int variable, const std::string& sub_id = {});
 
 /// Read a series into @p times and @p values, at most @p capacity steps. @return Steps read.
 int readSeries(sqlite3* db, const std::string& run, const std::string& type,
-               const std::string& object, int variable, double* times, double* values,
-               int capacity);
+               const std::string& object, int variable, double* times, double* values, int capacity,
+               const std::string& sub_id = {});
 
 /// One variable of every object of a type at one step, in resultObjects() order; a value the run
 /// does not hold is NaN. Empty when the run has no such variable or step.

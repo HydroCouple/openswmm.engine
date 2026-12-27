@@ -11,6 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ._enums import SummaryObject, SummaryTable
+from ._output_reader import ReportSeries
 from ._solver import Solver
 
 
@@ -114,6 +115,12 @@ class Statistics:
     # ended and until the solver closes. Values in each column's units.
     def summary_table(self, table: SummaryTable | int) -> ReportTable:
         """Read one report summary table (Node Depth, Outfall Loading, Pumping, ...)."""
+        ...
+    def report_series(self) -> List[ReportSeries]:
+        """List the optional series the run writes, as C{[REPORT] SERIES} asks."""
+        ...
+    def report_series_values(self) -> NDArray[np.float64]:
+        """Read the present value of every optional series."""
         ...
     def summary_tables(self) -> List[ReportTable]:
         """Read every report summary table, in report order."""

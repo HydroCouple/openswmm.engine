@@ -284,6 +284,7 @@ int GeoPackageOutputPlugin::prepare(const SimulationContext& ctx) {
             state_ = PluginState::ERROR;
             return -1;
         }
+        registerSeriesVariables(db_.get(), ctx.result_series);
 
         // Per-timestep results arrive pre-converted to display units (engine
         // boundary); no plugin-side conversion factors needed.
@@ -326,6 +327,18 @@ int GeoPackageOutputPlugin::prepare(const SimulationContext& ctx) {
             declare("NODE", ctx.node_names.names(), ctx.nodes.rpt_flag);
             declare("LINK", ctx.link_names.names(), ctx.links.rpt_flag);
             declare("SYSTEM", {"system"}, {});
+            // The optional series. Those of whole objects go with the objects declared above,
+            // which are the same ones in the same order.
+            series_.clear();
+            for (const auto& table : ctx.result_series.tables) {
+                if (!table.sub_ids.empty())
+                    results_->objects(table.object_type, table.ids,
+                                      std::vector<std::size_t>(table.ids.size()), table.sub_ids);
+                for (std::size_t v = 0; v < table.variables.size(); ++v)
+                    series_.push_back({table.object_type,
+                                       lookup_variable(table.variables[v].name, table.object_type),
+                                       table.variables.size(), table.first + v});
+            }
             txn.commit();
         }
         action_stmt_ = gpkg::prepare(
@@ -405,6 +418,9 @@ int GeoPackageOutputPlugin::update(const SimulationSnapshot& snapshot) {
         put("SYSTEM", "storage", {snapshot.sys_storage});
         put("SYSTEM", "evap", {snapshot.sys_evap});
         put("SYSTEM", "pet", {snapshot.sys_pet});
+
+        for (const auto& s : series_)
+            results_->putRows(s.type, s.variable, snapshot.series, s.stride, s.offset);
 
         std::size_t queued = 0;
         {
