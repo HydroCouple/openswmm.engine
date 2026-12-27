@@ -311,13 +311,19 @@
         {
             "name": "Windows-hydrocouple",
             "inherits": "Windows",
-            "description": "Windows Release with the HydroCouple component layer (src/couplers) and unit tests. Run its tests with `ctest -L hydrocouple`.",
+            "description": "Windows Release with the HydroCouple component layer (src/couplers) and unit tests. Run its tests with `ctest -L hydrocouple`. Whole-program optimization (/GL, /LTCG) is off: about 720 test programs link the engine statically, and each link would generate the engine's code again.",
             "binaryDir": "${sourceDir}/build/windows-hydrocouple",
             "cacheVariables": {
                 "VCPKG_MANIFEST_FEATURES": "tests;geopackage;hydrocouple",
                 "OPENSWMM_WITH_HYDROCOUPLE": "ON",
                 "OPENSWMM_BUILD_UNIT_TESTS": "ON",
-                "OPENSWMM_WITH_GEOPACKAGE": "ON"
+                "OPENSWMM_WITH_GEOPACKAGE": "ON",
+                "OPENSWMM_ENABLE_LTO": "OFF",
+                "CMAKE_EXE_LINKER_FLAGS": "/OPT:REF /OPT:ICF",
+                "CMAKE_SHARED_LINKER_FLAGS": "/OPT:REF /OPT:ICF",
+                "CMAKE_MODULE_LINKER_FLAGS": "/OPT:REF /OPT:ICF",
+                "CMAKE_C_FLAGS_RELEASE": "/O2 /Gy /Gw",
+                "CMAKE_CXX_FLAGS_RELEASE": "/O2 /Gy /Gw"
             }
         },
         {
