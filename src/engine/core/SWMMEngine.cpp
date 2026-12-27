@@ -380,6 +380,19 @@ bool SWMMEngine::addSelectedWriter(bool report, const std::string& id, std::stri
     return true;
 }
 
+int SWMMEngine::setRunSeries(const char* family) noexcept {
+    std::string name = family ? family : "";
+    std::transform(name.begin(), name.end(), name.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    if (!isSeriesFamily(name))
+        return SWMM_ERR_BADPARAM;
+    if ((ctx_.state != EngineState::OPENED && ctx_.state != EngineState::INITIALIZED) ||
+        metadata_only_)
+        return SWMM_ERR_LIFECYCLE;
+    ctx_.run_series.push_back(std::move(name));
+    return SWMM_OK;
+}
+
 int SWMMEngine::setRunWriters(const char* output_writer, const char* report_writer,
                               const char* path) noexcept {
     if ((ctx_.state != EngineState::OPENED && ctx_.state != EngineState::INITIALIZED) ||
@@ -7741,7 +7754,9 @@ void SWMMEngine::prepareResultSeries() {
     auto& series = ctx_.result_series;
     series = {};
     rdii_.keepParts({}, 0);
-    const auto& asked = ctx_.options.rpt_series;
+    auto asked = ctx_.options.rpt_series;
+    for (const auto& family : ctx_.run_series)
+        asked.try_emplace(family);
 
     // The reported objects a family is asked for.
     auto selected = [&](const std::vector<std::string>& names, const NameIndex& index,

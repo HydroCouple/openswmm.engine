@@ -844,6 +844,8 @@ struct SimulationContext {
 
     /** @brief The optional time series of the run; filled when it starts. */
     ResultSeries result_series;
+    /// Families swmm_engine_set_run_series asks for: this run only, never stored with the model.
+    std::vector<std::string> run_series;
     UnitHydData unit_hyds;    ///< Parsed [HYDROGRAPHS] data
     RDIIDecayData rdii_decay; ///< Parsed [RDII_DECAY] data (exponential IA model)
     PatternData patterns;

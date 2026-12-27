@@ -363,6 +363,23 @@ SWMM_ENGINE_API int swmm_engine_set_run_controller(SWMM_Engine engine, const cha
                                                    const char* uri);
 
 /**
+ * @brief Write an optional series family of [REPORT] SERIES, for this run only.
+ *
+ * A client that plots the series asks here instead of adding a SERIES row to the model: the model
+ * and its hash stay as they are. Every reported object of the family is written, or the names the
+ * model's own SERIES row gives. A model without the family's data writes nothing more. Call after
+ * open and before start; open forgets it. A run that asks cannot hold a checkpoint session or be
+ * split, as with a SERIES row.
+ *
+ * @param[in] engine Non-null live engine handle; caller provides exclusive access on the owning
+ *     thread.
+ * @param[in] family "RDII" or "LANDUSES", in any case.
+ * @return SWMM_OK on success; SWMM_ERR_BADHANDLE for null engine, SWMM_ERR_BADPARAM for a null or
+ *     unknown family, SWMM_ERR_LIFECYCLE before open or once the run has started.
+ */
+SWMM_ENGINE_API int swmm_engine_set_run_series(SWMM_Engine engine, const char* family);
+
+/**
  * @brief Write this run's results and report with plugin writers too, for this run only.
  *
  * A client that keeps its runs in a project file, such as SWMMVis with a GeoPackage project,

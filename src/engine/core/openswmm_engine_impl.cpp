@@ -105,6 +105,11 @@ SWMM_ENGINE_API int swmm_engine_set_run_controller(SWMM_Engine engine, const cha
     return SWMM_OK;
 }
 
+SWMM_ENGINE_API int swmm_engine_set_run_series(SWMM_Engine engine, const char* family) {
+    CHECK_HANDLE(engine);
+    return to_engine(engine)->setRunSeries(family);
+}
+
 SWMM_ENGINE_API int swmm_engine_set_run_writers(SWMM_Engine engine, const char* output_writer,
                                                 const char* report_writer, const char* path) {
     CHECK_HANDLE(engine);

@@ -46,7 +46,8 @@ retroactive.
   runs, `swmm_output_*column*` and `swmm_gpkg_read_result_part_ts()`, or in Python with
   `report_series()` and the `sub_id` argument of `GeoPackage.read_result_ts()`. SWMM 5 stops at a
   `SERIES` row with ERROR 205, so the SWMM 5 export leaves it out. A checkpoint session refuses a
-  model that asks for series.
+  model that asks for series. A program can ask for one run only, without changing the model, with
+  `swmm_engine_set_run_series()` (Python `Solver.set_run_series()`).
 
 - **The engine finds file-format plugins installed outside its own folder.** After the folders
   beside its library, an engine now scans a plugin search path: each folder of the new

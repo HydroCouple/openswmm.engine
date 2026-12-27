@@ -245,6 +245,9 @@ public:
     int setRunWriters(const char* output_writer, const char* report_writer,
                       const char* path) noexcept;
 
+    /// Write a [REPORT] SERIES family for this run only (swmm_engine_set_run_series).
+    int setRunSeries(const char* family) noexcept;
+
     /**
      * @brief Apply initial conditions and prepare the engine for stepping.
      *

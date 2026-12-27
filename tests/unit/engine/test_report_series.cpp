@@ -24,7 +24,9 @@
 #include <vector>
 
 #include <openswmm/engine/openswmm_checkpoint.h>
+#include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_geopackage.h>
+#include <openswmm/engine/openswmm_model.h>
 #include <openswmm/engine/openswmm_output.h>
 #include <openswmm/engine/openswmm_statistics.h>
 
@@ -475,4 +477,47 @@ TEST(ReportSeries, ConflictsAreRefused) {
         swmm_engine_close(e);
         swmm_engine_destroy(e);
     }
+}
+
+// A client asks for one run: the same series as a SERIES row gives, the model as it was, and the
+// next open forgets it.
+TEST(ReportSeries, ARunRequestLeavesTheModelAlone) {
+    const fs::path dir = caseDir("run_request");
+    int rc = SWMM_OK;
+    SWMM_Engine e = openModel(dir, modelText(""), rc);
+    ASSERT_EQ(rc, SWMM_OK) << swmm_get_last_error_msg(e);
+    EXPECT_EQ(swmm_engine_set_run_series(nullptr, "RDII"), SWMM_ERR_BADHANDLE);
+    EXPECT_EQ(swmm_engine_set_run_series(e, nullptr), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_engine_set_run_series(e, "RUNOFF"), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_engine_set_run_series(e, "rdii"), SWMM_OK);
+    EXPECT_EQ(swmm_engine_set_run_series(e, "LANDUSES"), SWMM_OK);
+    char option[64] = {};
+    ASSERT_EQ(swmm_options_get(e, "RPT_SERIES_RDII", option, sizeof option), SWMM_OK);
+    EXPECT_STREQ(option, "NONE");
+    ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK) << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_start(e, 1), SWMM_OK) << swmm_get_last_error_msg(e);
+    const int asked = swmm_result_series_count(e);
+    EXPECT_EQ(swmm_engine_set_run_series(e, "RDII"), SWMM_ERR_LIFECYCLE);
+    swmm_engine_close(e);
+
+    // The same engine, opened again; close() forgets the built-in writers a model can name.
+    std::string text = modelText("");
+    for (auto at = text.find("\nIO_"); at != std::string::npos; at = text.find("\nIO_"))
+        text.erase(at, text.find('\n', at + 1) - at);
+    std::ofstream(dir / "model.inp") << text;
+    ASSERT_EQ(swmm_engine_open(e, (dir / "model.inp").string().c_str(),
+                               (dir / "again.rpt").string().c_str(),
+                               (dir / "again.out").string().c_str(), nullptr),
+              SWMM_OK)
+        << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(e, 1), SWMM_OK);
+    EXPECT_EQ(swmm_result_series_count(e), 0);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+
+    EXPECT_GT(asked, 0);
+    EXPECT_EQ(asked,
+              run(caseDir("run_request_row"), modelText("SERIES RDII ALL\nSERIES LANDUSES ALL\n"))
+                  .columns);
 }

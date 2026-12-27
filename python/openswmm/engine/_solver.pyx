@@ -694,6 +694,22 @@ cdef class Solver:
                                             b_digest, b_uri)
         _check_engine(rc, self._handle)
 
+    def set_run_series(self, str family) -> None:
+        """Write an optional series family of ``[REPORT] SERIES``, for this run only.
+
+        The model and its hash stay as they are. Call after the model is open and
+        before :meth:`start`; opening a model forgets it.
+
+        :param family: ``"RDII"`` (RDII inflow by unit hydrograph group) or
+            ``"LANDUSES"`` (pollutant buildup and washoff by land use).
+        :raises LifecycleError: Before open, or once the run has started.
+        """
+        self._refuse_borrowed("set_run_series()")
+        self._access.require_idle()
+        cdef bytes b_family = family.encode('utf-8')
+        rc = swmm_engine_set_run_series(<SWMM_Engine><size_t>self.handle, b_family)
+        _check_engine(rc, self._handle)
+
     def set_run_writers(self, str output_writer, report_writer=None, path=None) -> None:
         """Also write this run's results and report with plugin writers, for this run only.
 

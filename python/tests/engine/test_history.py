@@ -1257,6 +1257,7 @@ class TestRunWriters(HistoryCase):
                    plugin_lib=geopackage)
         s.open()
         s.set_run_writers(geopackage, geopackage, path)
+        s.set_run_series("landuses")
         s.initialize()
         s.start()
         for _ in s.steps():
