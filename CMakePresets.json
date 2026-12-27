@@ -309,6 +309,42 @@
             }
         },
         {
+            "name": "Windows-hydrocouple",
+            "inherits": "Windows",
+            "description": "Windows Release with the HydroCouple component layer (src/couplers) and unit tests. Run its tests with `ctest -L hydrocouple`.",
+            "binaryDir": "${sourceDir}/build/windows-hydrocouple",
+            "cacheVariables": {
+                "VCPKG_MANIFEST_FEATURES": "tests;geopackage;hydrocouple",
+                "OPENSWMM_WITH_HYDROCOUPLE": "ON",
+                "OPENSWMM_BUILD_UNIT_TESTS": "ON",
+                "OPENSWMM_WITH_GEOPACKAGE": "ON"
+            }
+        },
+        {
+            "name": "Linux-hydrocouple",
+            "inherits": "Linux",
+            "description": "Linux Release with the HydroCouple component layer (src/couplers) and unit tests. Run its tests with `ctest -L hydrocouple`.",
+            "binaryDir": "${sourceDir}/build/linux-hydrocouple",
+            "cacheVariables": {
+                "VCPKG_MANIFEST_FEATURES": "tests;geopackage;hydrocouple",
+                "OPENSWMM_WITH_HYDROCOUPLE": "ON",
+                "OPENSWMM_BUILD_UNIT_TESTS": "ON",
+                "OPENSWMM_WITH_GEOPACKAGE": "ON"
+            }
+        },
+        {
+            "name": "Darwin-hydrocouple",
+            "inherits": "Darwin",
+            "description": "macOS Release with the HydroCouple component layer (src/couplers) and unit tests. Run its tests with `ctest -L hydrocouple`.",
+            "binaryDir": "${sourceDir}/build/darwin-hydrocouple",
+            "cacheVariables": {
+                "VCPKG_MANIFEST_FEATURES": "tests;geopackage;hydrocouple",
+                "OPENSWMM_WITH_HYDROCOUPLE": "ON",
+                "OPENSWMM_BUILD_UNIT_TESTS": "ON",
+                "OPENSWMM_WITH_GEOPACKAGE": "ON"
+            }
+        },
+        {
             "name": "Windows-fast",
             "inherits": "Windows",
             "description": "Windows Release with the fast geometry/Manning kernels ON: ~10% faster DW routing, NOT bit-exact vs legacy. For benchmarking and perf work only — DO NOT SHIP this build, and do not grade legacy parity with it.",
@@ -435,6 +471,21 @@
             "name": "Darwin-tests-release",
             "description": "Build unit and regression tests in Release on macOS",
             "configurePreset": "Darwin-tests-release"
+        },
+        {
+            "name": "Windows-hydrocouple",
+            "description": "Build the HydroCouple component layer and unit tests on Windows",
+            "configurePreset": "Windows-hydrocouple"
+        },
+        {
+            "name": "Linux-hydrocouple",
+            "description": "Build the HydroCouple component layer and unit tests on Linux",
+            "configurePreset": "Linux-hydrocouple"
+        },
+        {
+            "name": "Darwin-hydrocouple",
+            "description": "Build the HydroCouple component layer and unit tests on macOS",
+            "configurePreset": "Darwin-hydrocouple"
         },
         {
             "name": "Windows-fast",

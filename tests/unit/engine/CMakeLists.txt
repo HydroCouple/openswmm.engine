@@ -86,6 +86,13 @@ function(add_gtest_unit TEST_NAME)
         ENVIRONMENT "OPENSWMM_2D_BACKEND=cpu")
 endfunction()
 
+# Tests that exist only in a build with OPENSWMM_WITH_HYDROCOUPLE=ON, or that the option
+# compiles differently, are collected here. The end of this file gives them the label
+# `hydrocouple`, so `ctest -L hydrocouple` runs exactly them (CTest adds the fixtures they
+# require). They are labelled last because set_tests_properties(... LABELS ...) replaces
+# a test's labels.
+set(OPENSWMM_HYDROCOUPLE_TESTS "")
+
 # ---- Unit test targets ----
 add_gtest_unit(test_engine_abi test_engine_abi.cpp)
 # The compatibility key the library returns must be the one this build tree published.
@@ -731,6 +738,8 @@ if(OPENSWMM_BUILD_2D)
         target_compile_definitions(test_engine_material_pair PRIVATE MATERIAL_PACKET_TESTS)
         target_link_libraries(test_engine_material_pair PRIVATE nlohmann_json::nlohmann_json)
         add_test(NAME test_engine_material_split_guards COMMAND test_engine_material_split_c --guards)
+        list(APPEND OPENSWMM_HYDROCOUPLE_TESTS test_engine_material_pair
+            test_engine_material_split_guards test_engine_material_checkpoint_guards)
     else()
         target_compile_definitions(test_engine_material_split_c PRIVATE MATERIAL_SPLIT_OFF)
         add_test(NAME test_engine_material_split_guards COMMAND test_engine_material_split_c --off)
@@ -752,6 +761,7 @@ if(OPENSWMM_BUILD_2D)
         PEER_FUNDING_EVIDENCE="${PROJECT_SOURCE_DIR}/tests/verification/component_peer_funding_2026-11-07/native")
     if(OPENSWMM_WITH_HYDROCOUPLE)
         target_compile_definitions(test_engine_peer_passive_storage_exchange PRIVATE PEER_RECOVERY_PACKET_TESTS)
+        list(APPEND OPENSWMM_HYDROCOUPLE_TESTS test_engine_peer_passive_storage_exchange)
     endif()
     add_gtest_unit(test_engine_coupled_water_checkpoint test_coupled_water_checkpoint.cpp)
     add_gtest_unit(test_engine_changing_volume_storage_exchange test_changing_volume_storage_exchange.cpp)
@@ -776,6 +786,7 @@ if(OPENSWMM_BUILD_2D)
                     --output ${PROJECT_SOURCE_DIR}/tests/verification/component_pair_recovery_c_2026-11-08/ctest
                     ${_material_checkpoint_options})
             set_tests_properties(test_engine_material_checkpoint_c PROPERTIES LABELS unit TIMEOUT 600)
+            list(APPEND OPENSWMM_HYDROCOUPLE_TESTS test_engine_material_checkpoint_c)
         endif()
         if(OPENSWMM_WITH_HYDROCOUPLE)
             add_test(NAME test_engine_material_split_packets
@@ -783,6 +794,7 @@ if(OPENSWMM_BUILD_2D)
                     --caller $<TARGET_FILE:test_engine_material_split_c>
                     --output ${PROJECT_SOURCE_DIR}/tests/verification/component_material_packet_2026-11-07/c-split)
             set_tests_properties(test_engine_material_split_packets PROPERTIES LABELS unit TIMEOUT 180)
+            list(APPEND OPENSWMM_HYDROCOUPLE_TESTS test_engine_material_split_packets)
         endif()
         add_test(NAME test_engine_public_passive_accounting
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/verify_public_passive.py
@@ -978,6 +990,10 @@ if(OPENSWMM_BUILD_2D AND OPENSWMM_2D_HDF5_OUTPUT)
     target_compile_definitions(test_engine_split PRIVATE SPLIT_EVIDENCE="${_split_evidence}")
     find_program(OPENSWMM_SPLIT_H5DIFF NAMES h5diff)
     set_tests_properties(test_engine_split PROPERTIES FIXTURES_SETUP engine_split)
+    if(OPENSWMM_WITH_HYDROCOUPLE)
+        # Its JSON packet case is skipped without the option.
+        list(APPEND OPENSWMM_HYDROCOUPLE_TESTS test_engine_split)
+    endif()
     if(OPENSWMM_SPLIT_H5DIFF)
         set(_split_json_cases)
         if(OPENSWMM_WITH_HYDROCOUPLE)
@@ -1000,6 +1016,9 @@ if(OPENSWMM_BUILD_2D AND OPENSWMM_2D_HDF5_OUTPUT)
                 COMMAND "${OPENSWMM_SPLIT_H5DIFF}" "${_split_evidence}/${_case}/native.h5"
                         "${_split_evidence}/${_case}/surface.h5")
             set_tests_properties(test_engine_split_${_case}_hdf5 PROPERTIES FIXTURES_REQUIRED engine_split LABELS "unit")
+        endforeach()
+        foreach(_case IN LISTS _split_json_cases)
+            list(APPEND OPENSWMM_HYDROCOUPLE_TESTS test_engine_split_${_case}_hdf5)
         endforeach()
     endif()
 
@@ -2301,6 +2320,8 @@ endif()
 # from HydroCouple's headers. SMOKE_*_DIR are exported by
 # tests/components/smoke, which tests/CMakeLists.txt adds before unit/.
 if(OPENSWMM_WITH_HYDROCOUPLE)
+    # Every test this block adds is HydroCouple-only; they are found by difference below.
+    get_property(_hydrocouple_tests_before DIRECTORY PROPERTY TESTS)
     add_gtest_unit(test_engine_process_component_loader test_process_component_loader.cpp)
     target_link_libraries(test_engine_process_component_loader PRIVATE HydroCouple::HydroCouple)
     target_compile_definitions(test_engine_process_component_loader PRIVATE
@@ -2458,6 +2479,9 @@ if(OPENSWMM_WITH_HYDROCOUPLE)
         endif()
         target_compile_definitions(test_engine_component PRIVATE ENGINE_RECEIVER_LIBRARY="${OPENSWMM_COMPONENT_RECEIVER_LIBRARY}")
     endif()
+    get_property(_hydrocouple_tests_after DIRECTORY PROPERTY TESTS)
+    list(REMOVE_ITEM _hydrocouple_tests_after ${_hydrocouple_tests_before})
+    list(APPEND OPENSWMM_HYDROCOUPLE_TESTS ${_hydrocouple_tests_after})
 endif()
 
 # ---- No two test sources may share a scratch-fixture name ----
@@ -2621,3 +2645,9 @@ target_compile_definitions(test_engine_conduit_losses PRIVATE
 add_gtest_unit(test_engine_junction_storage test_junction_storage.cpp)
 target_compile_definitions(test_engine_junction_storage PRIVATE
     ISSUE10_OUTPUT_DIR="${PROJECT_SOURCE_DIR}/tests/verification/junction_storage_issue10/runs")
+
+# ---- The `hydrocouple` label ----
+# See OPENSWMM_HYDROCOUPLE_TESTS near the top of this file.
+foreach(_test IN LISTS OPENSWMM_HYDROCOUPLE_TESTS)
+    set_property(TEST ${_test} APPEND PROPERTY LABELS hydrocouple)
+endforeach()
