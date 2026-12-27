@@ -110,9 +110,7 @@ public:
      * @brief Copy plugin url metadata.
      * @return Independent owned string. Project metadata URL; this method performs no network request.
      */
-    std::string url() const override {
-        return "https://hydrocouple.org";
-    }
+    std::string url() const override { return "https://hydrocouple.org"; }
 
     /**
      * @brief Copy discovery/search tags.

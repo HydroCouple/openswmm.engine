@@ -95,9 +95,7 @@ public:
      * @brief Report the plugin's url metadata.
      * @return Owned project information URL.
      */
-    std::string url() const override {
-        return "https://hydrocouple.org";
-    }
+    std::string url() const override { return "https://hydrocouple.org"; }
 
     /**
      * @brief Report the plugin's tags metadata.
