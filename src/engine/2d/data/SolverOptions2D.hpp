@@ -760,6 +760,13 @@ struct SolverOptions2D {
     int amr_interval = 1;            ///< AMR_INTERVAL (coupling batches between adapt checks, >= 1)
     int amr_min_level = 0;           ///< AMR_MIN_LEVEL (coarsest leaf level, >= 0)
 
+    /// [2D_OPTIONS] ORDER2_STENCIL FACE|VERTEX: the cells RECONSTRUCTION_ORDER 2 (FULL_SWE) fits a
+    /// cell's surface and velocity slopes to, and bounds them by. FACE (default): the cells across
+    /// its faces. VERTEX: every cell sharing one of its corners, about twelve on a triangle mesh
+    /// in place of three, which lowers the error on smooth flow and moving shorelines and smears a
+    /// steep front slightly more. The CPU marcher only (OPENSWMM_GPU_CAP_SWE_VERTEX_FIT).
+    int order2_stencil = 0; ///< 0 FACE (default), 1 VERTEX
+
     /// The two-stage RK2 step is in effect (RECONSTRUCTION_ORDER 2 with ORDER2_TIME_SCHEME RK2):
     /// the coupled owners' stage receipts, half legs and RK2 checkpoint formats apply. False at
     /// order 1 and for HANCOCK, which take the single-stage paths.

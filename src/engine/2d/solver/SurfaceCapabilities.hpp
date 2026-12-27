@@ -67,6 +67,8 @@ inline std::uint64_t requiredSurfaceCapabilities(const SolverOptions2D& opts, bo
             need |= OPENSWMM_GPU_CAP_SWE_ORDER2;
         if (opts.reconstruction_order == 2 && opts.order2_time_scheme == 1)
             need |= OPENSWMM_GPU_CAP_SWE_HANCOCK;
+        if (opts.reconstruction_order == 2 && opts.order2_stencil == 1)
+            need |= OPENSWMM_GPU_CAP_SWE_VERTEX_FIT;
         if (transport)
             need |= OPENSWMM_GPU_CAP_TRANSPORT_SWE;
         break;
@@ -118,7 +120,8 @@ inline std::string surfaceCapabilityNames(std::uint64_t mask) {
                                             "sealed lids (SurDepth on a coupled node)",
                                             "ORDER2_TIME_SCHEME HANCOCK",
                                             "LTS_WINDOW_ALIGN YES",
-                                            "AMR DYNAMIC"};
+                                            "AMR DYNAMIC",
+                                            "ORDER2_STENCIL VERTEX"};
     std::string out;
     for (int bit = 0; bit < 64; ++bit) {
         if (!(mask & (1ull << bit)))

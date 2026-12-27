@@ -187,6 +187,8 @@ std::string format2DOptionValue(const SolverOptions2D& opts, const std::string& 
         return std::to_string(opts.reconstruction_order);
     if (iequals(key, "ORDER2_TIME_SCHEME"))
         return opts.order2_time_scheme ? "HANCOCK" : "RK2";
+    if (iequals(key, "ORDER2_STENCIL"))
+        return opts.order2_stencil ? "VERTEX" : "FACE";
     if (iequals(key, "LTS_WINDOW_ALIGN"))
         return opts.lts_window_align ? "YES" : "NO";
     if (iequals(key, "FLUX_PRECISION"))

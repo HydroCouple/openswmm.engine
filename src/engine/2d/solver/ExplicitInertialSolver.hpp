@@ -864,6 +864,9 @@ private:
     std::vector<std::array<double, 4>> vertex_bounds_;
     std::vector<uint8_t> vertex_mark_;
     std::vector<int> vertex_list_;
+    /// ORDER2_STENCIL VERTEX: per cell, the other cells sharing one of its vertices (CSR), built
+    /// at initialize. Empty under FACE.
+    std::vector<int> ring_ptr_, ring_idx_;
     MomentumPhysics2D momentum_physics_;
     std::vector<int> wall_drag_slots_;
     double wall_drag_energy_ = 0; ///< Cumulative kinetic energy removed / rho (m5/s2).

@@ -2858,6 +2858,8 @@ static void write_options_2d(sqlite3* db, const SimulationContext& ctx, const st
         insert("2D_RECONSTRUCTION_ORDER", std::to_string(o.reconstruction_order));
     if (o.reconstruction_order == 2)
         insert("2D_ORDER2_TIME_SCHEME", o.order2_time_scheme != 0 ? "HANCOCK" : "RK2");
+    if (o.order2_stencil != 0)
+        insert("2D_ORDER2_STENCIL", "VERTEX");
     if (o.lts_window_align == 0)
         insert("2D_LTS_WINDOW_ALIGN", "NO");
     if (o.flux_precision != 0)

@@ -360,6 +360,13 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
             opts.order2_time_scheme = 1;
         else
             return "Unknown ORDER2_TIME_SCHEME: " + val + " (expected RK2|HANCOCK)";
+    } else if (iequals(key, "ORDER2_STENCIL")) {
+        if (iequals(val, "FACE"))
+            opts.order2_stencil = 0;
+        else if (iequals(val, "VERTEX"))
+            opts.order2_stencil = 1;
+        else
+            return optionError(ERR_KEYWORD, val, "ORDER2_STENCIL (expected FACE|VERTEX)");
     } else if (iequals(key, "LTS_WINDOW_ALIGN")) {
         if (iequals(val, "YES") || iequals(val, "ON"))
             opts.lts_window_align = 1;
@@ -815,6 +822,7 @@ std::span<const char* const> current2DOptionKeys() {
         "EDDY_VISCOSITY_BACKGROUND",
         "MIXING_LENGTH_COEFFICIENT",
         "FLUX_PRECISION",
+        "ORDER2_STENCIL",
         "RECONSTRUCTION_ORDER",
         "ORDER2_TIME_SCHEME",
         "LTS_WINDOW_ALIGN",

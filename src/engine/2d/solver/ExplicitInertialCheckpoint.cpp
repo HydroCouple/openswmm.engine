@@ -1521,6 +1521,11 @@ std::string ExplicitInertialSolver::rk2CheckpointModel(const Rk2CheckpointBindin
     if (o.coupling_pond_mode != CouplingPondMode2D::FOOTPRINT || o.coupling_pond_relax != 0 ||
         o.coupling_rim_band >= 0 || o.coupling_equalize >= 0)
         a(o.coupling_pond_mode, o.coupling_pond_relax, o.coupling_rim_band, o.coupling_equalize);
+    // Joins the identity only when set, so every FACE checkpoint keeps its encoding.
+    if (o.order2_stencil != 0) {
+        std::string stencil = "ORDER2_STENCIL VERTEX v1";
+        a(stencil, o.order2_stencil);
+    }
 
     if (state_->transport.active()) {
         std::string profile = "shared RK2 passive transport and age v1";

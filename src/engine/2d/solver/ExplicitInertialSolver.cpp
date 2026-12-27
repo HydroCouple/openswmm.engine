@@ -396,6 +396,25 @@ void ExplicitInertialSolver::initialize(MeshData& mesh, SurfaceStateData& state,
             hk_dv_.assign(rk2_ ? 0 : un, 0.0);
             vertex_bounds_.resize(static_cast<std::size_t>(mesh.n_vertices()));
             vertex_mark_.assign(static_cast<std::size_t>(mesh.n_vertices()), 0);
+            ring_ptr_.clear();
+            ring_idx_.clear();
+            if (opts.order2_stencil == 1) {
+                ring_ptr_.assign(un + 1, 0);
+                for (int i = 0; i < nt; ++i) {
+                    const int start = ring_ptr_[i];
+                    for (int k = 0; k < mesh.cell_vertex_count(i); ++k) {
+                        const int v = mesh.cell_vertex(i, k);
+                        for (int p = mesh.vert_stencil_ptr[v]; p < mesh.vert_stencil_ptr[v + 1];
+                             ++p) {
+                            const int j = mesh.vert_stencil_idx[p];
+                            if (j != i && std::find(ring_idx_.begin() + start, ring_idx_.end(),
+                                                    j) == ring_idx_.end())
+                                ring_idx_.push_back(j);
+                        }
+                    }
+                    ring_ptr_[i + 1] = static_cast<int>(ring_idx_.size());
+                }
+            }
         } else {
             gex_.clear();
             gey_.clear();
@@ -409,6 +428,8 @@ void ExplicitInertialSolver::initialize(MeshData& mesh, SurfaceStateData& state,
             vertex_bounds_.clear();
             vertex_mark_.clear();
             vertex_list_.clear();
+            ring_ptr_.clear();
+            ring_idx_.clear();
         }
     } else if (mode_ == Momentum2D::DIFFUSIVE_WAVE) {
         dw_slope_.assign(static_cast<std::size_t>(nt), 0.0);
@@ -3381,6 +3402,7 @@ void ExplicitInertialSolver::computeLimitedGradientsSwe(const std::vector<int>& 
     const auto n = state_->depth.size();
     const auto& ed = edges_;
     const double dry = opts_->dry_depth;
+    const bool ring_fit = !ring_ptr_.empty();
     auto& vertex_bounds = vertex_bounds_;
     const auto bound = [&](int v) {
         double ulo = 1e300, uhi = -1e300, vlo = 1e300, vhi = -1e300;
@@ -3446,6 +3468,8 @@ void ExplicitInertialSolver::computeLimitedGradientsSwe(const std::vector<int>& 
                 continue;
             }
             connected |= 1u << (p - begin);
+            if (ring_fit)
+                continue; // the ring below holds this neighbor too
             ++count;
             const double dx = mesh_->tri_cx[j] - mesh_->tri_cx[i],
                          dy = mesh_->tri_cy[j] - mesh_->tri_cy[i];
@@ -3461,13 +3485,37 @@ void ExplicitInertialSolver::computeLimitedGradientsSwe(const std::vector<int>& 
                 hiw[m] = std::max(hiw[m], wj[m]);
             }
         }
+        // ORDER2_STENCIL VERTEX: the fit and its bounds take every cell sharing a corner, under the
+        // same wet-connection test as a face neighbor. The faces above still decide the shoreline.
+        if (ring_fit)
+            for (int p = ring_ptr_[i]; p < ring_ptr_[i + 1]; ++p) {
+                const int j = ring_idx_[p];
+                const double hj = state_->depth[j], ej = state_->head[j];
+                const double sill = std::max(wi[0] - hi, ej - hj);
+                if (hj <= dry || cell_active_[j] != 1 || wi[0] - sill <= dry || ej - sill <= dry)
+                    continue;
+                ++count;
+                const double dx = mesh_->tri_cx[j] - mesh_->tri_cx[i],
+                             dy = mesh_->tri_cy[j] - mesh_->tri_cy[i];
+                const double wt = 1 / (dx * dx + dy * dy);
+                xx += wt * dx * dx;
+                xy += wt * dx * dy;
+                yy += wt * dy * dy;
+                const double wj[4] = {ej, qcx_[j] / hj, qcy_[j] / hj, hj};
+                for (int m = 0; m < 4; ++m) {
+                    bx[m] += wt * dx * (wj[m] - wi[m]);
+                    by[m] += wt * dy * (wj[m] - wi[m]);
+                    lo[m] = std::min(lo[m], wj[m]);
+                    hiw[m] = std::max(hiw[m], wj[m]);
+                }
+            }
         // A shoreline cell lost at least one neighbor to the dry side. With two left, the plane
         // through them is an exact interpolant, and on a skewed stencil the connected face
         // midpoints lie outside the hull of its data, so the face values take negative weights:
         // a lake at rest around an emerged bump left rest from rounding at 30 s and reached 1e-2 m
         // by 200 s (#228). Borrow the wet neighbors of the connected neighbors so the plane is a
         // least-squares fit again. It stays exact for a linear surface.
-        if (shore && count >= 1 && count < mesh_->cell_vertex_count(i)) {
+        if (!ring_fit && shore && count >= 1 && count < mesh_->cell_vertex_count(i)) {
             int seen[16], nseen = 0;
             for (int p = begin; p < end; ++p) {
                 if (!(connected & (1u << (p - begin))))

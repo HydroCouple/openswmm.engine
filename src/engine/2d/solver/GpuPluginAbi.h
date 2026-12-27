@@ -150,6 +150,7 @@ extern "C" {
 #define OPENSWMM_GPU_CAP_WINDOW_ALIGN (1ull << 16)    /**< LTS_WINDOW_ALIGN YES */
 #define OPENSWMM_GPU_CAP_AMR_DYNAMIC                                                               \
     (1ull << 17) /**< AMR DYNAMIC: the run mesh changes between advances */
+#define OPENSWMM_GPU_CAP_SWE_VERTEX_FIT (1ull << 18) /**< ORDER2_STENCIL VERTEX */
 /** @} */
 
 /** GPU vendor / backend identifier reported by a plugin. */

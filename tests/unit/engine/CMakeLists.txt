@@ -1422,6 +1422,9 @@ if(OPENSWMM_BUILD_2D)
     # RECONSTRUCTION_ORDER 2 lake at rest on walled strips (#228): the wall faces take the
     # Barth-Jespersen bound.
     add_gtest_unit(test_engine_2d_lake_at_rest_order2 test_2d_lake_at_rest_order2.cpp)
+    # ORDER2_STENCIL VERTEX: the key, the CPU-only capability, exact slopes, lake at rest, the
+    # Thacker error, conservation and thread invariance.
+    add_gtest_unit(test_engine_2d_order2_stencil test_2d_order2_stencil.cpp)
     # ORDER2_TIME_SCHEME HANCOCK: the key, its writers, the capability bit and its refusals.
     add_gtest_unit(test_engine_2d_order2_hancock test_2d_order2_hancock.cpp)
     # The results-file test reads the scheme's root attribute back; without the 2D HDF5

@@ -23,6 +23,15 @@ retroactive.
 
 ## [Unreleased]
 
+- **Second-order 2D slopes can be fitted to every cell around a cell's corners
+  (`[2D_OPTIONS] ORDER2_STENCIL FACE|VERTEX`).** `FACE`, the default, keeps the fit to the cells
+  across the faces and changes no result. `VERTEX` fits the FULL_SWE `RECONSTRUCTION_ORDER 2`
+  slopes, and takes the limiter's bounds, from every connected wet cell sharing a corner: lower
+  errors on triangle meshes for smooth flow and moving shorelines, no gain on quadrilaterals,
+  slightly wider steep fronts, more work per step
+  (Hydraulics Reference §9.5.10, §9.10.2). CPU marcher only; a model that selects a device backend
+  runs on the CPU with a message (`OPENSWMM_GPU_CAP_SWE_VERTEX_FIT`).
+
 - **The 2D surface can be driven by wind (`[2D_OPTIONS] WIND_STRESS YES`).** A 10 m wind, read
   from two `[TIMESERIES]` (speed in `WIND_SPEED_UNITS`; the bearing it blows from, interpolated on
   the shorter arc), adds the surface stress ρa·Cd·|W|·W/ρw to the FULL_SWE cell momentum (and the

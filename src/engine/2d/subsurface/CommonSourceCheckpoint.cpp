@@ -383,6 +383,11 @@ void checkpoint::meshModel(Archive& a, const MeshData& mesh, const SolverOptions
         std::string scheme = "ORDER2_TIME_SCHEME HANCOCK v1";
         a(scheme, o.order2_time_scheme);
     }
+    // Joins the identity only when set, so every FACE checkpoint keeps its encoding.
+    if (o.order2_stencil != 0) {
+        std::string stencil = "ORDER2_STENCIL VERTEX v1";
+        a(stencil, o.order2_stencil);
+    }
     a(t.n_species, t.n_cells, t.n_pollut, t.n_msx, t.age_row, t.temp_row, t.row_names, t.rain_conc,
       t.bc_conc);
     a.sequence(t.bc_quality_rows, [&](auto& b) { a(b.slot, b.species, b.conc); });

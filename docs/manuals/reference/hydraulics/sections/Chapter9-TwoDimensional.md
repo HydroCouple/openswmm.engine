@@ -1829,6 +1829,19 @@ wet cells can export water faster than momentum and accelerate the
 residual film; keeping the exporting cell's velocity avoids that failure
 observed in the distorted-mesh review.
 
+**Vertex stencil (`ORDER2_STENCIL VERTEX`).** By default the sums above
+run over the cells across the cell's faces: at most
+three on a triangle, for two unknown slope components, so one neighbor
+moves the fitted plane a good deal. `VERTEX` runs the same sums over every connected wet cell that
+shares a vertex with cell \f$i\f$, about twelve on a triangle mesh, with
+the same weights and the same sill test between \f$i\f$ and \f$j\f$. The
+limiter's neighbor extrema are taken over the same cells. The face
+neighbors alone still decide whether the cell is a shoreline cell, whose
+velocity gradients stay zero. A linear surface is reproduced exactly, and
+a flat surface has a zero gradient whatever the stencil, so the lake at
+rest holds. The wider extrema let a front smear slightly more. §9.10.2
+gives the errors of both.
+
 **Limiting and face-depth positivity.** Barth–Jespersen factors constrain
 the surface and the velocity components using connected wet neighbours and their face midpoints,
 and the midpoints of the cell's wall faces, where the reflecting wall
@@ -3222,6 +3235,26 @@ mesh and the order stays between 1.1 and 1.4; 1e-8 m gives the same
 errors as 1e-6 m. A convergence study of these basins should therefore
 set `DRY_DEPTH` and `H_MOVE` to 1e-6 m or less. The default `DRY_DEPTH`
 of 1 mm (§9.5.9) has the same effect, more strongly.
+
+The slope stencil (`ORDER2_STENCIL`, §9.5.10) and the storage of partly
+wet cells (`CELL_CLOSURE`) change the size of the error, not its order.
+Relative \f$L^1\f$ depth error in percent on the coarsest and finest of
+four meshes (0.1 m and 0.0125 m for the basins, averaged over the run;
+1 m and 0.125 m for a radial dam break on a flat bed), `DRY_DEPTH` and
+`H_MOVE` 1e-6 m:
+
+| Case | Cells | `FACE`, `FLAT` (default) | `VERTEX`, `FLAT` | `FACE`, `VFR` | `VERTEX`, `VFR` |
+|---|---|---|---|---|---|
+| Planar basin | Triangles | 3.67, 0.311 | 2.69, 0.241 | 2.60, 0.216 | 1.91, 0.151 |
+| Planar basin | Quadrilaterals | 5.76, 0.396 | 6.11, 0.423 | 5.51, 0.388 | 5.79, 0.408 |
+| Radial basin | Triangles | 6.34, 0.471 | 5.63, 0.376 | 5.51, 0.425 | 4.77, 0.318 |
+| Radial basin | Quadrilaterals | 9.47, 0.832 | 9.58, 0.845 | 8.29, 0.734 | 8.31, 0.754 |
+| Radial dam break | Triangles | 2.37, 0.355 | 2.74, 0.367 | as `FLAT` | as `FLAT` |
+| Radial dam break | Quadrilaterals | 3.36, 0.455 | 3.60, 0.472 | as `FLAT` | as `FLAT` |
+
+The vertex stencil suits triangles, whose face stencil is small. A
+quadrilateral already has four face neighbors and gains nothing. On either
+mesh the vertex stencil smears a strong front slightly more.
 
 ### 9.10.3 Wind setup in a closed basin
 
