@@ -1793,10 +1793,10 @@ private:
         double lid_in_j = 0.0; ///< accepted LID sensible heat entering this cell
         double et = 0.0;       ///< out of the column
         double deep = 0.0;
-        double dt = 0.0;    ///< T7.2: the firing's own step (s), for decay
+        double dt = 0.0;          ///< T7.2: the firing's own step (s), for decay
         double column_dt = 0.0;   ///< the same for the column; 0 when it is not updated
         bool column_only = false; ///< leaves the saturated zone's pending mass for its own update
-        double dunne = 0.0; ///< saturation excess, out of the saturated zone
+        double dunne = 0.0;       ///< saturation excess, out of the saturated zone
         double paired_refund = 0.0;
         const std::vector<double>* refund_mass = nullptr;
         std::vector<double>* dunne_mass = nullptr;
