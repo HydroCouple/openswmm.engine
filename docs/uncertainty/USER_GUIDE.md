@@ -1509,7 +1509,7 @@ xarray as a supplementary group.
     On the Bellinge model, whose trunk sewer is surcharged for most of the storm, the trunk band covers 0.86 of Monte Carlo
     members at a width ratio of 1.02 (0.78 / 0.93 before the rain-side store, 5f8cc46d; 0.89 / 1.13 before the December merge).
     The trunk is calibrated as a set. Individual bands at surcharged junctions in the trunk's surcharge episodes remain a ranking.
-    All 1D nodes together stay calibrated at 0.942 / 1.045 (0.936 / 1.038 before the store).
+    All 1D nodes together stay calibrated at 0.948 / 1.052 on the final head against `mc_v6` (0.936 / 1.038 before the store).
     (VALIDATION.md, "L-8/L-9 joint law", decision D10, "Surcharged chain under SEMI_IMPLICIT after the December merge", "Bellinge on the merged engine (mc_v5)", and "Second December merge (swmm6_rel 1dd61b13) and the final table against mc_v6 (2026-12-28)".)
 
 10b. **Engine checkpoints are refused while uncertainty runs.** The engine's checkpoint/restart
