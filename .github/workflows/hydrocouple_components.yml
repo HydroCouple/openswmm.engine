@@ -204,4 +204,5 @@ jobs:
             build-hydrocouple/CMakeFiles/CMakeConfigureLog.yaml
             tests/verification/component_group_recovery_2026-11-08/ctest/**/*.log
             tests/verification/component_group_recovery_2026-11-08/ctest/**/*.json
+            tests/verification/component_group_recovery_2026-11-08/ctest/**/*.rpt
           if-no-files-found: ignore

@@ -35,7 +35,17 @@ endif()
 # listed together: each executable links the whole engine, so fewer executables
 # means a shorter build.
 function(add_gtest_unit TEST_NAME)
-    add_executable(${TEST_NAME} ${ARGN})
+    # SHARED_ENGINE: link the engine's shared library on MSVC too. It is for a test that
+    # runs an engine of its own beside a component it loads. The component links the shared
+    # library, and a second, static copy of the engine in the test has its own lock on HDF5,
+    # so the writers of the two engines enter the one HDF5 library together.
+    cmake_parse_arguments(PARSE_ARGV 1 _test "SHARED_ENGINE" "" "")
+    add_executable(${TEST_NAME} ${_test_UNPARSED_ARGUMENTS})
+    if(MSVC AND NOT _test_SHARED_ENGINE)
+        set(_test_engine openswmm_engine_internal)
+    else()
+        set(_test_engine openswmm_engine)
+    endif()
 
     target_link_libraries(${TEST_NAME}
         PRIVATE
@@ -44,7 +54,7 @@ function(add_gtest_unit TEST_NAME)
             GTest::gmock
             # On MSVC, link against the internal static library so tests can
             # call non-exported C++ symbols without per-test source tracking.
-            $<IF:$<BOOL:${MSVC}>,openswmm_engine_internal,openswmm_engine>
+            ${_test_engine}
             openswmm_legacy_engine
     )
 
@@ -2331,7 +2341,7 @@ if(OPENSWMM_WITH_HYDROCOUPLE)
     # The libraries must exist on disk before the test scans for them.
     add_dependencies(test_engine_process_component_loader hc_smoke_components)
     find_package(nlohmann_json CONFIG REQUIRED)
-    add_gtest_unit(test_engine_component test_engine_component.cpp)
+    add_gtest_unit(test_engine_component SHARED_ENGINE test_engine_component.cpp)
     target_link_libraries(test_engine_component PRIVATE HydroCouple::HydroCouple nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
     target_compile_definitions(test_engine_component PRIVATE ENGINE_COMPONENT_LIBRARY="$<TARGET_FILE:openswmm_engine_component>")
     add_dependencies(test_engine_component openswmm_engine_component)
@@ -2362,6 +2372,10 @@ if(OPENSWMM_WITH_HYDROCOUPLE)
         target_compile_definitions(test_engine_material_group_recovery PRIVATE
             ENGINE_COMPONENT_LIBRARY="$<TARGET_FILE:openswmm_engine_component>")
         add_dependencies(test_engine_material_group_recovery openswmm_engine_component)
+        # Beside the other test programs, where the engine library and its dependencies are.
+        set_target_properties(test_engine_material_group_recovery PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY ${TEST_BIN_DIRECTORY})
+        openswmm_stage_test_runtime_deps(test_engine_material_group_recovery)
         if(Python3_Interpreter_FOUND)
             add_test(NAME test_engine_material_group_recovery
                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/verify_material_group_recovery.py
