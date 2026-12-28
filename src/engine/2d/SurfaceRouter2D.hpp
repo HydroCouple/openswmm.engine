@@ -38,6 +38,7 @@
 #ifndef OPENSWMM_ENGINE_2D_SURFACE_ROUTER_HPP
 #define OPENSWMM_ENGINE_2D_SURFACE_ROUTER_HPP
 
+#include "data/AuthoredValues2D.hpp"
 #include "data/MeshData.hpp"
 #include "data/SurfaceStateData.hpp"
 #include "data/SolverOptions2D.hpp"
@@ -823,6 +824,8 @@ public:
      * synchronization or physical update.
      */
     SolverOptions2D& options() noexcept { return options_; }
+    /// The mesh and options values initialize() changes, as authored.
+    const AuthoredValues2D& authoredValues() const noexcept { return authored_values_; }
 
     /**
      * @brief Access per-edge boundary-condition data (read-only).
@@ -1953,6 +1956,7 @@ private:
     int authoredOfRunCell(int run_cell) const noexcept;
     ChannelGroundState channel_ground_;
     SolverOptions2D options_;
+    AuthoredValues2D authored_values_;
     BoundaryData boundary_;
     std::vector<std::string> thread_warnings_; ///< See threadWarnings().
     std::string backend_name_;                 ///< See backendName().

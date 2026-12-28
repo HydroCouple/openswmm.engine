@@ -193,6 +193,7 @@ SWMMEngine::SWMMEngine()
 void SWMMEngine::wire2DModelIO() noexcept {
     ctx_.twod_io.mesh = &surface_router_.mesh();
     ctx_.twod_io.options = &surface_router_.options();
+    ctx_.twod_io.authored = &surface_router_.authoredValues();
     ctx_.twod_io.boundary = &surface_router_.boundary();
     ctx_.twod_io.pending_bc = &surface_router_.pendingBCRows();
     ctx_.twod_io.pending_ec = &surface_router_.pendingEdgeConveyanceRows();
