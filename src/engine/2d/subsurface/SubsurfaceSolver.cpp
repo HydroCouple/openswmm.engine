@@ -110,9 +110,9 @@ constexpr int kReservePasses = 8;
 /// Largest table move, in layers, by which an implicit SIGMA trial's balance miss is booked to
 /// the table instead of re-solving the column (fireCell).
 constexpr double kShiftLayers = 1.0e-10;
-/// SIGMA_LAYERS GRADED: largest table-settlement miss (m of water) taken as the column solver's
-/// own noise and booked into the table's storage.
-constexpr double kSolverNoise = 1.0e-6;
+/// SIGMA_LAYERS GRADED and MOVING: largest table-settlement miss (m of water) taken as the column
+/// solver's own noise and booked into the table's storage; a larger one stops the run.
+constexpr double kSolverNoise = 1.0e-3;
 /// Availability share a single face may take of its donor cell per step —
 /// the surface solver's `exchange_beta` idiom, applied to Darcy.
 constexpr double kFaceShare = 0.5;

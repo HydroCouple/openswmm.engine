@@ -2267,6 +2267,66 @@ TEST(SoilFluxPotential, IsTheIntegralOfTheRelativeConductivity) {
         }
 }
 
+TEST(Aquifer2D, ImplicitSolverPassesColumnsThatLeaveTheGroundSurface) {
+    // Soil full to the ground under a pond, drained below: as the table leaves the surface, the
+    // column settles by trial and can miss by more than a micrometre of water. That once stopped
+    // the run with "SIGMA table/column water settlement did not converge."
+    std::string mesh = "[2D_VERTICES]\n";
+    for (int j = 0; j <= 4; ++j)
+        for (int i = 0; i <= 4; ++i)
+            mesh += std::to_string(10 * i) + " " + std::to_string(10 * j) + " " +
+                    std::to_string(10. + .02 * j) + "\n";
+    mesh += "[2D_TRIANGLES]\n";
+    for (int j = 0; j < 4; ++j)
+        for (int i = 0; i < 4; ++i) {
+            const int p = 5 * j + i;
+            const std::string tag = i == 1 && j == 1 ? " 0.035 MOUND\n" : " 0.035 BASE\n";
+            mesh += std::to_string(p) + " " + std::to_string(p + 1) + " " + std::to_string(p + 6) +
+                    tag + std::to_string(p) + " " + std::to_string(p + 6) + " " +
+                    std::to_string(p + 5) + tag;
+        }
+    std::string rain = "[TIMESERIES]\n";
+    int k = 0;
+    for (const int mm : {4, 84, 12, 2, 1, 26, 2, 1, 1, 2, 8, 4, 6}) {
+        rain += "T1 " + std::to_string(k / 6) + ":" + std::to_string(k % 6) + "0 " +
+                std::to_string(mm) + "\n";
+        ++k;
+    }
+    struct Case {
+        const char *ks, *loss, *table;
+    };
+    for (const Case& c : {Case{"120", "8", "4.85"}, Case{"65", "9", "4.9"}}) {
+        auto r = openDeck(
+            "implicit-full-column",
+            "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nSTART_DATE 06/29/2012\n"
+            "START_TIME 00:00:00\nEND_DATE 06/29/2012\nEND_TIME 04:00:00\nREPORT_STEP 00:15:00\n"
+            "WET_STEP 00:01:00\nDRY_STEP 00:15:00\nROUTING_STEP 10\n\n"
+            "[RAINGAGES]\nRG VOLUME 0:10 1 TIMESERIES T1\n[SYMBOLS]\nRG 0 0\n"
+            "[JUNCTIONS]\nJ1 0 2 0 0 0\n[OUTFALLS]\nO1 -1 FREE NO\n"
+            "[CONDUITS]\nC1 J1 O1 100 0.013 0 0 0 0\n[XSECTIONS]\nC1 CIRCULAR 0.5 0 0 0 1\n"
+            "[COORDINATES]\nJ1 -100 -100\nO1 -200 -100\n"
+            "[2D_OPTIONS]\nMAX_TIMESTEP 60\nDRY_DEPTH 0.0001\nCOUPLING_CD 0\nREPORT_2D NO\n"
+            "INFILTRATION YES\n"
+            "[2D_AQUIFER_OPTIONS]\nGW_SOLVER IMPLICIT\nSOIL_CHAR VAN_GENUCHTEN\n"
+            "CLOSURE SIGMA\nSIGMA_LAYERS MOVING\n"
+            "[2D_AQUIFER]\n* 2.6 5 0.41 0.095 1.9 N 1.31 C_LOSS " +
+                std::string(c.loss) + " HG0 " + c.table + "\nTAG MOUND " + c.ks +
+                " 5 0.43 0.078 3.6 N 1.56 C_LOSS " + c.loss + " HG0 5\n" + mesh + rain);
+        ASSERT_TRUE(r.opened) << swmm_get_last_error_msg(r.e);
+        ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+        ASSERT_EQ(swmm_engine_start(r.e, 1), SWMM_OK);
+        r.started = true;
+        const auto& s = r.eng->surfaceRouter2D().subsurface().state();
+        const double before = s.storage(), residual0 = s.continuityResidual();
+        double elapsed = 1;
+        while (elapsed > 0)
+            ASSERT_EQ(swmm_engine_step(r.e, &elapsed), SWMM_OK)
+                << c.ks << ": " << swmm_get_last_error_msg(r.e);
+        EXPECT_NEAR(s.continuityResidual(), residual0, 1e-12 * before) << c.ks;
+        finish(r);
+    }
+}
+
 TEST(Aquifer2D, GradedLayersStartOneCentimetreThickAndKeepAColumnAtRest) {
     // No pond over hydrostatic columns: nothing moves, exactly.
     for (const char* layers : {"M_LAYERS 8\n", "M_LAYERS 16\n", "M_LAYERS 8\nTOP_LAYER 0.3\n"}) {
