@@ -28,6 +28,10 @@ int GeoPackageReportPlugin::initialize(const std::vector<std::string>& init_args
         error_msg_ = "GeoPackageReportPlugin requires at least 1 argument: db path";
         return -1;
     }
+    if (init_args[0].ends_with(".h5")) {
+        error_msg_ = "a GeoPackage cannot have the name of an HDF5 file: " + init_args[0];
+        return -1;
+    }
     db_path_ = init_args[0];
     simulation_id_ = init_args.size() > 1 ? init_args[1] : "";
     state_ = PluginState::INITIALIZED;

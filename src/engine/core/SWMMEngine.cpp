@@ -56,6 +56,8 @@
 #include "../hydraulics/ForceMain.hpp"
 #include <cmath>
 #include <algorithm>
+#include <map>
+#include <set>
 #include <cassert>
 #include <vector>
 #include "../hydraulics/TimestepController.hpp"
@@ -377,7 +379,7 @@ bool SWMMEngine::addSelectedWriter(bool report, const std::string& id, std::stri
         if (!writer)
             return false;
         plugins_.add_output_plugin(writer, {target}, info);
-        if (id == "org.hydrocouple.openswmm.plugins.hdf5")
+        if (id == "org.hydrocouple.openswmm.plugins.hdf5" && target.ends_with(".gpkg"))
             hdf5_run_project_ = target;
     }
     selected_writer_[report ? 1 : 0] = true;
@@ -4367,6 +4369,7 @@ void SWMMEngine::stepRunoff(double dt_routing) {
             lid_.setRunoffTime(old_runoff_time_);
         }
         lid_.execute(ctx_, dt_runoff, 0.0, ctx_.climate_state.evap_rate, ordinarySourceOwners());
+        ctx_.result_series.runoff_step = dt_runoff;
 
         // A4: LID layer ages, immediately after the depths this step
         // produced — the same slot A3's watershed update occupies relative
@@ -5839,6 +5842,7 @@ void SWMMEngine::stepRouting(double dt_routing) {
         // step's lateral inflow and concentrations forever, where legacy,
         // having zeroed them and then routed nothing, reports none.
         std::fill(ctx_.nodes.lat_flow.begin(), ctx_.nodes.lat_flow.end(), 0.0);
+        keepInflowParts(false);
         if (!ctx_.options.ignore_quality) {
             std::fill(ctx_.nodes.conc.begin(), ctx_.nodes.conc.end(), 0.0);
             std::fill(ctx_.links.conc.begin(), ctx_.links.conc.end(), 0.0);
@@ -6013,6 +6017,7 @@ void SWMMEngine::stepRouting(double dt_routing) {
     tracePhase(SWMM_PHASE_LID_ADMISSION_PREPARED, ctx_.current_time, dt_routing);
     // legacy routeFlow: the hydraulic old state rolls only on a routed step.
     ctx_.save_hyd_state();
+    ctx_.result_series.routing_step = dt_routing;
 #ifdef OPENSWMM_HAS_2D
     // Ordinary dynamic-wave volume averages endpoint net rates. Replace only
     // the source part of its old endpoint with this interval's held rate.
@@ -7908,6 +7913,283 @@ void SWMMEngine::prepareResultSeries() {
             summary("COVERAGE", variables({"total_washoff", "remaining_buildup"}, "STAT"));
         }
     }
+    addArraySeries(asked);
+}
+
+void SWMMEngine::addArraySeries(const std::map<std::string, std::vector<std::string>>& asked) {
+    auto& series = ctx_.result_series;
+    const char* const kFlow = "FLOW_UNITS";
+    // The table a family fills with add_row, for the objects that are reported and asked for.
+    SeriesTable table;
+    std::vector<std::string> names;
+    auto begin = [&](const char* family, const char* type, std::vector<SeriesVariable> variables) {
+        const auto at = asked.find(family);
+        if (at == asked.end())
+            return false;
+        table = {};
+        table.family = family;
+        table.object_type = type;
+        table.variables = std::move(variables);
+        names = at->second;
+        return true;
+    };
+    // @p kinds: the indexes the names may be in.
+    auto warn_unknown = [&](std::initializer_list<const NameIndex*> kinds) {
+        for (const auto& name : names)
+            if (std::none_of(kinds.begin(), kinds.end(),
+                             [&](const NameIndex* index) { return index->find(name) >= 0; }))
+                ctx_.warnings.push_back(format_warning(WARN_REPORT_OBJECT_UNDEFINED, name));
+    };
+    auto wanted = [&](const NameIndex& index, const std::vector<char>& reported) {
+        if (names.empty())
+            return reported;
+        std::vector<char> on(reported.size(), 0);
+        for (const auto& name : names)
+            if (const int i = index.find(name); i >= 0)
+                on[static_cast<std::size_t>(i)] = reported[static_cast<std::size_t>(i)];
+        return on;
+    };
+    auto add_row = [&](const std::string& id, int row) {
+        table.ids.push_back(id);
+        table.rows.push_back(row);
+    };
+    auto end = [&] {
+        if (!table.rows.empty())
+            series.add(std::move(table));
+    };
+    // The objects of one kind that @p row gives a row for; it gives -1 for the others.
+    auto objects = [&](const NameIndex& index, const std::vector<char>& reported, auto row) {
+        const auto on = wanted(index, reported);
+        for (std::size_t i = 0; i < on.size(); ++i)
+            if (const int r = on[i] ? row(static_cast<int>(i)) : -1; r >= 0)
+                add_row(index.name_of(static_cast<int>(i)), r);
+        end();
+    };
+    auto nodes = [&](auto row) { objects(ctx_.node_names, ctx_.nodes.rpt_flag, row); };
+    auto links = [&](auto row) { objects(ctx_.link_names, ctx_.links.rpt_flag, row); };
+    auto is_conduit = [&](int i) {
+        return ctx_.links.type[static_cast<std::size_t>(i)] == LinkType::CONDUIT;
+    };
+
+    if (do_routing_) {
+        if (begin("INFLOWS", "NODE",
+                  {{"inflow_runoff", "STATE", kFlow, kFlow},
+                   {"inflow_groundwater", "STATE", kFlow, kFlow},
+                   {"inflow_external", "STATE", kFlow, kFlow},
+                   {"inflow_dry_weather", "STATE", kFlow, kFlow},
+                   {"inflow_interface", "STATE", kFlow, kFlow},
+                   {"inflow_lid_drain", "STATE", kFlow, kFlow},
+                   {"inflow_2d", "STATE", kFlow, kFlow}})) {
+            warn_unknown({&ctx_.node_names});
+            nodes([](int i) { return i; });
+            if (!series.tables.empty() && series.tables.back().family == "INFLOWS")
+                series.inflow_nodes = series.tables.back().rows;
+            series.inflows.assign(series.inflow_nodes.size() * ResultSeries::kInflowParts, 0.0);
+            series.old_inflows = series.inflows;
+        }
+        if (begin("NODEBALANCE", "NODE",
+                  {{"outflow", "STATE", kFlow, kFlow}, {"losses", "STATE", kFlow, kFlow}})) {
+            warn_unknown({&ctx_.node_names});
+            nodes([](int i) { return i; });
+        }
+        auto storage_row = [&](int i) {
+            return ctx_.nodes.type[static_cast<std::size_t>(i)] == NodeType::STORAGE
+                       ? ctx_.node_subtypes.storage_row(i)
+                       : -1;
+        };
+        if (begin("STORAGE", "NODE",
+                  {{"evaporation", "STATE", kFlow, kFlow},
+                   {"exfiltration", "STATE", kFlow, kFlow}})) {
+            warn_unknown({&ctx_.node_names});
+            nodes(storage_row);
+        }
+        // The engine works out residence time only where treatment or a reaction can read it.
+        if (begin("STORAGE", "NODE", {{"residence_time", "STATE", "h", "h"}})) {
+            const bool quality = ctx_.n_pollutants() > 0 && !ctx_.options.ignore_quality;
+            const bool reactions = transport::legacyReactionsActive(ctx_);
+            const auto& treated = ctx_.treatment.has_treatment;
+            nodes([&](int i) {
+                const auto ui = static_cast<std::size_t>(i);
+                const bool known = reactions || (quality && ui < treated.size() && treated[ui]);
+                return known && storage_row(i) >= 0 ? i : -1;
+            });
+        }
+        if (begin("SETTINGS", "LINK",
+                  {{"setting", "STATE", "-", "-"}, {"target_setting", "STATE", "-", "-"}})) {
+            std::set<int> ruled;
+            for (const auto& rule : controls_.rules())
+                for (const auto* actions : {&rule.then_actions, &rule.else_actions})
+                    for (const auto& action : *actions)
+                        ruled.insert(action.link_idx);
+            warn_unknown({&ctx_.link_names});
+            links([&](int i) { return !is_conduit(i) || ruled.count(i) > 0 ? i : -1; });
+        }
+        const bool regime = ctx_.options.routing_model == RoutingModel::DYNWAVE ||
+                            ctx_.options.routing_model == RoutingModel::FV;
+        if (regime && begin("REGIME", "LINK",
+                            {{"froude", "STATE", "-", "-"}, {"flow_class", "STATE", "-", "-"}})) {
+            warn_unknown({&ctx_.link_names});
+            links([&](int i) { return is_conduit(i) ? i : -1; });
+        }
+        if (begin("LINKLOSSES", "LINK",
+                  {{"evaporation", "STATE", kFlow, kFlow}, {"seepage", "STATE", kFlow, kFlow}})) {
+            warn_unknown({&ctx_.link_names});
+            links([&](int i) { return is_conduit(i) ? ctx_.link_subtypes.conduit_row(i) : -1; });
+        }
+        if (begin("INLETS", "INLET",
+                  {{"approach_flow", "STATE", kFlow, kFlow},
+                   {"captured_flow", "STATE", kFlow, kFlow},
+                   {"bypass_flow", "STATE", kFlow, kFlow},
+                   {"backflow", "STATE", kFlow, kFlow}})) {
+            warn_unknown({&ctx_.link_names, &ctx_.node_names});
+            const auto on_links = wanted(ctx_.link_names, ctx_.links.rpt_flag);
+            const auto on_nodes = wanted(ctx_.node_names, ctx_.nodes.rpt_flag);
+            const auto& inlets = inlet_.soa();
+            for (int k = 0; k < inlets.count; ++k) {
+                const auto uk = static_cast<std::size_t>(k);
+                const int link = inlets.link_idx[uk], node = inlets.host_node[uk];
+                const int design = ctx_.inlet_usages.design_index[uk];
+                const bool on_link = link >= 0 && on_links[static_cast<std::size_t>(link)];
+                const bool on_node = node >= 0 && on_nodes[static_cast<std::size_t>(node)];
+                if (design < 0 || !(on_link || on_node))
+                    continue;
+                add_row(on_link ? ctx_.link_names.name_of(link) : ctx_.node_names.name_of(node), k);
+                table.sub_ids.push_back(ctx_.inlets.names[static_cast<std::size_t>(design)]);
+            }
+            end();
+        }
+    }
+
+    // A runoff file replaces the surface and LID steps.
+    if (ctx_.files.runoff_mode == FileMode::USE)
+        return;
+    if (begin("LID", "LID",
+              {{"surface_depth", "STATE", "mm", "in"},
+               {"pavement_depth", "STATE", "mm", "in"},
+               {"storage_depth", "STATE", "mm", "in"},
+               {"soil_moisture", "STATE", "-", "-"},
+               {"surface_outflow", "STATE", kFlow, kFlow},
+               {"drain_flow", "STATE", kFlow, kFlow},
+               {"evaporation", "STATE", "mm/hr", "in/hr"},
+               {"infiltration", "STATE", "mm/hr", "in/hr"}})) {
+        warn_unknown({&ctx_.subcatch_names});
+        const auto on = wanted(ctx_.subcatch_names, ctx_.subcatches.rpt_flag);
+        const auto& units = lid_.usageOrder();
+        for (std::size_t k = 0; k < units.size(); ++k) {
+            const auto& g = lid_.group(units[k].first);
+            const auto u = static_cast<std::size_t>(units[k].second);
+            const int sc = g.subcatch_idx[u], control = g.control_idx[u];
+            if (sc < 0 || !on[static_cast<std::size_t>(sc)])
+                continue;
+            // A subcatchment can hold a control in several [LID_USAGE] rows: number them.
+            int number = 1;
+            for (std::size_t v = 0; v < u; ++v)
+                number += g.subcatch_idx[v] == sc && g.control_idx[v] == control;
+            add_row(ctx_.subcatch_names.name_of(sc), static_cast<int>(k));
+            table.sub_ids.push_back(ctx_.lid_controls.names[static_cast<std::size_t>(control)] +
+                                    "#" + std::to_string(number));
+        }
+        end();
+    }
+    if (begin("SURFACE", "SUBCATCH",
+              {{"ponded_depth", "STATE", "mm", "in"}, {"runon", "STATE", kFlow, kFlow}})) {
+        warn_unknown({&ctx_.subcatch_names});
+        objects(ctx_.subcatch_names, ctx_.subcatches.rpt_flag, [](int i) { return i; });
+    }
+}
+
+void SWMMEngine::keepInflowParts(bool routed) {
+    auto& series = ctx_.result_series;
+    if (series.inflow_nodes.empty())
+        return;
+    series.old_inflows.swap(series.inflows);
+    if (!routed) {
+        std::fill(series.inflows.begin(), series.inflows.end(), 0.0);
+        return;
+    }
+    const auto& n = ctx_.nodes;
+    const std::vector<double>* parts[ResultSeries::kInflowParts] = {
+        &n.runoff_inflow, &n.gw_inflow,         &n.ext_inflow,     &n.dwf_inflow,
+        &n.iface_inflow,  &lid_drain_q_interp_, &n.coupling_inflow};
+    for (std::size_t k = 0; k < ResultSeries::kInflowParts; ++k) {
+        double* out = series.inflows.data() + k;
+        for (const int node : series.inflow_nodes) {
+            const auto un = static_cast<std::size_t>(node);
+            *out = un < parts[k]->size() ? (*parts[k])[un] : 0.0;
+            out += ResultSeries::kInflowParts;
+        }
+    }
+}
+
+void SWMMEngine::arraySeriesValues(const SeriesTable& table, double f, double* out) const {
+    const auto& series = ctx_.result_series;
+    const std::size_t nv = table.variables.size(), n = table.rows.size();
+    const double flow = ucf::UCF(ucf::FLOW, ctx_.options);
+    // Variable v of every object: value(row).
+    auto column = [&](std::size_t v, auto value) {
+        for (std::size_t i = 0; i < n; ++i)
+            out[i * nv + v] = value(static_cast<std::size_t>(table.rows[i]));
+    };
+    auto from = [&](std::size_t v, const std::vector<double>& values, double scale) {
+        column(v, [&](std::size_t r) { return values[r] * scale; });
+    };
+
+    if (table.family == "INFLOWS") {
+        for (std::size_t i = 0; i < n * nv; ++i)
+            out[i] = ((1.0 - f) * series.old_inflows[i] + f * series.inflows[i]) * flow;
+    } else if (table.family == "NODEBALANCE") {
+        from(0, ctx_.nodes.outflow, flow);
+        from(1, ctx_.nodes.losses, flow);
+    } else if (table.family == "STORAGE" && nv == 1) {
+        from(0, ctx_.nodes.hrt, 1.0 / 3600.0);
+    } else if (table.family == "STORAGE") {
+        const double rate = series.routing_step > 0.0 ? flow / series.routing_step : 0.0;
+        from(0, ctx_.node_subtypes.storages.evap_loss, rate);
+        from(1, ctx_.node_subtypes.storages.exfil_loss, rate);
+    } else if (table.family == "SETTINGS") {
+        from(0, ctx_.links.setting, 1.0);
+        from(1, ctx_.links.target_setting, 1.0);
+    } else if (table.family == "REGIME") {
+        // Dynamic wave keeps its Froude numbers in the solver, finite volume in the links.
+        from(0,
+             ctx_.options.routing_model == RoutingModel::DYNWAVE ? router_.dwSolver().froude()
+                                                                 : ctx_.links.froude,
+             1.0);
+        column(1, [&](std::size_t r) { return static_cast<double>(ctx_.links.flow_class[r]); });
+    } else if (table.family == "LINKLOSSES") {
+        const auto& c = ctx_.link_subtypes.conduits; // rates of one barrel
+        column(0, [&](std::size_t r) { return c.evap_loss_rate[r] * c.barrels[r] * flow; });
+        column(1, [&](std::size_t r) { return c.seep_loss_rate[r] * c.barrels[r] * flow; });
+    } else if (table.family == "INLETS") {
+        const auto& s = inlet_.soa();
+        from(0, s.q_approach, flow);
+        from(1, s.flow_capture, flow);
+        column(2, [&](std::size_t r) {
+            return std::max(s.q_approach[r] - (s.flow_capture[r] - s.backflow[r]), 0.0) * flow;
+        });
+        from(3, s.backflow, flow);
+    } else if (table.family == "SURFACE") {
+        from(0, ctx_.subcatches.ponded_depth, ucf::UCF(ucf::RAINDEPTH, ctx_.options));
+        from(1, ctx_.subcatches.runon_inflow, flow);
+    } else { // LID
+        const double depth = ucf::UCF(ucf::RAINDEPTH, ctx_.options);
+        const double rate = series.runoff_step > 0.0
+                                ? ucf::UCF(ucf::RAINFALL, ctx_.options) / series.runoff_step
+                                : 0.0;
+        for (std::size_t i = 0; i < n; ++i, out += nv) {
+            const auto [type, unit] = lid_.usageOrder()[static_cast<std::size_t>(table.rows[i])];
+            const auto& g = lid_.group(type);
+            const auto u = static_cast<std::size_t>(unit);
+            out[0] = g.surf_depth[u] * depth;
+            out[1] = g.pave_depth[u] * depth;
+            out[2] = g.stor_depth[u] * depth;
+            out[3] = g.soil_moist[u];
+            out[4] = g.surface_runoff[u] * g.area[u] * flow;
+            out[5] = g.drain_flow[u] * g.area[u] * flow;
+            out[6] = g.evap_loss[u] * rate;
+            out[7] = g.infil_loss[u] * rate;
+        }
+    }
 }
 
 void SWMMEngine::stepRdiiSeries(double routing_secs, double dt_routing) {
@@ -7926,7 +8208,7 @@ void SWMMEngine::stepRdiiSeries(double routing_secs, double dt_routing) {
     }
 }
 
-std::vector<double> SWMMEngine::resultSeriesValues() const {
+std::vector<double> SWMMEngine::resultSeriesValues(double f) const {
     const auto& series = ctx_.result_series;
     std::vector<double> out(series.size, 0.0);
     const auto np = static_cast<std::size_t>(ctx_.n_pollutants());
@@ -7939,7 +8221,9 @@ std::vector<double> SWMMEngine::resultSeriesValues() const {
     for (const auto& table : series.tables) {
         double* row = out.data() + table.first;
         const std::size_t nv = table.variables.size();
-        if (table.object_type == "NODE") {
+        if (!table.rows.empty()) {
+            arraySeriesValues(table, f, row);
+        } else if (table.object_type == "NODE") {
             for (std::size_t i = 0; i < table.ids.size(); ++i)
                 row[i] =
                     ctx_.nodes.rdii_inflow[static_cast<std::size_t>(series.rdii_nodes[i])] * flow;
@@ -7986,6 +8270,8 @@ void SWMMEngine::finishResultSeries() {
     const auto np = static_cast<std::size_t>(ctx_.n_pollutants());
     const auto nlu = static_cast<std::size_t>(ctx_.n_landuses());
     for (const auto& table : series.tables) {
+        if (!table.rows.empty())
+            continue; // the engine's own summaries hold these totals
         for (std::size_t i = 0; i < table.ids.size(); ++i) {
             const std::string sub = table.sub_ids.empty() ? std::string() : table.sub_ids[i];
             auto add = [&](const std::string& variable, double value) {
@@ -9045,7 +9331,7 @@ void SWMMEngine::postOutputSnapshot(double /*dt_step*/) {
             // data directly (2D surface_* fields stay SI-native, untouched).
             const auto du = ucf::DisplayUnits::from(ctx_.options);
             convertSnapshotToDisplay(snap, du);
-            snap.series = resultSeriesValues();
+            snap.series = resultSeriesValues(f_rt);
 
             // Averages mode: overwrite node/link arrays with the float32
             // display-unit averages (legacy output_saveAvgResults). Must be
@@ -14236,6 +14522,7 @@ void SWMMEngine::assembleLateralInflows(double dt_routing) noexcept {
     ctx_.mass_balance.step_rdii_inflow = sum_rdii;
     ctx_.mass_balance.step_ext_inflow = sum_ext;
     ctx_.mass_balance.step_ext_withdrawal = sum_wd;
+    keepInflowParts(true);
 
     // Street inlet capture / backflow: a transfer between the bypass and
     // capture nodes, applied after every other lateral source is summed and

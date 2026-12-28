@@ -83,11 +83,12 @@ cdef extern from "openswmm/engine/openswmm_output.h":
 class ReportSeries(NamedTuple):
     """One optional series of ``[REPORT] SERIES``."""
     object_type: str
-    """``NODE``, ``RDII``, ``SUBCATCH`` or ``COVERAGE``."""
+    """``NODE``, ``LINK``, ``SUBCATCH``, ``RDII``, ``COVERAGE``, ``LID`` or ``INLET``."""
     object_id: str
-    """The node or subcatchment."""
+    """The node, link or subcatchment."""
     sub_id: Optional[str]
-    """Its unit hydrograph group or land use; ``None`` for the whole object."""
+    """Its unit hydrograph group, land use, LID unit (such as ``RG#1``) or inlet;
+    ``None`` for the whole object."""
     variable: str
     """For example ``rdii_flow`` or ``washoff:TSS``."""
     units: str

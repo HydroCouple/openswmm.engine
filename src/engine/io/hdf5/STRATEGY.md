@@ -184,8 +184,9 @@ either store. `Hdf5RunResults.hpp` has the writer and the reader.
 
 ```
 /                    attrs: format "openswmm-results-hdf5", schema_version, status,
-                            run_id, engine_version, revision_id, model_hash,
-                            flow_units, unit_system
+                            run_id, created_at, engine_version, revision_id, model_hash,
+                            start_date, end_date (days since 1899-12-30),
+                            report_step (s), flow_units, unit_system
 /time                [step] days since 1899-12-30
 /nodes, /links, /subcatchments, /system, /rdii, /coverages
     names            [object]
@@ -197,8 +198,14 @@ A `/` in a variable's name is `%2F` in its dataset's; the `name` attribute has
 the real one. The file is the oldest HDF5 format, uncompressed, and gets whole
 64-step chunks only: that is what a killed run can be read back from. Nothing
 can read it while the run writes. A model with a mesh gets the run's 2D results
-beside it, `<run>.2d.h5`, instead of the file `[2D_OPTIONS] OUTPUT_FILE` names. A stand-alone results file for a plain `.inp`
-run is not built, and there is no HDF5 report writer.
+beside it, `<run>.2d.h5`, instead of the file `[2D_OPTIONS] OUTPUT_FILE` names.
+
+Given an `.h5` destination instead of a project, the writer makes that file
+alone: how a plain `.inp` run keeps its results in HDF5. `swmm_gpkg_open` opens
+it, and the result calls read its one run. An existing file that is not a run's
+results, such as a model, is never replaced. Its `revision_id` and `model_hash`
+are empty, its 2D results go where `OUTPUT_FILE` says, and it has no summary or
+control record: there is no HDF5 report writer.
 
 A `.h5` is **never byte-identical** between runs (HDF5 embeds timestamps and
 allocates freelists nondeterministically). Compare with `h5diff`, never `cmp`.

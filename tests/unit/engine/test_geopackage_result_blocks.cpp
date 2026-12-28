@@ -328,7 +328,8 @@ namespace {
 /// GeoPackage as well as a binary file. @return The engine's error text, empty on success.
 std::string runFixture(const fs::path& dir, const std::string& extra_options,
                        const std::string& nodes = "ALL",
-                       const std::string& writer = kGeoPackagePlugin) {
+                       const std::string& writer = kGeoPackagePlugin,
+                       const std::string& results = "results.gpkg") {
     std::ifstream in(fs::path("provenance") / "base.inp");
     std::stringstream text;
     text << in.rdbuf();
@@ -338,8 +339,8 @@ std::string runFixture(const fs::path& dir, const std::string& extra_options,
         ASSERT_NE(at, std::string::npos) << from;
         model.replace(at, from.size(), to);
     };
-    replace("[OPTIONS]\n", "[OPTIONS]\nIO_OUTPUT_WRITER " + writer +
-                               "\nIO_OUTPUT_PATH results.gpkg\n" + extra_options);
+    replace("[OPTIONS]\n", "[OPTIONS]\nIO_OUTPUT_WRITER " + writer + "\nIO_OUTPUT_PATH " + results +
+                               "\n" + extra_options);
     replace("NODES       ALL", "NODES       " + nodes);
     std::ofstream(dir / "model.inp") << model;
 
@@ -397,11 +398,11 @@ struct Binary {
     }
 };
 
-/// Every value of the run in results.gpkg against the binary file's.
-void holdsTheBinaryFilesValues(const fs::path& dir) {
+/// Every value of the run in @p results against the binary file's.
+void holdsTheBinaryFilesValues(const fs::path& dir, const std::string& results = "results.gpkg") {
     const Binary out(dir / "model.out");
     ASSERT_EQ(out.periods, 96);
-    SWMM_Gpkg g = swmm_gpkg_open((dir / "results.gpkg").string().c_str());
+    SWMM_Gpkg g = swmm_gpkg_open((dir / results).string().c_str());
     ASSERT_NE(g, nullptr);
     char run[128];
     ASSERT_EQ(swmm_gpkg_simulation_id(g, 0, run, sizeof run), SWMM_GPKG_OK);
@@ -487,6 +488,30 @@ TEST(GeoPackageResultBlocks, AnHdf5RunHoldsTheBinaryFilesValues) {
     EXPECT_TRUE(fs::exists(dir / path));
 }
 
+// A run of a plain .inp writes an .h5 file and no project, and the same calls read it.
+TEST(GeoPackageResultBlocks, AnHdf5FileAloneHoldsTheBinaryFilesValues) {
+    const fs::path dir = caseDir("alone_hdf5");
+    for (int run = 0; run < 2; ++run) // the second replaces the first
+        ASSERT_EQ(runFixture(dir, "", "ALL", kHdf5Plugin, "alone.h5"), "");
+    holdsTheBinaryFilesValues(dir, "alone.h5");
+    std::set<std::string> files;
+    for (const auto& entry : fs::directory_iterator(dir))
+        files.insert(entry.path().filename().string());
+    EXPECT_EQ(files, (std::set<std::string>{"alone.h5", "model.inp", "model.out", "model.rpt"}));
+    EXPECT_EQ(swmm_gpkg_open((dir / "missing.h5").string().c_str()), nullptr);
+    EXPECT_FALSE(fs::exists(dir / "missing.h5"));
+}
+
+// An .h5 file that is not a run's results stays as it is, and the run says why it stops.
+TEST(GeoPackageResultBlocks, AnHdf5RunReplacesNoOtherFile) {
+    const fs::path dir = caseDir("alone_other");
+    std::ofstream(dir / "model.h5") << "not a run's results";
+    const std::string why = runFixture(dir, "", "ALL", kHdf5Plugin, "model.h5");
+    EXPECT_NE(why.find("model.h5"), std::string::npos) << why;
+    std::ifstream in(dir / "model.h5");
+    EXPECT_EQ(std::string(std::istreambuf_iterator<char>(in), {}), "not a run's results");
+}
+
 // Prune deletes a run's file and counts its size; a run whose file is gone is still listed.
 TEST(GeoPackageResultBlocks, Hdf5ResultsGoWithTheirRun) {
     const fs::path dir = caseDir("prune_hdf5");
@@ -551,7 +576,10 @@ TEST(GeoPackageResultBlocks, Hdf5ResultsTravelWithAnExport) {
     const auto expected = gpkg::resultTimes(db.get(), run);
     ASSERT_EQ(expected.size(), 96u);
     const auto size = fs::file_size(gpkg::resultsFileOf(db.get(), run));
-    EXPECT_GE(scn::exportCheck(db.get()).run_bytes, static_cast<long long>(size));
+    const auto report = scn::exportCheck(db.get());
+    EXPECT_EQ(report.result_file_bytes, static_cast<long long>(size));
+    EXPECT_EQ(report.newest_result_file_bytes, report.result_file_bytes);
+    EXPECT_GE(report.run_bytes, report.result_file_bytes);
     for (const auto runs : {scn::ExportRuns::All, scn::ExportRuns::Newest}) {
         const fs::path to = dir / (runs == scn::ExportRuns::All ? "all" : "newest");
         fs::create_directories(to);
@@ -561,6 +589,13 @@ TEST(GeoPackageResultBlocks, Hdf5ResultsTravelWithAnExport) {
         EXPECT_EQ(file.parent_path(), to / "copy.results");
         EXPECT_EQ(gpkg::resultTimes(copy.get(), run), expected);
     }
+    fs::create_directories(dir / "without");
+    scn::exportProject(db.get(), (dir / "without" / "copy.gpkg").string(),
+                       {true, scn::ExportRuns::All, false});
+    EXPECT_FALSE(fs::exists(dir / "without" / "copy.results"));
+    EXPECT_EQ(rows(gpkg::open_database((dir / "without" / "copy.gpkg").string()).get(),
+                   "SELECT status FROM simulations WHERE simulation_id = '" + run + "'"),
+              std::vector<std::string>{"completed"});
     fs::create_directories(dir / "none");
     scn::exportProject(db.get(), (dir / "none" / "copy.gpkg").string(),
                        {true, scn::ExportRuns::None});

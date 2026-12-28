@@ -107,6 +107,12 @@ SWMM_ENGINE_API SWMM_Gpkg swmm_gpkg_open(const char* path) {
     if (!path)
         return nullptr;
     try {
+        if (std::string(path).ends_with(".h5")) {
+            auto results = openResultsFile(path);
+            auto* h = new GpkgHandle();
+            h->db = std::move(results);
+            return h;
+        }
         auto* h = new GpkgHandle();
         // Default flags are SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE.
         // Matches the contract used by GeoPackageOutputPlugin / GeoPackageWriter

@@ -56,6 +56,7 @@ enum class ExportRuns {
 struct ExportOptions {
     bool history = true;               ///< False: the working copy alone, without any run.
     ExportRuns runs = ExportRuns::All; ///< The runs to keep; read only with the history.
+    bool result_files = true; ///< Copy their HDF5 files. False: the runs stay, without results.
 };
 
 /// An input file the working copy names.
@@ -68,13 +69,15 @@ struct ExportFile {
 /// What a project holds, by the parts an export can leave out. Sizes are estimates (measure()).
 struct ExportReport {
     int scenarios = 0, milestones = 0, revisions = 0;
-    int runs = 0;                   ///< Every run.
-    int newest_runs = 0;            ///< The runs ExportRuns::Newest keeps.
-    long long model_bytes = 0;      ///< The model, its input files and what always goes.
-    long long history_bytes = 0;    ///< Snapshots and provenance tables.
-    long long run_bytes = 0;        ///< Every run.
-    long long newest_run_bytes = 0; ///< The runs ExportRuns::Newest keeps.
-    std::vector<ExportFile> files;  ///< The working copy's input files, by name.
+    int runs = 0;                           ///< Every run.
+    int newest_runs = 0;                    ///< The runs ExportRuns::Newest keeps.
+    long long model_bytes = 0;              ///< The model, its input files and what always goes.
+    long long history_bytes = 0;            ///< Snapshots and provenance tables.
+    long long run_bytes = 0;                ///< Every run.
+    long long newest_run_bytes = 0;         ///< The runs ExportRuns::Newest keeps.
+    long long result_file_bytes = 0;        ///< Of run_bytes, the HDF5 files beside the project.
+    long long newest_result_file_bytes = 0; ///< Of newest_run_bytes, the same.
+    std::vector<ExportFile> files;          ///< The working copy's input files, by name.
 };
 
 /**

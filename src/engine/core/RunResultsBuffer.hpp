@@ -16,6 +16,7 @@
 #ifndef OPENSWMM_ENGINE_RUN_RESULTS_BUFFER_HPP
 #define OPENSWMM_ENGINE_RUN_RESULTS_BUFFER_HPP
 
+#include <algorithm>
 #include <cstddef>
 #include <limits>
 #include <map>
@@ -61,11 +62,23 @@ public:
     }
 
     /// As put(), with a value for each declared object in turn: values[i * stride + offset].
+    /// @p rows gives the declared object of each value when the values are of some of them only;
+    /// the others keep no value (NaN).
     void putRows(const std::string& type, int variable, const std::vector<double>& values,
-                 std::size_t stride, std::size_t offset) {
+                 std::size_t stride, std::size_t offset,
+                 const std::vector<std::size_t>& rows = {}) {
         const auto group = groups_.find(type);
         if (variable < 0 || group == groups_.end())
             return;
+        if (!rows.empty()) {
+            if ((rows.size() - 1) * stride + offset >= values.size())
+                return;
+            double* some = rowsFor(group->second, variable);
+            std::fill_n(some, group->second.indexes.size(), kNone);
+            for (std::size_t i = 0; i < rows.size(); ++i)
+                some[rows[i]] = values[i * stride + offset];
+            return;
+        }
         const std::size_t n = group->second.indexes.size();
         if ((n - 1) * stride + offset >= values.size())
             return;

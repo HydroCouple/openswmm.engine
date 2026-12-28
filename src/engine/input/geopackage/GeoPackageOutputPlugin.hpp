@@ -54,7 +54,8 @@ public:
     /**
      * @brief Create an unloaded output adapter with no open database.
      * @param[in] hdf5 Keep the run's time series in an HDF5 file beside the project
-     *     (RunResultsFile.hpp); everything else about the run stays in the project.
+     *     (RunResultsFile.hpp); everything else about the run stays in the project. Given an .h5
+     *     path instead of a project, write that file alone.
      */
     explicit GeoPackageOutputPlugin(bool hdf5 = false) : hdf5_(hdf5) {}
 
@@ -154,13 +155,15 @@ private:
     std::string db_path_;
     std::string simulation_id_;
     DbPtr db_;
-    bool hdf5_;                                 ///< Keep the time series in an HDF5 file.
+    bool hdf5_;          ///< Keep the time series in an HDF5 file.
+    bool alone_ = false; ///< No project: db_ is in memory and db_path_ is the results file.
     std::unique_ptr<RunResultsBuffer> results_; ///< From prepare() to finalize().
     /// Where each variable of the optional series is in SimulationSnapshot::series.
     struct SeriesColumn {
         std::string type;
         int variable;
         std::size_t stride, offset;
+        std::vector<std::size_t> rows; ///< The declared object of each value; empty for all.
     };
     std::vector<SeriesColumn> series_;
 

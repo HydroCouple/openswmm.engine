@@ -700,8 +700,11 @@ cdef class Solver:
         The model and its hash stay as they are. Call after the model is open and
         before :meth:`start`; opening a model forgets it.
 
-        :param family: ``"RDII"`` (RDII inflow by unit hydrograph group) or
-            ``"LANDUSES"`` (pollutant buildup and washoff by land use).
+        :param family: ``"RDII"`` (RDII inflow by unit hydrograph group),
+            ``"LANDUSES"`` (pollutant buildup and washoff by land use),
+            ``"INFLOWS"`` (parts of a node's lateral inflow), ``"NODEBALANCE"``,
+            ``"STORAGE"``, ``"SETTINGS"``, ``"REGIME"``, ``"LINKLOSSES"``,
+            ``"LID"``, ``"INLETS"`` or ``"SURFACE"``.
         :raises LifecycleError: Before open, or once the run has started.
         """
         self._refuse_borrowed("set_run_series()")
@@ -722,7 +725,8 @@ cdef class Solver:
             ``"org.hydrocouple.openswmm.plugins.geopackage"``; ``""`` adds none.
             ``"org.hydrocouple.openswmm.plugins.hdf5"`` records the run in the
             GeoPackage project ``path`` and keeps its time series in an HDF5 file
-            beside it, which no one can read until the run ends.
+            beside it, which no one can read until the run ends. With an ``.h5``
+            ``path`` it writes that file alone, which ``GeoPackage`` opens.
         :param report_writer: Plugin ID for the summary statistics, if any.
         :param path: Destination of both writers, relative to the input's folder;
             ``None`` uses the input's name with the writer's extension.

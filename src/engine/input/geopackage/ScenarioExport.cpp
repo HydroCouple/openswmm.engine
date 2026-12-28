@@ -192,10 +192,14 @@ ExportReport exportCheck(sqlite3* db) {
 
     const Sizes sizes = measure(db);
     for (const auto& run : runs) {
-        const long long bytes = sizes.of(run.id) + gpkg::runFilesBytes(db, run.id);
+        const long long files = gpkg::runFilesBytes(db, run.id);
+        const long long bytes = sizes.of(run.id) + files;
         report.run_bytes += bytes;
-        if (newest.count(run.id))
+        report.result_file_bytes += files;
+        if (newest.count(run.id)) {
             report.newest_run_bytes += bytes;
+            report.newest_result_file_bytes += files;
+        }
     }
     double history = 0.0;
     for (const auto& [partition, weights] : sizes.parts)
@@ -240,8 +244,11 @@ void exportProject(sqlite3* db, const std::string& path, const ExportOptions& op
         for (const auto& run : runsOf(db))
             if (options.runs == ExportRuns::All || keep.count(run.id))
                 if (!gpkg::resultsFileOf(db, run.id).empty()) {
-                    results.emplace_back(run.id, gpkg::runFilesOf(db, run.id));
-                    needed += gpkg::runFilesBytes(db, run.id);
+                    results.emplace_back(run.id, std::vector<std::string>());
+                    if (options.result_files) {
+                        results.back().second = gpkg::runFilesOf(db, run.id);
+                        needed += gpkg::runFilesBytes(db, run.id);
+                    }
                 }
 
     const long long used = measure(db).used_bytes;
@@ -275,7 +282,7 @@ void exportProject(sqlite3* db, const std::string& path, const ExportOptions& op
             bind_text(path_of.get(), 1, to);
             bind_text(path_of.get(), 2, run);
             checked_model_step(copy.get(), path_of.get());
-            // A file already missing stays missing in the copy.
+            // A file already missing, or left out, is missing in the copy.
             const fs::path folder = (target.parent_path() / io::utf8_path(to)).parent_path();
             for (const std::string& file : files) {
                 fs::create_directories(folder);

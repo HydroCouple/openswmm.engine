@@ -10,9 +10,11 @@
  */
 
 #include "ResultBlocks.hpp"
+#include "GeoPackageSchema.hpp"
 #include "core/FileIO.hpp"
 #include "core/ResultSeries.hpp"
 #include "core/RunResultsFile.hpp"
+#include "core/UnitConversion.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -309,6 +311,10 @@ std::string resultsFileOf(sqlite3* db, const std::string& simulation_id) {
     bind_text(s.get(), 1, simulation_id);
     if (sqlite3_step(s.get()) != SQLITE_ROW)
         return {};
+    // A database in memory stands for a results file without a project (openResultsFile()).
+    const std::string project = sqlite3_db_filename(db, "main");
+    if (project.empty())
+        return column_text(s.get(), 0);
     // The project may come from someone else, and prune deletes this file.
     const auto path = io::utf8_path(column_text(s.get(), 0));
     if (path.has_root_path() || std::distance(path.begin(), path.end()) != 2 ||
@@ -317,7 +323,59 @@ std::string resultsFileOf(sqlite3* db, const std::string& simulation_id) {
                         " names a results file outside its project's "
                         "results folder: " +
                         io::path_utf8(path));
-    return io::path_utf8(io::utf8_path(sqlite3_db_filename(db, "main")).parent_path() / path);
+    return io::path_utf8(io::utf8_path(project).parent_path() / path);
+}
+
+DbPtr openResultsFile(const std::string& path) {
+#ifdef OPENSWMM_HAS_HDF5_MODEL
+    const auto results = openRunResults(path);
+    DbPtr db = open_database(":memory:");
+    create_schema(db.get());
+    populate_default_variables(db.get());
+    const std::string run = results->attribute("run_id");
+    auto s = prepare(db.get(), "INSERT INTO simulations (simulation_id, name, status, "
+                               "engine_version, results_store, results_path, created_at) "
+                               "VALUES (?1, ?1, ?2, ?3, 'hdf5', ?4, ?5)");
+    bind_text(s.get(), 1, run);
+    bind_text(s.get(), 2, results->attribute("status"));
+    bind_text(s.get(), 3, results->attribute("engine_version"));
+    bind_text(s.get(), 4, path);
+    bind_text(s.get(), 5, results->attribute("created_at"));
+    checked_model_step(db.get(), s.get());
+    std::string flow;
+    for (int code = 0; code <= 5; ++code)
+        if (results->attribute("flow_units") == ucf::flowUnitsName(code))
+            flow = std::to_string(code);
+    s = prepare(db.get(), "INSERT INTO options (simulation_id, key, value) VALUES (?1, ?2, ?3)");
+    for (const auto& [key, value] :
+         {std::pair<const char*, std::string>{"START_DATE", results->attribute("start_date")},
+          {"END_DATE", results->attribute("end_date")},
+          {"REPORT_STEP", results->attribute("report_step")},
+          {"FLOW_UNITS", flow}}) {
+        if (value.empty())
+            continue;
+        sqlite3_reset(s.get());
+        bind_text(s.get(), 1, run);
+        bind_text(s.get(), 2, key);
+        bind_text(s.get(), 3, value);
+        checked_model_step(db.get(), s.get());
+    }
+    // The run's species and optional series are not in the default catalog.
+    s = prepare(db.get(), "INSERT OR IGNORE INTO variables (name, object_type, category, units, "
+                          "units_us) VALUES (?1, ?2, ?3, ?4, ?4)");
+    for (const char* type : {"NODE", "LINK", "SUBCATCH", "SYSTEM", "RDII", "COVERAGE"})
+        for (const auto& v : results->variables(type)) {
+            sqlite3_reset(s.get());
+            bind_text(s.get(), 1, v.name);
+            bind_text(s.get(), 2, type);
+            bind_text(s.get(), 3, v.category);
+            bind_text(s.get(), 4, v.units);
+            checked_model_step(db.get(), s.get());
+        }
+    return db;
+#else
+    throw GpkgError("this build cannot read " + path + ": it has no HDF5");
+#endif
 }
 
 std::vector<std::string> runFilesOf(sqlite3* db, const std::string& simulation_id) {

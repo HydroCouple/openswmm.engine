@@ -389,6 +389,9 @@ public:
         return std::max(a, min_surf_area_);
     }
 
+    /// Froude number of each link at the last solve; 0 for a dry or closed conduit.
+    const std::vector<double>& froude() const noexcept { return froude_; }
+
     /**
      * @brief Tell whether a node is a plain junction an open channel joins whose full depth rises
      *        above the channel's crown, with no surcharge depth (#272).

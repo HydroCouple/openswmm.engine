@@ -109,8 +109,12 @@ typedef void* SWMM_Gpkg;
  * not a read-only open even when the caller intends only to query. Model/result APIs below read
  * those tables; observed-series APIs perform user writes.
  *
+ * An .h5 file a run wrote without a project ("org.hydrocouple.openswmm.plugins.hdf5" with an .h5
+ * path) opens too: its one run reads as a run of a GeoPackage does. The file is only read, so
+ * nothing written through the handle is kept.
+ *
  * @param[in] path Non-null NUL-terminated database path, borrowed for the call. An absent file may
- *     be created.
+ *     be created, except an .h5 file.
  * @return Caller-owned handle, or NULL for a null path or caught database/schema-open failure.
  *     Release with swmm_gpkg_close().
  */

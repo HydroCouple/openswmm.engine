@@ -493,8 +493,9 @@ class Statistics:
     def report_series_values(self) -> np.ndarray:
         """Read the present value of every optional series, in L{report_series} order.
 
-        RDII flows are those of the latest routing step; buildup and washoff
-        those of the latest runoff step, before LID units.
+        Values of nodes, links and inlets are those of the latest routing step;
+        those of subcatchments, land uses and LID units those of the latest
+        runoff step, washoff before LID units.
 
         @rtype: numpy.ndarray
         """

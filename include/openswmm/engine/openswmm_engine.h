@@ -373,7 +373,8 @@ SWMM_ENGINE_API int swmm_engine_set_run_controller(SWMM_Engine engine, const cha
  *
  * @param[in] engine Non-null live engine handle; caller provides exclusive access on the owning
  *     thread.
- * @param[in] family "RDII" or "LANDUSES", in any case.
+ * @param[in] family A family of [REPORT] SERIES, in any case: RDII, LANDUSES, INFLOWS, NODEBALANCE,
+ *     STORAGE, SETTINGS, REGIME, LINKLOSSES, LID, INLETS or SURFACE.
  * @return SWMM_OK on success; SWMM_ERR_BADHANDLE for null engine, SWMM_ERR_BADPARAM for a null or
  *     unknown family, SWMM_ERR_LIFECYCLE before open or once the run has started.
  */
@@ -394,7 +395,7 @@ SWMM_ENGINE_API int swmm_engine_set_run_series(SWMM_Engine engine, const char* f
  *     "org.hydrocouple.openswmm.plugins.geopackage"; NULL or "" adds none.
  *     "org.hydrocouple.openswmm.plugins.hdf5" records the run in the GeoPackage project
  *     @p path and keeps its time series in an HDF5 file beside it, which no one can read until
- *     the run ends.
+ *     the run ends. With an .h5 @p path it writes that file alone, which swmm_gpkg_open() reads.
  * @param[in] report_writer Plugin ID for the summary statistics; NULL or "" adds none.
  * @param[in] path Destination of both writers, relative to the input's folder; NULL or "" uses
  *     the input's name with the writer's extension. A GeoPackage project names itself.

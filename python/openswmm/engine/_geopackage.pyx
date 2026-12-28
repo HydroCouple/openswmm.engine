@@ -1476,6 +1476,7 @@ cdef extern from "openswmm_scenario.h":
     ctypedef struct SWMM_ScnExportOptions:
         int without_history
         int runs
+        int without_result_files
     int swmm_scn_export_project(SWMM_Gpkg g, const char* path,
                                 const SWMM_ScnExportOptions* opt) nogil
     ctypedef void* SWMM_ScnExportReport
@@ -1489,6 +1490,8 @@ cdef extern from "openswmm_scenario.h":
         long long history_bytes
         long long run_bytes
         long long newest_run_bytes
+        long long result_file_bytes
+        long long newest_result_file_bytes
     ctypedef struct SWMM_ScnExportFile:
         const char* name
         int stored
@@ -1698,6 +1701,8 @@ class ExportReport(NamedTuple):
     history_bytes: int
     run_bytes: int
     newest_run_bytes: int
+    result_file_bytes: int
+    newest_result_file_bytes: int
     files: list
 
 
@@ -2491,11 +2496,13 @@ cdef class History:
                                 revisions=s.revisions, runs=s.runs, newest_runs=s.newest_runs,
                                 model_bytes=s.model_bytes, history_bytes=s.history_bytes,
                                 run_bytes=s.run_bytes, newest_run_bytes=s.newest_run_bytes,
+                                result_file_bytes=s.result_file_bytes,
+                                newest_result_file_bytes=s.newest_result_file_bytes,
                                 files=files)
         finally:
             swmm_scn_export_project_free(report)
 
-    def export_project(self, str path, bint history=True, runs="all"):
+    def export_project(self, str path, bint history=True, runs="all", bint result_files=True):
         """Write a copy of the project to one self-contained GeoPackage.
 
         The copy holds the working copy as last saved, with the input files the
@@ -2507,6 +2514,8 @@ cdef class History:
         @param history: C{False} for the working copy alone, without any run.
         @param runs: C{"all"}, C{"newest"} (the newest run of each scenario and
             milestone) or C{"none"}.
+        @param result_files: C{False} leaves out the HDF5 files of the runs, which
+            are then listed without results.
         @raise HistoryError: Reason C{invalid} when C{path} is the project
             itself, its folder does not exist or the disk has no room.
         """
@@ -2516,6 +2525,7 @@ cdef class History:
         cdef SWMM_ScnExportOptions o
         o.without_history = 0 if history else 1
         o.runs = kept[runs]
+        o.without_result_files = 0 if result_files else 1
         cdef bytes b_path = _enc(path)
         cdef SWMM_Gpkg g = self._gpkg._h()
         cdef const char* c_path = _ptr(b_path)

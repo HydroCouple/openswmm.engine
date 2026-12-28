@@ -23,6 +23,7 @@
 
 #include <version.h>
 #include <chrono>
+#include <cstdio>
 #include <ctime>
 #include <filesystem>
 #include <sstream>
@@ -159,9 +160,10 @@ int GeoPackageOutputPlugin::initialize(const std::vector<std::string>& init_args
         error_msg_ = "GeoPackageOutputPlugin requires at least 1 argument: output path";
         return -1;
     }
-    if (hdf5_ && !init_args[0].ends_with(".gpkg")) {
+    alone_ = hdf5_ && init_args[0].ends_with(".h5");
+    if (hdf5_ && !alone_ && !init_args[0].ends_with(".gpkg")) {
         error_msg_ =
-            "HDF5 results belong to a run of a GeoPackage project: name a .gpkg file, not " +
+            "HDF5 results go to an .h5 file, or beside a GeoPackage project (.gpkg), not to " +
             init_args[0];
         return -1;
     }
@@ -176,19 +178,34 @@ int GeoPackageOutputPlugin::validate(const SimulationContext& /*ctx*/) {
     return 0;
 }
 
+/// The place of each named object among the reported ones.
+static std::vector<std::size_t> reportedRows(const std::vector<std::string>& ids,
+                                             const NameIndex& names,
+                                             const std::vector<char>& reported) {
+    std::vector<std::size_t> place(names.names().size(), 0), out;
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < place.size(); ++i) {
+        place[i] = n;
+        n += i >= reported.size() || reported[i];
+    }
+    for (const auto& id : ids)
+        out.push_back(place[static_cast<std::size_t>(names.find(id))]);
+    return out;
+}
+
 int GeoPackageOutputPlugin::prepare(const SimulationContext& ctx) {
     try {
         // Every execution is its own run unless the caller named one.
         if (simulation_id_.empty())
             simulation_id_ = ctx.run_id.empty() ? newRunId() : ctx.run_id;
-        db_ = open_database(db_path_);
+        db_ = open_database(alone_ ? ":memory:" : db_path_);
         create_schema(db_.get());
 
         // A model the file already holds is not written again: the run points at it. The check
         // only saves work, so a failure in it leaves the model to be written as usual.
         scn::ObjectHashes stored_model;
         try {
-            if (scn::holdsRunModels(db_.get())) {
+            if (!alone_ && scn::holdsRunModels(db_.get())) {
                 const auto staged = stage_model(ctx, db_path_, simulation_id_);
                 auto objects = scn::hashPartition(staged.get(), simulation_id_);
                 if (scn::keepStoredModel(db_.get(), scn::modelHash(objects)))
@@ -196,7 +213,7 @@ int GeoPackageOutputPlugin::prepare(const SimulationContext& ctx) {
             }
         } catch (const std::exception&) {
         }
-        if (stored_model.empty())
+        if (stored_model.empty() && !alone_)
             write_model(db_.get(), ctx, simulation_id_);
 
         // Register simulation run
@@ -265,7 +282,7 @@ int GeoPackageOutputPlugin::prepare(const SimulationContext& ctx) {
         // point at. A failure here leaves the run its own copy, when it wrote one.
         if (!stored_model.empty()) {
             scn::linkRun(db_.get(), simulation_id_, ctx.inp_file_path, &stored_model);
-        } else {
+        } else if (!alone_) {
             try {
                 scn::linkRun(db_.get(), simulation_id_, ctx.inp_file_path);
             } catch (const std::exception&) {
@@ -336,17 +353,29 @@ int GeoPackageOutputPlugin::prepare(const SimulationContext& ctx) {
             declare("NODE", ctx.node_names.names(), ctx.nodes.rpt_flag);
             declare("LINK", ctx.link_names.names(), ctx.links.rpt_flag);
             declare("SYSTEM", {"system"}, {});
-            // The optional series. Those of whole objects go with the objects declared above,
-            // which are the same ones in the same order.
+            // The optional series. Those of whole objects go with the objects declared above:
+            // all of them in the same order, or the ones a table with rows names.
             series_.clear();
             for (const auto& table : ctx.result_series.tables) {
                 if (!table.sub_ids.empty())
                     results_->objects(table.object_type, table.ids,
                                       std::vector<std::size_t>(table.ids.size()), table.sub_ids);
+                std::vector<std::size_t> rows;
+                if (table.sub_ids.empty() && !table.rows.empty()) {
+                    const bool node = table.object_type == "NODE";
+                    const bool link = table.object_type == "LINK";
+                    rows = reportedRows(table.ids,
+                                        node   ? ctx.node_names
+                                        : link ? ctx.link_names
+                                               : ctx.subcatch_names,
+                                        node   ? ctx.nodes.rpt_flag
+                                        : link ? ctx.links.rpt_flag
+                                               : ctx.subcatches.rpt_flag);
+                }
                 for (std::size_t v = 0; v < table.variables.size(); ++v)
                     series_.push_back({table.object_type,
                                        lookup_variable(table.variables[v].name, table.object_type),
-                                       table.variables.size(), table.first + v});
+                                       table.variables.size(), table.first + v, rows});
             }
             txn.commit();
         }
@@ -429,7 +458,7 @@ int GeoPackageOutputPlugin::update(const SimulationSnapshot& snapshot) {
         put("SYSTEM", "pet", {snapshot.sys_pet});
 
         for (const auto& s : series_)
-            results_->putRows(s.type, s.variable, snapshot.series, s.stride, s.offset);
+            results_->putRows(s.type, s.variable, snapshot.series, s.stride, s.offset, s.rows);
 
         std::size_t queued = 0;
         {
@@ -561,7 +590,9 @@ void GeoPackageOutputPlugin::open_results(const SimulationContext& ctx, bool dou
         if (!hdf5_)
             std::filesystem::remove(io::utf8_path(surfaceFileFor(old)), ec);
     }
-    const std::string path = hdf5_ ? resultsPathFor(db_path_, simulation_id_) : std::string();
+    const std::string path = alone_  ? db_path_
+                             : hdf5_ ? resultsPathFor(db_path_, simulation_id_)
+                                     : std::string();
     auto store = gpkg::prepare(db_.get(), "UPDATE simulations SET results_store = ?1, "
                                           "results_path = ?2 WHERE simulation_id = ?3");
     if (hdf5_) {
@@ -588,18 +619,32 @@ void GeoPackageOutputPlugin::open_results(const SimulationContext& ctx, bool dou
         variables[{column_text(s.get(), 1), column_int(s.get(), 0)}] = {
             column_text(s.get(), 2), column_text(s.get(), 3), units};
     }
-    auto run = gpkg::prepare(db_.get(), "SELECT coalesce(revision_id, ''), "
-                                        "coalesce(model_hash, '') FROM simulations WHERE "
-                                        "simulation_id = ?1");
+    auto run =
+        gpkg::prepare(db_.get(), "SELECT coalesce(revision_id, ''), "
+                                 "coalesce(model_hash, ''), created_at FROM simulations WHERE "
+                                 "simulation_id = ?1");
     bind_text(run.get(), 1, simulation_id_);
     sqlite3_step(run.get());
     const std::string file = resultsFileOf(db_.get(), simulation_id_);
-    std::filesystem::create_directories(io::utf8_path(file).parent_path());
+    if (!alone_)
+        std::filesystem::create_directories(io::utf8_path(file).parent_path());
+    else if (std::filesystem::exists(io::utf8_path(file)))
+        openRunResults(file); // throws for a file that is not a run's results, such as a model
+    // As the project's options table keeps them, for a reader without the project.
+    const auto number = [](double v) {
+        char text[32];
+        std::snprintf(text, sizeof text, "%.17g", v);
+        return std::string(text);
+    };
     results_ = createRunResults(file,
                                 {{"run_id", simulation_id_},
+                                 {"created_at", column_text(run.get(), 2)},
                                  {"engine_version", OPENSWMM_VERSION_FULL},
                                  {"revision_id", column_text(run.get(), 0)},
                                  {"model_hash", column_text(run.get(), 1)},
+                                 {"start_date", number(ctx.options.start_date)},
+                                 {"end_date", number(ctx.options.end_date)},
+                                 {"report_step", number(ctx.options.report_step)},
                                  {"flow_units", ucf::flowUnitsName(flow)},
                                  {"unit_system", si ? "SI" : "US"}},
                                 std::move(variables), doubles);

@@ -21,8 +21,12 @@
 
 namespace openswmm {
 
-/// The families [REPORT] SERIES names: RDII selects nodes, LANDUSES subcatchments.
-inline constexpr std::string_view kSeriesFamilies[] = {"RDII", "LANDUSES"};
+/// The families [REPORT] SERIES names. RDII, INFLOWS, NODEBALANCE and STORAGE select nodes,
+/// SETTINGS, REGIME and LINKLOSSES links, LANDUSES, LID and SURFACE subcatchments, and INLETS the
+/// conduits or nodes that hold an inlet.
+inline constexpr std::string_view kSeriesFamilies[] = {
+    "RDII",   "LANDUSES",   "INFLOWS", "NODEBALANCE", "STORAGE", "SETTINGS",
+    "REGIME", "LINKLOSSES", "LID",     "INLETS",      "SURFACE"};
 
 /// @param name Family name in upper case.
 inline bool isSeriesFamily(std::string_view name) {
@@ -48,6 +52,12 @@ struct SeriesTable {
     std::vector<std::string> sub_ids; ///< The part of each object; empty for whole objects.
     std::vector<SeriesVariable> variables;
     std::size_t first = 0;
+
+    /// Of the families that read their values from the engine's arrays: the family, and the place
+    /// of each object in those arrays. Empty for RDII and LANDUSES. Such a table of whole objects
+    /// holds some of the reported ones, in the model's order.
+    std::string family;
+    std::vector<int> rows;
 
     std::size_t size() const { return ids.size() * variables.size(); }
 };
@@ -83,6 +93,16 @@ struct ResultSeries {
     /// [sc * pollutants + p]. Empty when the family is off.
     std::vector<double> washoff, ponded;
     std::vector<double> washoff_total; ///< As washoff, user mass over the run.
+
+    // INFLOWS family: the kInflowParts parts of each row's lateral inflow, cfs, after this routing
+    // step and the one before it.
+    static constexpr std::size_t kInflowParts = 7;
+    std::vector<int> inflow_nodes; ///< Node of each row.
+    std::vector<double> inflows, old_inflows;
+
+    // Lengths of the latest routed step and runoff step, s: storage and LID losses are held as
+    // amounts of one step.
+    double routing_step = 0.0, runoff_step = 0.0;
 
     /// Append a table and place its values after those of the tables before it.
     void add(SeriesTable table) {

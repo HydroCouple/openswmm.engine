@@ -79,6 +79,11 @@ void registerSeriesVariables(sqlite3* db, const ResultSeries& series);
 /// @throws GpkgError for a stored path that is not one resultsPathFor() gives.
 std::string resultsFileOf(sqlite3* db, const std::string& simulation_id);
 
+/// Open a results file that belongs to no project as a database in memory that holds its one run,
+/// so every result reader takes it.
+/// @throws std::runtime_error for a file that is not a run's results.
+DbPtr openResultsFile(const std::string& path);
+
 /// The files a run has beside its project: its HDF5 results and its 2D results, those that exist.
 std::vector<std::string> runFilesOf(sqlite3* db, const std::string& simulation_id);
 

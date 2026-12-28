@@ -381,6 +381,14 @@ class TestOptionKeyList(unittest.TestCase):
             r'if\s*\(\s*(k\s*==\s*"[A-Z0-9_]+"(?:\s*\|\|\s*k\s*==\s*"[A-Z0-9_]+")*)', body)]
         start = src.index("kStandardOptionKeys[] = {")
         listed = re.findall(r'"([A-Z0-9_]+)"', src[start:src.index("};", start)])
+        # One branch answers for every [REPORT] SERIES family.
+        header = (_REPO_ROOT / "src" / "engine" / "core" / "ResultSeries.hpp").read_text(
+            encoding="utf-8")
+        start = header.index("kSeriesFamilies[] = {")
+        families = re.findall(r'"([A-Z]+)"', header[start:header.index("};", start)])
+        self.assertEqual([k for k in listed if k.startswith("RPT_SERIES_")],
+                         ["RPT_SERIES_" + family for family in families])
+        listed = [k for k in listed if not k.startswith("RPT_SERIES_")]
         self.assertGreater(len(branches), 90)
         self.assertEqual(listed, branches)
 

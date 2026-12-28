@@ -700,6 +700,8 @@ class ExportReport(NamedTuple):
     history_bytes: int
     run_bytes: int
     newest_run_bytes: int
+    result_file_bytes: int
+    newest_result_file_bytes: int
     files: List[ExportFile]
 
 
@@ -1011,7 +1013,8 @@ class History:
         """What an export of the project would hold, writing nothing."""
         ...
 
-    def export_project(self, path: str, history: bool = True, runs: str = "all") -> None:
+    def export_project(self, path: str, history: bool = True, runs: str = "all",
+                       result_files: bool = True) -> None:
         """Write a copy of the project to one self-contained GeoPackage."""
         ...
 

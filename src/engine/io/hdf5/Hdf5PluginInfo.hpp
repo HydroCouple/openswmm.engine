@@ -161,11 +161,14 @@ public:
         const std::vector<std::string> mimes = {"application/x-hdf5"};
         std::vector<FileFilter> filters = {
             FileFilter{desc, patterns, PluginRole::INPUT_READ, mimes}};
-        if (has_output())
+        if (has_output()) {
             filters.push_back(FileFilter{"GeoPackage project with HDF5 results",
                                          {"*.gpkg"},
                                          PluginRole::OUTPUT_WRITE,
                                          {"application/geopackage+sqlite3"}});
+            filters.push_back(
+                FileFilter{"HDF5 results", {"*.h5"}, PluginRole::OUTPUT_WRITE, mimes});
+        }
         return filters;
     }
 
@@ -181,7 +184,7 @@ public:
 
     /**
      * @brief Create a writer that records a run in a GeoPackage project and keeps its time series
-     * in an HDF5 file beside it.
+     * in an HDF5 file beside it, or writes only that file when given an .h5 path.
      * @return Caller-owned writer; null in a build without GeoPackage.
      */
     IOutputPlugin* create_output_plugin() const override;

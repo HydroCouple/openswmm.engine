@@ -1588,8 +1588,10 @@ SWMM_ENGINE_API int swmm_scn_export_inp(SWMM_Gpkg g, const char* ref, const char
 
 /** @brief What swmm_scn_export_project() leaves out; NULL or all zero leaves out nothing. */
 typedef struct SWMM_ScnExportOptions {
-    int without_history; /**< Nonzero: the working copy alone, without history or runs. */
-    int runs;            /**< SWMM_SCN_EXPORT_RUNS_*; not read when without_history is set. */
+    int without_history;      /**< Nonzero: the working copy alone, without history or runs. */
+    int runs;                 /**< SWMM_SCN_EXPORT_RUNS_*; not read when without_history is set. */
+    int without_result_files; /**< Nonzero: the runs' HDF5 files are not copied, so those runs are
+                                   listed without results. */
 } SWMM_ScnExportOptions;
 
 /** @brief Opaque report of an export; free with swmm_scn_export_project_free(). */
@@ -1598,15 +1600,17 @@ typedef void* SWMM_ScnExportReport;
 /** @brief What a project holds, by the parts an export can leave out. Sizes are estimates, as
  *         in SWMM_ScnPruneSummary. */
 typedef struct SWMM_ScnExportSummary {
-    int scenarios;              /**< Scenarios. */
-    int milestones;             /**< Milestones. */
-    int revisions;              /**< Revisions. */
-    int runs;                   /**< Runs. */
-    int newest_runs;            /**< Runs SWMM_SCN_EXPORT_RUNS_NEWEST keeps. */
-    long long model_bytes;      /**< The model, its input files and whatever else always goes. */
-    long long history_bytes;    /**< The stored revisions and their records. */
-    long long run_bytes;        /**< Every run. */
-    long long newest_run_bytes; /**< The runs SWMM_SCN_EXPORT_RUNS_NEWEST keeps. */
+    int scenarios;               /**< Scenarios. */
+    int milestones;              /**< Milestones. */
+    int revisions;               /**< Revisions. */
+    int runs;                    /**< Runs. */
+    int newest_runs;             /**< Runs SWMM_SCN_EXPORT_RUNS_NEWEST keeps. */
+    long long model_bytes;       /**< The model, its input files and whatever else always goes. */
+    long long history_bytes;     /**< The stored revisions and their records. */
+    long long run_bytes;         /**< Every run. */
+    long long newest_run_bytes;  /**< The runs SWMM_SCN_EXPORT_RUNS_NEWEST keeps. */
+    long long result_file_bytes; /**< Of run_bytes, the HDF5 files beside the project. */
+    long long newest_result_file_bytes; /**< Of newest_run_bytes, the same. */
 } SWMM_ScnExportSummary;
 
 /** @brief An input file the working copy names. Strings are owned by the report. */

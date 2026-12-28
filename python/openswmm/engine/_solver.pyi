@@ -418,7 +418,7 @@ class Solver:
         """Name what drives this run; a GeoPackage results file records it."""
         ...
     def set_run_series(self, family: str) -> None:
-        """Write an optional series family (``"RDII"``, ``"LANDUSES"``), for this run only."""
+        """Write an optional series family such as ``"RDII"`` or ``"INFLOWS"``, for this run only."""
         ...
     def set_run_writers(
         self,

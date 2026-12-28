@@ -329,6 +329,7 @@ public:
 
     /// Access the DW solver (for non-conduit node state scatter).
     dynwave::DWSolver& dwSolver() { return dw_solver_; }
+    const dynwave::DWSolver& dwSolver() const { return dw_solver_; }
 
     /**
      * @brief Attach the borrowed structure-equation provider for tree routing.

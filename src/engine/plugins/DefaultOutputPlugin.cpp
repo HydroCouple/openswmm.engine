@@ -388,8 +388,8 @@ void DefaultOutputPlugin::writeHeader(const SimulationContext& ctx) {
                                        : 0); // rainfall..soilmoist + pollutants + extensions
     n_node_series_ = 0;
     for (const auto& table : ctx.result_series.tables)
-        if (table.object_type == "NODE")
-            n_node_series_ = table.size(); // the first table, of one variable
+        if (table.object_type == "NODE" && table.rows.empty())
+            n_node_series_ = table.size(); // RDII: the first table, of one variable
     n_extra_ = ctx.result_series.size - n_node_series_;
     n_node_vars_ =
         6 + n_polluts_ + (n_node_series_ > 0 ? 1 : 0); // depth..overflow + pollutants + RDII
@@ -571,7 +571,7 @@ void DefaultOutputPlugin::writeSeriesDirectory(const SimulationContext& ctx) {
         body += text;
     };
     for (const auto& table : ctx.result_series.tables) {
-        if (table.object_type == "NODE")
+        if (table.object_type == "NODE" && table.rows.empty())
             continue;
         for (std::size_t i = 0; i < table.ids.size(); ++i)
             for (const auto& v : table.variables) {

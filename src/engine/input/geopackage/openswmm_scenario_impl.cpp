@@ -1502,8 +1502,17 @@ SWMM_ENGINE_API int swmm_scn_export_project_summary(SWMM_ScnExportReport report,
     if (!report || !out)
         return SWMM_SCN_ERR_INVALID;
     const scn::ExportReport& r = static_cast<ExportList*>(report)->report;
-    *out = {r.scenarios,     r.milestones, r.revisions,       r.runs, r.newest_runs, r.model_bytes,
-            r.history_bytes, r.run_bytes,  r.newest_run_bytes};
+    *out = {r.scenarios,
+            r.milestones,
+            r.revisions,
+            r.runs,
+            r.newest_runs,
+            r.model_bytes,
+            r.history_bytes,
+            r.run_bytes,
+            r.newest_run_bytes,
+            r.result_file_bytes,
+            r.newest_result_file_bytes};
     return SWMM_SCN_OK;
 }
 
@@ -1534,6 +1543,7 @@ SWMM_ENGINE_API int swmm_scn_export_project(SWMM_Gpkg g, const char* path,
         scn::ExportOptions o;
         o.history = !opt || opt->without_history == 0;
         o.runs = static_cast<scn::ExportRuns>(runs);
+        o.result_files = !opt || opt->without_result_files == 0;
         scn::exportProject(db, path, o);
         return SWMM_SCN_OK;
     });

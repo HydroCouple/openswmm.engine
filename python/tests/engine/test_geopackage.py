@@ -337,6 +337,44 @@ class TestRunResults(GeoPackageCase):
             frame = g.result_frame(run, "COVERAGE", "washoff:TSS")
             self.assertEqual(list(frame.columns), [("S1", "RES"), ("S1", "COM")])
 
+    def test_results_collections(self):
+        """Results reads the optional series by object and part; a plain file has none."""
+        from openswmm.engine import OutNodeVar, OutputReader, Results
+
+        extra = {
+            "[REPORT]\n": "[REPORT]\nSERIES RDII ALL\nSERIES REGIME C1\nSERIES INFLOWS J1\n",
+            "[COVERAGES]": "[HYDROGRAPHS]\nUH1 RG1\nUH1 ALL SHORT 0.05 0.5 2\n"
+                           "UH2 RG1\nUH2 ALL SHORT 0.1 1 2\n\n"
+                           "[RDII]\nJ1 UH1 10\nJ1 UH2 5\n\n[COVERAGES]",
+        }
+        gpkg, out, run = self.run_model(extra)
+        with OutputReader(out) as reader, Results.open(out) as results:
+            rdii = results.rdii
+            self.assertEqual(rdii.parts, (("J1", "UH1"), ("J1", "UH2")))
+            self.assertEqual(list(rdii), ["J1 UH1", "J1 UH2"])
+            flow = rdii.rdii_flow.read()
+            self.assertEqual(flow.shape, (96, 2))
+            np.testing.assert_array_equal(rdii["J1 UH2"].rdii_flow.read(), flow[:, 1])
+            np.testing.assert_allclose(
+                flow.sum(axis=1), reader.node_series("J1", OutNodeVar.RDII_INFLOW), rtol=1e-5)
+            self.assertGreater(flow.max(), 0.0)
+            self.assertIn("rdii_inflow", results.nodes.variables)
+            regime = results.series("LINK")
+            self.assertEqual(regime.parts, (("C1", None),))
+            self.assertGreater(regime["C1"].froude.read().max(), 0.0)
+            self.assertEqual(regime.froude.units, "-")
+            with GeoPackage(gpkg) as g:
+                np.testing.assert_array_equal(
+                    g.read_result_ts(run, "LINK", "C1", "froude")[1].astype(np.float32),
+                    regime["C1"].froude.read())
+            self.assertEqual(len(results.coverages), 0)
+        _, plain, _ = self.run_model()
+        with Results.open(plain) as results:
+            self.assertEqual(len(results.rdii), 0)
+            self.assertNotIn("rdii_inflow", results.nodes.variables)
+            for field in results.nodes.variables.values():
+                field.read(periods=0)
+
 
 # ============================================================================
 # Ad-hoc queries

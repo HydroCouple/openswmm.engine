@@ -33017,6 +33017,8 @@
     "history_bytes": "int",
     "run_bytes": "int",
     "newest_run_bytes": "int",
+    "result_file_bytes": "int",
+    "newest_result_file_bytes": "int",
     "files": "List[ExportFile]"
    },
    "doc": "What a project holds, by the parts an export can leave out. Byte counts are estimates."
