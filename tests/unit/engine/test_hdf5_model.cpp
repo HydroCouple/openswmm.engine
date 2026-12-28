@@ -41,8 +41,6 @@
 #include "io/hdf5/Hdf5ModelWriter.hpp"
 #include "io/hdf5/Hdf5Util.hpp"
 
-#include <fstream>
-#include <iterator>
 #include <string>
 #include <vector>
 
@@ -348,21 +346,16 @@ TEST(Hdf5Model, RefusesMissingNativeConfiguration) {
     EXPECT_EQ(ctx.n_nodes(), 0);
 }
 
-// The version is changed in the file's bytes: its oldest HDF5 format has no checksums.
+// The version is changed through HDF5: newer releases checksum what they write, so an edit of the
+// file's bytes makes it unreadable.
 TEST(Hdf5Model, RefusesANewerMajorVersion) {
     const auto path = writeFixture("column_and_precision.inp", "_newer_model.h5");
     ASSERT_FALSE(path.empty());
-    std::string bytes;
     {
-        std::ifstream in(path, std::ios::binary);
-        bytes.assign(std::istreambuf_iterator<char>(in), {});
+        const Handle file = open_file(path);
+        ASSERT_TRUE(file.ok());
+        ASSERT_TRUE(write_attr(file.get(), "schema_version", std::string("2.0")));
     }
-    const auto name = bytes.find("schema_version");
-    ASSERT_NE(name, std::string::npos);
-    const auto value = bytes.find("1.0", name);
-    ASSERT_LT(value, name + 200);
-    bytes[value] = '2';
-    std::ofstream(path, std::ios::binary) << bytes;
     Hdf5InputPlugin plugin;
     ASSERT_EQ(plugin.initialize({}, nullptr), 0);
     SimulationContext ctx;

@@ -158,6 +158,9 @@ Handle make_string_type();
  */
 Handle open_file_readonly(const std::string& path);
 
+/// Open an existing file to read and write, inside the engine's HDF5 instance.
+Handle open_file(const std::string& path);
+
 /// A column's `units` attribute, or "" when it has none.
 /**
  * @brief Read a dataset's units attribute.
