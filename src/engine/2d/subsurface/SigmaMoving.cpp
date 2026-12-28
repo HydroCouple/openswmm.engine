@@ -308,7 +308,8 @@ struct Work {
     std::vector<double> w0, at, nearer, carry, carry_up, carry_dn, carry_L, stretch, flux, res, up,
         dn, dL, store, trial, start, first; // the solve
     std::vector<double> lower, diag, upper, r1, r2;
-    std::vector<double> se, reach, rest, guess; // Soil::heads
+    std::vector<double> se, reach, rest, guess;                           // Soil::heads
+    std::vector<double> head, head_was, miss, low, mid, high, step, gain; // solveStanding
     std::vector<Integrals::Value> flow;
 };
 Work& work() {
@@ -527,10 +528,262 @@ struct Column {
 };
 } // namespace
 
+/// solvePiece() for a table that moves far on little water: the layers stay where they are and the
+/// head at the old table is the last unknown. Below it the soil stands in hydrostatic balance, so
+/// that head is also how far the table falls, and a head above zero means that it rose. Nothing is
+/// carried across the layers' edges, and all that is stored rises with the heads.
+static bool solveStanding(const Soil& s, double full, double* edge, double* slope, int m, double zs,
+                          double h, double offered, double et, double below, Column& c) {
+    Work& k = work();
+    const double L = c.L;
+    k.z[0] = 0.0;
+    for (int j = 0; j < m; ++j)
+        k.z[j + 1] = edge[j] * L;
+    const auto thick = [&](int j) { return k.z[j + 1] - k.z[j]; };
+    const auto centre = [&](int j) { return j < m ? 0.5 * (k.z[j] + k.z[j + 1]) : L; };
+    for (auto* v : {&k.head, &k.head_was, &k.miss, &k.low, &k.mid, &k.high, &k.step, &k.gain})
+        v->assign(m + 1, 0.0);
+    std::copy(k.first.begin(), k.first.begin() + m, k.head.begin());
+    k.flux.resize(m + 1);
+    enum Ground { all, pond, none };
+    double drive = 0.0;
+    bool given = false; // the base's head is given, and k.miss[m] left out of the balance
+    double excess = 0.0;
+    // Mean saturation of layer j and its derivatives by its own head and, at the bottom, the base's.
+    struct Held {
+        double mean, own, base;
+    };
+    const auto held = [&](int j, double u, double base) -> Held {
+        if (j + 1 < m) {
+            const auto at = s.store(u, slope[j] * thick(j));
+            return {at.mean, at.slope, 0.0};
+        }
+        const double range = 0.5 * slope[j] * thick(j);
+        const auto above = s.store(u - 0.5 * range, range);
+        const auto a = s.t->at(0, -u / s.length), b = s.t->at(0, -base / s.length);
+        double lower = 0.5 * (a.rate + b.rate), by_u = 0.0, by_base = 0.0;
+        if (std::fabs(u - base) > 1.0e-7) {
+            lower = (a.sum - b.sum) * s.length / (base - u);
+            by_u = (lower - a.rate) / (base - u);
+            by_base = (b.rate - lower) / (base - u);
+        }
+        return {0.5 * (above.mean + lower), 0.5 * (above.slope + by_u), 0.5 * by_base};
+    };
+    const auto evaluate = [&](Ground g) {
+        k.flow.resize(m + 1);
+        for (int j = 0; j <= m; ++j)
+            k.flow[j] = s.flow(k.head[j]);
+        std::fill(k.low.begin(), k.low.end(), 0.0);
+        std::fill(k.high.begin(), k.high.end(), 0.0);
+        const double u0 = k.head[0], pot = k.flow[0].sum, a = s.Ks / centre(0);
+        const double mean = u0 < -1.0e-6 ? pot / u0 : 1.0;
+        const double mean_u = u0 < -1.0e-6 ? (k.flow[0].rate - mean) / u0 : 0.0;
+        drive = s.Ks * mean + a * (c.pond - pot);
+        double by_u0 = 0.0;
+        k.flux[0] = g == all ? offered : 0.0;
+        if (g == pond) {
+            k.flux[0] = (s.Ks * mean + a * (c.pond + offered * h - pot)) / (1.0 + a * h);
+            by_u0 = (s.Ks * mean_u - a * k.flow[0].rate) / (1.0 + a * h);
+        }
+        k.flux[0] -= et;
+        for (int j = 0; j < m; ++j) {
+            const Held at = held(j, k.head[j], k.head[m]);
+            const double d = thick(j);
+            k.miss[j] = (s.low + s.span * at.mean) * d - k.water[j] - (j ? 0.0 : h * k.flux[0]);
+            k.mid[j] = s.span * at.own * d + 1.0e-13;
+            k.gain[j] = at.own;
+            if (j + 1 == m)
+                k.high[j] = s.span * at.base * d;
+        }
+        k.mid[0] -= h * by_u0;
+        const double base = k.head[m], x = std::max(0.0, -base);
+        const auto sat = s.t->at(0, x / s.length);
+        k.miss[m] = -s.span * (x - sat.sum * s.length) + h * below;
+        k.mid[m] = s.span * (1.0 - sat.rate) + 1.0e-13;
+        for (int j = 1; j <= m; ++j) {
+            const double u = k.head[j - 1], v = k.head[j], run = centre(j) - centre(j - 1);
+            const auto &A = k.flow[j - 1], &B = k.flow[j];
+            const double kf = between(u, v, A, B);
+            const bool apart = std::fabs(u - v) > 1.0e-6;
+            const double up = s.Ks * ((apart ? (A.rate - kf) / (u - v) : 0.0) + A.rate / run),
+                         dn = s.Ks * ((apart ? (kf - B.rate) / (u - v) : 0.0) - B.rate / run);
+            k.flux[j] = s.Ks * (kf + (A.sum - B.sum) / run);
+            k.miss[j - 1] += h * k.flux[j];
+            k.miss[j] -= h * k.flux[j];
+            k.mid[j - 1] += h * up;
+            k.high[j - 1] += h * dn;
+            k.low[j] -= h * up;
+            k.mid[j] -= h * dn;
+        }
+        excess = k.miss[m];
+        if (given)
+            k.miss[m] = k.low[m] = 0.0, k.mid[m] = 1.0;
+        double worst = 0.0;
+        for (int j = 0; j <= m; ++j)
+            worst = std::max(worst, std::fabs(k.miss[j]));
+        return worst;
+    };
+    const auto newton = [&](Ground g) {
+        double merit = evaluate(g);
+        ++c.solves;
+        for (int it = 0; it < 2 * kNewton && merit > 1.0e-10; ++it) {
+            ++c.iterations;
+            for (int j = 1; j <= m; ++j) {
+                const double f = k.low[j] / k.mid[j - 1];
+                k.mid[j] -= f * k.high[j - 1];
+                k.miss[j] -= f * k.miss[j - 1];
+            }
+            for (int j = m; j >= 0; --j)
+                k.step[j] = (-k.miss[j] - (j < m ? k.high[j] * k.step[j + 1] : 0.0)) / k.mid[j];
+            k.head_was = k.head;
+            // A nearly full layer holds almost the same water over a wide range of heads: its step
+            // in head can be far too long. It then goes to the head that holds the water meant.
+            for (int j = 0; j < m; ++j) {
+                if (!(k.step[j] < -1.0e-6))
+                    continue;
+                const double base = k.head_was[m], range = slope[j] * thick(j);
+                const double se = held(j, k.head_was[j], base).mean + k.gain[j] * k.step[j];
+                if (j + 1 < m && se > 1.0e-6 && se < 1.0 - 1.0e-12)
+                    k.step[j] = std::max(k.step[j],
+                                         s.head(se, range, k.head_was[j], -1.0e30) - k.head_was[j]);
+            }
+            const double was = merit;
+            bool better = false;
+            for (int half = 0; half < 12 && !better; ++half) {
+                for (int j = 0; j <= m; ++j)
+                    k.head[j] = k.head_was[j] + std::ldexp(k.step[j], -half);
+                merit = evaluate(g);
+                better = merit < was;
+            }
+            if (!better || !std::isfinite(merit))
+                return was < 1.0e-9;
+        }
+        return merit <= 1.0e-10;
+    };
+    const auto start = [&] {
+        std::copy(k.first.begin(), k.first.begin() + m, k.head.begin());
+        k.head[m] = 0.0;
+    };
+    // Heads for ground condition `g`. At the table the soil is full, and from there the first step
+    // says nothing about how far the head falls: start where the water asked for is released.
+    const auto solve = [&](Ground g) {
+        given = false;
+        start();
+        evaluate(g);
+        const double ask = excess;
+        if (ask > 0.0) {
+            double x = s.length * 1.0e-3;
+            for (int i = 0; i < 60; ++i) {
+                const auto sat = s.t->at(0, x / s.length);
+                const double gives = s.span * (x - sat.sum * s.length);
+                if (gives > 0.5 * ask)
+                    break;
+                x *= 1.5;
+            }
+            k.head[m] = -x;
+        }
+        if (newton(g))
+            return true;
+        // The balance at the base rises with its head: bracket that, the column solved at each.
+        given = true;
+        start();
+        const auto at = [&](double base, bool& ok) {
+            k.head[m] = base;
+            ok = newton(g);
+            return excess;
+        };
+        bool ok = true;
+        double a = 0.0, fa = at(a, ok), b = a, fb = fa, reach = 1.0e-4;
+        for (int i = 0; ok && i < 24 && fa * fb > 0.0; ++i, reach *= 2.0) {
+            a = b;
+            fa = fb;
+            b += fa > 0.0 ? -reach : reach;
+            fb = at(b, ok);
+        }
+        ok = ok && fa * fb <= 0.0;
+        for (int i = 0; ok && i < 80 && std::fabs(fb) > 1.0e-10 && std::fabs(b - a) > 1.0e-10;
+             ++i) {
+            const double x = i % 3 == 2 ? 0.5 * (a + b) : (fa * b - fb * a) / (fa - fb);
+            const double fx = at(x, ok);
+            if (fa * fx > 0.0) {
+                a = x;
+                fa = fx;
+                std::swap(a, b); // b is the newest
+                std::swap(fa, fb);
+            } else {
+                b = x;
+                fb = fx;
+            }
+        }
+        return ok;
+    };
+    Ground ground = all;
+    bool ok = solve(all) && (offered <= 0.0 || offered <= drive);
+    if (!ok && offered > 0.0) {
+        ground = pond;
+        ok = solve(pond);
+        if (ok && k.flux[0] + et < 0.0) {
+            ground = none;
+            ok = solve(none);
+        } else if (ok && k.flux[0] + et > offered) {
+            ground = all;
+            ok = solve(all);
+        }
+    }
+    if (!ok)
+        return false;
+    const double taken = k.flux[0] + et, base = k.head[m];
+    for (int j = 0; j < m; ++j)
+        k.water[j] += h * (k.flux[j] - k.flux[j + 1]);
+    k.water[m - 1] += h * (k.flux[m] - below); // what the soil under the old table gave
+    double table = L - base;
+    int left = m; // layers above the new table
+    if (base > 0.0) {
+        double z = L, u = base;
+        int j = m - 1;
+        for (; j >= 0 && k.head[j] > 0.0; --j)
+            z = centre(j), u = k.head[j];
+        if (j < 0)
+            return false; // full to the ground
+        table = z - (z - centre(j)) * u / (u - k.head[j]);
+        // What the layers lack must fit above the table.
+        double lack = 0.0;
+        for (left = m; left > 1 && k.z[left - 1] >= table - 0.1 * thick(left - 2); --left)
+            lack += full * thick(left - 1) - k.water[left - 1];
+        lack += full * thick(left - 1) - k.water[left - 1];
+        table = std::min(L, std::max(table, k.z[left - 1] + 1.05 * std::max(0.0, lack) / s.span));
+        k.water[left - 1] = full * (table - k.z[left - 1]) - lack;
+    } else {
+        k.water[m - 1] += full * (table - L);
+    }
+    if (!(table >= kMovingMinLength && table < zs))
+        return false;
+    k.z[left] = table;
+    // Halve the thickest layers until there are as many as before.
+    for (; left < m; ++left) {
+        int wide = 0;
+        for (int j = 1; j < left; ++j)
+            if (thick(j) > thick(wide))
+                wide = j;
+        for (int j = left; j > wide; --j)
+            k.z[j + 1] = k.z[j], k.water[j] = k.water[j - 1], slope[j] = slope[j - 1];
+        k.z[wide + 1] = 0.5 * (k.z[wide] + k.z[wide + 2]);
+        k.water[wide] = k.water[wide + 1] = 0.5 * k.water[wide + 1];
+    }
+    for (int j = 0; j < m; ++j)
+        edge[j] = j + 1 < m ? k.z[j + 1] / table : 1.0;
+    c.L = table;
+    c.accepted += taken * h;
+    c.pond += (offered - taken) * h;
+    c.limited = ground != all;
+    c.rate = taken;
+    return true;
+}
+
 /// One backward-Euler piece: heads and column length together. Work::u and Work::water hold the
 /// start and, on success, the end.
-static bool solvePiece(const Soil& s, double full, const double* edge, const double* slope, int m,
-                       double zs, double h, double offered, double et, double below, Column& c,
+static bool solvePiece(const Soil& s, double full, double* edge, double* slope, int m, double zs,
+                       double h, double offered, double et, double below, Column& c,
                        double& moved) {
     Work& k = work();
     const auto share = [&](int j) { return edge[j] - (j ? edge[j - 1] : 0.0); };
@@ -562,7 +815,6 @@ static bool solvePiece(const Soil& s, double full, const double* edge, const dou
                  content_was = content(k.u[m - 1]);
     k.start = k.first = k.u;
     enum Ground { all, pond, none };
-    bool joint = true; // the length is an unknown too, with the table flux given
     // `table`: the flux at the table that a column of this length and these heads would give.
     double L = c.L, merit = 0.0, table = 0.0, table_up = 0.0, table_L = 0.0, drive = 0.0;
     const auto evaluate = [&](Ground g) {
@@ -613,7 +865,7 @@ static bool solvePiece(const Soil& s, double full, const double* edge, const dou
         table_L = k.dL[m] - (lower * half_foot - full + centre_share * at_centre) / h;
         k.up[m] = table_up;
         k.dL[m] = table_L;
-        k.flux[m] = joint ? below : table;
+        k.flux[m] = below;
         for (int j = 1; j < m; ++j) {
             const double e = edge[j - 1], part = k.nearer[j];
             double mean = k.at[j], rate = 0.0;
@@ -642,20 +894,19 @@ static bool solvePiece(const Soil& s, double full, const double* edge, const dou
                            h * (k.dL[j] - (j + 1 < m ? k.dL[j + 1] : 0.0));
             worst = std::max(worst, std::fabs(k.res[j]));
         }
-        return joint ? std::max(worst, h * std::fabs(table - below)) : worst;
+        return std::max(worst, h * std::fabs(table - below));
     };
     const double tolerance = 1.0e-10;
     const auto newton = [&](Ground g) {
         k.u = k.start;
-        if (joint)
-            L = c.L;
+        L = c.L;
         merit = evaluate(g);
         ++c.solves;
         for (int it = 0; it < kNewton && merit > tolerance; ++it) {
             ++c.iterations;
             for (int j = 0; j < m; ++j) {
-                k.diag[j] = k.store[j] - h * (k.dn[j] - (j + 1 < m || !joint ? k.up[j + 1] : 0.0)) +
-                            1.0e-13 + k.carry_dn[j] - k.carry_up[j + 1];
+                k.diag[j] = k.store[j] - h * (k.dn[j] - (j + 1 < m ? k.up[j + 1] : 0.0)) + 1.0e-13 +
+                            k.carry_dn[j] - k.carry_up[j + 1];
                 k.lower[j] = j ? k.carry_up[j] - h * k.up[j] : 0.0;
                 k.upper[j] = j + 1 < m ? h * k.dn[j + 1] - k.carry_dn[j + 1] : 0.0;
                 k.r1[j] = -k.res[j];
@@ -674,7 +925,7 @@ static bool solvePiece(const Soil& s, double full, const double* edge, const dou
                 k.r2[j] = (k.r2[j] - n2) / k.diag[j];
             }
             const double den = table_L - table_up * k.r2[m - 1];
-            const double dL = joint ? (below - table - table_up * k.r1[m - 1]) / den : 0.0;
+            const double dL = (below - table - table_up * k.r1[m - 1]) / den;
             if (!std::isfinite(dL))
                 return false;
             k.trial = k.u;
@@ -724,45 +975,20 @@ static bool solvePiece(const Soil& s, double full, const double* edge, const dou
         ground = none;
         return newton(none);
     };
-    bool ok = solve();
-    if (!ok) {
-        // A sudden change below can move the table far at once, across soil whose conductivity
-        // collapses as it starts to drain. Then bracket the length: at a given one the column alone
-        // is well behaved, and the flux at its table rises with it.
-        joint = false;
-        const auto miss = [&](double at) {
-            L = at;
-            ok = solve();
-            return table - below;
-        };
-        double a = c.L, fa = miss(a), b = a, fb = fa, reach = 1.0e-4 + 2.0 * std::fabs(fa) * h;
-        for (int i = 0; ok && i < 30 && fa * fb > 0.0; ++i, reach *= 2.0) {
-            a = b;
-            fa = fb;
-            b += fa < 0.0 ? reach : -reach;
-            if (b < kMovingMinLength || b > zs)
-                return false;
-            fb = miss(b);
+    if (!solve()) {
+        // A sudden change below can move the table far at once, across soil that is nearly full.
+        const double was = c.L, foot = share(m - 1) * was;
+        if (!solveStanding(s, full, edge, slope, m, zs, h, offered, et, below, c))
+            return false;
+        const double shift = std::fabs(c.L - was);
+        if (shift > std::max(0.01, 0.3 * foot) && shift < kFollows * moved) {
+            moved = shift;
+            return false;
         }
-        ok = ok && fa * fb <= 0.0;
-        for (int i = 0; ok && i < 80 && std::fabs(fb) * h > 1.0e-10 && std::fabs(b - a) > 1.0e-10;
-             ++i) {
-            const double x = i % 3 == 2 ? 0.5 * (a + b) : (fa * b - fb * a) / (fa - fb);
-            const double fx = miss(x);
-            if (fa * fx <= 0.0) {
-                b = x;
-                fb = fx;
-            } else {
-                a = x;
-                fa = fx;
-                std::swap(a, b); // b is the newest
-                std::swap(fa, fb);
-            }
-        }
-        k.flux[m] = below;
+        return true;
     }
     const double shift = std::fabs(L - c.L), foot = share(m - 1) * c.L;
-    if (!ok || !(L >= kMovingMinLength && L < zs))
+    if (!(L >= kMovingMinLength && L < zs))
         return false;
     // Follow the table in shorter pieces while that shortens its movement. Where the soil above
     // is nearly full the table moves far on almost no water, however short the piece.

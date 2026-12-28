@@ -1070,6 +1070,30 @@ TEST(SigmaMovingColumn, ATableThatGoesDownAndUpAgainCarriesNoWaterDown) {
     }
 }
 
+TEST(SigmaMovingColumn, ATableDrawnFastAtAManholeFallsAsFineRichardsSays) {
+    // No rain and a pipe under the table that draws Ks (table - pipe) / 2.5 m, held over each
+    // update: the table falls more than a metre on millimetres of water. A fixed-grid Richards
+    // solver gives the table and the water drained after 4 h.
+    struct Pipe {
+        double height, table, drained;
+    };
+    for (const Pipe& pipe : {Pipe{.624, 1.675, 5.31e-3}, Pipe{1.5, 2.330, 4.19e-3}})
+        for (const int m : {8, 16})
+            for (const double dt : {512., 128., 32., 8.}) {
+                MovingColumn c(bellingeSoil(), m);
+                double drained = 0.;
+                for (double t = 0.; t < 14400. - 1e-6 && !HasFatalFailure(); t += dt) {
+                    const double h = std::min(dt, 14400. - t);
+                    const double out = c.p.Ks * std::max(0., c.zs - c.L - pipe.height) / 2.5 * h;
+                    c.advance(h, 0., -out);
+                    drained += out;
+                }
+                EXPECT_NEAR(c.zs - c.L, pipe.table, .07) << m << " layers, " << dt << " s";
+                EXPECT_NEAR(drained, pipe.drained, .11 * pipe.drained)
+                    << m << " layers, " << dt << " s";
+            }
+}
+
 TEST(SigmaLayerTransport, ReusedWorkspaceRetainsFreshPartialOutputsAfterRefusal) {
     LayerTransportScratch scratch;
     const auto same = [](const LayerTransportResult& a, const LayerTransportResult& b) {

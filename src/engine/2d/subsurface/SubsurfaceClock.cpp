@@ -715,7 +715,13 @@ void SubsurfaceSolver::clockBudgets(int i, double through, std::vector<ClockBudg
     }
     const double room =
         sigma ? yield * A * (state_.zs[i] - state_.hg[i]) : infiltrationStorageDeficit(i);
-    const double move = headAllowance(i) * yield * A;
+    double move = headAllowance(i) * yield * A;
+    // Drawn fast at a manhole or trench, the table falls through soil that has hardly drained, on
+    // far less water than the column gives at rest. The share is of the soil's depth: one of the
+    // saturated height would hold a cell whose aquifer runs empty at its finest step.
+    constexpr double drawn_yield = 1.0e-3;
+    if (sigma && options_.moving_layers && !cell_beds_[i].empty())
+        move = options_.head_tolerance * state_.zs[i] * std::min(drawn_yield, yield) * A;
     result.push_back({std::max(0., in), std::max(0., out),
                       std::min(move, options_.budget_fraction * std::max(0., room)),
                       // Sized by the head alone: what leaves is capped by the water there is, and
