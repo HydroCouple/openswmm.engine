@@ -638,7 +638,11 @@ static void write_nodes(sqlite3* db, const SimulationContext& ctx, const std::st
             bind_text(of_stmt.get(), 2, name);
             bind_text(of_stmt.get(), 3,
                       outfall_type_str(r >= 0 ? O.bc_type[ur] : OutfallType::FREE));
-            bind_double(of_stmt.get(), 4, r >= 0 ? O.param[ur] : 0.0);
+            // A stage table is a position in the model's list, which another list order moves:
+            // its name is kept instead (write_model_supplement).
+            const bool table = r >= 0 && (O.bc_type[ur] == OutfallType::TIDAL ||
+                                          O.bc_type[ur] == OutfallType::TIMESERIES);
+            bind_double(of_stmt.get(), 4, table ? -1.0 : r >= 0 ? O.param[ur] : 0.0);
             bind_int(of_stmt.get(), 5, (r >= 0 && O.has_flap_gate[ur]) ? 1 : 0);
             const int rt = (r >= 0) ? O.route_to[ur] : -1; // subcatch index -> name
             bind_name(of_stmt.get(), 6,

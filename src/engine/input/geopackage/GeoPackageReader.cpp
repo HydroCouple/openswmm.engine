@@ -1268,6 +1268,31 @@ static void read_rain_gages(sqlite3* db, SimulationContext& ctx, const std::stri
     }
 }
 
+// An older file keeps the table of a TIDAL or TIMESERIES outfall as its position in the model's
+// list, not its name. This reader lists curves before time series, so with both kinds the position
+// may be another table's now, and the file does not say which it was.
+static void warn_of_stage_tables_by_position(SimulationContext& ctx) {
+    int series = 0;
+    for (int t = 0; t < ctx.n_tables(); ++t)
+        series += ctx.tables[t].type == TableType::TIMESERIES;
+    if (series == 0 || series == ctx.n_tables())
+        return;
+    const auto& O = ctx.node_subtypes.outfalls;
+    for (int i = 0; i < ctx.n_nodes(); ++i) {
+        const int r = ctx.node_subtypes.outfall_row(i);
+        if (r < 0)
+            continue;
+        const auto ur = static_cast<std::size_t>(r);
+        const int table = static_cast<int>(O.param[ur]);
+        if ((O.bc_type[ur] == OutfallType::TIDAL || O.bc_type[ur] == OutfallType::TIMESERIES) &&
+            O.param_name[ur].empty() && table >= 0 && table < ctx.n_tables())
+            ctx.warnings.push_back(
+                "WARNING: outfall " + ctx.node_names.name_of(i) + " now takes its stage from " +
+                ctx.tables[table].id +
+                ". The file was saved by a version that could mix up this table: check it.");
+    }
+}
+
 /**
  * @brief Append persisted curve points grouped by ID in fid order.
  *
@@ -3311,6 +3336,7 @@ int read_model(sqlite3* db, SimulationContext& ctx, const std::string& simulatio
         // files from the Part D tables instead (Slice IO-8), skipped when no
         // scratch_dir was provided (callers that only need model definition).
         const int supplement = read_model_supplement(db, ctx, simulation_id);
+        warn_of_stage_tables_by_position(ctx);
         // Before version 2 the writer stored pump startup/shutoff depths in internal feet,
         // which the engine converts again when it resolves the model: give them back as
         // authored.

@@ -447,6 +447,69 @@ TEST(GeoPackageSaveInPlace, FeaturesThatStayKeepTheirFid) {
               "0");
 }
 
+/// The stage table of each outfall and the warnings of a project opened from @p gpkg.
+std::pair<std::string, std::string> stageTables(const fs::path& gpkg) {
+    SWMM_Engine e = swmm_engine_create();
+    EXPECT_EQ(swmm_engine_open(e, gpkg.string().c_str(), nullptr, nullptr,
+                               "org.hydrocouple.openswmm.plugins.geopackage"),
+              SWMM_OK)
+        << swmm_get_last_error_msg(e);
+    std::string warnings;
+    for (int i = 0; i < swmm_get_warning_count(e); ++i)
+        warnings += std::string(swmm_get_warning_at(e, i)) + "\n";
+    const fs::path inp = fs::path(gpkg).replace_extension(".back.inp");
+    EXPECT_EQ(swmm_model_write(e, inp.string().c_str()), SWMM_OK);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+    std::ifstream in(inp);
+    std::string tables, line, section;
+    while (std::getline(in, line)) {
+        std::istringstream words(line);
+        std::string name, elevation, type, table;
+        words >> name >> elevation >> type >> table;
+        if (!name.empty() && name[0] == '[')
+            section = name;
+        else if (section == "[OUTFALLS]" && name[0] == 'O')
+            tables += name + "=" + table + " ";
+    }
+    return {tables, warnings};
+}
+
+// A TIDAL or TIMESERIES outfall keeps its table, whichever kind the .inp lists first.
+TEST(GeoPackageSaveInPlace, AnOutfallKeepsItsStageTable) {
+    const fs::path dir = caseDir("outfall_stage_tables");
+    std::ifstream fixture(fs::path("container_roundtrip") / "outfall_stage_tables.inp");
+    const std::string text{std::istreambuf_iterator<char>(fixture), {}};
+    const auto series = text.find("[TIMESERIES]"), curves = text.find("[CURVES]");
+    ASSERT_LT(series, curves);
+    ASSERT_NE(curves, std::string::npos);
+    const std::string head = text.substr(0, series), a = text.substr(series, curves - series),
+                      b = text.substr(curves) + "\n";
+    for (const auto& [name, model] :
+         {std::pair{"series_first", head + a + b}, std::pair{"curves_first", head + b + a}}) {
+        SCOPED_TRACE(name);
+        const fs::path gpkg = dir / (std::string(name) + ".gpkg");
+        ASSERT_EQ(saveAsGeoPackage(writeModel(dir, std::string(name) + ".inp", model), gpkg, false),
+                  "");
+        const auto [tables, warnings] = stageTables(gpkg);
+        EXPECT_EQ(tables, "O1=TIDE O2=STAGE ");
+        EXPECT_EQ(warnings.find("takes its stage from"), std::string::npos) << warnings;
+    }
+    // As an older version saved it: a position, and no name. The project opens and says so.
+    const fs::path older = dir / "series_first.gpkg";
+    {
+        Db db(older);
+        exec(db.get(), "DELETE FROM model_properties WHERE property = 'stage_table'");
+        exec(db.get(), "UPDATE outfalls SET param = CASE node_id WHEN 'O1' THEN 2 ELSE 1 END");
+    }
+    const auto [tables, warnings] = stageTables(older);
+    EXPECT_EQ(tables, "O1=STAGE O2=INFLOW "); // what it cannot tell apart
+    EXPECT_NE(warnings.find("outfall O1 now takes its stage from STAGE"), std::string::npos)
+        << warnings;
+    EXPECT_NE(warnings.find("outfall O2 now takes its stage from INFLOW"), std::string::npos)
+        << warnings;
+}
+
 // A curve or time series without a unique key is matched as one object: changed values with as
 // many points keep their rows' fids; a point added replaces the object's rows.
 TEST(GeoPackageSaveInPlace, AnOrderedObjectOfTheSameLengthKeepsItsRows) {

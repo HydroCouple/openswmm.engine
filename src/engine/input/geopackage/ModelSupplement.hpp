@@ -103,6 +103,18 @@ inline void write_model_supplement(sqlite3* db, const SimulationContext& ctx,
         put("weir", id, "cd_curve", w.cd_curve[row] >= 0 ? ctx.tables[w.cd_curve[row]].id : "");
     }
 
+    for (int i = 0; i < ctx.n_nodes(); ++i) {
+        const int row = ctx.node_subtypes.outfall_row(i);
+        if (row < 0)
+            continue;
+        const auto& o = ctx.node_subtypes.outfalls;
+        const auto u = static_cast<std::size_t>(row);
+        const int table = static_cast<int>(o.param[u]);
+        if ((o.bc_type[u] == OutfallType::TIDAL || o.bc_type[u] == OutfallType::TIMESERIES) &&
+            table >= 0 && table < ctx.n_tables())
+            put("node", ctx.node_names.name_of(i), "stage_table", ctx.tables[table].id);
+    }
+
     for (const auto& [id, text] : native_model::configurations(ctx))
         put("component", id, "configuration", text);
 
@@ -312,6 +324,16 @@ inline int read_model_supplement(sqlite3* db, SimulationContext& ctx,
             title[std::stoi(id)] = value;
         else if (scope == "component") {
             configs[id] = value;
+        } else if (scope == "node" && key == "stage_table") {
+            const int i = ctx.node_names.find(id);
+            const int r = i < 0 ? -1 : ctx.node_subtypes.outfall_row(i);
+            if (r < 0)
+                continue;
+            auto& o = ctx.node_subtypes.outfalls;
+            const auto u = static_cast<std::size_t>(r);
+            o.param_name[u] = value; // one that is not there is reported when names are resolved
+            o.param[u] = o.bc_type[u] == OutfallType::TIDAL ? ctx.find_curve(value)
+                                                            : ctx.find_timeseries(value);
         } else if (scope == "node")
             comment(ctx.nodes.comments, ctx.node_names.find(id), value);
         else if (scope == "link")
