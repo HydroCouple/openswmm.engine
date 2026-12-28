@@ -437,6 +437,9 @@ TEST(GeoPackageRunLifecycle, RunsOfOneModelShareItWithoutHistory) {
 
     // The runs join the history when the file is given one.
     Db db(gpkg);
+    // Runs that start within one second keep the order they were made in, whatever their IDs.
+    openswmm::scn_test::exec(db.get(), "UPDATE simulations SET created_at = '2026-01-01T00:00:00Z' "
+                                       "WHERE status IS NOT 'model' AND status IS NOT 'snapshot'");
     EXPECT_EQ(scn::adoptHistory(db.get()), 1);
     EXPECT_EQ(scn::log(db.get(), "")[0].runs, runsOf(db));
 }

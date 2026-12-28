@@ -482,7 +482,7 @@ RevisionInfo readRevision(sqlite3* db, const std::string& id) {
     list("SELECT name FROM prov_refs WHERE revision_id = ?1 AND kind = 'milestone' ORDER BY name",
          info.milestones);
     list("SELECT simulation_id FROM simulations WHERE revision_id = ?1 AND status IS NOT "
-         "'snapshot' ORDER BY created_at, simulation_id",
+         "'snapshot' ORDER BY created_at, rowid",
          info.runs);
     // A file whose schema could not be brought up to date (opened read-only) has no column.
     sqlite3_stmt* patch = nullptr;
