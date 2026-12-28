@@ -340,6 +340,7 @@ std::string SubsurfaceSolver::initialize(const MeshData& mesh, const InertialEdg
     heat_node_out_volume_.clear();
     heat_node_gathered_out_.clear();
     clock_state_.reset();
+    implicit_.reset();
     column_bound_.clear();
     column_bound_key_.clear();
     heat_faces_.clear();
@@ -351,6 +352,21 @@ std::string SubsurfaceSolver::initialize(const MeshData& mesh, const InertialEdg
         return {};
 
     options_ = cfg.options;
+    if (options_.implicit_solver) {
+        if (options_.split_zones || !options_.capillary_diff || options_.per_subcatch)
+            return "GW_SOLVER IMPLICIT requires MODE MESH, CAPILLARY_DIFF YES and ZONE_CLOCKS SHARED.";
+        const GwOptions none;
+        if (options_.base_step_set || options_.check_margin != none.check_margin ||
+            options_.budget_fraction != none.budget_fraction ||
+            options_.head_tolerance != none.head_tolerance || options_.binds_surface_dt ||
+            options_.face_cap_ratio)
+            warnings.emplace_back(
+                "2D aquifer: GW_SOLVER IMPLICIT ignores GW_BASE_STEP, GW_CHECK_MARGIN, "
+                "GW_BUDGET_FRACTION, GW_HEAD_TOLERANCE, GW_BINDS_SURFACE_DT and GW_FACE_CAP.");
+        options_.base_step_set = false;
+        options_.independent_clock = true;
+        options_.binds_surface_dt = false;
+    }
     if (options_.independent_clock && opts.rk2Stages())
         return "GW_CLOCK INDEPENDENT requires single-stage groundwater integration (RECONSTRUCTION_ORDER 1, or 2 with ORDER2_TIME_SCHEME HANCOCK, the default; not RK2).";
     if (options_.gw_et == "AUTO")
@@ -532,7 +548,7 @@ std::string SubsurfaceSolver::initialize(const MeshData& mesh, const InertialEdg
                                               [](const auto& b) { return b.cell >= 0; });
         options_.base_step =
             exchanging > 0 ? GwOptions::kNodeBaseStep : GwOptions::kDefaultBaseStep;
-        if (exchanging > 0 && options_.independent_clock)
+        if (exchanging > 0 && options_.independent_clock && !options_.implicit_solver)
             warnings.emplace_back("2D aquifer: GW_BASE_STEP AUTO uses 0.125 s for the cells "
                                   "under the " +
                                   std::to_string(exchanging) +
@@ -2177,6 +2193,16 @@ std::string SubsurfaceSolver::nodeWaterBudget(int cell, double interval,
 
 double SubsurfaceSolver::gatherNode(int i) noexcept {
     double v = 0.0;
+    if (implicit_) {
+        // What the shared step drew, plus what the node could not supply. The draw stays in nacc,
+        // owed to the node (deliverNodeExchange).
+        for (const auto b : cell_beds_[i]) {
+            const double drawn = implicit_->node_out[b];
+            v += state_.nacc[b] + drawn;
+            state_.nacc[b] = -drawn;
+        }
+        return v;
+    }
     // T7.4 fix (2026-09-21): the per-bed split weights are the volumes THIS
     // gather takes, recorded here. They were previously accumulated across a
     // routing step and cleared at its flush — but a cell fires on the LTS
@@ -2533,7 +2559,7 @@ const SubsurfaceSolver::IntakeRow& SubsurfaceSolver::intakeRow(int cell) const n
         const auto p = paramsOf(cell);
         const sigma::Grid& G = sigma::grid(m, state_.layers(u));
         const double L = std::max(0., state_.zs[u] - state_.hg[u]);
-        row.room.resize(m);
+        row.room.assign(m, 0.);
         row.pull.resize(m);
         row.depth.resize(m);
         row.front = -1.;
@@ -2552,12 +2578,58 @@ const SubsurfaceSolver::IntakeRow& SubsurfaceSolver::intakeRow(int cell) const n
         }
         if (row.front < 0.)
             row.front = room;
+        if (implicit_) {
+            // A wetting front that fills the layers in turn, each at the Darcy rate of the
+            // saturated soil above it and the drive of the dry soil below.
+            row.full.resize(m);
+            double full = 0.;
+            for (int j = 0; j < m; ++j) {
+                const double drive = soil::fluxPotential(p, row.pull[j]);
+                const double own = (j + 1 < m ? row.room[j + 1] : room) - row.room[j];
+                full +=
+                    own / (state_.Ks[u] * (1. + (intake_front_[u].pond + drive) / row.depth[j]));
+                row.full[j] = full;
+            }
+            row.room.push_back(room);
+        }
         row.time = cell_completed_[u];
         row.head = state_.hg[u];
     }
     return row;
 }
+double SubsurfaceSolver::frontAllowance(int cell, double t) const noexcept {
+    const auto u = static_cast<std::size_t>(cell);
+    IntakeFront& f = intake_front_[u];
+    const double T = std::max(0., t - cell_completed_[u]);
+    if (f.time != cell_completed_[u] || f.head != state_.hg[u])
+        f = {cell_completed_[u],
+             state_.hg[u],
+             -1.,
+             0.,
+             0.,
+             columnStorageDeficit(cell) / state_.area[u],
+             intake_pond_[u]};
+    if (T >= f.until) {
+        const IntakeRow& row = intakeRow(cell);
+        const auto next = std::upper_bound(row.full.begin(), row.full.end(), T);
+        const auto j = static_cast<std::size_t>(next - row.full.begin());
+        if (next == row.full.end()) {
+            f.until = 1e30;
+            f.base = f.total;
+            f.slope = 0.;
+        } else {
+            const double from = j ? row.full[j - 1] : 0.;
+            f.until = *next;
+            f.slope = (row.room[j + 1] - row.room[j]) / (*next - from);
+            f.base = row.room[j] - f.slope * from;
+        }
+    }
+    return std::min(f.total, f.base + f.slope * T) * state_.area[u];
+}
+
 double SubsurfaceSolver::intakeAllowance(int cell, double t) const noexcept {
+    if (implicit_)
+        return frontAllowance(cell, t);
     const auto u = static_cast<std::size_t>(cell);
     const int m = state_.m_layers;
     const IntakeRow& row = intakeRow(cell);
@@ -2750,6 +2822,15 @@ double SubsurfaceSolver::acceptSurfaceInfiltration(int cell, double requested, b
     if (!prescribed && (!(state_.Ks[u] > 0.0) || !(state_.infil_capacity[u] > 0.0) ||
                         !std::isfinite(state_.infil_capacity[u])))
         return 0.0;
+    if (implicit_ && solvesIntake(cell)) {
+        double& booked = state_.xacc_from_surface[u];
+        const double room = std::max(0., frontAllowance(cell, producer_end_) - booked);
+        const double take = std::min(requested, room);
+        booked += take;
+        state_.wetting_front[u] += take / state_.area[u];
+        state_.infil_remaining[u] = room - take;
+        return take;
+    }
     // Booking changes pending receipts, but not this firing's physical storage.
     const double deficit = solvesIntake(cell) ? intakeAllowance(cell, producer_end_)
                                               : infiltrationStorageDeficit(cell);
@@ -2887,6 +2968,8 @@ double SubsurfaceSolver::takeToSurface(int cell) noexcept {
         return 0.0;
     const auto u = static_cast<std::size_t>(cell);
     const double v = state_.xacc_to_surface[u];
+    if (v == 0.0 && pending_flag_[u] == 0)
+        return 0.0; // leave the lines unwritten
     state_.xacc_to_surface[u] = 0.0;
     pending_flag_[u] = 0;
     return v;
@@ -2922,6 +3005,10 @@ void SubsurfaceSolver::bookSurfaceEt(int cell, double dt, double rate, double su
     if (!active() || options_.per_subcatch || !covers(cell) || !(dt > 0.0))
         return;
     const auto u = static_cast<std::size_t>(cell);
+    if (!(rate > 0.0) && state_.et_potential_last[u] == 0.0 && state_.et_surface_last[u] == 0.0) {
+        state_.et_refresh[u] += dt; // no demand now or before: nothing else changes
+        return;
+    }
     const double potential = std::max(0.0, rate) * state_.area[u] * dt;
     const double taken = std::clamp(surface, 0.0, potential);
     bookClockAmount(cell, GwSlot::et, state_.et_pending, u, potential - taken);
@@ -3657,7 +3744,28 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
         // the face is still rising, settle again with that shortfall withheld.
         const double predictor = hg1;
         bool together = false;
-        if (options_.moving_layers && !(future_lid_up > 0.0)) {
+        const GwImplicitState::Cell* const shared =
+            implicit_ ? &implicit_->result[implicit_->row[i]] : nullptr;
+        if (shared && shared->solved) {
+            // GW_SOLVER IMPLICIT solved this column with its flows; what the flows booked here differ
+            // from what it took is owed to the table.
+            const auto m = static_cast<std::size_t>(state_.m_layers);
+            trial.assign(shared->column.begin(), shared->column.begin() + m);
+            for (std::size_t j = 0; j < m; ++j) {
+                state_.sigma_edge[j * n + u] = shared->column[m + j];
+                state_.sigma_slope[j * n + u] = shared->column[2 * m + j];
+            }
+            state_.table_owed[u] = (saturated_exchange / A - shared->gained) * A;
+            book(state_.led_deep, (shared->deep - state_.qdeep_last[u]) * A * dt);
+            state_.qdeep_last[u] = shared->deep;
+            hg1 = shared->table;
+            cs.table_flux = shared->recharge;
+            cs.rejected = shared->rejected;
+            cs.et_taken = shared->evaporated;
+            cs.et_stress = shared->stress;
+            fixed_rate = shared->ground_rate;
+            together = true;
+        } else if (options_.moving_layers && !(future_lid_up > 0.0)) {
             // The layers move and column and table are one solve. What that does not cover (a table
             // that would leave the soil) settles by trial below, on the layers as they were.
             static thread_local std::vector<double> edge, slope;

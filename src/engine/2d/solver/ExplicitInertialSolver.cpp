@@ -4788,6 +4788,10 @@ void ExplicitInertialSolver::atGroundwaterCheck(double end, const std::function<
                                                 64 * std::numeric_limits<double>::epsilon() *
                                                     std::max(1., gw_end_time_);
     gw_->setProducerEnd(end);
+    if (gw_->implicitSolver()) {
+        publish(); // the shared step runs after the advance
+        return;
+    }
     // The hydraulic producer samples the held head at the start of its
     // interval. Reserve the transfer now, but its dated water/species slots
     // can only be consumed when the producer reaches end.
@@ -5079,7 +5083,7 @@ double ExplicitInertialSolver::advanceImpl(double t_current, double t_target) {
         const int K = static_cast<int>(cells_by_tier_.size());
         const int nsub_full = 1 << (K - 1);
         double target = t_target;
-        if (gw_ && gw_->independentClock() && !gw_quiescent_ &&
+        if (gw_ && gw_->independentClock() && !gw_->implicitSolver() && !gw_quiescent_ &&
             (gw_->clockState()->schedule->needsBaseCheck() ||
              gw_->clockState()->schedule->time() == 0.)) {
             // The authored base is also the check cadence for accuracy-rung
@@ -5327,9 +5331,14 @@ double ExplicitInertialSolver::advanceImpl(double t_current, double t_target) {
     // Only the completed outer target can end the simulation. A macro
     // landing one ulp below it can still have a residual tail. Forcing the
     // held cells at both would integrate two final intervals.
-    if (gw_ && gw_->independentClock() && gw_end_time_ > 0 &&
-        std::abs(t_target - gw_end_time_) <=
-            64 * std::numeric_limits<double>::epsilon() * std::max(1., gw_end_time_))
+    if (gw_ && gw_->implicitSolver())
+        gw_->advanceImplicit(t_target, *state_,
+                             gw_end_time_ > 0 && std::abs(t_target - gw_end_time_) <=
+                                                     64 * std::numeric_limits<double>::epsilon() *
+                                                         std::max(1., gw_end_time_));
+    else if (gw_ && gw_->independentClock() && gw_end_time_ > 0 &&
+             std::abs(t_target - gw_end_time_) <=
+                 64 * std::numeric_limits<double>::epsilon() * std::max(1., gw_end_time_))
         gw_->advanceClock(t_target, *state_, false, true);
 
     // Publish the flux picture the router's output/ledger contract reads

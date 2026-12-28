@@ -97,6 +97,7 @@ def test_independent_clock_stats_match_signed_tier_histogram(tmp_path):
     try:
         gw = solver.surface2d.groundwater
         assert {'GW_CLOCK', 'GW_BASE_STEP', 'GW_MAX_STEP', 'GW_CHECK_MARGIN', 'ZONE_CLOCKS',
+                'GW_SOLVER', 'GW_TOLERANCE',
                 'GW_BUDGET_FRACTION', 'GW_HEAD_TOLERANCE', 'GW_BINDS_SURFACE_DT'} <= set(gw.options)
         gw.options['GW_CLOCK'] = 'INDEPENDENT'
         gw.options['GW_MAX_STEP'] = '4'

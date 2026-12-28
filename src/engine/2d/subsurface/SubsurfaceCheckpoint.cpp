@@ -88,6 +88,10 @@ void SubsurfaceSolver::checkpointIndependentClock(detail::CompletedSourceArchive
         std::size_t(std::count(covered_.begin(), covered_.end(), uint8_t{1})) + columns.size())
         throw std::runtime_error("Independent groundwater clock coverage differs from the kernel.");
     clock.checkpoint(a);
+    if (implicit_) { // the shared step keeps its own times
+        a.fixed(cell_completed_, column_completed_, state_.table_owed);
+        return;
+    }
     const bool kernel_saved_times = needsTransportRestart() || lid_receipts_enabled_;
     int id = 0;
     for (std::size_t i = 0; i < covered_.size(); ++i) {
@@ -191,6 +195,11 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model,
             std::string profile = "graded sigma layers v2";
             a(profile, o.top_layer);
             a.fixed(s.sigma_growth);
+        }
+        if (o.implicit_solver) { // absent for CLOCK, so its checkpoints restore
+            std::string solver = "IMPLICIT";
+            double tolerance = o.tolerance, step = o.maxStep();
+            a(solver, tolerance, step);
         }
         if (o.moving_layers) {
             std::string profile = "moving sigma layers v1";
@@ -806,6 +815,21 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model,
                     state.schedule->period(rung) <= 0 ||
                     !state.rung_batches.emplace(rung, n).second)
                     throw std::runtime_error("Invalid independent clock histogram.");
+        }
+        if (implicit_) {
+            auto& i = *implicit_;
+            a(i.time, i.planned, i.step, i.binned, i.sampled, i.published, i.solves, i.passes,
+              i.iterations, i.halvings, i.largest_miss);
+            a.fixed(i.taken, i.pipe_head, i.contact, i.storage);
+            a.sequence(
+                intake_front_,
+                [&](auto& f) { a(f.time, f.head, f.until, f.base, f.slope, f.total, f.pond); },
+                true);
+            a.sequence(i.bins, [&](auto& bin) { a(bin.end, bin.booked, bin.depth); });
+            if (a.reading())
+                for (const auto& bin : i.bins)
+                    if (bin.booked.size() != i.taken.size() || bin.depth.size() != i.taken.size())
+                        throw std::runtime_error("Invalid implicit groundwater booking record.");
         }
         a.sequence(
             state.receipts,

@@ -359,7 +359,8 @@ SWMM_ENGINE_API int swmm_gw2d_get_species_ledger(SWMM_Engine engine, int species
  *  SIGMA_LAYERS (EQUAL | GRADED), TOP_LAYER (AUTO | positive project length),
  *  CAPILLARY_DIFF, C_GW, C_COL, FORCE_CLOSED_FORM, MODE, DUNNE, GW_ET,
  *  NODE_ENROLMENT (AUTO | ROWS), LINK_SEEPAGE (DEFAULT | ONE_WAY | TWO_WAY | NONE),
- *  WILTING_SUCTION (AUTO | positive project length), GW_CLOCK, GW_BASE_STEP
+ *  WILTING_SUCTION (AUTO | positive project length), GW_SOLVER (CLOCK | IMPLICIT),
+ *  GW_TOLERANCE (positive metres of water), GW_CLOCK, GW_BASE_STEP
  *  (AUTO | positive seconds), GW_MAX_STEP, GW_CHECK_MARGIN (AUTO | positive seconds),
  *  ZONE_CLOCKS (SHARED | SPLIT), GW_BUDGET_FRACTION, GW_HEAD_TOLERANCE,
  *  GW_BINDS_SURFACE_DT. Read-only keys: GW_ET_EFFECTIVE, LINK_SEEPAGE_EFFECTIVE,

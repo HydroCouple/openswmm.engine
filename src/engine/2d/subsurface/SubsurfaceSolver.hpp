@@ -79,6 +79,7 @@
 #include "SubsurfaceData.hpp"
 #include "GwClockTelemetry.hpp"
 #include "GwClockState.hpp"
+#include "GwImplicitState.hpp"
 #include "SubsurfaceTransportState.hpp"
 #include "../coupling/RuntimeCoupling.hpp" // T7.1
 
@@ -86,6 +87,7 @@
 #include "../heat/GroundHeat.hpp"
 #include <string>
 #include <limits>
+#include <optional>
 #include <vector>
 
 namespace openswmm::detail {
@@ -1391,6 +1393,13 @@ public:
     static bool parallelCellSweepAvailable() noexcept;
     bool independentClock() const noexcept { return active() && options_.independent_clock; }
     void prepareClock(double initial_time = 0.0);
+    /// GW_SOLVER IMPLICIT. The surface calls advanceImplicit at the end of each of its advances;
+    /// a groundwater step runs once its planned end is reached (SubsurfaceImplicit.cpp).
+    bool implicitSolver() const noexcept { return active() && options_.implicit_solver; }
+    void advanceImplicit(double end, SurfaceStateData& surface, bool finish);
+    const GwImplicitState* implicitState() const noexcept {
+        return implicit_ ? &*implicit_ : nullptr;
+    }
     void advanceClock(double end, SurfaceStateData& surface, bool gw_only, bool finish = false,
                       const std::function<void()>& publish = {});
     void landClockCells(std::span<const int> mesh_cells, SurfaceStateData& surface);
@@ -1548,6 +1557,15 @@ public:
 private:
     struct IndependentOwner;
     GwClockStateOwner clock_state_;
+    std::optional<GwImplicitState> implicit_;
+    void prepareImplicit(double epoch);
+    void deliverNodeExchange(const NodeData& nodes, double end, bool all);
+    double bedOutflow(int cell, std::size_t bed, double head, double& slope) const;
+    bool solveImplicit(double to, int& passes);
+    void solveHeads();
+    double advanceImplicitCell(std::size_t row, double to);
+    double surfaceDepthAt(int cell, double time) const;
+    void bookImplicit(double to, double end, SurfaceStateData& surface);
     double producer_end_ = 0.0;
     double clock_cutoff_ = -1.0;
     void refreshCellBound(int cell, const MeshData&, const InertialEdges&);
@@ -1575,7 +1593,7 @@ private:
                                const Stencil& stencil, const Coefficient& coefficient);
     void bookClockAmount(int cell, GwSlot slot, std::vector<double>& field, std::size_t index,
                          double amount) {
-        if (clock_state_ && amount != 0 &&
+        if (clock_state_ && !implicit_ && amount != 0 &&
             !(source_owned_[cell] && (slot == GwSlot::surface || slot == GwSlot::surface_mass)))
             recordClockAmount(cell, slot, index, amount, producer_end_);
         field[index] += amount;
@@ -1605,8 +1623,16 @@ private:
     struct IntakeRow {
         double time = -1., head = -1., front = 0.;
         std::vector<double> room, pull, depth;
+        std::vector<double> full; // s after which each layer has filled (GW_SOLVER IMPLICIT)
     };
     const IntakeRow& intakeRow(int cell) const noexcept;
+    // GW_SOLVER IMPLICIT: the line a cell's allowance (m) follows while one layer fills, so that
+    // booking reads the layers only when the front enters the next one.
+    struct IntakeFront {
+        double time = -1., head = -1., until = -1., base = 0., slope = 0., total = 0., pond = 0.;
+    };
+    double frontAllowance(int cell, double t) const noexcept;
+    mutable std::vector<IntakeFront> intake_front_; // each written by its own cell only
     std::vector<double> intake_rate_; // m/s the last solve took when the soil limited it, else < 0
     mutable std::vector<IntakeRow> intake_rows_; // each row written by its own cell only
     std::vector<double> intake_pond_;            // m, at the last publication

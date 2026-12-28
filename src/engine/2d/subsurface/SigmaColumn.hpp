@@ -167,6 +167,10 @@ struct ColumnStep {
         nullptr;                          ///< accepted internal contact water depths (m)
     ColumnTransfers* transfers = nullptr; ///< optional accepted-sweep receipt
 
+    /// Moving layers: the water the saturated zone gains falls by `table_pull` (1/s) times the
+    /// height of the table (m of saturated soil, at the end of each piece) over `table_ref`.
+    double table_pull = 0.0, table_ref = 0.0;
+    double external = 0.0; ///< out, moving layers: water (m) gained that way over the step
     // ---- out ----
     double f_top = 0.0;     ///< accepted top flux (m/s) — `q_in` after rejection
     double rejected = 0.0;  ///< `q_in − f_top` (m/s, ≥ 0) back to the surface

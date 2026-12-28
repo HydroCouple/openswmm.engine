@@ -897,6 +897,37 @@ shared ladder; and the receipts waiting at cell C, in m³, against its budget
 
 <!-- source (independent clock, 2026-11-21): src/engine/2d/subsurface/SubsurfaceSections.cpp:187-223 (GW_CLOCK, GW_BASE_STEP, GW_MAX_STEP, GW_BINDS_SURFACE_DT, GW_BUDGET_FRACTION, GW_HEAD_TOLERANCE); src/engine/2d/subsurface/SubsurfaceData.hpp:142-153 (defaults, kDefaultBaseStep 1 s, kNodeBaseStep 0.125 s); src/engine/2d/subsurface/SubsurfaceSolver.cpp:342-343 (first order required), :478-492 (AUTO base step at node beds, 7.9 %); src/engine/2d/subsurface/GwClock.cpp:31-33 (period), :39-72 (select: stability less the surface allowance, GW_MAX_STEP, accuracy floor), :74-94 (absolute deadlines), :153-214 (event: faces over their interval, rung re-selection, loosening on a shared deadline), :216-270 (check: stiff subcycles, coarse cells at the check, early wakes); src/engine/2d/subsurface/SubsurfaceClock.cpp:12-53 (prepareClock: accuracy floors), :105-148 (cells: receipt-rate limit after a firing :131-146), :155-159 (accuracy), :160-213 (early: budget wake at the floor period), :339-389 (clockBudgets), :391-443 (clockAccuracyLimit); src/engine/2d/solver/ExplicitInertialSolver.cpp:1575-1580 (GW_BINDS_SURFACE_DT), :4274-4292 (producer check), :4357-4358 (one check per base substep); docs/manuals/engine/sections/Chapter2-InputFileReference.md:3217-3234 -->
 
+### 9.9.2 The implicit step
+
+With `GW_SOLVER IMPLICIT` every cell advances over one shared step \f$\Delta t\f$,
+and the flow between cells and with node beds is taken at each cell's mean head over the step, which is unknown until solved.
+The step starts at 60 s, doubles while the solution takes three passes or fewer, up to
+`GW_MAX_STEP`, and is halved and repeated when ten passes do not converge.
+
+A pass has two parts. First, a linear system gives the mean heads \f$h_i\f$, from
+the last pass's \f$h_i^{*}\f$:
+
+\f[
+\frac{A_i S_i}{\Delta t}\,(h_i - h_i^{*}) + \sum_j G_{ij}\,(h_i - h_j)
+ + Q_{b,i}(h_i) = \frac{A_i P_i}{\Delta t}
+\f]
+
+where \f$S_i\f$ estimates the water the cell takes per metre of head,
+\f$G_{ij}\f$ is the face conductance held at the step's start, \f$Q_{b,i}\f$ is the
+outflow through the cell's beds and \f$P_i\f$ is the water already booked to it.
+The matrix is symmetric and positive definite, and is solved by conjugate
+gradients. Second, each soil column is solved on its own with that inflow,
+which weakens as the column's table rises. The columns are independent, so they
+run in parallel. The passes repeat until every column's intake from the
+saturated zone and its lateral inflow agree within `GW_TOLERANCE`. What remains
+is carried into the next step, so the water balance closes to round-off
+whatever the tolerance.
+
+The surface books infiltration during the step against an estimate of what the
+column can take, in which a wetting front fills the layers in turn. What the
+column then refuses returns to the surface. The results do not depend on the
+number of threads.
+
 ## 9.10 Continuity ledger and reporting
 
 ### 9.10.1 The ledger

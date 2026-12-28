@@ -192,6 +192,21 @@ std::string parseAquiferOptionsLine(const std::vector<std::string>& tokens, GwOp
         opts.independent_clock = iequals(v, "INDEPENDENT");
         return {};
     }
+    if (iequals(k, "GW_SOLVER")) {
+        if (!iequals(v, "CLOCK") && !iequals(v, "IMPLICIT"))
+            return input::token_error(ERR_KEYWORD, v,
+                                      "[2D_AQUIFER_OPTIONS] GW_SOLVER (CLOCK or IMPLICIT)");
+        opts.implicit_solver = iequals(v, "IMPLICIT");
+        return {};
+    }
+    if (iequals(k, "GW_TOLERANCE")) {
+        double depth = 0;
+        if (!num(v, depth) || depth <= 0)
+            return input::token_error(
+                ERR_NUMBER, v, "[2D_AQUIFER_OPTIONS] GW_TOLERANCE (a finite positive depth)");
+        opts.tolerance = depth;
+        return {};
+    }
     if (iequals(k, "GW_BASE_STEP") && iequals(v, "AUTO")) {
         opts.base_step = GwOptions::kDefaultBaseStep;
         opts.base_step_set = false;
@@ -215,6 +230,7 @@ std::string parseAquiferOptionsLine(const std::vector<std::string>& tokens, GwOp
             opts.check_margin = seconds;
         } else {
             opts.max_step = seconds;
+            opts.max_step_set = true;
         }
         return {};
     }
@@ -2106,9 +2122,14 @@ void writeSubsurfaceSections(const SubsurfaceConfig& cfg,
             std::snprintf(text, sizeof(text), "%.17g", seconds);
             return std::string(text);
         };
+        if (cfg.options.implicit_solver)
+            kv("GW_SOLVER", "IMPLICIT");
+        if (cfg.options.tolerance != d.tolerance)
+            kv("GW_TOLERANCE", clock_seconds(cfg.options.tolerance));
         if (cfg.options.base_step_set)
             kv("GW_BASE_STEP", clock_seconds(cfg.options.base_step));
-        if (cfg.options.max_step != d.max_step)
+        if (cfg.options.implicit_solver ? cfg.options.max_step_set
+                                        : cfg.options.max_step != d.max_step)
             kv("GW_MAX_STEP", clock_seconds(cfg.options.max_step));
         if (cfg.options.check_margin > 0)
             kv("GW_CHECK_MARGIN", clock_seconds(cfg.options.check_margin));

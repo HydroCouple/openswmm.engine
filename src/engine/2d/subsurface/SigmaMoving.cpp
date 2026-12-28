@@ -524,6 +524,8 @@ struct Column {
     double below = 0.0, lost = 0.0; ///< table flux and deep loss summed over pieces, m
     bool limited = false;
     double rate = 0.0; ///< last intake, m/s
+    double pull = 0.0, ref = 0.0,
+           left = 0.0; ///< outflow = given + pull (table - ref); its last value
     int solves = 0, iterations = 0;
 };
 } // namespace
@@ -533,7 +535,8 @@ struct Column {
 /// that head is also how far the table falls, and a head above zero means that it rose. Nothing is
 /// carried across the layers' edges, and all that is stored rises with the heads.
 static bool solveStanding(const Soil& s, double full, double* edge, double* slope, int m, double zs,
-                          double h, double offered, double et, double below, Column& c) {
+                          double h, double offered, double et, double given_below, Column& c) {
+    double below = given_below;
     Work& k = work();
     const double L = c.L;
     k.z[0] = 0.0;
@@ -597,9 +600,10 @@ static bool solveStanding(const Soil& s, double full, double* edge, double* slop
         }
         k.mid[0] -= h * by_u0;
         const double base = k.head[m], x = std::max(0.0, -base);
+        below = given_below + c.pull * (zs - L + base - c.ref);
         const auto sat = s.t->at(0, x / s.length);
         k.miss[m] = -s.span * (x - sat.sum * s.length) + h * below;
-        k.mid[m] = s.span * (1.0 - sat.rate) + 1.0e-13;
+        k.mid[m] = s.span * (1.0 - sat.rate) + 1.0e-13 + h * c.pull;
         for (int j = 1; j <= m; ++j) {
             const double u = k.head[j - 1], v = k.head[j], run = centre(j) - centre(j - 1);
             const auto &A = k.flow[j - 1], &B = k.flow[j];
@@ -777,14 +781,16 @@ static bool solveStanding(const Soil& s, double full, double* edge, double* slop
     c.pond += (offered - taken) * h;
     c.limited = ground != all;
     c.rate = taken;
+    c.left = below;
     return true;
 }
 
 /// One backward-Euler piece: heads and column length together. Work::u and Work::water hold the
 /// start and, on success, the end.
 static bool solvePiece(const Soil& s, double full, double* edge, double* slope, int m, double zs,
-                       double h, double offered, double et, double below, Column& c,
+                       double h, double offered, double et, double given_below, Column& c,
                        double& moved) {
+    double below = given_below;
     Work& k = work();
     const auto share = [&](int j) { return edge[j] - (j ? edge[j - 1] : 0.0); };
     const auto centre = [&](int j) { return 0.5 * (edge[j] + (j ? edge[j - 1] : 0.0)); };
@@ -819,6 +825,7 @@ static bool solvePiece(const Soil& s, double full, double* edge, double* slope, 
     double L = c.L, merit = 0.0, table = 0.0, table_up = 0.0, table_L = 0.0, drive = 0.0;
     const auto evaluate = [&](Ground g) {
         double worst = 0.0;
+        below = given_below + c.pull * (zs - L - c.ref);
         for (int j = 0; j < m; ++j)
             k.flow[j] = s.flow(k.u[j]);
         const Integrals::Value zero{0.0, 1.0};
@@ -891,7 +898,7 @@ static bool solvePiece(const Soil& s, double full, double* edge, double* slope, 
             k.store[j] = s.span * st.slope * d;
             k.stretch[j] = share(j) * (s.low + 0.5 * s.span * (st.wide + st.dry)) -
                            (k.carry_L[j + 1] - k.carry_L[j]) -
-                           h * (k.dL[j] - (j + 1 < m ? k.dL[j + 1] : 0.0));
+                           h * (k.dL[j] - (j + 1 < m ? k.dL[j + 1] : -c.pull));
             worst = std::max(worst, std::fabs(k.res[j]));
         }
         return std::max(worst, h * std::fabs(table - below));
@@ -924,7 +931,7 @@ static bool solvePiece(const Soil& s, double full, double* edge, double* slope, 
                 k.r1[j] = (k.r1[j] - n1) / k.diag[j];
                 k.r2[j] = (k.r2[j] - n2) / k.diag[j];
             }
-            const double den = table_L - table_up * k.r2[m - 1];
+            const double den = table_L + c.pull - table_up * k.r2[m - 1];
             const double dL = (below - table - table_up * k.r1[m - 1]) / den;
             if (!std::isfinite(dL))
                 return false;
@@ -978,7 +985,7 @@ static bool solvePiece(const Soil& s, double full, double* edge, double* slope, 
     if (!solve()) {
         // A sudden change below can move the table far at once, across soil that is nearly full.
         const double was = c.L, foot = share(m - 1) * was;
-        if (!solveStanding(s, full, edge, slope, m, zs, h, offered, et, below, c))
+        if (!solveStanding(s, full, edge, slope, m, zs, h, offered, et, given_below, c))
             return false;
         const double shift = std::fabs(c.L - was);
         if (shift > std::max(0.01, 0.3 * foot) && shift < kFollows * moved) {
@@ -1004,6 +1011,7 @@ static bool solvePiece(const Soil& s, double full, double* edge, double* slope, 
     c.pond += (offered - taken) * h;
     c.limited = ground != all;
     c.rate = taken;
+    c.left = below;
     return true;
 }
 
@@ -1048,6 +1056,8 @@ bool advanceMoving(const soil::Params& p, double* theta, double* edge, double* s
     save(first);
     // The update in pieces, as long as the solve converges and the table stays near its layers.
     Column c{st.L_old, std::max(st.pond, 0.0)};
+    c.pull = st.table_pull;
+    c.ref = st.table_ref;
     constexpr double far = 1.0e30;
     // Dry weather leaves thick layers at the ground, and water reaching them needs short pieces to
     // start with: in one long piece a coarse layer takes in less than half of what the soil would.
@@ -1099,7 +1109,7 @@ bool advanceMoving(const soil::Params& p, double* theta, double* edge, double* s
         for (int j = 0; j < m; ++j)
             theta[j] = std::min(p.theta_s, k.water[j] / (k.z[j + 1] - k.z[j]));
         moved = far;
-        c.below += below * step;
+        c.below += c.left * step;
         c.lost += loss * step;
         done = last ? st.dt : done + step;
         h = 2.0 * step;
@@ -1110,6 +1120,7 @@ bool advanceMoving(const soil::Params& p, double* theta, double* edge, double* s
     st.f_top = std::min(offered, std::max(0.0, c.accepted / st.dt));
     st.rejected = offered - st.f_top;
     deep = c.lost / st.dt;
+    st.external = c.lost - c.below;
     st.table_flux = c.below / st.dt;
     st.f_bot = st.table_flux - p.theta_s * (c.L - st.L_old) / st.dt;
     st.overflow_to_sat = st.deficit_from_sat = 0.0;

@@ -244,6 +244,10 @@ SWMM_ENGINE_API int swmm_gw2d_option_get(SWMM_Engine engine, const char* key, ch
     std::string v;
     if (ieq(key, "GW_CLOCK"))
         v = o.independent_clock ? "INDEPENDENT" : "SHARED";
+    else if (ieq(key, "GW_SOLVER"))
+        v = o.implicit_solver ? "IMPLICIT" : "CLOCK";
+    else if (ieq(key, "GW_TOLERANCE"))
+        v = num(o.tolerance);
     else if (ieq(key, "GW_BASE_STEP"))
         v = o.base_step_set ? num(o.base_step) : "AUTO";
     else if (ieq(key, "GW_BASE_STEP_EFFECTIVE")) {
@@ -255,7 +259,7 @@ SWMM_ENGINE_API int swmm_gw2d_option_get(SWMM_Engine engine, const char* key, ch
                               state != openswmm::EngineState::BUILDING;
         v = o.base_step_set ? num(o.base_step) : resolved ? num(gw.options().base_step) : "AUTO";
     } else if (ieq(key, "GW_MAX_STEP"))
-        v = num(o.max_step);
+        v = num(o.maxStep());
     else if (ieq(key, "GW_CHECK_MARGIN"))
         v = o.check_margin > 0 ? num(o.check_margin) : "AUTO";
     else if (ieq(key, "ZONE_CLOCKS"))

@@ -153,9 +153,17 @@ struct GwSubcatchShare {
 
 /// `[2D_AQUIFER_OPTIONS]`. Defaults are the plan's starred values.
 struct GwOptions {
+    /// GW_SOLVER IMPLICIT: every cell advances over one shared step, with the lateral flow solved
+    /// implicitly (SubsurfaceImplicit.cpp). It replaces the clocks: the solver's own copy sets
+    /// independent_clock too, because the surface books its water the same way.
+    bool implicit_solver = false;
+    double tolerance = 1.0e-5; ///< GW_TOLERANCE, m of water a cell's flows may miss
     bool independent_clock = false;
     bool binds_surface_dt = false;             // SHARED always includes groundwater stability
     double base_step = 1.0, max_step = 3600.0; // seconds
+    bool max_step_set = false;                 // GW_MAX_STEP given
+    /// GW_MAX_STEP, or the solver's own default: a shared step beyond 300 s loses node exchange.
+    double maxStep() const noexcept { return implicit_solver && !max_step_set ? 300.0 : max_step; }
     /// False for `GW_BASE_STEP AUTO` (the default): the solver chooses
     /// kNodeBaseStep when a node bed exchanges with the aquifer and
     /// kDefaultBaseStep otherwise. The authored value is kept here; the

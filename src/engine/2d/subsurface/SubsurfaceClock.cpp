@@ -24,6 +24,7 @@ void SubsurfaceSolver::prepareClock(double epoch) {
             throw std::runtime_error(
                 "Ground heat does not support SIGMA_LAYERS GRADED or MOVING yet.");
         intake_rows_.resize(state_.n_cells);
+        intake_front_.assign(state_.n_cells, {});
         intake_pond_.assign(state_.n_cells, 0.);
         intake_rate_.assign(state_.n_cells, -1.);
     }
@@ -99,6 +100,7 @@ void SubsurfaceSolver::prepareClock(double epoch) {
     // Keep the legacy kernel's topology lists valid for component archives.
     assignTiers(options_.base_step, 1);
     clock_state_.emplace(std::move(state));
+    prepareImplicit(epoch);
 }
 
 bool SubsurfaceSolver::zoneSplit(int i) const noexcept {
@@ -832,6 +834,16 @@ void SubsurfaceSolver::recordClockAmount(int cell, GwSlot type, std::size_t inde
 
 double SubsurfaceSolver::takeDatedAmount(int cell, GwSlot type, std::vector<double>& field,
                                          std::size_t index, bool peek) {
+    if (implicit_) {
+        // A shared step takes what it solved with: its own bins of infiltration, its share of the rest.
+        const double take =
+            type == GwSlot::surface
+                ? std::min(field[index], implicit_->result[implicit_->row[cell]].intake)
+                : field[index] * implicit_->share;
+        if (!peek)
+            field[index] -= take;
+        return take;
+    }
     const double total = field[index];
     const bool mixed = type == GwSlot::prepaid_heat || type == GwSlot::prepaid_water ||
                        type == GwSlot::prepaid_mass;

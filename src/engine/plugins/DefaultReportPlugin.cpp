@@ -1677,7 +1677,15 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
 #ifdef OPENSWMM_HAS_2D
         if (const auto* router = ctx.twod_io.surface_router) {
             const auto& gw = router->subsurface();
-            if (const auto* clock = gw.clockState()) {
+            if (const auto* step = gw.implicitState()) {
+                std::fprintf(f,
+                             "\n\n  2D Aquifer Implicit Step (GW_SOLVER IMPLICIT)\n"
+                             "  Steps solved: %llu; passes per step: %.2f; steps halved: %llu\n"
+                             "  Largest flow mismatch carried forward (m): %.3g\n",
+                             static_cast<unsigned long long>(step->solves),
+                             step->solves ? double(step->passes) / double(step->solves) : 0.,
+                             static_cast<unsigned long long>(step->halvings), step->largest_miss);
+            } else if (const auto* clock = gw.clockState()) {
                 std::set<int> rungs;
                 for (int i : clock->cells)
                     rungs.insert(gw.clockRung(i));
