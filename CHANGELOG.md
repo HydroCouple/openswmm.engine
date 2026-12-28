@@ -110,6 +110,15 @@ retroactive.
   `DIRECTORY` and `INSTALL_DESTINATION` for this; the six plugin manifests are unchanged.
   `test_engine_hydrocouple_component_manifest` fails when the manifest and the built library
   differ. The manifest names no downloadable files yet.
+- **The HydroCouple components build and pass their tests on Windows.** In a
+  multi-configuration build (the Windows presets) the model component's workflow file and the
+  engine component's manifest are also copied beside the libraries, in `components/<config>`.
+  The Windows job of `hydrocouple_components.yml` builds the HDF5 tools through the vcpkg feature
+  `hdf5-tools`, runs all 166 tests labelled `hydrocouple`, and fails when one fails. The test
+  fixes behind it: test fixtures in the folder the loader reads, model edits that do not depend
+  on line endings, one engine per process in `test_engine_component` (on MSVC the test's static
+  engine and the component's shared engine each had a lock on HDF5), and the recovery test's
+  program built beside the engine library.
 - **The 2D surface can be driven by wind (`[2D_OPTIONS] WIND_STRESS YES`).** A 10 m wind, read
   from two `[TIMESERIES]` (speed in `WIND_SPEED_UNITS`; the bearing it blows from, interpolated on
   the shorter arc), adds the surface stress ρa·Cd·|W|·W/ρw to the FULL_SWE cell momentum (and the

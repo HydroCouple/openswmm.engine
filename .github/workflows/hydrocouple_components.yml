@@ -9,9 +9,7 @@ name: HydroCouple components
 #   macOS and Windows  nightly, on request, on release tags, and on a pull request that
 #                      carries the label `hydrocouple`
 #
-# Linux and macOS must pass. On Windows the build must succeed, and the tests are run and
-# reported without failing the job: the component layer is not qualified on Windows yet
-# (first run, 2026-12-27: 4 of the 12 tests registered there fail).
+# All three must pass.
 #
 # GitHub runs scheduled and workflow_dispatch workflows from the copy of this file on the
 # repository's default branch, so neither trigger fires until the file is there.
@@ -164,34 +162,23 @@ jobs:
         run: echo "${{ github.workspace }}/build-hydrocouple/vcpkg_installed/${{ matrix.vcpkg_triplet }}/tools/hdf5" >> "$GITHUB_PATH"
 
       # A missing h5diff, Python or component target removes tests without failing anything.
-      # 166 are labelled when all are present (2026-12-28). The count is not enforced on Windows
-      # until its HDF5 tools are shown to be found there.
+      # 166 are labelled when all are present (2026-12-28).
       - name: Count the labelled tests
         shell: bash
         run: |
           count=$(ctest --test-dir build-hydrocouple -C Release -N -L hydrocouple -FA '.*' | sed -n 's/^Total Tests: //p')
           echo "Tests labelled hydrocouple: $count"
           echo "Tests labelled \`hydrocouple\` on ${{ matrix.alias }}: $count" >> "$GITHUB_STEP_SUMMARY"
-          if [ "${{ runner.os }}" != "Windows" ] && [ "${count:-0}" -lt 160 ]; then
+          if [ "${count:-0}" -lt 160 ]; then
             echo "::error::Only ${count:-0} tests carry the hydrocouple label; at least 160 are expected."
             exit 1
           fi
 
-      # Not gating on Windows yet; see the top of this file.
       - name: HydroCouple tests
-        id: tests
-        continue-on-error: ${{ runner.os == 'Windows' }}
         run: >-
           ctest --test-dir build-hydrocouple -C Release -L hydrocouple
           --parallel 2 --timeout 900 --output-on-failure
           --output-junit "${{ github.workspace }}/build-hydrocouple/hydrocouple-tests.xml"
-
-      - name: Report failing tests that do not gate
-        if: runner.os == 'Windows' && steps.tests.outcome == 'failure'
-        shell: bash
-        run: |
-          echo "::warning::HydroCouple tests fail on Windows. The job passes because Windows is not qualified yet; see the test step's log."
-          echo "HydroCouple tests fail on ${{ matrix.alias }} (not gating)." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload test diagnostics
         if: always()
