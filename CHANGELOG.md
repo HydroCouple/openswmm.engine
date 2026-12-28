@@ -201,8 +201,11 @@ retroactive.
   model to them can change its results a lot: on a 12 h storm on a 25,600-cell model, net
   infiltration fell by 30 % with `MOVING`. While a fine soil drains fast through a deep
   loss, the water table can still be off by up to 0.5 m (`GRADED`) or 0.25 m (`MOVING`) part of the
-  way through. Neither supports layered transport or ground heat. Results with
-  `EQUAL` layers do not change by this.
+  way through. With `MOVING` on `GW_SOLVER CLOCK`, the water table can jump up and down where
+  groundwater moves quickly between cells: up to 0.4 m off in a test of a spreading mound in loam,
+  where `GW_SOLVER IMPLICIT` stayed within 5 cm and ended within 3 mm. Prefer `IMPLICIT` there.
+  Neither supports layered transport or ground heat. Results with `EQUAL` layers do not change by
+  this.
 - **`[2D_AQUIFER_OPTIONS] GW_SOLVER IMPLICIT` (`CLOCK` by default, experimental, #460).** Advances all
   aquifer cells together over one shared step and solves the flow between them, and with node beds,
   implicitly. `GW_TOLERANCE` sets how closely it converges, and its longest step is 300 s unless
