@@ -1094,6 +1094,41 @@ TEST(SigmaMovingColumn, ATableDrawnFastAtAManholeFallsAsFineRichardsSays) {
             }
 }
 
+TEST(SigmaMovingColumn, ALongPieceKeepsADrainingTableMoving) {
+    // A column ten minutes into a deep loss of 4 mm/h, its lower layers full. Solved in one piece
+    // of 300 s, the table once fell by 3 cm where shorter pieces give 14 to 22 cm.
+    const soil::Params p = bellingeSoil();
+    constexpr double zs = 5., length = 2.286951820901142, dt = 300.;
+    const auto fall = [&](int parts) {
+        std::vector<double> theta{0.3076581603839476,  0.3481126140471872, 0.3894821349716257,
+                                  0.4005161381726577,  0.4069849891329389, 0.4098326704828455,
+                                  0.40998897999041534, 0.40997962291510714},
+            edge{0.34329327330158893, 0.7447454168440628, 0.810466899286256,  0.8489819235364572,
+                 0.8877764462839027,  0.9256885761446667, 0.9583961767680813, 1.0},
+            slope{0.9996935704175417,
+                  0.9976433574546111,
+                  0.9842925306274211,
+                  0.899160025288322,
+                  0.7532872544385131,
+                  0.3623331714537236,
+                  0.05,
+                  0.05};
+        double table = zs - length;
+        for (int k = 0; k < parts; ++k) {
+            sigma::ColumnStep st;
+            st.L_old = zs - table;
+            st.dt = dt / parts;
+            double deep = 4e-3 / 3600. * table / zs;
+            EXPECT_TRUE(sigma::advanceMoving(p, theta.data(), edge.data(), slope.data(), 8, zs, 0.,
+                                             deep, st, table));
+        }
+        return zs - length - table;
+    };
+    const double once = fall(1), fine = fall(30);
+    EXPECT_GT(once, .12);
+    EXPECT_NEAR(once, fine, .06);
+}
+
 TEST(SigmaMovingColumn, ALittlePipeWaterDoesNotLiftTheTableAcrossAThickLayer) {
     // A column over a manhole that has been draining it and turns round: 0.19 mm come in below
     // in five minutes while a pond infiltrates. The soil above the table needs about that much to

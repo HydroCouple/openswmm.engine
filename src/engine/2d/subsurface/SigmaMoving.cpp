@@ -49,6 +49,7 @@ constexpr double kFollows =
     0.7; ///< a table movement that halving the piece leaves above this is sudden
 constexpr double kShortest = 0.1; ///< s, shortest piece of an update
 constexpr double kFills = 1.0;    ///< s, shortest piece whose rise has to be solved with storage
+constexpr double kStanding = 60.0; ///< s, longest piece solveStanding may take
 constexpr double kFirst = 60.0;   ///< s, first piece of an update that brings water to the ground
 constexpr double kStill = 0.02;   ///< layers this close to their place (of a thickness) stay
 
@@ -990,6 +991,9 @@ static bool solvePiece(const Soil& s, double full, double* edge, double* slope, 
     };
     if (!solve()) {
         // A sudden change below can move the table far at once, across soil that is nearly full.
+        // Over a long piece that solve can leave the table almost still while the soil drains.
+        if (h > kStanding)
+            return false;
         const double was = c.L, foot = share(m - 1) * was;
         // Where it cannot fill what it rises into, a shorter piece can, down to kFills.
         const auto standing = [&](bool fills) {

@@ -193,7 +193,7 @@ retroactive.
   fine Richards solution, where eight equal layers are 26 % too low to 73 % too high. Changing a
   model to them can change its results a lot: on a 12 h storm on a 25,600-cell model, net
   infiltration fell by 30 % with `MOVING`. While a fine soil drains fast through a deep
-  loss, the water table can still be off by up to 0.5 m (`GRADED`) or 0.4 m (`MOVING`) part of the
+  loss, the water table can still be off by up to 0.5 m (`GRADED`) or 0.25 m (`MOVING`) part of the
   way through. Neither supports layered transport or ground heat. Results with
   `EQUAL` layers do not change by this.
 - **`[2D_AQUIFER_OPTIONS] GW_SOLVER IMPLICIT` (`CLOCK` by default, experimental, #460).** Advances all
