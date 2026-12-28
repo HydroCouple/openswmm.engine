@@ -91,6 +91,14 @@ retroactive.
   The manifests carry no compatibility key and no downloadable files: these plugins are part of
   the engine library. The GeoPackage and HDF5 plugins now report `https://hydrocouple.org` as
   their address; the pages they named before do not exist.
+- **The HydroCouple components are named and versioned for publication
+  (`OPENSWMM_WITH_HYDROCOUPLE`, off by default).** The FVQual adapter's component id is now
+  `org.hydrocouple.openswmm.model` (was `openswmm.model`), and its workflow file is
+  `org.hydrocouple.openswmm.model.workflow.json`; a composition that names the old id must be
+  changed. The material packet is `openswmm.node-surface-water/11`: its balance block had grown by
+  six fields under version 10, so a packet of version 10 is now refused by its version. Both
+  components report `https://hydrocouple.org` as their address and describe themselves for a
+  catalogue reader. The interfaces are built at HydroCouple `v2.0.0-beta.1` (d9a1f484).
 - **The 2D surface can be driven by wind (`[2D_OPTIONS] WIND_STRESS YES`).** A 10 m wind, read
   from two `[TIMESERIES]` (speed in `WIND_SPEED_UNITS`; the bearing it blows from, interpolated on
   the shorter arc), adds the surface stress ρa·Cd·|W|·W/ρw to the FULL_SWE cell momentum (and the

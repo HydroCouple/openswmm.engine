@@ -203,7 +203,8 @@ struct Binding {
                 "use instance library=path component=type config=file.json");
         const auto library = fs::weakly_canonical(base / io::utf8_path(arguments.at("library")));
         const auto type = arguments.at("component");
-        require(type != "org.hydrocouple.openswmm.engine" && type != "openswmm.model",
+        require(type != "org.hydrocouple.openswmm.engine" &&
+                    type != "org.hydrocouple.openswmm.model",
                 "recursive native-engine hosting is not supported");
         std::string loadError;
         libraries.load_library(io::path_utf8(library),

@@ -314,6 +314,7 @@ protected:
         component = library.create();
         ASSERT_NE(component, nullptr);
         EXPECT_EQ(component->componentInfo()->id(), "org.hydrocouple.openswmm.engine");
+        EXPECT_EQ(component->componentInfo()->url(), "https://hydrocouple.org");
         component->setReferenceDirectory(directory.string());
         argument(*component, "hydrocouple.instance_id", {{"values", {"network"}}});
         configuration = {{"schema", "openswmm.component/1"},

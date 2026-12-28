@@ -936,9 +936,9 @@ public:
      * @note Stores canonical plugin ID/caption/description, no native engine instance or run
      * created; string/property-signal allocation may throw.
      */
-    OpenSWMMInfo() : Identity("openswmm.model", "OpenSWMM network") {
+    OpenSWMMInfo() : Identity("org.hydrocouple.openswmm.model", "OpenSWMM network") {
         setDescription(
-            "Native catchment/network with conservative external outfall receipts. One-way, CPU, no checkpoint or stage feedback.");
+            "Runs an OpenSWMM catchment and drainage network on the CPU and passes its outfall discharge, with its heat and pollutants, to a receiving water model. The coupling is one way: the receiving water's level does not act back on the network. A run cannot be checkpointed.");
     }
     /**
      * @brief Read declared component-factory libraryFilePath metadata.
@@ -995,7 +995,7 @@ public:
      * @note Copies may allocate; no component creation, file access, physical/clock or registry
      * mutation.
      */
-    std::string url() const override { return "https://hydrocouple.org/projects/openswmm"; }
+    std::string url() const override { return "https://hydrocouple.org"; }
     /**
      * @brief Read declared component-factory email metadata.
      * @return Empty string; no contact address declared here.

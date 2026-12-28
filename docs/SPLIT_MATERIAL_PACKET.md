@@ -1,6 +1,6 @@
 # Experimental material packet adapter
 
-Schema `openswmm.node-surface-water/10` has a separate codec and C interface in
+Schema `openswmm.node-surface-water/11` has a separate codec and C interface in
 `openswmm_split_material.h`. Schemas 1–9 and their water-only API remain unchanged.
 This adapter requires one explicitly bound, trusted **in-process** native pair.
 JSON represents values; it does not transfer a spending capability. Independent
@@ -164,7 +164,7 @@ Open grants, frozen deliveries, prepared quality, unacknowledged replies and
 terminal owners cannot be saved. Restored sessions receive fresh host-entropy
 capability epochs, including when the host forks after prior attachment. Archived
 identities are provenance, never authority. Retired native capsules and the last
-`returnedReply()` diagnostic are not resurrected. Schema 10 remains a value
+`returnedReply()` diagnostic are not resurrected. Schema 11 remains a value
 representation redeemed against current native issuance; these session labels do
 not provide remote authentication.
 
@@ -299,7 +299,7 @@ numerical and embedded output compatibility remain restore checks. Snapshot
 success replaces the output variable without freeing an earlier value; callers
 must release each returned snapshot. Refusal preserves all output variables.
 Destroying a null snapshot is harmless. Persistence is caller-owned; the facade
-does not open checkpoint paths or translate binary state through schema10 JSON.
+does not open checkpoint paths or translate binary state through schema11 JSON.
 
 Engine recovery is refused during callbacks, stepping, reporting and material
 transport, before changing native attachments or output bindings. Immutable
