@@ -206,9 +206,10 @@ namespace {
 constexpr double kCfl = 0.9;
 /// Hard cap on substeps per routing step (pathological velocities).
 constexpr int kMaxSubsteps = 512;
-/// Coupled dispersion: cap and relative tolerance of the sweeps on the junction balances.
-constexpr int kMaxJunctionSweeps = 500;
-constexpr double kJunctionSweepTol = 1.0e-12;
+/// Coupled dispersion: iterations allowed beyond the junction count, and the relative residual
+/// at which the conjugate-gradient solve of the junction balances stops.
+constexpr int kJunctionExtraIters = 50;
+constexpr double kJunctionSolveTol = 1.0e-13;
 /// Below this store volume (ft3) a node holds no meaningful concentration —
 /// used to decide when a store has emptied rather than merely shrunk.
 constexpr double kMinStoreVol = 1.0e-9;
@@ -828,7 +829,8 @@ void ArdEngine::projectHydraulics(SimulationContext& ctx, double dt) {
  * @param[in] ctx Matching native conduit depth ft, volume ft3, flow ft3/s, length/slope and
  * subtype arrays.
  * @note Per-conduit override>=0 wins; VALUE uses converted global ft2/s; FISCHER computes
- * .011*v²*B²/ (depth*sqrt(g*depth*max(abs(slope),1e-5))) for wet depth>.01ft, otherwise0.
+ * .011*v²*B²/ (depth*sqrt(g*depth*max(abs(slope),1e-5))) for wet depth>.01ft, otherwise0; B is
+ * the mean width of one barrel, area/(depth*barrels).
  * Broadcasts per-conduit coefficient to cells, no general finite validation or allocation. No
  * context/clock mutation; exclusive owner.
  */
@@ -845,8 +847,12 @@ void ArdEngine::updateDispersion(SimulationContext& ctx) {
             // Fischer et al. (1979): D = 0.011 v²B²/(Y·U*), U* = √(g·Y·S) —
             // the CSH §4.2 coefficient model without the numerical-dispersion
             // correction (plan §2). Link-mean quantities, internal ft units:
-            //   A = V/L, v = |Q|/A, Y = midpoint depth, B = A/Y (mean width),
-            //   S = |conduit slope| floored.
+            //   A = V/L, v = |Q|/A, Y = midpoint depth, B = A/(Y·barrels) (mean
+            //   width of ONE barrel), S = |conduit slope| floored.
+            // Link volume and flow cover all barrels, so v needs no correction,
+            // but the width must be one barrel's: shear dispersion acts across
+            // a single barrel, and B enters squared — the total width of n
+            // barrels would inflate D by n².
             // A dry or stagnant conduit gets D = 0 (the physical limit).
             // Note D is unbounded above as Y → floor with v finite; that is
             // safe here because the implicit solve is unconditionally stable
@@ -864,7 +870,9 @@ void ArdEngine::updateDispersion(SimulationContext& ctx) {
                 if (a > k::kDryArea && y > kMinFischerDepth) {
                     const double vel = std::fabs(ctx.links.flow[ul]) / a;
                     if (vel > 0.0) {
-                        const double b_w = a / y;
+                        const double barrels = std::max(
+                            1.0, static_cast<double>(ctx.link_subtypes.conduits.barrels[ucr]));
+                        const double b_w = a / (y * barrels);
                         const double s =
                             std::max(std::fabs(ctx.link_subtypes.conduits.slope[ucr]), kMinSlope);
                         const double ustar = std::sqrt(constants::GRAVITY * y * s);
@@ -1455,8 +1463,10 @@ void ArdEngine::substep(SimulationContext& ctx, double dt_sub, double load_frac)
  * g = D A / (dx / 2), and c_n is the value at which the fluxes into the junction sum to zero, so
  * mass is conserved. The whole system is backward Euler and is solved without splitting: each
  * chain is reduced to its response to the interface values at its two ends (Thomas solves), and
- * the interface values follow from Jacobi sweeps on the junction balances, which are
- * diagonally dominant. For two conduits this is the ordinary face between two cells. The
+ * the interface values follow from the junction balances, a symmetric positive definite system
+ * solved by Jacobi-preconditioned conjugate gradients. Jacobi sweeps are not enough: their
+ * contraction factor tends to 1 as D dt / dx² grows, and interface values left short of the
+ * balance destroy mass. For two conduits this is the ordinary face between two cells. The
  * junction's own mixed store takes no part. Storage nodes, outfalls and dividers stay closed, as
  * do dry end cells, ends with D = 0 and junctions left with fewer than two open ends.
  */
@@ -1467,7 +1477,8 @@ void ArdEngine::coupledDispersion(double dt_sub) {
     const auto unc = static_cast<std::size_t>(nc);
     const auto unj = static_cast<std::size_t>(n_disp_junc_);
     // Per chain end: beta = dt g / V and g, zero when the end is closed.
-    static thread_local std::vector<double> beta_a, beta_b, g_a, g_b, lo, di, hi, dw, rhs, cn, num;
+    static thread_local std::vector<double> beta_a, beta_b, g_a, g_b, lo, di, hi, dw, rhs, cn, num,
+        ones, res, dir, adir;
     static thread_local std::vector<int> open_ends;
     const auto uch_n = static_cast<std::size_t>(nch);
     beta_a.assign(uch_n, 0.0);
@@ -1568,9 +1579,24 @@ void ArdEngine::coupledDispersion(double dt_sub) {
         }
     }
 
+    // Junction balances: sum over open ends of g (c_n - c_end) = 0, with
+    // c_end = p + q_self c_n + q_other c_other, p being the chain's response to its own content.
+    // Row j is rhs[j] c_j - sum g q_other c_other = sum g p. The diagonal weight 1 - q_self is
+    // formed as u + q_other, u being the chain's response to a unit content (the chain rows sum
+    // to 1 plus the end terms, so u + q_a + q_b = 1): the difference itself cancels to nothing
+    // once D dt / dx² is large.
+    ones.assign(npos, 1.0);
+    for (int ch = 0; ch < nch; ++ch) {
+        const auto uch = static_cast<std::size_t>(ch);
+        if (mesh_.chain_ptr[uch + 1] > mesh_.chain_ptr[uch])
+            solve(mesh_.chain_ptr[uch], mesh_.chain_ptr[uch + 1], ones);
+    }
     cn.assign(unj, 0.0);
     num.assign(unj, 0.0);
-    rhs.assign(unj, 0.0); // junction denominators, species independent
+    res.assign(unj, 0.0);
+    dir.assign(unj, 0.0);
+    adir.assign(unj, 0.0);
+    rhs.assign(unj, 0.0); // junction diagonal, species independent
     for (std::size_t ch = 0; ch < uch_n; ++ch) {
         const int b = mesh_.chain_ptr[ch], e = mesh_.chain_ptr[ch + 1];
         if (e <= b)
@@ -1579,55 +1605,86 @@ void ArdEngine::coupledDispersion(double dt_sub) {
         const bool loop = chain_ja_[ch] >= 0 && chain_ja_[ch] == chain_jb_[ch];
         if (g_a[ch] > 0.0)
             rhs[static_cast<std::size_t>(chain_ja_[ch])] +=
-                g_a[ch] * (1.0 - disp_qa_[ub] - (loop ? disp_qb_[ub] : 0.0));
+                g_a[ch] * (ones[ub] + (loop ? 0.0 : disp_qb_[ub]));
         if (g_b[ch] > 0.0)
             rhs[static_cast<std::size_t>(chain_jb_[ch])] +=
-                g_b[ch] * (1.0 - disp_qb_[ue] - (loop ? disp_qa_[ue] : 0.0));
+                g_b[ch] * (ones[ue] + (loop ? 0.0 : disp_qa_[ue]));
     }
+    // out = (junction matrix) x; the off-diagonal pair of a chain is symmetric.
+    const auto apply = [&](const std::vector<double>& x, std::vector<double>& out) {
+        for (std::size_t j = 0; j < unj; ++j)
+            out[j] = rhs[j] * x[j];
+        for (std::size_t ch = 0; ch < uch_n; ++ch) {
+            const int b = mesh_.chain_ptr[ch], e = mesh_.chain_ptr[ch + 1];
+            const int ja = chain_ja_[ch], jb = chain_jb_[ch];
+            if (e <= b || ja == jb || g_a[ch] <= 0.0 || g_b[ch] <= 0.0)
+                continue;
+            const auto ub = static_cast<std::size_t>(b), ue = static_cast<std::size_t>(e - 1);
+            const auto ua = static_cast<std::size_t>(ja), uj = static_cast<std::size_t>(jb);
+            out[ua] -= g_a[ch] * disp_qb_[ub] * x[uj];
+            out[uj] -= g_b[ch] * disp_qa_[ue] * x[ua];
+        }
+    };
+    const int max_iters = n_disp_junc_ + kJunctionExtraIters;
 
     for (int s = 0; s < ns; ++s) {
         const auto base = static_cast<std::size_t>(s) * unc;
-        double scale = 0.0;
-        for (std::size_t i = 0; i < npos; ++i) {
+        for (std::size_t i = 0; i < npos; ++i)
             disp_work_[i] = state_.cell_phi[base + static_cast<std::size_t>(mesh_.chain_cells[i])];
-            scale = std::max(scale, std::fabs(disp_work_[i]));
-        }
         for (int ch = 0; ch < nch; ++ch) {
             const auto uch = static_cast<std::size_t>(ch);
             if (mesh_.chain_ptr[uch + 1] > mesh_.chain_ptr[uch])
                 solve(mesh_.chain_ptr[uch], mesh_.chain_ptr[uch + 1], disp_work_);
         }
-        // Junction balances: sum over open ends of g (c_end - c_n) = 0, with
-        // c_end = p + q_self c_n + q_other c_other.
-        std::fill(cn.begin(), cn.end(), 0.0);
-        for (int it = 0; it < kMaxJunctionSweeps; ++it) {
-            std::fill(num.begin(), num.end(), 0.0);
-            double change = 0.0;
-            for (std::size_t ch = 0; ch < uch_n; ++ch) {
-                const int b = mesh_.chain_ptr[ch], e = mesh_.chain_ptr[ch + 1];
-                if (e <= b)
-                    continue;
-                const auto ub = static_cast<std::size_t>(b), ue = static_cast<std::size_t>(e - 1);
-                const int ja = chain_ja_[ch], jb = chain_jb_[ch];
-                const bool loop = ja >= 0 && ja == jb;
-                const double ca = (g_a[ch] > 0.0) ? cn[static_cast<std::size_t>(ja)] : 0.0;
-                const double cb = (g_b[ch] > 0.0) ? cn[static_cast<std::size_t>(jb)] : 0.0;
-                if (g_a[ch] > 0.0)
-                    num[static_cast<std::size_t>(ja)] +=
-                        g_a[ch] * (disp_work_[ub] + (loop ? 0.0 : disp_qb_[ub] * cb));
-                if (g_b[ch] > 0.0)
-                    num[static_cast<std::size_t>(jb)] +=
-                        g_b[ch] * (disp_work_[ue] + (loop ? 0.0 : disp_qa_[ue] * ca));
-            }
-            for (std::size_t j = 0; j < unj; ++j) {
-                if (rhs[j] <= 0.0)
-                    continue;
-                const double v_new = num[j] / rhs[j];
-                change = std::max(change, std::fabs(v_new - cn[j]));
-                cn[j] = v_new;
-            }
-            if (change <= kJunctionSweepTol * scale)
+        std::fill(num.begin(), num.end(), 0.0);
+        for (std::size_t ch = 0; ch < uch_n; ++ch) {
+            const int b = mesh_.chain_ptr[ch], e = mesh_.chain_ptr[ch + 1];
+            if (e <= b)
+                continue;
+            if (g_a[ch] > 0.0)
+                num[static_cast<std::size_t>(chain_ja_[ch])] +=
+                    g_a[ch] * disp_work_[static_cast<std::size_t>(b)];
+            if (g_b[ch] > 0.0)
+                num[static_cast<std::size_t>(chain_jb_[ch])] +=
+                    g_b[ch] * disp_work_[static_cast<std::size_t>(e - 1)];
+        }
+        // Start from the decoupled value num / rhs, then conjugate gradients preconditioned
+        // by the diagonal. A junction with no open end has rhs = num = 0 and stays at 0.
+        double norm_b = 0.0;
+        for (std::size_t j = 0; j < unj; ++j) {
+            cn[j] = (rhs[j] > 0.0) ? num[j] / rhs[j] : 0.0;
+            norm_b += num[j] * num[j];
+        }
+        apply(cn, adir);
+        double rz = 0.0, norm_r = 0.0;
+        for (std::size_t j = 0; j < unj; ++j) {
+            res[j] = num[j] - adir[j];
+            dir[j] = (rhs[j] > 0.0) ? res[j] / rhs[j] : 0.0;
+            rz += res[j] * dir[j];
+            norm_r += res[j] * res[j];
+        }
+        const double stop = kJunctionSolveTol * kJunctionSolveTol * norm_b;
+        for (int it = 0; it < max_iters && norm_r > stop && rz > 0.0; ++it) {
+            apply(dir, adir);
+            double curv = 0.0;
+            for (std::size_t j = 0; j < unj; ++j)
+                curv += dir[j] * adir[j];
+            if (!(curv > 0.0))
                 break;
+            const double alpha = rz / curv;
+            double rz_new = 0.0;
+            norm_r = 0.0;
+            for (std::size_t j = 0; j < unj; ++j) {
+                cn[j] += alpha * dir[j];
+                res[j] -= alpha * adir[j];
+                const double z = (rhs[j] > 0.0) ? res[j] / rhs[j] : 0.0;
+                rz_new += res[j] * z;
+                norm_r += res[j] * res[j];
+            }
+            const double ratio = rz_new / rz;
+            rz = rz_new;
+            for (std::size_t j = 0; j < unj; ++j)
+                dir[j] = ((rhs[j] > 0.0) ? res[j] / rhs[j] : 0.0) + ratio * dir[j];
         }
         for (std::size_t ch = 0; ch < uch_n; ++ch) {
             const int b = mesh_.chain_ptr[ch], e = mesh_.chain_ptr[ch + 1];
