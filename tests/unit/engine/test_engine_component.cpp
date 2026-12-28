@@ -213,6 +213,20 @@ std::string bytes(const fs::path& path) {
     return {std::istreambuf_iterator<char>(file), {}};
 }
 /**
+ * @brief Read a model file as text with LF line endings, for edits that match whole lines.
+ *
+ * On Windows a model has CRLF endings, from the checkout or from a text-mode stream that wrote
+ * it, and an anchor such as "KEY value\n" is not found in the file's bytes.
+ *
+ * @param[in] path Borrowed model path.
+ * @return Owned text without carriage returns.
+ */
+std::string deckText(const fs::path& path) {
+    auto text = bytes(path);
+    std::erase(text, '\r');
+    return text;
+}
+/**
  * @brief Find a component output by exact ID.
  *
  * Output lifetime follows the component/catalogue; no ownership transfer or state update occurs.
@@ -427,7 +441,7 @@ protected:
     void reaction() {
         // Wet link level pool: native TSS remains at Cinit=100 and X=2*TSS
         // is observable in the pipe. A zero-volume junction need not react.
-        auto text = bytes(model);
+        auto text = deckText(model);
         auto replace = [&](const std::string& from, const std::string& to) {
             const auto at = text.find(from);
             ASSERT_NE(at, std::string::npos);
@@ -687,7 +701,7 @@ TEST_F(EngineComponent, UncoupledNativeAndWrappedOutputAreByteIdentical) {
 #ifdef OPENSWMM_COMPONENT_2D_RESULTS
 namespace {
 void surfaceWaterModel(const fs::path& model) {
-    auto deck = bytes(model);
+    auto deck = deckText(model);
     deck.replace(deck.find("HEAT_TRANSPORT ON"), 17, "HEAT_TRANSPORT OFF\nIGNORE_QUALITY YES");
     std::ofstream(model) << deck << R"(
 [2D_OPTIONS]
@@ -1886,7 +1900,7 @@ class ManagedComponent : public EngineComponent,
 protected:
     void managedModel() {
         const auto [closure, lid, independent] = GetParam();
-        auto text = bytes("component_profiles/managed_sources.inp");
+        auto text = deckText("component_profiles/managed_sources.inp");
         if (lid) {
             const std::string from = "SINK 0 100 0";
             text.replace(text.find(from), from.size(), "SINK 0 .325 0");
@@ -1931,7 +1945,7 @@ class JointLidComponent : public EngineComponent,
 }
 TEST_P(JointLidComponent, NativeRichardsAquiferAcceptance) {
     const auto [closure, independent] = GetParam();
-    auto text = bytes("component_profiles/managed_sources.inp");
+    auto text = deckText("component_profiles/managed_sources.inp");
     const std::string from = "SINK 0 100 0";
     text.replace(text.find(from), from.size(), "SINK 0 .325 .024");
     text += "[LID_CONTROLS]\nStack NODE\nStack SURFACE 75 .1\n"
@@ -2104,7 +2118,7 @@ TEST_F(EngineComponent, SurfaceTransportRemainsRefusedBeforeCreatingRunOutputs) 
 
 TEST_F(EngineComponent, NativeSurfaceResultsBindingAddsWriterWhenModelHasNoOutputSlot) {
     surfaceWaterModel(model);
-    auto deck = bytes(model);
+    auto deck = deckText(model);
     const std::string outputLine = "OUTPUT_FILE authored-shared.h5\n";
     deck.erase(deck.find(outputLine), outputLine.size());
     std::ofstream(model) << deck;
@@ -2776,7 +2790,7 @@ S Garden 1 100 10 0 10 0
 }
 
 TEST_F(EngineComponent, NodeLidCatalogueRetainsRichardsModelAndSealedBottom) {
-    auto deck = bytes(model);
+    auto deck = deckText(model);
     deck.replace(deck.find("FLOW_ROUTING KINWAVE"), 19, "FLOW_ROUTING DYNWAVE");
     deck.replace(deck.find("HEAT_TRANSPORT ON"), 17, "HEAT_TRANSPORT OFF");
     std::ofstream(model) << deck;
@@ -2896,7 +2910,7 @@ Tailwater 0:10 13
 }
 
 TEST_F(EngineComponent, SiProjectBoundaryCataloguePreservesProjectSignals) {
-    auto deck = bytes(model);
+    auto deck = deckText(model);
     deck.replace(deck.find("FLOW_UNITS CFS"), 14, "FLOW_UNITS CMS");
     std::ofstream(model) << deck << R"(
 [2D_OPTIONS]
@@ -2957,7 +2971,7 @@ Pump 0:00 .001
 Pump 0:10 -.001
 )";
     const std::string longSeries(300, 'P');
-    auto deck = bytes(model);
+    auto deck = deckText(model);
     for (std::size_t pos = 0; (pos = deck.find("Pump", pos)) != std::string::npos;
          pos += longSeries.size())
         deck.replace(pos, 4, longSeries);
