@@ -11,6 +11,15 @@ install(TARGETS openswmm_model_component LIBRARY DESTINATION lib/hydrocouple/com
 configure_file(org.hydrocouple.openswmm.model.workflow.json
     "${CMAKE_BINARY_DIR}/components/org.hydrocouple.openswmm.model.workflow.json" COPYONLY)
 install(FILES org.hydrocouple.openswmm.model.workflow.json DESTINATION lib/hydrocouple/components)
+# A multi-configuration generator (the Windows presets) builds each plugin into
+# components/<configuration>, so the files that must sit beside a plugin are copied there too.
+get_property(_components_per_configuration GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(_components_per_configuration)
+    add_custom_command(TARGET openswmm_model_component POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_BINARY_DIR}/components/org.hydrocouple.openswmm.model.workflow.json"
+            "$<TARGET_FILE_DIR:openswmm_model_component>")
+endif()
 
 # Generic component; the existing FVQual module remains independently available.
 add_library(openswmm_engine_component MODULE OpenSWMMEngineComponent.cpp)
@@ -44,6 +53,12 @@ openswmm_write_component_manifest(
     OUTPUTS "outfall-discharge@point" "node-surface-water-exchange@point"
     DIRECTORY "${CMAKE_BINARY_DIR}/components"
     INSTALL_DESTINATION lib/hydrocouple/components)
+if(_components_per_configuration)
+    add_custom_command(TARGET openswmm_engine_component POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_BINARY_DIR}/components/org.hydrocouple.openswmm.engine.hydrocouple-component.json"
+            "$<TARGET_FILE_DIR:openswmm_engine_component>")
+endif()
 
 # Optional collective service contract; no HydroCoupleSDK dependency.
 install(FILES "${PROJECT_SOURCE_DIR}/include/openswmm/components/openswmm_component_recovery.h"

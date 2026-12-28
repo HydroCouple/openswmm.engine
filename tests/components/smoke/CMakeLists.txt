@@ -40,8 +40,11 @@ function(_hc_smoke NAME ID MODE OUTDIR)
     set_target_properties(${NAME} PROPERTIES
         CXX_STANDARD 20
         CXX_STANDARD_REQUIRED ON
-        LIBRARY_OUTPUT_DIRECTORY ${OUTDIR}
-        RUNTIME_OUTPUT_DIRECTORY ${OUTDIR})
+        # A multi-configuration generator (the Windows presets) appends the configuration's name
+        # to an output folder that holds no generator expression, and the loader does not look
+        # there. $<1:...> is such an expression and changes nothing else.
+        LIBRARY_OUTPUT_DIRECTORY $<1:${OUTDIR}>
+        RUNTIME_OUTPUT_DIRECTORY $<1:${OUTDIR}>)
 endfunction()
 
 _hc_smoke(hc_smoke_next       org.hydrocouple.openswmm.test.smoke.next       0 ${_next_dir})
