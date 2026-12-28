@@ -371,12 +371,14 @@ jobs:
         # plugin even if a default ever flips: VCPKG_MANIFEST_FEATURES "2d;gpu"
         # pulls Kokkos; OPENSWMM_BUILD_GPU_PLUGIN=ON (omp backend) builds the
         # plugin (find_package(Kokkos REQUIRED) fails configure if Kokkos is
-        # absent).
+        # absent). OPENSWMM_WITH_HYDROCOUPLE=ON (vcpkg feature "hydrocouple") builds
+        # the HydroCouple components into lib/hydrocouple/components.
         run: >
           cmake
           --preset=${{ matrix.cmake_preset }}
           -B build-${{ matrix.vcpkg_triplet }}
-          -DVCPKG_MANIFEST_FEATURES="2d;gpu"
+          -DVCPKG_MANIFEST_FEATURES="2d;gpu;hydrocouple"
+          -DOPENSWMM_WITH_HYDROCOUPLE=ON
           -DOPENSWMM_BUILD_GPU_PLUGIN=ON
           -DOPENSWMM_GPU_BACKEND=omp
           -DOPENSWMM_BUILD_TESTS=OFF
@@ -389,6 +391,13 @@ jobs:
 
       - name: Build and package
         run: cmake --build build-${{ matrix.vcpkg_triplet }} --target package --config Release
+
+      # The HydroCouple components, the engine library and what it needs, as one flat .zip in
+      # build-<triplet>/hydrocouple-component: for a host that has no engine (Composer) and for
+      # the HydroCouple Registry. In a folder of its own, so the *.zip globs below still name
+      # the engine archive alone.
+      - name: Package the HydroCouple components
+        run: cmake --build build-${{ matrix.vcpkg_triplet }} --target hydrocouple_component_archive --config Release
 
       # Signs and notarizes the zip when the `release` environment holds the secrets. Before the
       # checks below, so they test the files that ship.
@@ -428,6 +437,7 @@ jobs:
           fi
           export CODESIGN_IDENTITY
           bash scripts/sign_macos_archive.sh build-${{ matrix.vcpkg_triplet }}/*.zip
+          bash scripts/sign_macos_archive.sh build-${{ matrix.vcpkg_triplet }}/hydrocouple-component/*.zip
 
       # Gate: fail if the Kokkos GPU plugin did not build (silent Kokkos-default
       # regression); this catches a plugin that configured but failed to
@@ -506,6 +516,20 @@ jobs:
           py=python3; [ "$RUNNER_OS" = Windows ] && py=python
           "$py" scripts/check_gpu_plugin_contract.py build-${{ matrix.vcpkg_triplet }}/*.zip --require omp --require cuda
 
+      - name: Verify the package carries the HydroCouple components
+        shell: bash
+        run: |
+          set -euo pipefail
+          listing=$(cmake -E tar tf build-${{ matrix.vcpkg_triplet }}/*.zip | tr -d '\r')
+          for name in openswmm_engine_component openswmm_model_component \
+                      org.hydrocouple.openswmm.engine.hydrocouple-component.json \
+                      org.hydrocouple.openswmm.model.workflow.json; do
+            if ! grep -q "lib/hydrocouple/components/[^/]*$name" <<<"$listing"; then
+              echo "::error::the engine archive has no lib/hydrocouple/components/*$name*"; exit 1
+            fi
+          done
+          ls -l build-${{ matrix.vcpkg_triplet }}/hydrocouple-component/*.zip
+
       - name: Upload release artifacts
         uses: actions/upload-artifact@v5
         with:
@@ -513,6 +537,7 @@ jobs:
           path: |
             build-${{ matrix.vcpkg_triplet }}/*.tar.gz
             build-${{ matrix.vcpkg_triplet }}/*.zip
+            build-${{ matrix.vcpkg_triplet }}/hydrocouple-component/*.zip
 
       # One hydrocouple-component.json per built-in I/O plugin, for the HydroCouple Registry to
       # read from the release. They say the same on every platform, so one build's copies are
@@ -523,6 +548,93 @@ jobs:
         with:
           name: release-component-manifests
           path: build-${{ matrix.vcpkg_triplet }}/component-manifests/*.hydrocouple-component.json
+          if-no-files-found: error
+
+  # ──────────────────────────────────────────────────────────────────────
+  #  HydroCouple component archives — each one on a machine that never built the
+  #  engine, so nothing but the archive can supply a library. The host program
+  #  is built there without the engine, and it runs examples/hydrocouple/
+  #  split-water from the unpacked files with an empty environment. A `needs:`
+  #  of `release`, so an archive that cannot be loaded blocks the release.
+  # ──────────────────────────────────────────────────────────────────────
+  component-archives:
+    name: "HydroCouple component archive (${{ matrix.os }})"
+    needs: build
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            vcpkg_triplet: x64-linux
+          # Not the macOS the arm64 archive was built on.
+          - os: macos-15
+            vcpkg_triplet: arm64-osx
+          - os: macos-15-intel
+            vcpkg_triplet: x64-osx
+          - os: windows-2025
+            vcpkg_triplet: x64-windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Download the release files
+        uses: actions/download-artifact@v5
+        with:
+          name: release-${{ matrix.vcpkg_triplet }}
+          path: release
+
+      - name: Build the host program, without the engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S tests/components/installed_host -B host-build
+          cmake --build host-build --config Release
+
+      - name: Run split-water from the unpacked archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          py=python3; host=host-build/component_installed_host
+          if [ "$RUNNER_OS" = Windows ]; then py=python; host=$host.exe; fi
+          "$py" scripts/check_hydrocouple_component_archive.py \
+            --archive release/hydrocouple-component/*.zip --host "$host" \
+            --composition examples/hydrocouple/split-water/composition.json \
+            --output component-archive-check
+
+  # The manifest the HydroCouple Registry reads from the release: the component's own, with the
+  # address, SHA-256, size, platform, processor and toolchain of each archive. After the check
+  # above, so it never lists an archive that did not load. On a run that is not a tag the
+  # addresses name no release; the file is then only a rehearsal.
+  component-manifest:
+    name: HydroCouple component manifest
+    needs: [build, component-archives]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Download the release files
+        uses: actions/download-artifact@v5
+        with:
+          pattern: release-*
+          path: dist
+
+      - name: Write the manifest
+        run: >
+          python3 scripts/hydrocouple_component_manifest.py --archives dist
+          --url-base "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}"
+          --output manifest
+
+      - name: Upload the manifest
+        uses: actions/upload-artifact@v5
+        with:
+          name: release-hydrocouple-component-manifest
+          path: manifest/*.hydrocouple-component.json
           if-no-files-found: error
 
   # ──────────────────────────────────────────────────────────────────────
@@ -1194,7 +1306,7 @@ jobs:
   release:
     name: Create GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, test, wheels, gpu-omp-wheels, sdist, wheel-smoke, python-contracts]
+    needs: [build, component-archives, component-manifest, test, wheels, gpu-omp-wheels, sdist, wheel-smoke, python-contracts]
     runs-on: ubuntu-latest
     permissions:
       contents: write

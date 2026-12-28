@@ -130,6 +130,16 @@ retroactive.
   `test_engine_component_installed` installs the build, moves the installed tree, and runs
   `examples/hydrocouple/split-water` from the moved tree with a host that does not link the
   engine and with an empty environment.
+- **Releases carry the HydroCouple components.** The engine archives are built with
+  `OPENSWMM_WITH_HYDROCOUPLE=ON` and hold `lib/hydrocouple/components`. Each platform also gets
+  `openswmm-engine-hydrocouple-component-<version>-<os>-<arch>.zip` (build target
+  `hydrocouple_component_archive`): one flat folder with the two components, the engine library
+  and the libraries it needs, the component's manifest as `hydrocouple-component.json`,
+  `engine-abi.json` and the licence, for a host that has no engine of its own and for the
+  HydroCouple Registry. `deployment.yml` unpacks each archive on a machine that never built the
+  engine and runs `split-water` from it, then writes
+  `org.hydrocouple.openswmm.engine.hydrocouple-component.json` with each archive's address,
+  SHA-256, size and toolchain; the release waits for both. The Python wheels are unchanged.
 - **The 2D surface can be driven by wind (`[2D_OPTIONS] WIND_STRESS YES`).** A 10 m wind, read
   from two `[TIMESERIES]` (speed in `WIND_SPEED_UNITS`; the bearing it blows from, interpolated on
   the shorter arc), adds the surface stress ρa·Cd·|W|·W/ρw to the FULL_SWE cell momentum (and the
