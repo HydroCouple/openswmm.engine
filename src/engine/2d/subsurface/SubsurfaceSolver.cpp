@@ -703,10 +703,17 @@ void SubsurfaceSolver::refreshCellBound(int i, const MeshData& mesh, const Inert
     }
     const auto closure = static_cast<GwClosure>(state_.closure[u]);
     const double Sy = specificYield(u, p, state_.theta_s[u], L, closure, nullptr);
-    const double den = sumT + lin;
     double dt_g = 1.0e30;
-    if (den > kTiny)
+    if (closure == GwClosure::SIGMA && options_.moving_layers) {
+        // The soil just above the table is nearly full, so water moving sideways moves the table
+        // much farther than the yield of a column at rest says.
+        constexpr double quick_yield = 1.0e-3;
+        const double rate = sumT / std::min(quick_yield, Sy) + lin / Sy;
+        if (rate > kTiny)
+            dt_g = options_.c_gw * A / rate;
+    } else if (const double den = sumT + lin; den > kTiny) {
         dt_g = options_.c_gw * A * Sy / den;
+    }
 
     // --- Δt_u: the column's own bound --------------------------------
     double dt_u = 1.0e30;

@@ -2508,6 +2508,50 @@ TEST(Aquifer2D, MovingLayersFollowThePondAndBalance) {
     finish(r);
 }
 
+TEST(Aquifer2D, MovingLayersSpreadAMoundWithoutOvershoot) {
+    // A mound in loam under 1.5 m cells. The soil just above the table is nearly full, so the
+    // tables move far on little water: they must stay in the range they started in.
+    constexpr int side = 10;
+    std::ostringstream vertices, triangles, heads;
+    for (int j = 0; j <= side; ++j)
+        for (int i = 0; i <= side; ++i)
+            vertices << 1.5 * i << ' ' << 1.5 * j << " -10\n";
+    for (int j = 0, cell = 1; j < side; ++j)
+        for (int i = 0; i < side; ++i) {
+            const int p = j * (side + 1) + i;
+            triangles << p << ' ' << p + 1 << ' ' << p + side + 2 << " 0.03 0\n"
+                      << p << ' ' << p + side + 2 << ' ' << p + side + 1 << " 0.03 0\n";
+            const bool mound = i >= 3 && i < 7 && j >= 3 && j < 7;
+            for (int k = 0; k < 2; ++k)
+                heads << "CELL " << cell++ << " 10.4 5 .43 .078 3.6 N 1.56 HG0 "
+                      << (mound ? 3.5 : 3.0) << "\n";
+        }
+    auto body = deck("[2D_AQUIFER_OPTIONS]\nGW_CLOCK INDEPENDENT\nCLOSURE SIGMA\n"
+                     "SOIL_CHAR VAN_GENUCHTEN\nSIGMA_LAYERS MOVING\nM_LAYERS 8\n[2D_AQUIFER]\n" +
+                         heads.str(),
+                     "", 0.0);
+    const auto from = body.find("[2D_VERTICES]"), to = body.find("[2D_INFILTRATION_DEFAULTS]");
+    body.replace(from, to - from,
+                 "[2D_VERTICES]\n" + vertices.str() + "\n[2D_TRIANGLES]\n" + triangles.str() +
+                     "\n");
+    auto r = openDeck("moving-mound", body);
+    ASSERT_TRUE(r.opened) << swmm_get_last_error_msg(r.e);
+    ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(r.e, 0), SWMM_OK);
+    r.started = true;
+    const auto& s = r.eng->surfaceRouter2D().subsurface().state();
+    double elapsed = 0, low = 1e9, high = -1e9;
+    while (swmm_engine_step(r.e, &elapsed) == SWMM_OK && elapsed > 0) {
+        const auto [least, most] = std::minmax_element(s.hg.begin(), s.hg.end());
+        low = std::min(low, *least);
+        high = std::max(high, *most);
+    }
+    EXPECT_GT(low, 3.0 - 1e-3);
+    EXPECT_LT(high, 3.5 + 1e-3);
+    EXPECT_NEAR(s.continuityResidual(), 0., 1e-9);
+    finish(r);
+}
+
 TEST(Aquifer2D, AutoBaseStepIsFinerWhenANodeBedExchanges) {
     // GW_BASE_STEP AUTO: 0.125 s with an exchanging node bed, 1 s otherwise,
     // and an authored value always wins. Only the authored value is written.
