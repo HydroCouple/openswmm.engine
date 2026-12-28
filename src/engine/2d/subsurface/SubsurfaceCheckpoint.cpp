@@ -197,7 +197,7 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model,
             a.fixed(s.sigma_growth);
         }
         if (o.implicit_solver) { // absent for CLOCK, so its checkpoints restore
-            std::string solver = "IMPLICIT";
+            std::string solver = "IMPLICIT v2";
             double tolerance = o.tolerance, step = o.maxStep();
             a(solver, tolerance, step);
         }
@@ -820,7 +820,7 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model,
             auto& i = *implicit_;
             a(i.time, i.planned, i.step, i.binned, i.sampled, i.published, i.solves, i.passes,
               i.iterations, i.halvings, i.largest_miss);
-            a.fixed(i.taken, i.pipe_head, i.contact, i.storage);
+            a.fixed(i.taken, i.table, i.given, i.open, i.along, i.contact, i.storage);
             a.sequence(
                 intake_front_,
                 [&](auto& f) { a(f.time, f.head, f.until, f.base, f.slope, f.total, f.pond); },

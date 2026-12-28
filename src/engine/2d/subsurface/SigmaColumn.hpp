@@ -170,6 +170,9 @@ struct ColumnStep {
     /// Moving layers: the water the saturated zone gains falls by `table_pull` (1/s) times the
     /// height of the table (m of saturated soil, at the end of each piece) over `table_ref`.
     double table_pull = 0.0, table_ref = 0.0;
+    /// Moving layers: a table that rises has to fill the soil it rises into (GW_SOLVER IMPLICIT).
+    /// Without it a small rise can be taken for a third of a metre; the clock is as released.
+    bool rise_fills = false;
     double external = 0.0; ///< out, moving layers: water (m) gained that way over the step
     // ---- out ----
     double f_top = 0.0;     ///< accepted top flux (m/s) — `q_in` after rejection

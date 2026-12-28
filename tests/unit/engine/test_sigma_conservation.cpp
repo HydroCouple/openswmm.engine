@@ -1094,6 +1094,52 @@ TEST(SigmaMovingColumn, ATableDrawnFastAtAManholeFallsAsFineRichardsSays) {
             }
 }
 
+TEST(SigmaMovingColumn, ALittlePipeWaterDoesNotLiftTheTableAcrossAThickLayer) {
+    // A column over a manhole that has been draining it and turns round: 0.19 mm come in below
+    // in five minutes while a pond infiltrates. The soil above the table needs about that much to
+    // fill 5 cm; without rise_fills the table went up by 0.36 m.
+    const soil::Params p = bellingeSoil();
+    constexpr double zs = 5., length = 2.2906343431099305, dt = 293.887;
+    const auto rise = [&](int parts, bool fills) {
+        std::vector<double> theta{.40992553745186827, .39409100449215478, .37268599542838193,
+                                  .35023215514289507, .3117807291496843,  .30282835015056819,
+                                  .32186304018929074, .3713692463675054},
+            edge{.019652689478410375, .026642986566883336, .030289136507398898, .033950333507314835,
+                 .047734736248301275, .12210653772961283,  .4397664607564547,   1.},
+            slope{1., 1., 1., 1., 1., .47451289551941417, .90767886330005798, .80537251562635315};
+        const auto water = [&](double L) {
+            double sum = p.theta_s * (zs - L), above = 0.;
+            for (int j = 0; j < 8; ++j)
+                sum += theta[j] * (edge[j] - std::exchange(above, edge[j])) * L;
+            return sum;
+        };
+        const double before = water(length);
+        double L = length, table = zs - L, in = 0.;
+        for (int k = 0; k < parts; ++k) {
+            sigma::ColumnStep st;
+            st.L_old = L;
+            st.dt = dt / parts;
+            st.q_in = 1.6736136523303368e-06;
+            st.pond = .0078394844498125924;
+            st.table_pull = 3.1135119715632352e-07;
+            st.table_ref = 2.7109888556783268;
+            st.rise_fills = fills;
+            double deep = 0.;
+            EXPECT_TRUE(sigma::advanceMoving(p, theta.data(), edge.data(), slope.data(), 8, zs,
+                                             .00018587182955643271 / parts, deep, st, table));
+            L = zs - table;
+            in += st.external + st.f_top * st.dt;
+        }
+        EXPECT_NEAR(water(L) - before, in, 1e-9);
+        return length - L;
+    };
+    EXPECT_GT(rise(1, false), .3); // the fault, kept for the clock's released results
+    const double once = rise(1, true), fine = rise(30, true);
+    EXPECT_GT(once, 0.);
+    EXPECT_LT(once, .06);
+    EXPECT_NEAR(once, fine, .04);
+}
+
 TEST(SigmaLayerTransport, ReusedWorkspaceRetainsFreshPartialOutputsAfterRefusal) {
     LayerTransportScratch scratch;
     const auto same = [](const LayerTransportResult& a, const LayerTransportResult& b) {

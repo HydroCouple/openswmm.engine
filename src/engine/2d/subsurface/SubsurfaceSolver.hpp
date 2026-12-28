@@ -1560,6 +1560,7 @@ private:
     std::optional<GwImplicitState> implicit_;
     void prepareImplicit(double epoch);
     void deliverNodeExchange(const NodeData& nodes, double end, bool all);
+    double bedConductance(const GwNodeBed& bed) const;
     double bedOutflow(int cell, std::size_t bed, double head, double& slope) const;
     bool solveImplicit(double to, int& passes);
     void solveHeads();

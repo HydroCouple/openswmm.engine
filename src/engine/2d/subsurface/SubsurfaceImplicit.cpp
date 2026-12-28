@@ -59,8 +59,12 @@ void SubsurfaceSolver::prepareImplicit(double epoch) {
     s.step = std::min(options_.maxStep(), kShortestStep);
     s.taken.assign(n, 0.);
     s.node_out.assign(node_beds_.size(), 0.);
-    s.pipe_head.assign(node_beds_.size(), 0.);
-    s.contact.assign(node_beds_.size(), 0.);
+    s.node_new.assign(node_beds_.size(), 0.);
+    for (auto* v : {&s.given, &s.open, &s.along, &s.contact})
+        v->assign(node_beds_.size(), 0.);
+    s.table.resize(n);
+    for (std::size_t i = 0; i < n; ++i)
+        s.table[i] = state_.z_bed[i] + state_.hg[i];
     s.binned = s.sampled = s.published = epoch;
     s.storage.resize(n);
     for (std::size_t i = 0; i < n; ++i)
@@ -99,9 +103,10 @@ void SubsurfaceSolver::prepareImplicit(double epoch) {
     implicit_.emplace(std::move(s));
 }
 
-// Each bed hands its node what the last step drew, evenly until the next step is due. Water the
-// step took from the node beyond what the node can spare stays owed (nacc) and the next step
-// takes it out of the cell again.
+// Each bed exchanges with its node as the routing goes: by the pipe's head now and a predicted
+// table, which moves with the flow by the cell's measured response, and never more than the node
+// can spare. What the last step owed the node (nacc) goes with it, evenly until the next step is
+// due; what the node cannot supply of that, the next step takes out of the cell again.
 void SubsurfaceSolver::deliverNodeExchange(const NodeData& nodes, double end, bool all) {
     perf::ProcessTimer timer(perf::ProcessPhase::gw_node_exchange);
     auto& s = *implicit_;
@@ -115,18 +120,46 @@ void SubsurfaceSolver::deliverNodeExchange(const NodeData& nodes, double end, bo
         const auto ni = static_cast<std::size_t>(bed.node);
         if (bed.cell < 0 || ni >= nodes.invert_elev.size())
             continue;
-        s.contact[b] = nodes.invert_elev[ni] * l12 - bed.dC;
-        s.pipe_head[b] += (nodes.invert_elev[ni] + nodes.depth[ni]) * l12 * dt;
-        double vol = -state_.nacc[b] * share; // m3, + to the node
+        const auto u = static_cast<std::size_t>(bed.cell);
+        const double contact = nodes.invert_elev[ni] * l12 - bed.dC;
+        const double pipe = (nodes.invert_elev[ni] + nodes.depth[ni]) * l12;
+        const double cond = bedConductance(bed), holds = s.storage[u] * state_.area[u];
+        const double bottom = state_.z_bed[u];
+        double& table = s.table[u];
+        s.contact[b] = contact;
+        double live = 0.; // m3, + to the node
+        bool follows = false;
+        if (dt > 0.) {
+            follows = table >= contact;
+            live = cond * (std::max(table, contact) - pipe) * dt /
+                   (follows ? 1. + cond * dt / holds : 1.);
+            // Not more than the aquifer holds, or has room for.
+            const double most = (table - bottom) * holds,
+                         least = -std::max(0., bottom + state_.zs[u] - table) * holds;
+            follows = follows && live <= most && live >= least;
+            live = std::clamp(live, least, most);
+        }
+        double owed = -state_.nacc[b] * share, vol = live + owed; // m3, + to the node
         if (vol < 0.) {
             const double held = std::max(0., nodes.volume[ni]) * v12;
             const double spare =
                 std::max(0., held - node_drawn_gw_[ni]) + std::max(0., nodes.inflow[ni]) * v12 * dt;
-            vol = std::max(vol, -spare);
+            if (vol < -spare) {
+                vol = -spare;
+                live = std::clamp(live, vol, std::max(0., live));
+                owed = vol - live;
+                follows = false;
+            }
             node_drawn_gw_[ni] += std::min(-vol, std::max(0., held - node_drawn_gw_[ni]));
             bed_recharge_vol_[b] -= vol;
         }
-        state_.nacc[b] += vol;
+        table -= live / holds;
+        s.given[b] += live;
+        if (follows) {
+            s.open[b] += dt;
+            s.along[b] += table * dt;
+        }
+        state_.nacc[b] += owed;
         bed_exchange_cum_[b] += vol;
         node_exchange_vol_[ni] += vol;
     }
@@ -147,10 +180,8 @@ void SubsurfaceSolver::advanceImplicit(double end, SurfaceStateData& surface, bo
         s.binned = end;
     }
     if (due && end > s.time) {
-        const double whole = end - s.time;
-        for (double& h : s.pipe_head)
-            h /= whole; // the mean over the step
-        double h = whole;
+        s.window = end - s.time;
+        double h = s.window;
         while (s.time < end) {
             if (h > end - s.time - slack)
                 h = end - s.time;
@@ -167,7 +198,10 @@ void SubsurfaceSolver::advanceImplicit(double end, SurfaceStateData& surface, bo
                 s.step = std::min(options_.maxStep(), 2. * s.step);
         }
         s.bins.clear();
-        std::fill(s.pipe_head.begin(), s.pipe_head.end(), 0.);
+        for (auto* v : {&s.given, &s.open, &s.along, &s.node_new})
+            std::fill(v->begin(), v->end(), 0.);
+        for (int i : s.cells)
+            s.table[i] = state_.z_bed[i] + state_.hg[i];
         s.planned = (std::floor((end + slack) / s.step) + 1.) * s.step;
         if (finish && surface.nodes_1d)
             deliverNodeExchange(*surface.nodes_1d, end, true); // no later step will
@@ -182,21 +216,26 @@ void SubsurfaceSolver::advanceImplicit(double end, SurfaceStateData& surface, bo
     }
 }
 
-// Outflow (m3/s) of a cell through one bed at table elevation `head`, and its slope. A table under
-// the bed's contact does not change the leakage (sampleNodeExchange's law).
+// Conductance of a bed, m2/s (sampleNodeExchange's law).
+double SubsurfaceSolver::bedConductance(const GwNodeBed& bed) const {
+    const auto u = static_cast<std::size_t>(bed.cell);
+    return (bed.Kc > 0. && bed.dC > 0.)
+               ? bed.Kc * bed.area / bed.dC
+               : state_.Ks[u] * bed.area / std::max(.5 * state_.zs[u], 1e-12);
+}
+
+// Outflow (m3/s) of a cell through one bed at table elevation `head`, and its slope: what the node
+// was given, and what a table other than the predicted one changes. A table under the bed's contact
+// does not change the leakage.
 double SubsurfaceSolver::bedOutflow(int cell, std::size_t b, double head, double& slope) const {
-    const auto& bed = node_beds_[b];
-    const auto u = static_cast<std::size_t>(cell);
-    const double cond = (bed.Kc > 0. && bed.dC > 0.)
-                            ? bed.Kc * bed.area / bed.dC
-                            : state_.Ks[u] * bed.area / std::max(.5 * state_.zs[u], 1e-12);
-    const double pipe = implicit_->pipe_head[b];
-    const double contact = implicit_->contact[b];
+    const auto& s = *implicit_;
+    const double rate = s.given[b] / s.window;
     slope = 0.;
-    if (!(state_.hg[u] > 0.) && head > pipe)
-        return 0.; // nothing to draw
-    slope = head >= contact ? cond : 0.;
-    return head >= contact ? cond * (head - pipe) : std::min(0., cond * (contact - pipe));
+    if (!(state_.hg[static_cast<std::size_t>(cell)] > 0.) || !(s.open[b] > 0.))
+        return rate;
+    const double cond = bedConductance(node_beds_[b]) * s.open[b] / s.window;
+    slope = head >= s.contact[b] ? cond : 0.;
+    return rate + cond * (std::max(head, s.contact[b]) - s.along[b] / s.open[b]);
 }
 
 // Solve every cell from its own last time to `to`, on copies. True when flows and columns agree
@@ -224,7 +263,7 @@ bool SubsurfaceSolver::solveImplicit(double to, int& passes) {
                 pending += edges_->cell_sign[k] > 0 ? state_.eacc_L[e] : state_.eacc_R[e];
         }
         for (const auto b : cell_beds_[i])
-            pending -= state_.nacc[b];
+            pending -= state_.nacc[b] + s.node_new[b];
         s.fixed[r] = pending / state_.area[i];
         s.mean[r] = s.head[r] = state_.z_bed[i] + state_.hg[i];
         s.result[r].solved = s.result[r].idle = s.result[r].awake = false;
@@ -432,6 +471,7 @@ double SubsurfaceSolver::advanceImplicitCell(std::size_t r, double to) {
         st.wilting_suction = options_.wilting_suction;
         st.table_pull = pull;
         st.table_ref = s.head[r] - state_.z_bed[u];
+        st.rise_fills = true;
         double deep = state_.c_loss[u] * table / zs, height = 0.;
         if (sigma::advanceMoving(p, theta.data(), edge.data(), slope.data(), m, zs, external, deep,
                                  st, height)) {
@@ -532,6 +572,7 @@ void SubsurfaceSolver::bookImplicit(double to, double end, SurfaceStateData& sur
             double slope = 0.;
             s.node_out[b] = dt * bedOutflow(s.cells[r], b, s.head[r], slope);
         }
+    s.part = dt / s.window;
     accumulators_pending_ = true;
     std::vector<int> ids;
     ids.reserve(s.cells.size());

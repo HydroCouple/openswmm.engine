@@ -2194,12 +2194,14 @@ std::string SubsurfaceSolver::nodeWaterBudget(int cell, double interval,
 double SubsurfaceSolver::gatherNode(int i) noexcept {
     double v = 0.0;
     if (implicit_) {
-        // What the shared step drew, plus what the node could not supply. The draw stays in nacc,
-        // owed to the node (deliverNodeExchange).
+        // What the shared step drew, plus what the node could not supply. What the node was not
+        // given of the draw during the step stays in nacc (deliverNodeExchange).
         for (const auto b : cell_beds_[i]) {
             const double drawn = implicit_->node_out[b];
-            v += state_.nacc[b] + drawn;
-            state_.nacc[b] = -drawn;
+            double& fresh = implicit_->node_new[b];
+            v += state_.nacc[b] + fresh + drawn;
+            fresh += drawn - implicit_->given[b] * implicit_->part;
+            state_.nacc[b] = -fresh;
         }
         return v;
     }
@@ -3889,6 +3891,11 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
                     book(state_.led_deep, -deep);
                     external += deep / A;
                     short_volume -= deep;
+                    if (implicit_) { // its flows are booked on both sides: the cell owes the rest
+                        state_.table_owed[u] -= short_volume;
+                        external += short_volume / A;
+                        short_volume = 0.;
+                    }
                     const double node =
                         std::min(short_volume, std::max(0.0, state_.qnode_last[u] * dt));
                     if (node > 0) {

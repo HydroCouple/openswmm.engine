@@ -48,6 +48,7 @@ constexpr int kNewton = 40;
 constexpr double kFollows =
     0.7; ///< a table movement that halving the piece leaves above this is sudden
 constexpr double kShortest = 0.1; ///< s, shortest piece of an update
+constexpr double kFills = 1.0;    ///< s, shortest piece whose rise has to be solved with storage
 constexpr double kFirst = 60.0;   ///< s, first piece of an update that brings water to the ground
 constexpr double kStill = 0.02;   ///< layers this close to their place (of a thickness) stay
 
@@ -527,15 +528,19 @@ struct Column {
     double pull = 0.0, ref = 0.0,
            left = 0.0; ///< outflow = given + pull (table - ref); its last value
     int solves = 0, iterations = 0;
+    bool fills = false; ///< ColumnStep::rise_fills
 };
 } // namespace
 
 /// solvePiece() for a table that moves far on little water: the layers stay where they are and the
 /// head at the old table is the last unknown. Below it the soil stands in hydrostatic balance, so
 /// that head is also how far the table falls, and a head above zero means that it rose. Nothing is
-/// carried across the layers' edges, and all that is stored rises with the heads.
+/// carried across the layers' edges, and all that is stored rises with the heads. With `fills` a
+/// table that rises fills what soil in hydrostatic balance lacks over that height, as one that
+/// falls drains it; that holds within the bottom layer, and false is returned beyond it.
 static bool solveStanding(const Soil& s, double full, double* edge, double* slope, int m, double zs,
-                          double h, double offered, double et, double given_below, Column& c) {
+                          double h, double offered, double et, double given_below, Column& c,
+                          bool fills) {
     double below = given_below;
     Work& k = work();
     const double L = c.L;
@@ -599,10 +604,10 @@ static bool solveStanding(const Soil& s, double full, double* edge, double* slop
                 k.high[j] = s.span * at.base * d;
         }
         k.mid[0] -= h * by_u0;
-        const double base = k.head[m], x = std::max(0.0, -base);
+        const double base = k.head[m], x = fills ? std::fabs(base) : std::max(0.0, -base);
         below = given_below + c.pull * (zs - L + base - c.ref);
         const auto sat = s.t->at(0, x / s.length);
-        k.miss[m] = -s.span * (x - sat.sum * s.length) + h * below;
+        k.miss[m] = std::copysign(s.span * (x - sat.sum * s.length), base) + h * below;
         k.mid[m] = s.span * (1.0 - sat.rate) + 1.0e-13 + h * c.pull;
         for (int j = 1; j <= m; ++j) {
             const double u = k.head[j - 1], v = k.head[j], run = centre(j) - centre(j - 1);
@@ -675,16 +680,16 @@ static bool solveStanding(const Soil& s, double full, double* edge, double* slop
         start();
         evaluate(g);
         const double ask = excess;
-        if (ask > 0.0) {
+        if (ask > 0.0 || fills) {
             double x = s.length * 1.0e-3;
             for (int i = 0; i < 60; ++i) {
                 const auto sat = s.t->at(0, x / s.length);
                 const double gives = s.span * (x - sat.sum * s.length);
-                if (gives > 0.5 * ask)
+                if (gives > 0.5 * std::fabs(ask))
                     break;
                 x *= 1.5;
             }
-            k.head[m] = -x;
+            k.head[m] = ask > 0.0 ? -x : x;
         }
         if (newton(g))
             return true;
@@ -737,12 +742,14 @@ static bool solveStanding(const Soil& s, double full, double* edge, double* slop
     if (!ok)
         return false;
     const double taken = k.flux[0] + et, base = k.head[m];
+    if (fills && base > 0.5 * thick(m - 1))
+        return false;
     for (int j = 0; j < m; ++j)
         k.water[j] += h * (k.flux[j] - k.flux[j + 1]);
     k.water[m - 1] += h * (k.flux[m] - below); // what the soil under the old table gave
     double table = L - base;
     int left = m; // layers above the new table
-    if (base > 0.0) {
+    if (base > 0.0 && !fills) {
         double z = L, u = base;
         int j = m - 1;
         for (; j >= 0 && k.head[j] > 0.0; --j)
@@ -985,7 +992,12 @@ static bool solvePiece(const Soil& s, double full, double* edge, double* slope, 
     if (!solve()) {
         // A sudden change below can move the table far at once, across soil that is nearly full.
         const double was = c.L, foot = share(m - 1) * was;
-        if (!solveStanding(s, full, edge, slope, m, zs, h, offered, et, given_below, c))
+        // Where it cannot fill what it rises into, a shorter piece can, down to kFills.
+        const auto standing = [&](bool fills) {
+            return solveStanding(s, full, edge, slope, m, zs, h, offered, et, given_below, c,
+                                 fills);
+        };
+        if (!(c.fills && standing(true)) && ((c.fills && h > kFills) || !standing(false)))
             return false;
         const double shift = std::fabs(c.L - was);
         if (shift > std::max(0.01, 0.3 * foot) && shift < kFollows * moved) {
@@ -1058,6 +1070,7 @@ bool advanceMoving(const soil::Params& p, double* theta, double* edge, double* s
     Column c{st.L_old, std::max(st.pond, 0.0)};
     c.pull = st.table_pull;
     c.ref = st.table_ref;
+    c.fills = st.rise_fills;
     constexpr double far = 1.0e30;
     // Dry weather leaves thick layers at the ground, and water reaching them needs short pieces to
     // start with: in one long piece a coarse layer takes in less than half of what the soil would.

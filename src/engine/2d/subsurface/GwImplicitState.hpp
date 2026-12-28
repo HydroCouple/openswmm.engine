@@ -23,12 +23,19 @@ struct GwImplicitState {
     double time = 0, planned = 0, step = 0; // all cells are at `time`; next step ends at `planned`
     double binned = 0, sampled = 0, published = 0;
     std::vector<Bin> bins;
-    std::vector<double> taken;     // m3 of the bins that shorter steps have used already
-    std::vector<double> pipe_head; // m: summed times seconds during a step, its mean in the solve
-    std::vector<double> contact;   // m, elevation of each bed's contact
-    std::vector<double> node_out;  // m3 each bed draws in the step being booked
-    std::vector<double> storage;   // each cell's response, water (m) per m of mean head
-    double share = 1;              // part of the undated bookings the step being booked takes
+    std::vector<double> taken; // m3 of the bins that shorter steps have used already
+    // The exchange with a node runs during the step, on a predicted table. What the solved table
+    // then changes about it is owed to the node (nacc) and follows in the next step.
+    std::vector<double> table;       // m, predicted table elevation of each cell with a bed
+    std::vector<double> given;       // m3 each bed gave its node since the step began
+    std::vector<double> open, along; // s that flow followed the table, and the table over them, m s
+    std::vector<double> contact;     // m, elevation of each bed's contact
+    std::vector<double> node_out;    // m3 each bed draws in the step being booked
+    std::vector<double> node_new;    // of that, what the node is still owed
+    double window = 0;               // s, length of the step before any halving
+    double part = 1;                 // of the window, the step being booked
+    std::vector<double> storage;     // each cell's response, water (m) per m of mean head
+    double share = 1;                // part of the undated bookings the step being booked takes
     bool finishing = false;
     // Rows are the covered cells; faces join two of them.
     std::vector<int> cells, row, faces, ptr, other, face;
