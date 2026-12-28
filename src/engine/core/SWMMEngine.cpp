@@ -87,6 +87,9 @@
 #include "../transport/components/WaterAgeModule/WaterAgeLid.hpp"
 #include "../plugins/DefaultStateIOPlugin.hpp"
 #include "HotStartManager.hpp"
+#ifdef OPENSWMM_HAS_GEOPACKAGE
+#include "../input/geopackage/Hdf5Project.hpp"
+#endif
 #include "../../../include/openswmm/plugin_sdk/IPluginComponentInfo.hpp"
 #include "../plugins/DefaultOutputPlugin.hpp"
 #include "../plugins/DefaultReportPlugin.hpp"
@@ -342,6 +345,15 @@ SWMMEngine::~SWMMEngine() {
 // Selected result and report writers
 // ============================================================================
 
+/// An .h5 model keeps its runs, as a GeoPackage does: a writer adds to it.
+static bool isHdf5Project(const std::string& path) {
+#ifdef OPENSWMM_HAS_GEOPACKAGE
+    return gpkg::isHdf5Project(path);
+#else
+    return false;
+#endif
+}
+
 bool SWMMEngine::addSelectedWriter(bool report, const std::string& id, std::string target,
                                    const std::string& inp_path) {
     auto* info = plugins_.find_component(id);
@@ -367,7 +379,7 @@ bool SWMMEngine::addSelectedWriter(bool report, const std::string& id, std::stri
         target = io::path_utf8(input.parent_path() / io::utf8_path(target));
     // A native deck must never be overwritten by a plugin selected for results.
     if (io::utf8_path(target).lexically_normal() == input.lexically_normal() &&
-        input.extension() != extension)
+        input.extension() != extension && !isHdf5Project(target))
         return false;
     if (report) {
         auto* writer = info->create_report_plugin();
@@ -379,7 +391,8 @@ bool SWMMEngine::addSelectedWriter(bool report, const std::string& id, std::stri
         if (!writer)
             return false;
         plugins_.add_output_plugin(writer, {target}, info);
-        if (id == "org.hydrocouple.openswmm.plugins.hdf5" && target.ends_with(".gpkg"))
+        if (id == "org.hydrocouple.openswmm.plugins.hdf5" &&
+            (target.ends_with(".gpkg") || isHdf5Project(target)))
             hdf5_run_project_ = target;
     }
     selected_writer_[report ? 1 : 0] = true;

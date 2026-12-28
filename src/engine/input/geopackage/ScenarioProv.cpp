@@ -26,6 +26,7 @@
  */
 
 #include "ScenarioProv.hpp"
+#include "Hdf5Project.hpp"
 #include "ScenarioDetail.hpp"
 #include "ScenarioHistory.hpp"
 #include "core/Constants.hpp"
@@ -178,7 +179,8 @@ std::string encoded(const std::string& name) {
 
 std::string fileName(sqlite3* db) {
     const char* file = sqlite3_db_filename(db, "main");
-    return file && *file ? io::path_utf8(io::utf8_path(file).filename()) : std::string();
+    return file && *file ? io::path_utf8(io::utf8_path(gpkg::projectOf(file)).filename())
+                         : std::string();
 }
 
 /// The relations a document fills in, each numbered from 0 in the order it was added.

@@ -43,13 +43,13 @@ namespace {
 
 using namespace openswmm::scn_test;
 
-const fs::path kOut = "scenario_capi_out";
+const fs::path kOut = fs::path("scenario_capi_out") / kProjectFile;
 const SWMM_ScnActor kAda = {"Ada Modeler", nullptr, "test_scenario_capi"};
 
 /// A project of the base model in a folder named for the test, and an open handle on it.
 class Project {
 public:
-    explicit Project(const std::string& name) : path_(kOut / name / "project.gpkg") {
+    explicit Project(const std::string& name) : path_(kOut / name / kProjectFile) {
         std::error_code ec;
         fs::remove_all(path_.parent_path(), ec);
         fs::create_directories(path_.parent_path(), ec);
@@ -63,14 +63,16 @@ public:
     SWMM_Gpkg g() const { return g_; }
     const fs::path& path() const { return path_; }
 
-    /// Edit the working copy with SQL: the handle is closed meanwhile.
+    /// Edit the working copy with SQL: a GeoPackage's handle is closed meanwhile. An .h5 project
+    /// has its database only while it is open.
     void edit(const std::function<void(sqlite3*)>& change) {
-        swmm_gpkg_close(g_);
-        g_ = nullptr;
+        if (path_.extension() != ".h5")
+            swmm_gpkg_close(std::exchange(g_, nullptr));
         {
-            Db db(path_);
+            Db db(databaseOf(path_));
             change(db.get());
         }
+        swmm_gpkg_close(g_);
         open();
     }
 
@@ -106,8 +108,9 @@ std::string str(const char* s) {
 std::string openAndWrite(const fs::path& gpkg, const fs::path& inp) {
     SWMM_Engine e = swmm_engine_create();
     std::string error;
-    if (swmm_engine_open(e, gpkg.string().c_str(), nullptr, nullptr, kGeoPackagePlugin) !=
-            SWMM_OK ||
+    if (swmm_engine_open(e, gpkg.string().c_str(), nullptr, nullptr,
+                         gpkg.extension() == ".h5" ? "org.hydrocouple.openswmm.plugins.hdf5"
+                                                   : kGeoPackagePlugin) != SWMM_OK ||
         swmm_model_write(e, inp.string().c_str()) != SWMM_OK) {
         const char* msg = swmm_get_last_error_msg(e);
         error = msg && *msg ? msg : "error";
@@ -706,7 +709,7 @@ TEST(ScenarioCApi, Patches) {
     EXPECT_STREQ(info.author, "Ada Modeler");
     EXPECT_STREQ(info.agent, "");
     EXPECT_EQ(std::string(info.created).size(), 20u);
-    EXPECT_STREQ(info.source, "project.gpkg");
+    EXPECT_STREQ(info.source, kProjectFile);
     EXPECT_EQ(info.from_revision, r1);
     EXPECT_EQ(info.to_revision, r2);
     EXPECT_EQ(std::string(info.from_model).size(), 64u);

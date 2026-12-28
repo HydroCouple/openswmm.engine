@@ -30,6 +30,7 @@
 #include <openswmm/engine/openswmm_geopackage.h>
 
 #include "GpkgUtils.hpp"
+#include "Hdf5Project.hpp"
 
 #include <memory>
 #include <string>
@@ -40,6 +41,8 @@ struct UpdateReport;
 
 /// What a SWMM_Gpkg points at.
 struct GpkgHandle {
+    /// The HDF5 project db is the working file of; NULL for a GeoPackage. Outlives db.
+    std::unique_ptr<openswmm::gpkg::Hdf5Project> project;
     openswmm::gpkg::DbPtr db;
     std::string error_msg;
     bool in_transaction = false;

@@ -28,6 +28,8 @@
 
 #include <gtest/gtest.h>
 
+#include <openswmm/engine/openswmm_geopackage.h>
+
 #include "ScenarioTestSupport.hpp"
 
 #include <array>
@@ -106,6 +108,27 @@ TEST(ScenarioCli, InputFilesNamedLikeSubcommandsStillRun) {
         EXPECT_TRUE(fs::exists(dir / (word + ".rpt"))) << word;
     }
 }
+
+#ifdef OPENSWMM_HAS_HDF5_MODEL
+// An .h5 project takes the same commands. While one program has it open another is refused, and
+// told so.
+TEST(ScenarioCli, AnHdf5ProjectIsOpenInOneProgramAtATime) {
+    const fs::path dir = freshDir("hdf5"), project = dir / "model.h5";
+    ASSERT_EQ(saveAsGeoPackage(fs::path("provenance") / "base.inp", project, false), "");
+    const Result r = cli("scenario commit " + q(project) + " -m 'as built'");
+    EXPECT_EQ(r.code, 0) << r.output;
+    SWMM_Gpkg g = swmm_gpkg_open(project.string().c_str());
+    ASSERT_NE(g, nullptr) << swmm_gpkg_last_error(nullptr);
+    const Result refused = cli("scenario status " + q(project));
+    EXPECT_NE(refused.code, 0);
+    EXPECT_NE(refused.output.find("is open in another program"), std::string::npos)
+        << refused.output;
+    swmm_gpkg_close(g);
+    const Result after = cli("scenario log " + q(project));
+    EXPECT_EQ(after.code, 0) << after.output;
+    EXPECT_NE(after.output.find("as built"), std::string::npos) << after.output;
+}
+#endif
 
 // A run's stored series as a CSV file: one row for each object, variable and report date.
 TEST(ScenarioCli, ResultsExportWritesARunsSeries) {

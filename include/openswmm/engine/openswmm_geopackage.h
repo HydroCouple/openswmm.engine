@@ -113,10 +113,16 @@ typedef void* SWMM_Gpkg;
  * path) opens too: its one run reads as a run of a GeoPackage does. The file is only read, so
  * nothing written through the handle is kept.
  *
+ * An .h5 model opens as a project, with its history and runs. The handle works on a database file
+ * beside it, "<path>-history", which goes when the last handle in the process closes; what a call
+ * changes is written into the .h5 before the call returns, or when the handle closes. A model
+ * saved into the .h5 meanwhile becomes the working copy at the next open. One process at a time
+ * can have it open.
+ *
  * @param[in] path Non-null NUL-terminated database path, borrowed for the call. An absent file may
  *     be created, except an .h5 file.
- * @return Caller-owned handle, or NULL for a null path or caught database/schema-open failure.
- *     Release with swmm_gpkg_close().
+ * @return Caller-owned handle, or NULL for a null path or caught database/schema-open failure;
+ *     swmm_gpkg_last_error(NULL) then says why. Release with swmm_gpkg_close().
  */
 SWMM_ENGINE_API SWMM_Gpkg swmm_gpkg_open(const char* path);
 

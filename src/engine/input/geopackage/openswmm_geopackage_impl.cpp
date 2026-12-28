@@ -99,6 +99,9 @@ static int count_query(sqlite3* db, const std::string& sql, const char* param = 
 // C API
 // ============================================================================
 
+/// Why the last swmm_gpkg_open() of this thread returned no handle.
+static thread_local std::string open_error;
+
 extern "C" {
 
 // ---------- Lifecycle -------------------------------------------------------
@@ -106,8 +109,12 @@ extern "C" {
 SWMM_ENGINE_API SWMM_Gpkg swmm_gpkg_open(const char* path) {
     if (!path)
         return nullptr;
+    open_error.clear();
     try {
-        if (std::string(path).ends_with(".h5")) {
+        std::unique_ptr<Hdf5Project> project;
+        if (isHdf5Project(path)) {
+            project = openHdf5Project(path);
+        } else if (std::string(path).ends_with(".h5")) {
             auto results = openResultsFile(path);
             auto* h = new GpkgHandle();
             h->db = std::move(results);
@@ -118,14 +125,19 @@ SWMM_ENGINE_API SWMM_Gpkg swmm_gpkg_open(const char* path) {
         // Matches the contract used by GeoPackageOutputPlugin / GeoPackageWriter
         // and the Python binding's "open creates file" semantics
         // (see python/tests/engine/test_geopackage.py::test_open_creates_file).
-        h->db = open_database(path);
+        h->db = open_database(project ? project->workingFile() : path);
+        h->project = std::move(project);
         // Idempotent: create_schema / populate_default_variables use
         // CREATE TABLE IF NOT EXISTS and write only catalog labels that differ,
         // so this is a no-op on an already-initialised GeoPackage.
-        create_schema(h->db.get());
-        populate_default_variables(h->db.get());
+        // The working file of an HDF5 project has had it.
+        if (!h->project) {
+            create_schema(h->db.get());
+            populate_default_variables(h->db.get());
+        }
         return h;
-    } catch (const std::exception&) {
+    } catch (const std::exception& e) {
+        open_error = e.what();
         return nullptr;
     }
 }
@@ -143,7 +155,7 @@ SWMM_ENGINE_API void swmm_gpkg_close(SWMM_Gpkg gpkg) {
 
 SWMM_ENGINE_API const char* swmm_gpkg_last_error(SWMM_Gpkg gpkg) {
     if (!gpkg)
-        return "";
+        return open_error.c_str();
     return as_handle(gpkg)->error_msg.c_str();
 }
 
@@ -178,6 +190,8 @@ SWMM_ENGINE_API int swmm_gpkg_commit(SWMM_Gpkg gpkg) {
     try {
         exec(h->db.get(), "COMMIT");
         h->in_transaction = false;
+        if (h->project)
+            h->project->store();
         return SWMM_GPKG_OK;
     } catch (const std::exception& e) {
         h->error_msg = e.what();

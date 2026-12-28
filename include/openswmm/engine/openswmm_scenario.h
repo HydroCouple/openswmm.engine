@@ -1655,7 +1655,8 @@ SWMM_ENGINE_API void swmm_scn_export_project_free(SWMM_ScnExportReport report);
  *          revision's; a run one of them started from goes with it.
  *
  * @param[in] g Open GeoPackage.
- * @param[in] path The GeoPackage to write; an existing file is replaced once the copy is whole.
+ * @param[in] path The GeoPackage to write, or an HDF5 project when it ends in .h5; an existing
+ *     file is replaced once the copy is whole.
  * @param[in] opt Options; NULL copies everything.
  * @return SWMM_SCN_OK; SWMM_SCN_ERR_INVALID when path is the project itself, its folder does not
  *     exist, the disk has no room (up to twice the project's size when something is left out) or

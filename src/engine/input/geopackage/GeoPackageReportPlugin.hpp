@@ -28,6 +28,7 @@
 #define OPENSWMM_GEOPACKAGE_REPORT_PLUGIN_HPP
 
 #include "GpkgUtils.hpp"
+#include "Hdf5Project.hpp"
 #include <openswmm/plugin_sdk/IReportPlugin.hpp>
 #include <string>
 #include <unordered_map>
@@ -130,6 +131,7 @@ private:
     std::string error_msg_;
     std::string db_path_;
     std::string simulation_id_;
+    std::unique_ptr<Hdf5Project> project_; ///< The HDF5 project the run goes to, if it is one.
     DbPtr db_;
 
     std::unordered_map<std::string, int> variable_ids_;

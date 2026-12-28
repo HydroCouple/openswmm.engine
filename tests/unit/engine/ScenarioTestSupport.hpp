@@ -68,7 +68,20 @@ inline void exec(sqlite3* db, const std::string& sql) {
 
 constexpr const char* kGeoPackagePlugin = "org.hydrocouple.openswmm.plugins.geopackage";
 
+/// The scenario C API tests run on a GeoPackage project and, compiled a second time, on an .h5 one.
+#ifdef OPENSWMM_TEST_H5_PROJECT
+constexpr const char* kProjectFile = "project.h5";
+#else
+constexpr const char* kProjectFile = "project.gpkg";
+#endif
+
+/// The database behind an open project: an .h5 project has a working file beside it.
+inline fs::path databaseOf(const fs::path& project) {
+    return project.extension() == ".h5" ? fs::path(project) += "-history" : project;
+}
+
 /// Open a model (.inp, or .gpkg when @p from_gpkg) and save it as a GeoPackage project.
+/// A name ending in .h5 is saved as an HDF5 model.
 /// @return Empty on success, else the engine's error text.
 inline std::string saveAsGeoPackage(const fs::path& model, const fs::path& gpkg, bool from_gpkg) {
     SWMM_Engine e = swmm_engine_create();
@@ -81,7 +94,10 @@ inline std::string saveAsGeoPackage(const fs::path& model, const fs::path& gpkg,
     if (swmm_engine_open(e, model.string().c_str(), nullptr, nullptr,
                          from_gpkg ? kGeoPackagePlugin : nullptr) != SWMM_OK)
         why("open");
-    else if (swmm_model_write_with_plugin(e, gpkg.string().c_str(), kGeoPackagePlugin) != SWMM_OK)
+    else if (swmm_model_write_with_plugin(e, gpkg.string().c_str(),
+                                          gpkg.extension() == ".h5"
+                                              ? "org.hydrocouple.openswmm.plugins.hdf5"
+                                              : kGeoPackagePlugin) != SWMM_OK)
         why("save");
     swmm_engine_close(e);
     swmm_engine_destroy(e);

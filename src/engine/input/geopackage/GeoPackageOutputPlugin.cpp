@@ -160,8 +160,9 @@ int GeoPackageOutputPlugin::initialize(const std::vector<std::string>& init_args
         error_msg_ = "GeoPackageOutputPlugin requires at least 1 argument: output path";
         return -1;
     }
-    alone_ = hdf5_ && init_args[0].ends_with(".h5");
-    if (hdf5_ && !alone_ && !init_args[0].ends_with(".gpkg")) {
+    const bool project = isHdf5Project(init_args[0]);
+    alone_ = hdf5_ && !project && init_args[0].ends_with(".h5");
+    if (hdf5_ && !project && !alone_ && !init_args[0].ends_with(".gpkg")) {
         error_msg_ =
             "HDF5 results go to an .h5 file, or beside a GeoPackage project (.gpkg), not to " +
             init_args[0];
@@ -198,6 +199,10 @@ int GeoPackageOutputPlugin::prepare(const SimulationContext& ctx) {
         // Every execution is its own run unless the caller named one.
         if (simulation_id_.empty())
             simulation_id_ = ctx.run_id.empty() ? newRunId() : ctx.run_id;
+        if (isHdf5Project(db_path_)) {
+            project_ = openHdf5Project(db_path_);
+            db_path_ = project_->workingFile();
+        }
         db_ = open_database(alone_ ? ":memory:" : db_path_);
         create_schema(db_.get());
 
@@ -504,6 +509,9 @@ int GeoPackageOutputPlugin::finalize(const SimulationContext& /*ctx*/) {
         action_stmt_.reset();
         event_stmt_.reset();
         db_.reset();
+        if (project_)
+            project_->store();
+        project_.reset();
         state_ = PluginState::FINALIZED;
         return 0;
     } catch (const std::exception& e) {

@@ -73,7 +73,7 @@ int exportRun(const std::string& project, const std::string& run, const std::str
                                                           swmm_gpkg_close);
     SWMM_Gpkg g = file.get();
     if (!g)
-        return fail("cannot open " + project);
+        return fail("cannot open " + project + ": " + swmm_gpkg_last_error(nullptr));
     SWMM_GpkgRunFacts facts;
     if (swmm_gpkg_run_facts(g, run.c_str(), &facts) != SWMM_GPKG_OK) {
         std::string known;

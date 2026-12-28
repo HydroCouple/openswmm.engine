@@ -210,6 +210,24 @@ control record: there is no HDF5 report writer.
 A `.h5` is **never byte-identical** between runs (HDF5 embeds timestamps and
 allocates freelists nondeterministically). Compare with `h5diff`, never `cmp`.
 
+### Scenario history of an `.h5` model
+
+`swmm_gpkg_open` opens an `.h5` model as a project. Its scenarios, revisions and
+runs are in one dataset, which a save of the model keeps:
+
+```
+/history             attrs: schema_version, model_hash
+    store            [byte] the SQLite database a GeoPackage project has
+```
+
+While a project is open, the database is the file `<name>.h5-history` beside it,
+and `<name>.h5-lock` keeps other processes out. Both go when the last handle
+closes. `model_hash` is the fingerprint of the model the history was last in step
+with: a model saved by something else has another one, and becomes the working copy
+at the next open. A changed project is written as a new file and renamed over the
+old one, so every commit writes the whole file (`Hdf5History.hpp`,
+`Hdf5Project.hpp`).
+
 ## 8. Build and linkage constraints
 
 Non-negotiable, all already load-bearing in this tree:

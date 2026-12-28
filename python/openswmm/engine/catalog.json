@@ -123,6 +123,7 @@
    },
    "c": [
     "swmm_gpkg_close",
+    "swmm_gpkg_last_error",
     "swmm_gpkg_open"
    ]
   },

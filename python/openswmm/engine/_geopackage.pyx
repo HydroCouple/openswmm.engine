@@ -280,9 +280,9 @@ cdef class GeoPackage:
     cdef SWMM_Gpkg _handle
 
     def __cinit__(self, str path):
-        """Open a GeoPackage file.
+        """Open a GeoPackage file, or an HDF5 model as a project.
 
-        @param path: Path to the C{.gpkg} file.
+        @param path: Path to the C{.gpkg} file, or to an C{.h5} model.
         @type path: str
         @raise GeoPackageError: If the file cannot be opened.
         """
@@ -291,7 +291,8 @@ cdef class GeoPackage:
         cdef bytes b = path.encode('utf-8')
         self._handle = swmm_gpkg_open(b)
         if self._handle is NULL:
-            raise _gpkg_error(f"Failed to open GeoPackage {path}", "")
+            raise _gpkg_error(f"Failed to open {path}",
+                              (<bytes>swmm_gpkg_last_error(NULL)).decode("utf-8", "replace"))
 
     def __dealloc__(self):
         """Release the underlying C{SWMM_Gpkg} handle when garbage-collected."""

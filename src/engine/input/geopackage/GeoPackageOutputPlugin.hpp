@@ -28,6 +28,7 @@
 #define OPENSWMM_GEOPACKAGE_OUTPUT_PLUGIN_HPP
 
 #include "GpkgUtils.hpp"
+#include "Hdf5Project.hpp"
 #include "ResultBlocks.hpp"
 #include "core/ControlRecorder.hpp"
 #include <openswmm/plugin_sdk/IOutputPlugin.hpp>
@@ -154,6 +155,7 @@ private:
     std::string error_msg_;
     std::string db_path_;
     std::string simulation_id_;
+    std::unique_ptr<Hdf5Project> project_; ///< The HDF5 project the run goes to, if it is one.
     DbPtr db_;
     bool hdf5_;          ///< Keep the time series in an HDF5 file.
     bool alone_ = false; ///< No project: db_ is in memory and db_path_ is the results file.

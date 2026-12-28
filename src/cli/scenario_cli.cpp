@@ -50,6 +50,7 @@ std::string default_author() {
 }
 
 void print_scenario_usage() {
+    std::printf("  A project is a .gpkg file, or an .h5 model.\n");
     std::printf("  openswmm scenario status <project.gpkg>\n");
     std::printf("  openswmm scenario commit <project.gpkg> [-m MESSAGE] [--author NAME]\n");
     std::printf("  openswmm scenario revert <project.gpkg> REF [-m MESSAGE] [--author NAME]\n");
@@ -1068,7 +1069,8 @@ int applySeries(const Args& a, SWMM_ScnApplyOptions options, bool inp, const std
     const std::string& target = a.positional[0];
     SWMM_Gpkg g = swmm_gpkg_open(target.c_str());
     if (!g) {
-        std::fprintf(stderr, "Error: cannot open %s\n", target.c_str());
+        std::fprintf(stderr, "Error: cannot open %s: %s\n", target.c_str(),
+                     swmm_gpkg_last_error(nullptr));
         return 1;
     }
     SWMM_ScnSeriesReport r = nullptr;
@@ -1187,7 +1189,8 @@ int applyPatch(const Args& a) {
     } else {
         SWMM_Gpkg g = swmm_gpkg_open(target.c_str());
         if (!g) {
-            std::fprintf(stderr, "Error: cannot open %s\n", target.c_str());
+            std::fprintf(stderr, "Error: cannot open %s: %s\n", target.c_str(),
+                         swmm_gpkg_last_error(nullptr));
             return 1;
         }
         rc = a.get("--check") ? swmm_scn_patch_check(g, patch.c_str(), &options, &report)
@@ -1360,7 +1363,7 @@ int run_scenario_cli(int argc, char* argv[]) {
         return showPatch(project);
     SWMM_Gpkg g = swmm_gpkg_open(project);
     if (!g) {
-        std::fprintf(stderr, "Error: cannot open %s\n", project);
+        std::fprintf(stderr, "Error: cannot open %s: %s\n", project, swmm_gpkg_last_error(nullptr));
         return 1;
     }
     int rc = 0;
