@@ -60,6 +60,36 @@ if(_components_per_configuration)
             "$<TARGET_FILE_DIR:openswmm_engine_component>")
 endif()
 
+# The components install two folders below the engine library. The default run path looks beside
+# a binary and in ../lib, which is lib/hydrocouple/lib from here, so an installed component could
+# not load the engine.
+if(NOT WIN32)
+    if(APPLE)
+        set(_component_origin "@loader_path")
+    else()
+        set(_component_origin "$ORIGIN")
+    endif()
+    file(RELATIVE_PATH _engine_from_components
+        "/lib/hydrocouple/components" "/${CMAKE_INSTALL_LIBDIR}")
+    set_target_properties(openswmm_model_component openswmm_engine_component PROPERTIES
+        INSTALL_RPATH "${_component_origin};${_component_origin}/${_engine_from_components}")
+elseif(MSVC)
+    # Windows has no run path, and LoadLibrary does not search a component's folder or the
+    # prefix's bin folder for the engine DLL. The components delay-load the engine, and
+    # WindowsEngineLocation.cpp finds it from the component's own location.
+    file(RELATIVE_PATH _engine_from_components
+        "/lib/hydrocouple/components" "/${CMAKE_INSTALL_BINDIR}")
+    foreach(_component openswmm_model_component openswmm_engine_component)
+        target_sources(${_component} PRIVATE WindowsEngineLocation.cpp)
+        target_compile_definitions(${_component} PRIVATE
+            OPENSWMM_ENGINE_DLL="$<TARGET_FILE_NAME:openswmm_engine>"
+            OPENSWMM_ENGINE_FROM_COMPONENTS="${_engine_from_components}")
+        target_link_options(${_component} PRIVATE
+            "/DELAYLOAD:$<TARGET_FILE_NAME:openswmm_engine>")
+        target_link_libraries(${_component} PRIVATE delayimp)
+    endforeach()
+endif()
+
 # Optional collective service contract; no HydroCoupleSDK dependency.
 install(FILES "${PROJECT_SOURCE_DIR}/include/openswmm/components/openswmm_component_recovery.h"
     DESTINATION include/openswmm/components)

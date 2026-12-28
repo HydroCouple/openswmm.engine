@@ -192,4 +192,5 @@ jobs:
             tests/verification/component_group_recovery_2026-11-08/ctest/**/*.log
             tests/verification/component_group_recovery_2026-11-08/ctest/**/*.json
             tests/verification/component_group_recovery_2026-11-08/ctest/**/*.rpt
+            tests/output/component_installed/*.log
           if-no-files-found: ignore

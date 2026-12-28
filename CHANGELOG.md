@@ -119,6 +119,17 @@ retroactive.
   on line endings, one engine per process in `test_engine_component` (on MSVC the test's static
   engine and the component's shared engine each had a lock on HDF5), and the recovery test's
   program built beside the engine library.
+- **Installed HydroCouple components find the engine library.** The two components install to
+  `lib/hydrocouple/components`. On Linux and macOS their run path looked beside them and in
+  `lib/hydrocouple/lib`, and on Windows nothing leads from there to the engine DLL in `bin`, so
+  a host that does not itself link the engine could not load an installed component. On Linux
+  and macOS the run path now reaches the engine library's folder. On Windows the components
+  delay-load the engine and find it from their own location (`WindowsEngineLocation.cpp`): an
+  engine the host has already loaded is used, otherwise the one beside the component or in the
+  prefix's `bin`, and a component whose engine cannot be found still fails to load. The new test
+  `test_engine_component_installed` installs the build, moves the installed tree, and runs
+  `examples/hydrocouple/split-water` from the moved tree with a host that does not link the
+  engine and with an empty environment.
 - **The 2D surface can be driven by wind (`[2D_OPTIONS] WIND_STRESS YES`).** A 10 m wind, read
   from two `[TIMESERIES]` (speed in `WIND_SPEED_UNITS`; the bearing it blows from, interpolated on
   the shorter arc), adds the surface stress ρa·Cd·|W|·W/ρw to the FULL_SWE cell momentum (and the

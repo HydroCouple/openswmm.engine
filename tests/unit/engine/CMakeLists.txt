@@ -2383,6 +2383,28 @@ if(OPENSWMM_WITH_HYDROCOUPLE)
                     --output ${PROJECT_SOURCE_DIR}/tests/verification/component_group_recovery_2026-11-08/ctest)
             set_tests_properties(test_engine_material_group_recovery PROPERTIES LABELS unit TIMEOUT 600)
         endif()
+        # An installed tree must still load its components after it is moved. The host does not
+        # link the engine, and it stays out of the test programs' folder: on Windows a copy of
+        # the engine library sits there and would be found before the installed one.
+        add_executable(test_engine_component_installed_host test_component_installed_host.cpp)
+        target_link_libraries(test_engine_component_installed_host PRIVATE HydroCouple::HydroCouple nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
+        if(Python3_Interpreter_FOUND)
+            if(WIN32)
+                set(_installed_engine "${CMAKE_INSTALL_BINDIR}/$<TARGET_FILE_NAME:openswmm_engine>")
+            else()
+                set(_installed_engine "${CMAKE_INSTALL_LIBDIR}/$<TARGET_SONAME_FILE_NAME:openswmm_engine>")
+            endif()
+            add_test(NAME test_engine_component_installed
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/verify_component_installed.py
+                    --cmake ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --config $<CONFIG>
+                    --host $<TARGET_FILE:test_engine_component_installed_host>
+                    --engine-component $<TARGET_FILE_NAME:openswmm_engine_component>
+                    --model-component $<TARGET_FILE_NAME:openswmm_model_component>
+                    --engine-library ${_installed_engine}
+                    --composition ${PROJECT_SOURCE_DIR}/examples/hydrocouple/split-water/composition.json
+                    --output ${PROJECT_SOURCE_DIR}/tests/output/component_installed)
+            set_tests_properties(test_engine_component_installed PROPERTIES LABELS unit TIMEOUT 600)
+        endif()
         target_compile_definitions(test_engine_component PRIVATE OPENSWMM_COMPONENT_2D_RESULTS=1
             SPLIT_WITNESS="${_split_evidence}")
         set_tests_properties(test_engine_component PROPERTIES FIXTURES_REQUIRED engine_split)
