@@ -27,7 +27,8 @@
  *
  *          Without the history the copy holds the working copy alone: every run, snapshot and
  *          provenance table goes. With it, runs may be kept to the newest of each scenario and
- *          milestone, or left out; revisions and their models all stay.
+ *          milestone, or left out; revisions and their models all stay. The HDF5 results of the
+ *          runs that stay are copied to the copy's own results folder.
  *
  * @author    Caleb Buahin <caleb.buahin@gmail.com>
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.

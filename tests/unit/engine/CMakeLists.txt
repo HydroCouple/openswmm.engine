@@ -2037,6 +2037,16 @@ if(OPENSWMM_WITH_HDF5)
     set_tests_properties(test_engine_hdf5_model PROPERTIES LABELS "unit")
 endif()
 
+# A run's time series in an HDF5 file. Headers only, as above.
+if(OPENSWMM_WITH_HDF5)
+    add_gtest_unit(test_engine_hdf5_run_results test_hdf5_run_results.cpp)
+    if(hdf5_FOUND AND _h5_inc)
+        target_include_directories(test_engine_hdf5_run_results PRIVATE ${_h5_inc})
+    elseif(NOT hdf5_FOUND)
+        target_include_directories(test_engine_hdf5_run_results PRIVATE ${HDF5_INCLUDE_DIRS})
+    endif()
+endif()
+
 # Whole-model round trip through the GeoPackage and HDF5 model containers, through the
 # public C API only (test_model_container_roundtrip.cpp describes the corpus).
 if(OPENSWMM_WITH_GEOPACKAGE AND OPENSWMM_WITH_HDF5)
@@ -2058,6 +2068,10 @@ if(OPENSWMM_WITH_GEOPACKAGE)
     # A run's time series as blocks, and the calls that read them.
     add_gtest_unit(test_engine_geopackage_result_blocks test_geopackage_result_blocks.cpp)
     target_link_libraries(test_engine_geopackage_result_blocks PRIVATE openswmm_geopackage)
+    if(OPENSWMM_BUILD_2D AND OPENSWMM_2D_HDF5_OUTPUT)
+        target_compile_definitions(test_engine_geopackage_result_blocks
+            PRIVATE OPENSWMM_HAS_2D_HDF5_OUTPUT=1)
+    endif()
     # The optional series of [REPORT] SERIES: RDII parts and washoff by land use.
     add_gtest_unit(test_engine_report_series test_report_series.cpp)
     target_link_libraries(test_engine_report_series PRIVATE openswmm_geopackage)

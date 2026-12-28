@@ -21,9 +21,11 @@
 #include "ResultBlocks.hpp"
 #include "ScenarioDetail.hpp"
 #include "ScenarioHistory.hpp"
+#include "core/RunResultsFile.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <limits>
 #include <memory>
 #include <string>
@@ -548,9 +550,37 @@ SWMM_ENGINE_API int swmm_gpkg_run_facts(SWMM_Gpkg gpkg, const char* simulation_i
         facts.report_step = optionValue("REPORT_STEP");
         const double units = optionValue("FLOW_UNITS");
         facts.flow_units = std::isnan(units) ? -1 : static_cast<int>(units);
-        facts.step_count = static_cast<int>(resultTimes(db, simulation_id).size());
+        // A run whose results file is missing, or still being written, has no steps to read.
+        try {
+            facts.step_count = static_cast<int>(resultTimes(db, simulation_id).size());
+        } catch (const std::exception& e) {
+            h->error_msg = e.what();
+        }
         *out = facts;
         return SWMM_GPKG_OK;
+    } catch (const std::exception& e) {
+        h->error_msg = e.what();
+        return SWMM_GPKG_ERR;
+    }
+}
+
+SWMM_ENGINE_API int swmm_gpkg_run_surface_file(SWMM_Gpkg gpkg, const char* simulation_id, char* buf,
+                                               int bufsz) {
+    if (!gpkg || !simulation_id || (buf && bufsz <= 0))
+        return SWMM_GPKG_ERR;
+    auto* h = as_handle(gpkg);
+    try {
+        std::string file = gpkg::resultsFileOf(h->db.get(), simulation_id);
+        if (!file.empty())
+            file = surfaceFileFor(file);
+        if (std::error_code ec; !file.empty() && !std::filesystem::exists(io::utf8_path(file), ec))
+            file.clear();
+        if (buf) {
+            const std::size_t n = std::min(file.size(), static_cast<std::size_t>(bufsz - 1));
+            std::memcpy(buf, file.data(), n);
+            buf[n] = '\0';
+        }
+        return static_cast<int>(file.size());
     } catch (const std::exception& e) {
         h->error_msg = e.what();
         return SWMM_GPKG_ERR;

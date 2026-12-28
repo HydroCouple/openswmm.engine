@@ -720,6 +720,9 @@ cdef class Solver:
 
         :param output_writer: Plugin ID for the results, for example
             ``"org.hydrocouple.openswmm.plugins.geopackage"``; ``""`` adds none.
+            ``"org.hydrocouple.openswmm.plugins.hdf5"`` records the run in the
+            GeoPackage project ``path`` and keeps its time series in an HDF5 file
+            beside it, which no one can read until the run ends.
         :param report_writer: Plugin ID for the summary statistics, if any.
         :param path: Destination of both writers, relative to the input's folder;
             ``None`` uses the input's name with the writer's extension.

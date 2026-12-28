@@ -1272,6 +1272,41 @@ class TestRunWriters(HistoryCase):
         self.assertFalse(history.status().dirty)
         self.assertTrue(os.path.getsize(os.path.join(d, "project.out")) > 0)
 
+    def test_a_run_keeps_its_series_in_hdf5(self):
+        from openswmm.engine import Solver
+        path = self.project()
+        results = os.path.splitext(path)[0] + ".results"
+        shutil.rmtree(results, ignore_errors=True)  # an earlier run of this test
+        d = artifact_dir(self)
+        geopackage = "org.hydrocouple.openswmm.plugins.geopackage"
+        hdf5 = "org.hydrocouple.openswmm.plugins.hdf5"
+        for writer in (geopackage, hdf5):
+            s = Solver(path, os.path.join(d, "project.rpt"), os.path.join(d, "project.out"),
+                       plugin_lib=geopackage)
+            s.open()
+            s.set_run_writers(writer, geopackage, path)
+            s.initialize()
+            s.start()
+            for _ in s.steps():
+                pass
+            s.end()
+            s.report()
+            s.close()
+        files = os.listdir(results)
+        self.assertEqual(len(files), 1)
+        gpkg, _ = self.open(path)
+        in_hdf5 = files[0][:-len(".h5")]
+        in_project, = [run for run in gpkg.simulation_ids() if run != in_hdf5]
+        for run in (in_project, in_hdf5):
+            self.assertGreater(len(gpkg.result_times(run)), 0)
+        self.assertEqual(list(gpkg.result_times(in_project)), list(gpkg.result_times(in_hdf5)))
+        self.assertIsNone(gpkg.run_surface_file(in_hdf5))  # the model has no mesh
+        nodes = gpkg.result_objects(in_project, "NODE")
+        self.assertEqual(gpkg.result_objects(in_hdf5, "NODE"), nodes)
+        last = len(gpkg.result_times(in_hdf5)) - 1
+        self.assertEqual(list(gpkg.read_result_step(in_project, "NODE", "depth", last)),
+                         list(gpkg.read_result_step(in_hdf5, "NODE", "depth", last)))
+
 
 if __name__ == "__main__":
     unittest.main()

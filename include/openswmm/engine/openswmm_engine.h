@@ -392,6 +392,9 @@ SWMM_ENGINE_API int swmm_engine_set_run_series(SWMM_Engine engine, const char* f
  *     thread.
  * @param[in] output_writer Plugin ID for the results, for example
  *     "org.hydrocouple.openswmm.plugins.geopackage"; NULL or "" adds none.
+ *     "org.hydrocouple.openswmm.plugins.hdf5" records the run in the GeoPackage project
+ *     @p path and keeps its time series in an HDF5 file beside it, which no one can read until
+ *     the run ends.
  * @param[in] report_writer Plugin ID for the summary statistics; NULL or "" adds none.
  * @param[in] path Destination of both writers, relative to the input's folder; NULL or "" uses
  *     the input's name with the writer's extension. A GeoPackage project names itself.

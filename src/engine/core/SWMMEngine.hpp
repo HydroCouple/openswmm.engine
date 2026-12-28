@@ -1244,6 +1244,7 @@ private:
     DefaultOutputPlugin* binary_output_plugin_ = nullptr; // owned by PluginFactory
     /// Results [0] and report [1] have a selected plugin writer for this open.
     bool selected_writer_[2] = {false, false};
+    std::string hdf5_run_project_; ///< The project of a run with HDF5 results; else empty.
     /// Register plugin @p id as the results or report writer of this open, writing to @p target
     /// (relative to @p inp_path's folder; empty: @p inp_path with the writer's extension). False
     /// when the plugin is unknown, cannot write that role, or would overwrite a native input.

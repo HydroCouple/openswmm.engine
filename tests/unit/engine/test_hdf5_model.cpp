@@ -41,6 +41,8 @@
 #include "io/hdf5/Hdf5ModelWriter.hpp"
 #include "io/hdf5/Hdf5Util.hpp"
 
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -343,6 +345,30 @@ TEST(Hdf5Model, RefusesMissingNativeConfiguration) {
     EXPECT_NE(plugin.read(data("missing_model_file.h5"), ctx), 0);
     EXPECT_NE(std::string(plugin.last_error_message()).find("no complete native model"),
               std::string::npos);
+    EXPECT_EQ(ctx.n_nodes(), 0);
+}
+
+// The version is changed in the file's bytes: its oldest HDF5 format has no checksums.
+TEST(Hdf5Model, RefusesANewerMajorVersion) {
+    const auto path = writeFixture("column_and_precision.inp", "_newer_model.h5");
+    ASSERT_FALSE(path.empty());
+    std::string bytes;
+    {
+        std::ifstream in(path, std::ios::binary);
+        bytes.assign(std::istreambuf_iterator<char>(in), {});
+    }
+    const auto name = bytes.find("schema_version");
+    ASSERT_NE(name, std::string::npos);
+    const auto value = bytes.find("1.0", name);
+    ASSERT_LT(value, name + 200);
+    bytes[value] = '2';
+    std::ofstream(path, std::ios::binary) << bytes;
+    Hdf5InputPlugin plugin;
+    ASSERT_EQ(plugin.initialize({}, nullptr), 0);
+    SimulationContext ctx;
+    EXPECT_NE(plugin.read(path, ctx), 0);
+    EXPECT_NE(std::string(plugin.last_error_message()).find("format 2.0"), std::string::npos)
+        << plugin.last_error_message();
     EXPECT_EQ(ctx.n_nodes(), 0);
 }
 

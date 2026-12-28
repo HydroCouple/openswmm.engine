@@ -542,6 +542,23 @@ typedef struct SWMM_GpkgRunFacts {
 SWMM_ENGINE_API int swmm_gpkg_run_facts(SWMM_Gpkg gpkg, const char* simulation_id,
                                         SWMM_GpkgRunFacts* out);
 
+/**
+ * @brief The 2D results a run kept beside its HDF5 results.
+ *
+ * Only a run with HDF5 results has such a file; the 2D results of any other are in the file the
+ * model's [2D_OPTIONS] OUTPUT_FILE names, which each run replaces.
+ *
+ * @param[in] gpkg Non-null live GeoPackage handle; caller serializes access.
+ * @param[in] simulation_id Non-null run ID.
+ * @param[out] buf Receives the UTF-8 path, NUL-terminated; empty when the run has no such file.
+ *     May be NULL with @p bufsz 0.
+ * @param[in] bufsz Size of @p buf in bytes.
+ * @return The path's length without the NUL, which may be @p bufsz or more (then @p buf is cut);
+ *     -1 for null arguments or a caught error.
+ */
+SWMM_ENGINE_API int swmm_gpkg_run_surface_file(SWMM_Gpkg gpkg, const char* simulation_id, char* buf,
+                                               int bufsz);
+
 /* =========================================================================
  * Read: Summary statistics
  * ========================================================================= */

@@ -29,6 +29,7 @@
 #include "Constants.hpp"
 #include "SWMMEngine.hpp"
 #include "RunId.hpp"
+#include "RunResultsFile.hpp"
 #include <version.h>
 #include "../quality/PeerPassiveStorageExchange.hpp"
 #include "../transport/InitialQualitySeeds.hpp"
@@ -375,6 +376,8 @@ bool SWMMEngine::addSelectedWriter(bool report, const std::string& id, std::stri
         if (!writer)
             return false;
         plugins_.add_output_plugin(writer, {target}, info);
+        if (id == "org.hydrocouple.openswmm.plugins.hdf5")
+            hdf5_run_project_ = target;
     }
     selected_writer_[report ? 1 : 0] = true;
     return true;
@@ -448,6 +451,7 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
     ctx_.reset();
     ctx_.run_id = newRunId();
     selected_writer_[0] = selected_writer_[1] = false;
+    hdf5_run_project_.clear();
     metadata_only_ = metadata_only;
 #ifdef OPENSWMM_HAS_2D
     // Router-owned mesh/options/rows outlive ctx_.reset(). Replace the whole
@@ -2464,6 +2468,19 @@ int SWMMEngine::start(int save_results) noexcept {
                     .c_str());
             return SWMM_ERR_PLUGIN;
         }
+#ifdef OPENSWMM_HAS_2D_HDF5_OUTPUT
+        // A run that keeps its results in HDF5 has its own 2D file with them, unless the host
+        // named one. The model's OUTPUT_FILE stays as it is, and with it the model's hash.
+        if (surface_output_plugin_ && !surface_output_plugin_->checkpoint_fresh_ &&
+            !hdf5_run_project_.empty()) {
+            const auto file =
+                io::utf8_path(hdf5_run_project_).parent_path() /
+                io::utf8_path(surfaceFileFor(resultsPathFor(hdf5_run_project_, ctx_.run_id)));
+            std::error_code ec; // the writer reports a folder it cannot write to
+            std::filesystem::create_directories(file.parent_path(), ec);
+            surface_output_plugin_->h5_path_ = io::path_utf8(file);
+        }
+#endif
         const int rc = plugins_.prepare_all(ctx_);
         if (rc != 0) {
             set_error(

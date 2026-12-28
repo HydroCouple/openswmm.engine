@@ -81,7 +81,7 @@ struct PruneRun {
     std::string revision_id; ///< Its revision; empty when it has none.
     std::string created_at;  ///< UTC time it was made.
     bool removed = false;    ///< Deleted (prune) or to be deleted (check) under the options.
-    long long bytes = 0;     ///< About how much of the file its rows take.
+    long long bytes = 0;     ///< About what its rows, and its HDF5 results file, take.
 };
 
 /// Why revisions keep their model. Each revision is counted once, under its first reason in this

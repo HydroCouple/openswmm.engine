@@ -63,6 +63,12 @@ int Hdf5InputPlugin::read(const std::string& path, SimulationContext& ctx) {
             state_ = PluginState::ERROR;
             return 1;
         }
+        // A newer major version may mean something else by the same names.
+        std::string version;
+        if (read_attr(file.get(), "schema_version", version) &&
+            !same_major(version, kSchemaVersion))
+            throw std::runtime_error("This HDF5 model has format " + version +
+                                     "; this engine reads " + kSchemaVersion + ".");
         ctx.inp_file_path = path;
         ctx.gpkg_units_internal = false;
         DefaultInputPlugin parser;

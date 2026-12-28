@@ -392,6 +392,9 @@ bool write_bytes(hid_t group, const std::string& name, const std::string& bytes,
  */
 bool read_bytes(hid_t group, const std::string& name, std::string& out);
 
+/// True when two "major.minor" versions have the same major part.
+bool same_major(const std::string& a, const std::string& b);
+
 /// Row count of a group's columns — the length of `probe`, or 0 if absent.
 /**
  * @brief Inspect the number of rows in a one-dimensional probe column.

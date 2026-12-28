@@ -64,7 +64,6 @@ model side a natural extension rather than a new dependency.
 /external_inputs                  file_<i> (deflated bytes of each file the
                                   model reads), file_names, ref_keys,
                                   ref_files, ref_columns, ref_paths
-/results/<simulation_id>/...      written by the OUTPUT plugin (§7)
 ```
 
 **Ragged tables** (a curve's ordinates, a pattern's factors, a transect's
@@ -145,7 +144,7 @@ swmm_model_write_with_plugin(e, "model.h5", "org.hydrocouple.openswmm.plugins.hd
 ```
 
 works with **no engine change**. `file_filters()` advertises `*.h5` / `*.hdf5`
-for all three roles.
+for models, and `*.gpkg` for a run's results (§7).
 
 **Input files travel with the model.** The writer stores the bytes of every
 file the model reads (rain, time series, climate, snow MET_FILE, [FILES] USE,
@@ -174,18 +173,32 @@ an `.inp`. Adding an `IInputPlugin::can_write(path)` sniff mirroring
 separately — it changes dispatch behaviour for existing callers and should not
 ride in on a new format.
 
-## 7. Results and report plugins
+## 7. Run results
 
-`Hdf5OutputPlugin : IOutputPlugin` writes `/results/<simulation_id>/` with the
-same unlimited-dimension, chunked, gzip-compressed append the 2D plugin already
-uses (`createUnlimitedDataset`): `/time` plus `[nTime, nObject]` datasets per
-variable, per object class. Multiple runs coexist under distinct
-`simulation_id` groups, the same isolation GeoPackage gets from its
-`simulations` table.
+A run of a GeoPackage project can keep its time series in an HDF5 file of its
+own, `<project>.results/<run>.h5`: name this plugin as the results writer and
+the project as the destination (`swmm_engine_set_run_writers`, or
+`IO_OUTPUT_WRITER` and `IO_OUTPUT_PATH`). The run, its model, summary and
+control record stay in the project, and the `swmm_gpkg_` result calls read
+either store. `Hdf5RunResults.hpp` has the writer and the reader.
 
-`Hdf5ReportPlugin : IReportPlugin` writes `/results/<id>/summary/` — the
-continuity tables, flow-stats and per-object summaries — as columnar tables
-rather than formatted text, so they can be read back without parsing a `.rpt`.
+```
+/                    attrs: format "openswmm-results-hdf5", schema_version, status,
+                            run_id, engine_version, revision_id, model_hash,
+                            flow_units, unit_system
+/time                [step] days since 1899-12-30
+/nodes, /links, /subcatchments, /system, /rdii, /coverages
+    names            [object]
+    parts            [object] the part of each, for a type stored in parts
+    <variable>       [step, object] attrs: name, category, units
+```
+
+A `/` in a variable's name is `%2F` in its dataset's; the `name` attribute has
+the real one. The file is the oldest HDF5 format, uncompressed, and gets whole
+64-step chunks only: that is what a killed run can be read back from. Nothing
+can read it while the run writes. A model with a mesh gets the run's 2D results
+beside it, `<run>.2d.h5`, instead of the file `[2D_OPTIONS] OUTPUT_FILE` names. A stand-alone results file for a plain `.inp`
+run is not built, and there is no HDF5 report writer.
 
 A `.h5` is **never byte-identical** between runs (HDF5 embeds timestamps and
 allocates freelists nondeterministically). Compare with `h5diff`, never `cmp`.

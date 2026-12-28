@@ -27,6 +27,8 @@
 #include "ScenarioExport.hpp"
 
 #include "GpkgUtils.hpp"
+#include "ResultBlocks.hpp"
+#include "core/RunResultsFile.hpp"
 #include "ScenarioDetail.hpp"
 #include "ScenarioDirty.hpp"
 #include "ScenarioHistory.hpp"
@@ -190,7 +192,7 @@ ExportReport exportCheck(sqlite3* db) {
 
     const Sizes sizes = measure(db);
     for (const auto& run : runs) {
-        const long long bytes = sizes.of(run.id);
+        const long long bytes = sizes.of(run.id) + gpkg::runFilesBytes(db, run.id);
         report.run_bytes += bytes;
         if (newest.count(run.id))
             report.newest_run_bytes += bytes;
@@ -231,8 +233,19 @@ void exportProject(sqlite3* db, const std::string& path, const ExportOptions& op
     if (options.history && options.runs == ExportRuns::Newest)
         keep = newestRuns(db, runsOf(db));
 
+    // The runs that go along with results in HDF5, and their files.
+    std::vector<std::pair<std::string, std::vector<std::string>>> results;
+    long long needed = 0;
+    if (options.history && options.runs != ExportRuns::None)
+        for (const auto& run : runsOf(db))
+            if (options.runs == ExportRuns::All || keep.count(run.id))
+                if (!gpkg::resultsFileOf(db, run.id).empty()) {
+                    results.emplace_back(run.id, gpkg::runFilesOf(db, run.id));
+                    needed += gpkg::runFilesBytes(db, run.id);
+                }
+
     const long long used = measure(db).used_bytes;
-    const long long needed = trims ? 2 * used : used; // at most: the copy, then the smaller one
+    needed += trims ? 2 * used : used; // at most: the copy, then the smaller one
     const auto space = fs::space(target.parent_path(), ec);
     if (!ec && static_cast<long long>(space.available) < needed)
         throw HistoryError(Error::Invalid,
@@ -244,22 +257,42 @@ void exportProject(sqlite3* db, const std::string& path, const ExportOptions& op
     const fs::path whole = fs::path(target) += ".export", trimmed = fs::path(target) += ".export2";
     for (const auto& f : {whole, trimmed})
         fs::remove(f, ec);
-    const Scratch scratch{{whole, trimmed}};
+    Scratch scratch{{whole, trimmed}};
     vacuumInto(db, io::path_utf8(whole));
-    if (trims) {
+    if (trims || !results.empty()) {
         auto copy = gpkg::open_database(io::path_utf8(whole), SQLITE_OPEN_READWRITE);
         // The copy is thrown away if anything fails, so it needs no protection from a crash.
         exec(copy.get(), "PRAGMA synchronous = OFF");
-        if (options.history)
+        if (options.history && trims)
             dropRuns(copy.get(), keep);
-        else
+        else if (trims)
             dropHistory(copy.get());
-        vacuumInto(copy.get(), io::path_utf8(trimmed));
+        auto path_of = prepare(copy.get(), "UPDATE simulations SET results_path = ?1 WHERE "
+                                           "simulation_id = ?2");
+        for (const auto& [run, files] : results) {
+            const std::string to = resultsPathFor(io::path_utf8(target), run);
+            sqlite3_reset(path_of.get());
+            bind_text(path_of.get(), 1, to);
+            bind_text(path_of.get(), 2, run);
+            checked_model_step(copy.get(), path_of.get());
+            // A file already missing stays missing in the copy.
+            const fs::path folder = (target.parent_path() / io::utf8_path(to)).parent_path();
+            for (const std::string& file : files) {
+                fs::create_directories(folder);
+                const fs::path from = io::utf8_path(file), copied = folder / from.filename();
+                scratch.files.push_back(copied); // until the copy is complete
+                fs::copy_file(from, copied, fs::copy_options::overwrite_existing);
+            }
+        }
+        path_of.reset();
+        if (trims)
+            vacuumInto(copy.get(), io::path_utf8(trimmed));
     }
     // A log a replaced project left beside it is not this one's.
     for (const char* suffix : {"-wal", "-shm"})
         fs::remove(fs::path(target) += suffix, ec);
     fs::rename(trims ? trimmed : whole, target);
+    scratch.files.resize(2); // the results stay
 }
 
 } // namespace openswmm::scn

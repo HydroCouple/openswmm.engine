@@ -349,6 +349,9 @@ class GeoPackage:
     def run_facts(self, sim_id: str) -> RunFacts:
         """Read a run's dates, report step, flow units, continuity errors and engine."""
         ...
+    def run_surface_file(self, sim_id: str) -> Optional[str]:
+        """The 2D results a run kept beside its HDF5 results, or None."""
+        ...
     def control_actions(self, sim_id: str) -> List[ControlAction]:
         """What rules and API calls set during a run, in the order they set it."""
         ...

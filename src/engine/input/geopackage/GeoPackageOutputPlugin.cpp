@@ -15,6 +15,8 @@
 #include "ScenarioHash.hpp"
 #include "ScenarioHistory.hpp"
 
+#include "core/FileIO.hpp"
+#include "core/RunResultsFile.hpp"
 #include "core/SimulationContext.hpp"
 #include "core/UnitConversion.hpp"
 #include <openswmm/plugin_sdk/SimulationSnapshot.hpp>
@@ -22,6 +24,7 @@
 #include <version.h>
 #include <chrono>
 #include <ctime>
+#include <filesystem>
 #include <sstream>
 #include <iomanip>
 
@@ -154,6 +157,12 @@ int GeoPackageOutputPlugin::initialize(const std::vector<std::string>& init_args
                                        const IPluginComponentInfo* /*info*/) {
     if (init_args.size() < 1) {
         error_msg_ = "GeoPackageOutputPlugin requires at least 1 argument: output path";
+        return -1;
+    }
+    if (hdf5_ && !init_args[0].ends_with(".gpkg")) {
+        error_msg_ =
+            "HDF5 results belong to a run of a GeoPackage project: name a .gpkg file, not " +
+            init_args[0];
         return -1;
     }
     db_path_ = init_args[0];
@@ -311,7 +320,7 @@ int GeoPackageOutputPlugin::prepare(const SimulationContext& ctx) {
         // The objects the report options select, in the model's order.
         {
             Transaction txn(db_.get());
-            results_.emplace(db_.get(), simulation_id_, doubles);
+            open_results(ctx, doubles);
             auto declare = [&](const char* type, const std::vector<std::string>& names,
                                const std::vector<char>& report) {
                 std::vector<std::string> ids;
@@ -321,7 +330,7 @@ int GeoPackageOutputPlugin::prepare(const SimulationContext& ctx) {
                         ids.push_back(names[i]);
                         indexes.push_back(i);
                     }
-                results_->objects(type, ids, std::move(indexes));
+                results_->objects(type, ids, std::move(indexes), {});
             };
             declare("SUBCATCH", ctx.subcatch_names.names(), ctx.subcatches.rpt_flag);
             declare("NODE", ctx.node_names.names(), ctx.nodes.rpt_flag);
@@ -442,6 +451,7 @@ int GeoPackageOutputPlugin::finalize(const SimulationContext& /*ctx*/) {
         if (state_ == PluginState::PREPARED) {
             // Also writes the control records still queued.
             flush_buffer();
+            results_->finish();
 
             // Update simulation status
             auto stmt = gpkg::prepare(
@@ -540,6 +550,60 @@ void GeoPackageOutputPlugin::flush_buffer() {
     }
     results_->write();
     txn.commit();
+}
+
+void GeoPackageOutputPlugin::open_results(const SimulationContext& ctx, bool doubles) {
+    // A run ID used again starts afresh, whichever store it had.
+    if (const std::string old = resultsFileOf(db_.get(), simulation_id_); !old.empty()) {
+        std::error_code ec;
+        std::filesystem::remove(io::utf8_path(old), ec);
+        // The 2D writer replaces its own file, which may be open already.
+        if (!hdf5_)
+            std::filesystem::remove(io::utf8_path(surfaceFileFor(old)), ec);
+    }
+    const std::string path = hdf5_ ? resultsPathFor(db_path_, simulation_id_) : std::string();
+    auto store = gpkg::prepare(db_.get(), "UPDATE simulations SET results_store = ?1, "
+                                          "results_path = ?2 WHERE simulation_id = ?3");
+    if (hdf5_) {
+        bind_text(store.get(), 1, "hdf5");
+        bind_text(store.get(), 2, path);
+    }
+    bind_text(store.get(), 3, simulation_id_);
+    checked_model_step(db_.get(), store.get());
+    if (!hdf5_) {
+        results_ = std::make_unique<ResultWriter>(db_.get(), simulation_id_, doubles);
+        return;
+    }
+#ifdef OPENSWMM_HAS_HDF5_MODEL
+    deleteResults(db_.get(), simulation_id_);
+    const int flow = static_cast<int>(ctx.options.flow_units);
+    const bool si = flow >= 3;
+    RunVariables variables;
+    auto s = gpkg::prepare(db_.get(), "SELECT variable_id, object_type, name, category, "
+                                      "coalesce(units, ''), coalesce(units_us, '') FROM variables");
+    while (sqlite3_step(s.get()) == SQLITE_ROW) {
+        std::string units = column_text(s.get(), si ? 4 : 5);
+        if (units == "FLOW_UNITS")
+            units = ucf::flowUnitsName(flow);
+        variables[{column_text(s.get(), 1), column_int(s.get(), 0)}] = {
+            column_text(s.get(), 2), column_text(s.get(), 3), units};
+    }
+    auto run = gpkg::prepare(db_.get(), "SELECT coalesce(revision_id, ''), "
+                                        "coalesce(model_hash, '') FROM simulations WHERE "
+                                        "simulation_id = ?1");
+    bind_text(run.get(), 1, simulation_id_);
+    sqlite3_step(run.get());
+    const std::string file = resultsFileOf(db_.get(), simulation_id_);
+    std::filesystem::create_directories(io::utf8_path(file).parent_path());
+    results_ = createRunResults(file,
+                                {{"run_id", simulation_id_},
+                                 {"engine_version", OPENSWMM_VERSION_FULL},
+                                 {"revision_id", column_text(run.get(), 0)},
+                                 {"model_hash", column_text(run.get(), 1)},
+                                 {"flow_units", ucf::flowUnitsName(flow)},
+                                 {"unit_system", si ? "SI" : "US"}},
+                                std::move(variables), doubles);
+#endif
 }
 
 int GeoPackageOutputPlugin::lookup_variable(const std::string& name, const std::string& obj_type) {

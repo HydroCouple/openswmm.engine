@@ -497,6 +497,11 @@ bool read_column(hid_t group, const std::string& name, std::vector<std::string>&
     return true;
 }
 
+// Contract: openswmm::h5io::same_major.
+bool same_major(const std::string& a, const std::string& b) {
+    return a.substr(0, a.find('.')) == b.substr(0, b.find('.'));
+}
+
 // Contract: openswmm::h5io::column_length.
 std::size_t column_length(hid_t group, const std::string& probe) {
     if (H5Lexists(group, probe.c_str(), H5P_DEFAULT) <= 0)

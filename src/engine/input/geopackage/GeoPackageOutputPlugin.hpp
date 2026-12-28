@@ -32,8 +32,8 @@
 #include "core/ControlRecorder.hpp"
 #include <openswmm/plugin_sdk/IOutputPlugin.hpp>
 #include <cstdint>
+#include <memory>
 #include <mutex>
-#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -53,8 +53,10 @@ class GeoPackageOutputPlugin : public IOutputPlugin, public ControlRecordSink {
 public:
     /**
      * @brief Create an unloaded output adapter with no open database.
+     * @param[in] hdf5 Keep the run's time series in an HDF5 file beside the project
+     *     (RunResultsFile.hpp); everything else about the run stays in the project.
      */
-    GeoPackageOutputPlugin() = default;
+    explicit GeoPackageOutputPlugin(bool hdf5 = false) : hdf5_(hdf5) {}
 
     /**
      * @brief Read the stored adapter lifecycle marker.
@@ -152,7 +154,8 @@ private:
     std::string db_path_;
     std::string simulation_id_;
     DbPtr db_;
-    std::optional<ResultWriter> results_; ///< From prepare() to finalize().
+    bool hdf5_;                                 ///< Keep the time series in an HDF5 file.
+    std::unique_ptr<RunResultsBuffer> results_; ///< From prepare() to finalize().
     /// Where each variable of the optional series is in SimulationSnapshot::series.
     struct SeriesColumn {
         std::string type;
@@ -187,6 +190,8 @@ private:
      * updates.
      */
     void flush_buffer();
+    /// Create the run's store of time series, and note it on the run's row.
+    void open_results(const SimulationContext& ctx, bool doubles);
     /**
      * @brief Resolve a cached exact-byte variable/object-type key.
      *

@@ -269,9 +269,12 @@ void create_provenance_schema(sqlite3* db) {
     // agent_session and app name who started the run, as prov_revisions names who made a
     // revision (owner decision at gate G1, 2026-12-19); NULL when the caller named no one.
     // controller_* name what drove the run (#399); NULL when the caller named nothing.
+    // results_store is 'hdf5' for a run whose time series are in the file results_path, relative
+    // to this one; NULL for one that keeps them here. An older engine finds no series.
     for (const char* column :
          {"revision_id", "model_snapshot", "model_hash", "author", "agent_session", "app",
-          "controller_name", "controller_version", "controller_digest", "controller_uri"}) {
+          "controller_name", "controller_version", "controller_digest", "controller_uri",
+          "results_store", "results_path"}) {
         bool has = false;
         auto columns = prepare(db, "PRAGMA table_info(simulations)");
         while (sqlite3_step(columns.get()) == SQLITE_ROW)

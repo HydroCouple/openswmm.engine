@@ -138,6 +138,7 @@ cdef extern from "openswmm_geopackage.h":
         char status[32]
         char engine_version[64]
     int swmm_gpkg_run_facts(SWMM_Gpkg gpkg, const char* sim_id, SWMM_GpkgRunFacts* out) nogil
+    int swmm_gpkg_run_surface_file(SWMM_Gpkg gpkg, const char* sim_id, char* buf, int bufsz) nogil
 
     int swmm_gpkg_read_result_part_ts(SWMM_Gpkg gpkg, const char* sim_id,
         const char* obj_type, const char* obj_id, const char* sub_id, const char* variable,
@@ -687,6 +688,27 @@ cdef class GeoPackage:
                         f.continuity_error_flow, f.continuity_error_quality,
                         None if f.flow_units < 0 else f.flow_units, f.step_count,
                         f.status.decode('utf-8'), f.engine_version.decode('utf-8'))
+
+    def run_surface_file(self, str sim_id):
+        """The 2D results a run kept beside its HDF5 results.
+
+        The 2D results of a run that keeps its series in the project are in
+        the file the model's C{OUTPUT_FILE} names, which each run replaces.
+
+        @param sim_id: The run's simulation identifier.
+        @type sim_id: str
+        @return: The file's path, or C{None} when the run has no such file.
+        @rtype: str or None
+        @raise GeoPackageError: If the file cannot be read.
+        """
+        cdef bytes b_sim = sim_id.encode('utf-8')
+        cdef int n = swmm_gpkg_run_surface_file(self._h(), b_sim, NULL, 0)
+        if n < 0:
+            raise _gpkg_error("run_surface_file", self.last_error)
+        cdef bytearray buf = bytearray(n + 1)
+        if swmm_gpkg_run_surface_file(self._h(), b_sim, <char*>buf, n + 1) != n:
+            raise _gpkg_error("run_surface_file", self.last_error)
+        return bytes(buf[:n]).decode('utf-8') if n else None
 
     # ====================================================================
     # Read operations - summary statistics

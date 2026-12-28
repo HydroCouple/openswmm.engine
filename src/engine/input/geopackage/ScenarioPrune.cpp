@@ -27,12 +27,15 @@
 #include "ScenarioPrune.hpp"
 
 #include "GpkgUtils.hpp"
+#include "ResultBlocks.hpp"
+#include "core/RunResultsFile.hpp"
 #include "ScenarioDetail.hpp"
 #include "ScenarioDirty.hpp"
 #include "ScenarioHistory.hpp"
 #include "ScenarioMerge.hpp"
 #include "ScenarioRegistry.hpp"
 #include "ScenarioUpdate.hpp"
+#include "core/FileIO.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -343,6 +346,18 @@ Plan makePlan(sqlite3* db, const PruneOptions& options) {
     return plan;
 }
 
+/// The files that go with a removed run. A copy of a project file still names the results of the
+/// project it was copied from; those are not its own, and stay.
+std::vector<std::string> filesToDelete(sqlite3* db, const std::string& run) {
+    std::vector<std::string> files = gpkg::runFilesOf(db, run);
+    const auto own =
+        io::utf8_path(resultsPathFor(sqlite3_db_filename(db, "main"), run)).parent_path();
+    std::erase_if(files, [&](const std::string& file) {
+        return io::utf8_path(file).parent_path().filename() != own;
+    });
+    return files;
+}
+
 /// The report of a plan, before anything is written.
 PruneReport reportOf(sqlite3* db, const Plan& plan) {
     PruneReport report;
@@ -353,8 +368,12 @@ PruneReport reportOf(sqlite3* db, const Plan& plan) {
     report.free_bytes = pragma(db, "freelist_count") * pragma(db, "page_size");
     if (!plan.free.empty() || !plan.runs.empty()) {
         const Sizes sizes = measure(db);
-        for (auto& run : report.runs)
+        for (auto& run : report.runs) {
             run.bytes = sizes.of(run.run_id);
+            for (const std::string& file : filesToDelete(db, run.run_id))
+                run.bytes +=
+                    static_cast<long long>(std::filesystem::file_size(io::utf8_path(file)));
+        }
         // A table handed to a snapshot that stays is not freed.
         std::map<std::string, std::set<std::string>> stays;
         for (const auto& group : handedOver(db, plan.free))
@@ -473,6 +492,7 @@ PruneReport pruneCheck(sqlite3* db, const PruneOptions& options) {
 PruneReport prune(sqlite3* db, const PruneOptions& options) {
     enable(db);
     PruneReport report;
+    std::vector<std::string> files;
     {
         gpkg::Transaction transaction(db);
         exec(db, "PRAGMA defer_foreign_keys = ON");
@@ -481,14 +501,22 @@ PruneReport prune(sqlite3* db, const PruneOptions& options) {
         // Nothing written here is an edit of the working copy (ScenarioDirty.hpp).
         const auto triggers = pauseDirtyTriggers(db);
         for (const auto& run : plan.runs)
-            if (run.removed)
+            if (run.removed) {
+                for (const std::string& file : filesToDelete(db, run.run_id))
+                    files.push_back(file);
                 deleteRun(db, run.run_id);
+            }
         handOff(db, plan.free);
         const std::string at = scalar(db, "SELECT strftime('%Y-%m-%dT%H:%M:%SZ','now')");
         for (const auto& snapshot : plan.free)
             freeSnapshot(db, snapshot, at);
         resumeDirtyTriggers(db, triggers);
         transaction.commit();
+    }
+    // Only now is nothing left that names them. One in use on Windows stays behind.
+    for (const auto& file : files) {
+        std::error_code ec;
+        std::filesystem::remove(io::utf8_path(file), ec);
     }
     report.free_bytes = pragma(db, "freelist_count") * pragma(db, "page_size");
     if (options.compact) {
