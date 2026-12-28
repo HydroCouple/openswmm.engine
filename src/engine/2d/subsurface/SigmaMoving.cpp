@@ -387,8 +387,8 @@ void seedMoving(const soil::Params& p, double* theta, double* edge, double* slop
 }
 
 /// Move the layers of a column of fixed length toward where they are needed, carrying the water
-/// with them (its sum is kept to roundoff). `offered` is the water (m) arriving at the ground
-/// over the step `dt` (s), pond included.
+/// with them (its sum is kept to roundoff). `offered` is the water (m) offered to the ground
+/// over the step `dt` (s).
 static void moveLayers(const soil::Params& p, double* theta, double* edge, double* slope, int m,
                        double L, double dt, double offered) {
     const Soil s(p);
@@ -1085,7 +1085,8 @@ bool advanceMoving(const soil::Params& p, double* theta, double* edge, double* s
         const Column before = c;
         const double loss = thickness > 0.0 ? deep * (zs - c.L) / thickness : 0.0;
         const double below = steady + loss;
-        moveLayers(p, theta, edge, slope, m, c.L, step, c.pond + offered * step);
+        // Only the offered water can enter; counting the pond gathers the layers at the ground.
+        moveLayers(p, theta, edge, slope, m, c.L, step, offered * step);
         for (int j = 0; j < m; ++j) {
             const double d = (edge[j] - (j ? edge[j - 1] : 0.0)) * c.L;
             k.water[j] = theta[j] * (edge[j] - (j ? edge[j - 1] : 0.0)) * c.L;

@@ -189,7 +189,7 @@ retroactive.
 - **`[2D_AQUIFER_OPTIONS] SIGMA_LAYERS GRADED` and `MOVING` (`EQUAL` by default, #460).** Two new
   ways to share a SIGMA column between its layers. `GRADED` (20 layers, `TOP_LAYER` 1 cm) is thin at
   the ground and toward the water table; `MOVING` (8 layers) follows the wetting front and the water
-  table. On five one-column tests infiltration is within 1.3 % (`GRADED`) and 0.6 % (`MOVING`) of a
+  table. On five one-column tests infiltration is within 1.3 % (`GRADED`) and 1.5 % (`MOVING`) of a
   fine Richards solution, where eight equal layers are 26 % too low to 73 % too high. Changing a
   model to them can change its results a lot: on a 12 h storm on a 25,600-cell model, net
   infiltration fell by 30 % with `MOVING`. While a fine soil drains fast through a deep

@@ -1021,6 +1021,22 @@ TEST(SigmaMovingColumn, ABurstOfRainEntersInLongUpdatesAsInShortOnes) {
     }
 }
 
+TEST(SigmaMovingColumn, WaterStandingOnTheGroundDoesNotGatherTheLayersThere) {
+    // Short updates offer little of the water that stands on the ground. Placing the layers for all
+    // of it left none for the wetting front, and the soil took in too much.
+    const auto taken = [](int m) {
+        MovingColumn c(bellingeSoil(), m);
+        for (int k = 0; k < 90; ++k)
+            c.advance(20., .4e-3 / 3600., 0.);
+        const double before = c.water();
+        for (int k = 0; k < 360; ++k)
+            c.advance(10., 2.5e-6, 0., 5e-3); // 0.025 mm of a 5 mm pond
+        return c.water() - before;
+    };
+    const double fine = taken(64);
+    EXPECT_NEAR(taken(8), fine, .03 * fine);
+}
+
 TEST(SigmaMovingColumn, LayersReachTheGroundWithinTheUpdateThatBringsTheRain) {
     // A column of the Bellinge model before a burst: dry weather has left its layers a centimetre
     // thick 1.5 m down and 22 cm at the ground. Stopping them on the way let in a third of this.
