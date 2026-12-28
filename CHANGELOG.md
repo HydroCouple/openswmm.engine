@@ -99,6 +99,17 @@ retroactive.
   six fields under version 10, so a packet of version 10 is now refused by its version. Both
   components report `https://hydrocouple.org` as their address and describe themselves for a
   catalogue reader. The interfaces are built at HydroCouple `v2.0.0-beta.1` (d9a1f484).
+- **The build writes a component manifest for the engine's HydroCouple component.** With
+  `OPENSWMM_WITH_HYDROCOUPLE` on, `org.hydrocouple.openswmm.engine.hydrocouple-component.json` is
+  written beside the component library (`components/` in the build folder,
+  `lib/hydrocouple/components` in an install). Its part is of kind `model-component` and names the
+  roles a configuration may ask for (`complete_model`, `network_only`, `split_network`,
+  `integrated2d`), what it exchanges, and what it was built against: the HydroCouple loader
+  revision and interface version from the library's stamp, and the engine's `engineApi`.
+  `openswmm_write_component_manifest` gained `CAPABILITIES`, `COMPATIBILITY`, `INPUTS`, `OUTPUTS`,
+  `DIRECTORY` and `INSTALL_DESTINATION` for this; the six plugin manifests are unchanged.
+  `test_engine_hydrocouple_component_manifest` fails when the manifest and the built library
+  differ. The manifest names no downloadable files yet.
 - **The 2D surface can be driven by wind (`[2D_OPTIONS] WIND_STRESS YES`).** A 10 m wind, read
   from two `[TIMESERIES]` (speed in `WIND_SPEED_UNITS`; the bearing it blows from, interpolated on
   the shorter arc), adds the surface stress ρa·Cd·|W|·W/ρw to the FULL_SWE cell momentum (and the

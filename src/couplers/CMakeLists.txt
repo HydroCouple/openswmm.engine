@@ -22,6 +22,28 @@ set_target_properties(openswmm_engine_component PROPERTIES
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/components")
 install(TARGETS openswmm_engine_component LIBRARY DESTINATION lib/hydrocouple/components)
+# The HydroCouple Registry lists this component from the manifest a release carries. It is written
+# beside the library. The text is repeated from OpenSWMMEngineInfo, and
+# test_engine_hydrocouple_component_manifest fails when the manifest and the built library differ.
+# hydrocoupleAbi and hydrocoupleInterfaceAbi are the two parts of the library's HydroCouple stamp
+# that do not depend on the toolchain; each downloadable file names its own toolchain.
+include(${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/ComponentManifest.cmake)
+file(READ "${OPENSWMM_ENGINE_ABI_MANIFEST}" _engine_abi)
+string(JSON _engine_api GET "${_engine_abi}" compatibility api)
+openswmm_write_component_manifest(
+    ID "org.hydrocouple.openswmm.engine"
+    CAPTION "OpenSWMM engine"
+    DESCRIPTION "Runs an OpenSWMM model as a HydroCouple component on the CPU: the 1D drainage network, 2D surface water and mesh groundwater. One instance can run a whole model, or two instances can run the network and the surface as coupled components. Outfall discharge can be passed to other components. A coupled run cannot be checkpointed."
+    VERSION "${OPENSWMM_FULL_VERSION}" VENDOR "HydroCouple" LICENSE "Apache-2.0"
+    KIND "model-component"
+    URL "https://hydrocouple.org"
+    CITATION "https://github.com/HydroCouple/openswmm.engine/blob/develop/CITATION.cff"
+    CAPABILITIES complete_model network_only split_network integrated2d
+    COMPATIBILITY "hydrocoupleAbi=2" "hydrocoupleInterfaceAbi=5" "engineApi=${_engine_api}"
+    INPUTS "node-surface-water-exchange@point"
+    OUTPUTS "outfall-discharge@point" "node-surface-water-exchange@point"
+    DIRECTORY "${CMAKE_BINARY_DIR}/components"
+    INSTALL_DESTINATION lib/hydrocouple/components)
 
 # Optional collective service contract; no HydroCoupleSDK dependency.
 install(FILES "${PROJECT_SOURCE_DIR}/include/openswmm/components/openswmm_component_recovery.h"

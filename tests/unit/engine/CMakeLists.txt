@@ -2342,6 +2342,13 @@ if(OPENSWMM_WITH_HYDROCOUPLE)
         MODEL_COMPONENT_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data"
         MODEL_COMPONENT_OUTPUT="${PROJECT_SOURCE_DIR}/tests/output/model_component_mapping")
     add_dependencies(test_engine_model_component_mapping openswmm_model_component)
+    # The manifest the build writes for the engine component matches the library it built.
+    add_gtest_unit(test_engine_hydrocouple_component_manifest test_hydrocouple_component_manifest.cpp)
+    target_link_libraries(test_engine_hydrocouple_component_manifest PRIVATE HydroCouple::HydroCouple nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
+    target_compile_definitions(test_engine_hydrocouple_component_manifest PRIVATE
+        ENGINE_COMPONENT_LIBRARY="$<TARGET_FILE:openswmm_engine_component>"
+        ENGINE_COMPONENT_MANIFEST="$<TARGET_FILE_DIR:openswmm_engine_component>/org.hydrocouple.openswmm.engine.hydrocouple-component.json")
+    add_dependencies(test_engine_hydrocouple_component_manifest openswmm_engine_component)
     if(OPENSWMM_BUILD_2D AND OPENSWMM_2D_HDF5_OUTPUT)
         add_gtest_unit(test_engine_material_components test_material_components.cpp)
         target_link_libraries(test_engine_material_components PRIVATE HydroCouple::HydroCouple nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
