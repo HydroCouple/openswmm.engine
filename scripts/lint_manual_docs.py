@@ -282,6 +282,9 @@ def _documented_keys(chapter_text, section):
 OPTIONS_COVERAGE = [
     ("engine/input/handlers/OptionsHandler.cpp", r"^void handle_options\(",
      r'key\s*==\s*"([A-Z][A-Z0-9_]*)"', "[OPTIONS]"),
+    # IO_ keys pass through handle_options() to the I/O plugin that reads them
+    ("engine/input/geopackage/GeoPackageOutputPlugin.cpp", r"^int GeoPackageOutputPlugin::prepare\(",
+     r'ext_options\.find\("(IO_[A-Z0-9_]+)"\)', "[OPTIONS]"),
     ("engine/input/handlers/Options2DHandler.cpp", r"^std::span<const char\* const> current2DOptionKeys\(",
      r'"([A-Z][A-Z0-9_]*)"', "[2D_OPTIONS]"),
     ("engine/input/handlers/Options2DHandler.cpp", r"^bool is2DRetiredOptionKey\(",

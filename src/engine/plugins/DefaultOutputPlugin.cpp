@@ -393,7 +393,7 @@ void DefaultOutputPlugin::writeHeader(const SimulationContext& ctx) {
     n_extra_ = ctx.result_series.size - n_node_series_;
     n_node_vars_ =
         6 + n_polluts_ + (n_node_series_ > 0 ? 1 : 0); // depth..overflow + pollutants + RDII
-    n_link_vars_ = 5 + n_polluts_;           // flow..capacity + pollutants
+    n_link_vars_ = 5 + n_polluts_;                     // flow..capacity + pollutants
 
     // Magic, version, flow units, counts
     writeInt4(MAGIC_NUMBER);
