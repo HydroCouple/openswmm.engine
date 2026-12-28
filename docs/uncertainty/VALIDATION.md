@@ -4405,3 +4405,43 @@ Leftovers, not diagnosed:
 - From 06:41 to 09:21 the deterministic level sits on the pond level just above the rim. The band top is up to 0.5 m above the rim, and some members stay up to 1.4 m below their own pond level. The spread is one-sided. This looks like the refilling seen at the pump station G71F68Y; not checked.
 
 The storage class is calibrated at the current head (0.825 / 0.861).
+
+### Second December merge (swmm6_rel 1dd61b13) and the final table against mc_v6 (2026-12-28)
+
+Upstream swmm6_rel at 1dd61b13 (250 commits past the 16 December merge) was merged as aed0824d. Five files conflicted (SimulationSnapshot.hpp, SurfaceRouter2D.hpp, SectionHandlers2D.hpp, SWMMEngine.hpp, SWMMEngine.cpp); each was resolved by keeping both sides. Follow-up commits:
+
+- cf90bd1f: the four sidecar input sections are classified in upstream's units-change table. [UNCERTAINTY] and [2D_ROM] are unit-free. A soft rain gage with an SD or HALFRANGE spread, and a soft rainfall grid source, are listed for review on a US/SI change and are not converted. The grid-source review entry has no test.
+- ea799c6d: three parser tests follow upstream's new error-message format.
+- 6f0ccfa2: tests. The deterministic run is bit-identical with the sidecar on and off in a model with a drowned weir. The upstream node of a drowned weir carries 1.002 times the downstream rain deviation; the test requires more than 0.5.
+
+Fixture gates: every cell is identical to the pre-merge gates. The 1D-only Bellinge lock test is unchanged and still red (max 0.838, bound 0.5).
+
+Test suite on 6f0ccfa2: full non-slow suite, 552 tests. 548 passed in the batch run. The other four pass when rerun. `test_engine_output_node_stats` and `test_engine_output_reader_live` pass when run alone. `test_engine_material_pair` and `test_engine_public_passive_accounting` refuse to overwrite output left by an earlier run ("requires a new output destination" / "Checkpoint destination already exists") and pass with a fresh output folder. The two checkpoint tests pass (1782 s and 1873 s).
+
+**Deterministic run.** The merge moved the deterministic Bellinge run (merged vs pre-merge, 1D heads): largest change 0.926 m at outfall G60U02F at 05:50; 99th percentile 1.5 cm; 6.1 % of samples moved more than 1 mm and 1.5 % more than 1 cm; the G70F cluster about 0.17 m at 09:50; F74F370 and F74F360 about 5 cm. The cause is not isolated. Candidates are upstream's new default for 2D local-time-stepping window alignment and its change to outfall discharge onto surface cells. A new report warning (spill cap at 6 nodes) appears. Because the run moved, the members were regenerated.
+
+**Members mc_v6.** 10 members on the merged engine (6f0ccfa2), same sampling table as mc_v5 (members.csv identical). All completed. Precipitation totals equal 5.560 times each member's rain multiplier (checked on two members).
+
+**Final table.** Window 05:00–10:00. Values are member coverage / median width ratio.
+
+| Set | Before the merge (0c58fb8f) vs mc_v5 | Merged (6f0ccfa2) vs mc_v6 | Verdict |
+|---|---|---|---|
+| 1D, all manholes | 0.947 / 1.050 | 0.948 / 1.052 | calibrated |
+| Trunk transect | 0.848 / 0.983 | 0.859 / 1.015 | calibrated |
+| Storage nodes | 0.825 / 0.861 | 0.833 / 0.901 | calibrated |
+| Coupled, near rim | 0.927 / 1.042 | 0.929 / 1.044 | calibrated |
+| Coupled, far from rim | 0.953 / 1.053 | 0.954 / 1.054 | calibrated |
+| Lateral cluster | 0.919 / 1.053 | 0.917 / 1.051 | calibrated (10 of 10 nodes within 1.5×) |
+| 2D street depth | 0.456 / 0.140 | 0.459 / 0.144 | ranking only |
+| Brier score, depth > 20 cm (no-skill reference) | 0.0166 | 0.0162 (0.1158 on mc_v6) | — |
+
+Also, 1D nodes where the members disagree by more than 1 m: 0.711 / 0.641 (merged, vs mc_v6), ranking only.
+
+The limitations recorded earlier are unchanged by this merge: the pump station below an overflow level (G71F68Y), surcharged-junction episodes on the trunk, the open-pond leftovers, and the 2D street bands.
+
+**Not done or not verified.**
+
+- A clean wall-time measurement on the merged engine. The one run took 3348 s on a loaded machine and is not a timing result.
+- A build with 2D switched off.
+- Slow tests other than the Bellinge lock.
+- Whether [2D_ROM] and [UNCERTAINTY] survive upstream's GeoPackage save-in-place and scenario paths.

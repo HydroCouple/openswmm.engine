@@ -1483,14 +1483,14 @@ xarray as a supplementary group.
 10. **Surcharged sewers and some 2D cells are rankings; other 1D bands, storage nodes included, are calibrated on the fixtures and on Bellinge.**
     Measured against Monte Carlo (member coverage / median width ratio, `NODE_CONTINUITY SEMI_IMPLICIT` unless noted):
     front passage 0.919 / 1.061; surcharged zero-storage chain 0.739 / 0.684 (ranking only since swmm6_rel ab848c45; 0.866 / 0.988 before); EPA Example 8 0.882 / 0.997; Bellinge
-    (10 members, 05:00–10:00, merged engine at 0c58fb8f): all 1D manholes 0.947 / 1.050,
-    lateral cluster 0.919 / 1.053 with 10 of 10 within 1.5×. The trunk transect is calibrated as a set (0.848 / 0.983);
-    its individual bands at surcharged junctions are rankings (see 10c). Storage nodes are calibrated (0.825 / 0.861).
-    2D street cells (0.456 / 0.140) are rankings, not calibrated bands. At two Bellinge storages (G71F04R, G71F05R) the roughness field reaches 147 ft per unit
+    (10 members mc_v6, 05:00–10:00, merged engine at 6f0ccfa2): all 1D manholes 0.948 / 1.052,
+    lateral cluster 0.917 / 1.051 with 10 of 10 within 1.5×. The trunk transect is calibrated as a set (0.859 / 1.015);
+    its individual bands at surcharged junctions are rankings (see 10c). Storage nodes are calibrated (0.833 / 0.901).
+    2D street cells (0.459 / 0.144) are rankings, not calibrated bands. At two Bellinge storages (G71F04R, G71F05R) the roughness field reaches 147 ft per unit
     roughness deviation; their bands are too wide at the crown crossing (about 06:35) and too narrow afterwards, because of the pump-station overflow hold. This is recorded as a limitation, not fixed. The rain planes carry the outfall-pond store since 5f8cc46d. Two nodes next to coupled outfall ponds were too
     wide, which is conservative. G60O220 was fixed by e33fad0c (dry outfalls have no store). G80O010 was fixed by 0c58fb8f
     (a drowned weir or orifice gets a two-way rain line). G71R050 is too narrow late in the storm (coverage 0.45 from 07:30; about half from the same overflow hold), and the tied G70F manholes at 08:00–09:00 are still too wide; their causes are recorded in VALIDATION.md. Bands at the pump station G71F68Y are ranking only while it is below an overflow level (VALIDATION.md, "Pump station G71F68Y below an overflow level"). At the current head, the 08:00 spike at G71O020 is gone, and the G70F11P band is no longer too narrow overall. Known leftovers (VALIDATION.md, "G71O020 and G70F11P at the current head"): G71O020 is too narrow at two short pulses (about 06:30 and 08:00); G71F12P is too narrow and its pump switching is ranking only; G70F11P is too wide before the storm and too narrow while climbing to the crown. Drowned outlets (flow brakes) still use the one-sided line. See
-    `docs/uncertainty/VALIDATION.md`, "L-8/L-9 joint law" and "Bellinge on the merged engine (mc_v5)".
+    `docs/uncertainty/VALIDATION.md`, "L-8/L-9 joint law", "Bellinge on the merged engine (mc_v5)" and "Second December merge (swmm6_rel 1dd61b13) and the final table against mc_v6 (2026-12-28)".
 
 10a. **Under `FLOW_ROUTING FV`, front timing and pumped networks are not calibrated.** The
     sidecar runs under the finite-volume solver: its inputs are derived from the published
@@ -1510,7 +1510,7 @@ xarray as a supplementary group.
     members at a width ratio of 1.02 (0.78 / 0.93 before the rain-side store, 5f8cc46d; 0.89 / 1.13 before the December merge).
     The trunk is calibrated as a set. Individual bands at surcharged junctions in the trunk's surcharge episodes remain a ranking.
     All 1D nodes together stay calibrated at 0.942 / 1.045 (0.936 / 1.038 before the store).
-    (VALIDATION.md, "L-8/L-9 joint law", decision D10, "Surcharged chain under SEMI_IMPLICIT after the December merge", and "Bellinge on the merged engine (mc_v5)".)
+    (VALIDATION.md, "L-8/L-9 joint law", decision D10, "Surcharged chain under SEMI_IMPLICIT after the December merge", "Bellinge on the merged engine (mc_v5)", and "Second December merge (swmm6_rel 1dd61b13) and the final table against mc_v6 (2026-12-28)".)
 
 10b. **Engine checkpoints are refused while uncertainty runs.** The engine's checkpoint/restart
     does not yet save the sidecar's ensemble, so enabling a checkpoint with `[UNCERTAINTY]`,
