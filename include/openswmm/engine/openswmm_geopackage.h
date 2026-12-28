@@ -386,8 +386,8 @@ SWMM_ENGINE_API int swmm_gpkg_read_result_part_ts(SWMM_Gpkg gpkg, const char* si
 /**
  * @brief Read one summary value of a part of an object.
  *
- * RDII has rdii_volume (ft3) and rdii_peak (cfs); COVERAGE has total_washoff:<pollutant> and
- * remaining_buildup:<pollutant>, in kg or lbs, or a number of counts.
+ * RDII has rdii_volume (ft3) and rdii_peak (cfs); COVERAGE has `total_washoff:<pollutant>` and
+ * `remaining_buildup:<pollutant>`, in kg or lbs, or a number of counts.
  *
  * @param[in] gpkg Non-null live GeoPackage handle; caller serializes access.
  * @param[in] simulation_id Non-null run ID.
