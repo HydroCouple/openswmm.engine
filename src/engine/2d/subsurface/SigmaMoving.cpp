@@ -528,7 +528,6 @@ struct Column {
     double pull = 0.0, ref = 0.0,
            left = 0.0; ///< outflow = given + pull (table - ref); its last value
     int solves = 0, iterations = 0;
-    bool fills = false; ///< ColumnStep::rise_fills
 };
 } // namespace
 
@@ -997,7 +996,7 @@ static bool solvePiece(const Soil& s, double full, double* edge, double* slope, 
             return solveStanding(s, full, edge, slope, m, zs, h, offered, et, given_below, c,
                                  fills);
         };
-        if (!(c.fills && standing(true)) && ((c.fills && h > kFills) || !standing(false)))
+        if (!standing(true) && (h > kFills || !standing(false)))
             return false;
         const double shift = std::fabs(c.L - was);
         if (shift > std::max(0.01, 0.3 * foot) && shift < kFollows * moved) {
@@ -1070,7 +1069,6 @@ bool advanceMoving(const soil::Params& p, double* theta, double* edge, double* s
     Column c{st.L_old, std::max(st.pond, 0.0)};
     c.pull = st.table_pull;
     c.ref = st.table_ref;
-    c.fills = st.rise_fills;
     constexpr double far = 1.0e30;
     // Dry weather leaves thick layers at the ground, and water reaching them needs short pieces to
     // start with: in one long piece a coarse layer takes in less than half of what the soil would.

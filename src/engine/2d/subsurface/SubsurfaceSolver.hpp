@@ -1635,6 +1635,9 @@ private:
     double frontAllowance(int cell, double t) const noexcept;
     mutable std::vector<IntakeFront> intake_front_; // each written by its own cell only
     std::vector<double> intake_rate_; // m/s the last solve took when the soil limited it, else < 0
+    // m/s, how fast each table moved over its last update: soil that has just begun to drain gives
+    // far less water per metre than at rest. Limits the updates of cells with a deep loss.
+    std::vector<double> table_speed_;
     mutable std::vector<IntakeRow> intake_rows_; // each row written by its own cell only
     std::vector<double> intake_pond_;            // m, at the last publication
     // ZONE_CLOCKS SPLIT: a cell with an implicit (SIGMA) bulk column, whose two zones may be

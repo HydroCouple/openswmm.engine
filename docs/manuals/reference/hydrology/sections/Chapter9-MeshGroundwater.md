@@ -772,7 +772,10 @@ within three limits:
 - an accuracy limit: the time the cell's head takes to move by
   `GW_HEAD_TOLERANCE` (default 0.05) of \f$\max(h_g, 0.01\ \mathrm{m})\f$ at its
   current inflow or outflow, times `GW_BUDGET_FRACTION` (default 0.5), less
-  `GW_CHECK_MARGIN`.
+  `GW_CHECK_MARGIN`. A cell with a deep loss and `SIGMA_LAYERS` `GRADED` or
+  `MOVING` also uses the speed its table had over its last update: soil that has
+  just begun to drain gives far less water per metre than soil at rest, so its
+  table falls much faster than the flow alone suggests.
 
 `GW_CHECK_MARGIN` is how long a cell may wait for a check after a deadline
 that accuracy set. `AUTO`, the default, is the surface's `MAX_TIMESTEP`. With

@@ -192,7 +192,7 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model,
           o.force_closed_form, o.per_subcatch, o.dunne, o.gw_et, o.wilting_suction,
           o.wilting_suction_set, o.node_auto, o.link_seepage, o.authored);
         if (o.graded_layers) { // absent for the EQUAL default, so older checkpoints restore
-            std::string profile = "graded sigma layers v2";
+            std::string profile = "graded sigma layers v3";
             a(profile, o.top_layer);
             a.fixed(s.sigma_growth);
         }
@@ -269,7 +269,7 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model,
             s.et_stress, s.et_refresh, s.qlink_last, s.dt_cell, s.tier, s.eacc_L, s.eacc_R,
             s.xacc_from_surface, s.xacc_to_surface, s.nacc, s.lacc);
     if (options_.graded_layers) {
-        a.fixed(intake_rate_, intake_pond_);
+        a.fixed(intake_rate_, intake_pond_, table_speed_);
         if (options_.moving_layers)
             a.fixed(s.sigma_edge, s.sigma_slope);
         if (a.reading()) // rows are a cache of the column state just replaced

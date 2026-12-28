@@ -192,16 +192,18 @@ retroactive.
   table. On five one-column tests infiltration is within 1.3 % (`GRADED`) and 0.6 % (`MOVING`) of a
   fine Richards solution, where eight equal layers are 26 % too low to 73 % too high. Changing a
   model to them can change its results a lot: on a 12 h storm on a 25,600-cell model, net
-  infiltration fell by 30 % with `MOVING`. While a fine soil drains fast, the water table can still
-  be off by up to 0.5 m (`GRADED`) or 0.9 m (`MOVING`) part of the way through. Neither supports
-  layered transport or ground heat. Results with `EQUAL` layers do not change by this.
+  infiltration fell by 30 % with `MOVING`. While a fine soil drains fast through a deep
+  loss, the water table can still be off by up to 0.5 m (`GRADED`) or 0.4 m (`MOVING`) part of the
+  way through. Neither supports layered transport or ground heat. Results with
+  `EQUAL` layers do not change by this.
 - **`[2D_AQUIFER_OPTIONS] GW_SOLVER IMPLICIT` (`CLOCK` by default, experimental, #460).** Advances all
   aquifer cells together over one shared step and solves the flow between them, and with node beds,
   implicitly. `GW_TOLERANCE` sets how closely it converges, and its longest step is 300 s unless
-  `GW_MAX_STEP` is given; at one-hour steps the net exchange with node beds came out reversed. On the
-  same model it used 1.6 times fewer processor cycles than the independent clock over 7.5 h and 1.86
-  times fewer over the 12 h storm. Layered soil needs `SIGMA_LAYERS MOVING`. It refuses aquifer
-  boundaries, groundwater sources, groundwater quality, ground heat and LID bed exchange.
+  `GW_MAX_STEP` is given; much longer steps can misstate the exchange with a node that fills and
+  empties within one step. On the same model it used 1.6 times fewer processor cycles than the
+  independent clock over 7.5 h and 1.7 times fewer over the 12 h storm. Layered soil needs
+  `SIGMA_LAYERS MOVING`. It refuses aquifer boundaries, groundwater sources, groundwater quality,
+  ground heat and LID bed exchange.
 - **Results change under `GW_CLOCK INDEPENDENT`: one tight or drained cell no longer paces the
   surface (#460).** A cell whose accuracy limit is close to the check margin keeps up to half that
   limit as its step instead of falling to its shortest one, and a water table within 1 cm of its bed

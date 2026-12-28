@@ -4248,6 +4248,8 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
     }
     if (paired)
         source_cell_end_[u] = time + dt;
+    if (!table_speed_.empty() && time + dt > cell_completed_[u])
+        table_speed_[u] = std::abs(hg1 - state_.hg[u]) / (time + dt - cell_completed_[u]);
     state_.hg[u] = hg1;
     cell_completed_[u] = time + dt;
     column_completed_[u] = time + dt;

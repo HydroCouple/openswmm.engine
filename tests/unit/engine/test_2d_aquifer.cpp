@@ -2539,6 +2539,38 @@ TEST(Aquifer2D, MovingLayersFollowThePondAndBalance) {
     finish(r);
 }
 
+TEST(Aquifer2D, ADeepLossKeepsTheTableMoving) {
+    // A deep loss close to the soil's conductivity. Soil that has just begun to drain gives little
+    // water, so the table falls far on what the flow takes: both solvers left it for 35 minutes.
+    for (const char* solver : {"GW_CLOCK INDEPENDENT\n", "GW_SOLVER IMPLICIT\n"}) {
+        auto body = gradedDeck("SIGMA_LAYERS MOVING\n", 0.);
+        const std::string clock = "GW_CLOCK INDEPENDENT\n", soil = "N 1.31 HG0 3";
+        body.replace(body.find(clock), clock.size(), solver);
+        body.replace(body.find(soil), soil.size(), "N 1.31 C_LOSS 4 HG0 3");
+        body.replace(body.find("00:30:00"), 8, "01:00:00");
+        auto r = openDeck("deep-loss", body);
+        ASSERT_TRUE(r.opened) << swmm_get_last_error_msg(r.e);
+        ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+        ASSERT_EQ(swmm_engine_start(r.e, 0), SWMM_OK);
+        r.started = true;
+        const auto& s = r.eng->surfaceRouter2D().subsurface().state();
+        double elapsed = 0, table = s.hg[0], since = 0, longest = 0, now = 0;
+        while (swmm_engine_step(r.e, &elapsed) == SWMM_OK && elapsed > 0) {
+            now = elapsed * 86400.;
+            longest = std::max(longest, now - since);
+            if (s.hg[0] != table) {
+                since = now;
+                table = s.hg[0];
+            }
+        }
+        EXPECT_GE(now, 3600.) << solver;
+        EXPECT_LE(longest, 600.) << solver;
+        EXPECT_LT(table, 2.4) << solver;
+        EXPECT_NEAR(s.continuityResidual(), 0., 1e-9) << solver;
+        finish(r);
+    }
+}
+
 TEST(Aquifer2D, MovingLayersSpreadAMoundWithoutOvershoot) {
     // A mound in loam under 1.5 m cells. The soil just above the table is nearly full, so the
     // tables move far on little water: they must stay in the range they started in.

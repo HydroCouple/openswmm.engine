@@ -24,7 +24,7 @@ constexpr double kShortestStep = 60.; ///< s, a step that does not converge is h
 constexpr int kPasses = 10;
 constexpr double kAgain = 0.1;       ///< a column is solved again when it is off by this share of
                                      ///< the tolerance
-constexpr double kRest = 1.0e-4;     ///< m, inflow a column at rest may wait for
+constexpr double kRest = 1.0e-4;     ///< m, inflow and deep loss a column at rest may wait for
 constexpr double kRestPull = 1.0e-6; ///< 1/s, and the lateral coupling it may have
 constexpr double kRestTime = 2048.;  ///< s, and how long
 constexpr double kLeastStorage = 1.0e-3;
@@ -438,7 +438,8 @@ double SubsurfaceSolver::advanceImplicitCell(std::size_t r, double to) {
         return gain;
     const double span = to - from;
     const bool wet = out.intake > 0. || surfaceDepthAt(i, s.time) > 0.;
-    if (!awake && !wet && cell_beds_[u].empty() && span < kRestTime && std::abs(gain) < kRest &&
+    if (!awake && !wet && cell_beds_[u].empty() && span < kRestTime &&
+        std::abs(gain) + state_.c_loss[u] * state_.hg[u] / zs * span < kRest &&
         s.pull[r] < kRestPull && state_.et_pending[u] == 0. && !s.finishing) {
         out.idle = true;
         out.awake = false;
@@ -471,7 +472,6 @@ double SubsurfaceSolver::advanceImplicitCell(std::size_t r, double to) {
         st.wilting_suction = options_.wilting_suction;
         st.table_pull = pull;
         st.table_ref = s.head[r] - state_.z_bed[u];
-        st.rise_fills = true;
         double deep = state_.c_loss[u] * table / zs, height = 0.;
         if (sigma::advanceMoving(p, theta.data(), edge.data(), slope.data(), m, zs, external, deep,
                                  st, height)) {
