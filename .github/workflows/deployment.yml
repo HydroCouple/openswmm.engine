@@ -560,6 +560,9 @@ jobs:
   component-archives:
     name: "HydroCouple component archive (${{ matrix.os }})"
     needs: build
+    # Also when another platform's build did not finish: each archive is checked by itself. A
+    # platform with no archive fails at the download, and the release needs every one to pass.
+    if: ${{ !cancelled() }}
     permissions:
       contents: read
     strategy:

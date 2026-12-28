@@ -52,6 +52,9 @@ if(NOT _libraries OR NOT _manifests EQUAL 1)
         "libraries and one manifest. Was the build configured with OPENSWMM_WITH_HYDROCOUPLE=ON?")
 endif()
 
+if(POLICY CMP0207)
+    cmake_policy(SET CMP0207 NEW)
+endif()
 # A dependency is taken from the installed tree whenever the tree has a file of that name,
 # wherever this machine would find it: a build machine also has the copies it built against.
 file(GET_RUNTIME_DEPENDENCIES
@@ -59,6 +62,8 @@ file(GET_RUNTIME_DEPENDENCIES
     RESOLVED_DEPENDENCIES_VAR _resolved
     UNRESOLVED_DEPENDENCIES_VAR _unresolved
     CONFLICTING_DEPENDENCIES_PREFIX _conflicting
+    # Never the dynamic loader, which the Linux engine package carries in bin.
+    PRE_EXCLUDE_REGEXES "^ld-linux"
     DIRECTORIES "${_prefix}/bin" "${_prefix}/lib" "${_prefix}/lib64")
 set(_engine FALSE)
 foreach(_path IN LISTS _resolved _unresolved _conflicting_FILENAMES)
