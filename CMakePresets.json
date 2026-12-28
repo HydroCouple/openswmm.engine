@@ -314,7 +314,7 @@
             "description": "Windows Release with the HydroCouple component layer (src/couplers) and unit tests. Run its tests with `ctest -L hydrocouple`. Whole-program optimization (/GL, /LTCG) is off: about 720 test programs link the engine statically, and each link would generate the engine's code again.",
             "binaryDir": "${sourceDir}/build/windows-hydrocouple",
             "cacheVariables": {
-                "VCPKG_MANIFEST_FEATURES": "tests;geopackage;hydrocouple",
+                "VCPKG_MANIFEST_FEATURES": "tests;geopackage;hydrocouple;hdf5-tools",
                 "OPENSWMM_WITH_HYDROCOUPLE": "ON",
                 "OPENSWMM_BUILD_UNIT_TESTS": "ON",
                 "OPENSWMM_WITH_GEOPACKAGE": "ON",

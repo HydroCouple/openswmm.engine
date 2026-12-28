@@ -73,6 +73,8 @@ jobs:
       # Most of the labelled tests compare HDF5 results with h5diff and h5dump, and CMake
       # registers them only when h5diff is found. Homebrew's HDF5 is unlinked again so that its
       # headers cannot come ahead of vcpkg's; its tools stay reachable through the opt folder.
+      # On Windows the preset's vcpkg feature `hdf5-tools` builds them, and vcpkg's toolchain
+      # puts their folder on CMake's program path.
       - name: Install Ninja and the HDF5 tools (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ninja-build hdf5-tools
@@ -154,9 +156,16 @@ jobs:
       - name: Build
         run: cmake --build build-hydrocouple --config Release
 
+      # CMake finds h5diff through vcpkg's toolchain. The material recovery test's Python driver
+      # looks for h5dump and h5diff on the path.
+      - name: Put the HDF5 tools on the path (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo "${{ github.workspace }}/build-hydrocouple/vcpkg_installed/${{ matrix.vcpkg_triplet }}/tools/hdf5" >> "$GITHUB_PATH"
+
       # A missing h5diff, Python or component target removes tests without failing anything.
-      # 165 are labelled when all are present (2026-12-27). Windows has no HDF5 tools yet, so
-      # its count is reported and not enforced.
+      # 166 are labelled when all are present (2026-12-28). The count is not enforced on Windows
+      # until its HDF5 tools are shown to be found there.
       - name: Count the labelled tests
         shell: bash
         run: |
@@ -193,4 +202,6 @@ jobs:
             build-hydrocouple/Testing/Temporary/
             build-hydrocouple/hydrocouple-tests.xml
             build-hydrocouple/CMakeFiles/CMakeConfigureLog.yaml
+            tests/verification/component_group_recovery_2026-11-08/ctest/**/*.log
+            tests/verification/component_group_recovery_2026-11-08/ctest/**/*.json
           if-no-files-found: ignore
