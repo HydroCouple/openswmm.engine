@@ -81,8 +81,8 @@ S_{col} = \begin{cases} h_u & \text{closures A and ENSLAVED} \\ \sum_j \theta_j\
 Rows resolve onto cells by scope, `*` then `TAG` then `CELL`, and by authored
 order within a scope; a residual content at or above the porosity is clamped
 to half the porosity with a warning. The closure-B layer count \f$m\f$ is
-global (`M_LAYERS`, default 8, range 2..128; a per-row value is parsed but
-unused).
+global (`M_LAYERS`, default 8, or 20 under `SIGMA_LAYERS GRADED`, range 2..128;
+a per-row value is parsed but unused).
 
 <!-- source: src/engine/2d/subsurface/SubsurfaceData.hpp:22-36, :142-169, :179-207; src/engine/2d/subsurface/SubsurfaceData.cpp:37-77 (defaults), :79-102 (storage()); src/engine/2d/subsurface/SubsurfaceSolver.cpp:115-174 (resolveRows: precedence :125-158, z_bed :166, theta_r clamp :167-172), :227-228, :234-250 (seeding); src/engine/2d/subsurface/SubsurfaceSections.cpp:183-251 -->
 
