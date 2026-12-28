@@ -47,11 +47,11 @@ constexpr int kMaxMoves = 3000;     ///< a guard: thin layers a metre away take 
 constexpr int kNewton = 40;
 constexpr double kFollows =
     0.7; ///< a table movement that halving the piece leaves above this is sudden
-constexpr double kShortest = 0.1; ///< s, shortest piece of an update
-constexpr double kFills = 1.0;    ///< s, shortest piece whose rise has to be solved with storage
+constexpr double kShortest = 0.1;  ///< s, shortest piece of an update
+constexpr double kFills = 1.0;     ///< s, shortest piece whose rise has to be solved with storage
 constexpr double kStanding = 60.0; ///< s, longest piece solveStanding may take
-constexpr double kFirst = 60.0;   ///< s, first piece of an update that brings water to the ground
-constexpr double kStill = 0.02;   ///< layers this close to their place (of a thickness) stay
+constexpr double kFirst = 60.0;    ///< s, first piece of an update that brings water to the ground
+constexpr double kStill = 0.02;    ///< layers this close to their place (of a thickness) stay
 
 /// The integrals from 0 to a suction of the effective saturation and of the relative conductivity,
 /// over the law's own length, by cubic interpolation; with their derivatives. The nodes divide
