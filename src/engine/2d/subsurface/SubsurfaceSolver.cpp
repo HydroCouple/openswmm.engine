@@ -110,9 +110,11 @@ constexpr int kReservePasses = 8;
 /// Largest table move, in layers, by which an implicit SIGMA trial's balance miss is booked to
 /// the table instead of re-solving the column (fireCell).
 constexpr double kShiftLayers = 1.0e-10;
-/// Largest table-settlement miss (m of water) of an implicit SIGMA column taken as the column
+/// SIGMA_LAYERS GRADED and MOVING: largest table-settlement miss (m of water) taken as the column
 /// solver's own noise and booked into the table's storage; a larger one stops the run.
 constexpr double kSolverNoise = 1.0e-3;
+/// The same for equal layers, whose misses are rounding (about 1e-9 m at most in long runs).
+constexpr double kEqualLayerNoise = 1.0e-7;
 /// Availability share a single face may take of its donor cell per step —
 /// the surface solver's `exchange_beta` idiom, applied to Darcy.
 constexpr double kFaceShare = 0.5;
@@ -3965,7 +3967,8 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
                             }
                         }
                         const double shifted = hg1 - residual / ts;
-                        if (std::abs(residual) < kSolverNoise && shifted > 0.0 && shifted < zs) {
+                        const double noise = solvesIntake(i) ? kSolverNoise : kEqualLayerNoise;
+                        if (std::abs(residual) < noise && shifted > 0.0 && shifted < zs) {
                             solved_height = hg1;
                             hg1 = shifted;
                             residual = 0.0;
