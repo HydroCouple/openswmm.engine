@@ -40,6 +40,18 @@ retroactive.
   rest is a wall to each side. **Results of `FULL_SWE` models with a factor below 1 change.**
   Factors of 1, `LOCAL_INERTIAL` and `DIFFUSIVE_WAVE` are unchanged. (#473)
 
+- **Thin sheet flow under `FULL_SWE` follows Manning's equation.** Two things change. Water
+  shallower than the bed step between two cells met the face as a fall onto a dry bed, so its
+  flow depended on neither slope nor roughness: 1.3 to 1.5 times Manning's flow at n = 0.03 and
+  about 400 times at n = 10. The side on the lower bed is now raised to meet the other where the
+  surface falls with the bed (Xia et al., 2017). Friction used the discharge from before the
+  step, so under strong friction the flow followed the time step (4 % of Manning's flow at
+  n = 10 with 1 s steps); it is now solved for the discharge after the step. A uniform sheet on a
+  1 % plane now runs at Manning's flow to four figures from 10 to 200 mm, at n = 0.03 and n = 10,
+  at both orders and at any step. **Results of every `FULL_SWE` model change**, most where water
+  is thin on a slope. A block of very rough cells still passes a thin sheet (see the manual's
+  limitations). `LOCAL_INERTIAL` and `DIFFUSIVE_WAVE` are unchanged. (#477)
+
 - **`FACE_RECONSTRUCTION VFR_FACE` with `FULL_SWE` logs a warning.** `FULL_SWE` never read the
   option, and the manual now says so and says what holds water at a crest there. (#474)
 

@@ -615,10 +615,11 @@ TEST(QuadMarcher, ClosedBasinConservationMixed) {
 }
 
 // Manning steady slope on a QUAD strip: the aligned cells remove the
-// diagonal-face friction term of the union-jack mesh, so the gate tightens
-// from the triangle test's 6 % to 4 % (the ~3 % that remains is the
-// first-order upwind face-depth staggering — half a cell of the (L−x)^{3/5}
-// profile — which is shape-independent).
+// diagonal-face friction term of the union-jack mesh. The reference is the
+// depth of the full equations, 2.8 % above the kinematic depth h_n here
+// (surface slope and rain momentum; second order gives 2.87, 2.84 and 2.83 %
+// at 1, 0.5 and 0.25 m cells). First order sits 1.7 % above that at these
+// 1 m cells and closes on it as the cells shrink (#477).
 TEST(QuadMarcher, ManningSteadySlopeRainOutflowQuadStrip) {
     const double S = 0.01, dx = 1.0, n_man = 0.03;
     const int nx = 40, ny = 4;
@@ -676,7 +677,7 @@ TEST(QuadMarcher, ManningSteadySlopeRainOutflowQuadStrip) {
             ++h_cnt;
         }
     h_avg /= h_cnt;
-    EXPECT_NEAR(h_avg, h_n, 0.04 * h_n);
+    EXPECT_NEAR(h_avg, 1.028 * h_n, 0.025 * h_n);
     solver.finalize();
 }
 

@@ -1408,8 +1408,17 @@ fn sweFace(e: u32, dt: f32, kf: u32) {
   // The step-start traces give the face beds; the Riemann states see the advanced surfaces.
   let etaL0 = cf(1u, a) + fg(1u, e) + dEtaL; let etaR0 = cf(1u, b) + fg(9u, e) + dEtaR;
   let etaL = etaL0 + dA; let etaR = etaR0 + dB;
-  let zf = max(etaL0 - hLf, etaR0 - hRf);
-  let Lh = max(etaL - zf, 0.0); let Rh = max(etaR - zf, 0.0);
+  let zLf = etaL0 - hLf; let zRf = etaR0 - hRf;
+  let zf = max(zLf, zRf);
+  // Surface reconstruction (swe::faceFlux, issue #477): where the surface falls with the bed,
+  // the side on the lower bed is raised by the bed step, or by the surface step if that is
+  // smaller. The surface step is the local-head difference, so a level surface raises nothing
+  // and a raise by the whole surface step leaves the two depths exactly equal.
+  let de = ((cf(1u, b) - cf(1u, a)) + fg(10u, e)) + ((dEtaR + dB) - (dEtaL + dA));
+  let dz = zRf - zLf;
+  var rL = 0.0; var rR = 0.0;
+  if (dz > 0.0 && de > 0.0) { rL = min(dz, de); } else if (dz < 0.0 && de < 0.0) { rR = min(-dz, -de); }
+  let Lh = max(etaL + rL - zf, 0.0); let Rh = max(etaR + rR - zf, 0.0);
   let n = vec2<f32>(nx, ny); let t = vec2<f32>(-ny, nx);
   let xdt = fg(0u, e) * dt;
   let hAc = hA + dA; let hBc = hB + dB;
@@ -1440,7 +1449,7 @@ fn sweFace(e: u32, dt: f32, kf: u32) {
     return;
   }
   var dh = Rh - Lh;
-  if (Lh > 0.0 && Rh > 0.0) { dh = ((cf(1u, b) - cf(1u, a)) + fg(10u, e)) + ((dEtaR + dB) - (dEtaL + dA)); }
+  if (Lh > 0.0 && Rh > 0.0) { dh = de + (rR - rL); }
   var L = Side(Lh, 0.0, 0.0); var R = Side(Rh, 0.0, 0.0);
   if (hAc > P.dry && Lh > 0.0) { L.un = dot(uA, n); L.ut = dot(uA, t); }
   if (hBc > P.dry && Rh > 0.0) { R.un = dot(uB, n); R.ut = dot(uB, t); }
@@ -1458,13 +1467,15 @@ fn sweFace(e: u32, dt: f32, kf: u32) {
   faceS[e] = F.fh * c;
   bookTransfer(e, F.fh * c * xdt);
   if (P.ns > 0u) { spFace(e, quantize(F.fh * c * xdt) * M3_PER_UNIT, spSweDepth(e), dt, kf, 1.0); }
-  // Left: -c (fnL n + ft t) + (c0 - c) g/2 L.h^2 n + the wall share;
-  // right: c (fnR n + ft t) - (c0 - c) g/2 R.h^2 n + the wall share,
+  // Left: -c (fnL n + ft t) + (c0 - c) g/2 L.h^2 n + c0 g/2 L.h (rR - rL) n + the wall share;
+  // right: c (fnR n + ft t) - (c0 - c) g/2 R.h^2 n + c0 g/2 R.h (rR - rL) n + the wall share,
   // with fnR = fnL - g/2 (R.h^2 - L.h^2); plus the bed sources. c0 - c is what the positivity
-  // share held back of the open share: it keeps the pressure of its face depth.
+  // share held back of the open share: it keeps the pressure of its face depth. Across a raise
+  // each side takes half the weight of its face depth over it, toward the lower bed.
   let fnR = F.fnL - 0.5 * P.g * dh * (Rh + Lh);
-  let bookL = (-c * (F.fnL * n + F.ft * t) + (c0 - c) * 0.5 * P.g * Lh * Lh * n + wallL + srcL) * xdt;
-  let bookR = (c * (fnR * n + F.ft * t) - (c0 - c) * 0.5 * P.g * Rh * Rh * n + wallR + srcR) * xdt;
+  let hr = 0.5 * c0 * (rR - rL);
+  let bookL = (-c * (F.fnL * n + F.ft * t) + ((c0 - c) * 0.5 * Lh + hr) * P.g * Lh * n + wallL + srcL) * xdt;
+  let bookR = (c * (fnR * n + F.ft * t) - ((c0 - c) * 0.5 * Rh - hr) * P.g * Rh * n + wallR + srcR) * xdt;
   addMomentum(e, bookL, bookR);
 }
 // Gather and clear this cell's side of every incident face's momentum accumulators.
@@ -1600,8 +1611,8 @@ fn sweMomentum(i: u32, h0: f32, mFaces: vec2<f32>, dt: f32) -> vec2<f32> {
   }
   return m + 0.5 * P.g * hc * hc * dt * open;
 }
-// Lands the momentum all sides booked: A q + m, then semi-implicit friction against the new depth
-// (swe::landMomentum).
+// Lands the momentum all sides booked: A q + m, then implicit friction against the new depth
+// (swe::landMomentum, swe::frictionUpdate).
 fn sweLand(i: u32, m: vec2<f32>, dt: f32) {
   let qx0 = cf(3u, i); let qy0 = cf(4u, i);
   let h = cf(2u, i);
@@ -1611,7 +1622,7 @@ fn sweLand(i: u32, m: vec2<f32>, dt: f32) {
   let qm = sqrt(qx * qx + qy * qy);
   if (qm != 0.0) {
     let n = cg(18u, i);
-    let den = 1.0 + P.g * dt * n * n * qm / (h * h * pow(h, 1.0 / 3.0));
+    let den = 0.5 * (1.0 + sqrt(1.0 + 4.0 * P.g * dt * n * n * qm / (h * h * pow(h, 1.0 / 3.0))));
     qx = qx / den; qy = qy / den;
   }
   setCf(3u, i, qx); setCf(4u, i, qy);
@@ -2327,7 +2338,8 @@ fn gradients(@builtin(global_invocation_id) id: vec3<u32>) {
 // increments of depth and velocity from its limited gradients (fields 6-13): continuity
 // dh = -dt/2 (u h_x + v h_y + h (u_x + v_y)), the momentum from the velocity advection and the
 // surface slope, friction over dt/2 as sweLand applies it. Zero for a thin cell (its
-// gradients are zero too) or when the predicted depth is not above the dry depth. One tier.
+// gradients are zero too), for a cell with no gradient at all, or when the predicted depth is
+// not above the dry depth. One tier.
 @compute @workgroup_size(WG)
 fn predictor(@builtin(global_invocation_id) id: vec3<u32>) {
   let i = id.x; if (i >= P.nc || C.doFire == 0u || cu(8u, i) == 0u) { return; }
@@ -2338,6 +2350,9 @@ fn predictor(@builtin(global_invocation_id) id: vec3<u32>) {
   setCf(16u, i, 0.0); setCf(17u, i, 0.0); setCf(18u, i, 0.0);
   let h = cf(2u, i);
   if (h <= 10.0 * P.dry) { return; }
+  // A cell whose fit was dropped has no gradient to predict with (computeHancockPredictorSwe).
+  if (cf(6u, i) == 0.0 && cf(7u, i) == 0.0 && cf(8u, i) == 0.0 && cf(9u, i) == 0.0 &&
+      cf(10u, i) == 0.0 && cf(11u, i) == 0.0 && cf(12u, i) == 0.0 && cf(13u, i) == 0.0) { return; }
   let half = 0.5 * dt;
   let u = cf(3u, i) / h; let v = cf(4u, i) / h;
   let dh = -half * (u * cf(8u, i) + v * cf(9u, i) + h * (cf(10u, i) + cf(13u, i)));
@@ -2348,7 +2363,7 @@ fn predictor(@builtin(global_invocation_id) id: vec3<u32>) {
   let qm = sqrt(qx * qx + qy * qy);
   if (qm != 0.0) {
     let n = cg(18u, i);
-    let den = 1.0 + P.g * half * n * n * qm / (hp * hp * pow(hp, 1.0 / 3.0));
+    let den = 0.5 * (1.0 + sqrt(1.0 + 4.0 * P.g * half * n * n * qm / (hp * hp * pow(hp, 1.0 / 3.0))));
     qx = qx / den; qy = qy / den;
   }
   setCf(16u, i, dh); setCf(17u, i, qx / hp - u); setCf(18u, i, qy / hp - v);

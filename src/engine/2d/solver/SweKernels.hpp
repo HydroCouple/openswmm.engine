@@ -37,7 +37,7 @@
  *               correction cancels it face by face, so a lake at rest over any
  *               bed is an exact steady state (C-property).
  *
- *          Friction is applied per cell after the flux update, semi-implicit
+ *          Friction is applied per cell after the flux update, implicit
  *          (the same division the local-inertial face law uses), which can
  *          only shrink |q⃗| and never reverses it (Liang & Marche 2009's
  *          stopping condition is satisfied by construction).
@@ -252,9 +252,18 @@ OPENSWMM_KERNEL_FN bool faceFlux(std::type_identity_t<Real> etaL, std::type_iden
     // an exact rest state under either closure).
     const Real zL = etaL - hL, zR = etaR - hR;
     const Real zf = (zL > zR) ? zL : zR;
+    // Surface reconstruction (Xia et al. 2017): where the surface falls with the bed, the side
+    // on the lower bed is raised by the bed step, or by the surface step if that is smaller,
+    // so a sheet running down a slope meets the face as a sheet and not as a fall onto a dry
+    // bed. A level surface is not raised, which leaves the lake at rest as it was (#477).
+    Real dL = Real(0.0), dR = Real(0.0);
+    if (zL < zR && etaL < etaR)
+        dL = (zR - zL < etaR - etaL) ? zR - zL : etaR - etaL;
+    else if (zR < zL && etaR < etaL)
+        dR = (zL - zR < etaL - etaR) ? zL - zR : etaL - etaR;
     FaceSideT<Real> L, R;
-    L.h = (etaL - zf > Real(0.0)) ? etaL - zf : Real(0.0);
-    R.h = (etaR - zf > Real(0.0)) ? etaR - zf : Real(0.0);
+    L.h = (etaL + dL - zf > Real(0.0)) ? etaL + dL - zf : Real(0.0);
+    R.h = (etaR + dR - zf > Real(0.0)) ? etaR + dR - zf : Real(0.0);
     // A side whose reconstructed depth is negligible carries no velocity
     // (avoids q/h blow-ups at fronts); the hydrostatic reconstruction alone
     // already removes the "dry cell standing higher" flux.
@@ -272,8 +281,12 @@ OPENSWMM_KERNEL_FN bool faceFlux(std::type_identity_t<Real> etaL, std::type_iden
     // Hydrostatic pressure remains on the wet side of a blocked face.
     // Dropping it when BOTH reconstructed depths vanish accelerates a lake
     // away from its shoreline even though no water can cross this face.
-    const Real cL = Real(0.5) * Real(kGravity) * (L.h * L.h - hL * hL);
-    const Real cR = Real(0.5) * Real(kGravity) * (R.h * R.h - hR * hR);
+    // Across a raise each side also takes half the weight of its face depth over it, toward
+    // the lower bed: the centered bed-slope force g (hL* + hR*) / 2 times the raise, which is
+    // g h dz for the two faces of a cell in a uniform sheet.
+    const Real half_raise = Real(0.5) * Real(kGravity) * (dR - dL);
+    const Real cL = Real(0.5) * Real(kGravity) * (L.h * L.h - hL * hL) + half_raise * L.h;
+    const Real cR = Real(0.5) * Real(kGravity) * (R.h * R.h - hR * hR) - half_raise * R.h;
     corrL_x = cL * nx;
     corrL_y = cL * ny;
     corrR_x = -cR * nx;
@@ -335,9 +348,15 @@ OPENSWMM_KERNEL_FN bool faceFluxReconBed(double etaLf, double uxLf, double uyLf,
                                          double& corrL_y, double& corrR_x, double& corrR_y,
                                          double zLf, double zRf) noexcept {
     const double zf = (zLf > zRf) ? zLf : zRf;
+    // Surface reconstruction at a face whose two traces leave a bed step (see faceFlux).
+    double dL = 0.0, dR = 0.0;
+    if (zLf < zRf && etaLf < etaRf)
+        dL = std::min(zRf - zLf, etaRf - etaLf);
+    else if (zRf < zLf && etaRf < etaLf)
+        dR = std::min(zLf - zRf, etaLf - etaRf);
     FaceSide L, R;
-    L.h = (etaLf - zf > 0.0) ? etaLf - zf : 0.0;
-    R.h = (etaRf - zf > 0.0) ? etaRf - zf : 0.0;
+    L.h = (etaLf + dL - zf > 0.0) ? etaLf + dL - zf : 0.0;
+    R.h = (etaRf + dR - zf > 0.0) ? etaRf + dR - zf : 0.0;
     const double tx = -ny, ty = nx;
     if (hL_cell > h_dry && L.h > 0.0) {
         L.un = uxLf * nx + uyLf * ny;
@@ -350,8 +369,11 @@ OPENSWMM_KERNEL_FN bool faceFluxReconBed(double etaLf, double uxLf, double uyLf,
     const double hLf = std::max(0.0, etaLf - zLf);
     const double hRf = std::max(0.0, etaRf - zRf);
     // Hydrostatic face correction plus a centered within-cell bed source.
-    const double cL = 0.5 * kGravity * (L.h * L.h - hLf * hLf - (hL_cell + hLf) * (zLf - zL));
-    const double cR = 0.5 * kGravity * (R.h * R.h - hRf * hRf - (hR_cell + hRf) * (zRf - zR));
+    const double half_raise = 0.5 * kGravity * (dR - dL);
+    const double cL =
+        0.5 * kGravity * (L.h * L.h - hLf * hLf - (hL_cell + hLf) * (zLf - zL)) + half_raise * L.h;
+    const double cR =
+        0.5 * kGravity * (R.h * R.h - hRf * hRf - (hR_cell + hRf) * (zRf - zR)) - half_raise * R.h;
     corrL_x = cL * nx;
     corrL_y = cL * ny;
     corrR_x = -cR * nx;
@@ -540,16 +562,16 @@ OPENSWMM_KERNEL_FN double hancockLagFactor(int t, int k, int s) noexcept {
 }
 
 /**
- * @brief Semi-implicit Manning friction on a cell's unit discharge over Δt: q⃗ ← q⃗ / (1 +
- * g·Δt·n²·|q⃗| / h^{7/3}). Only shrinks |q⃗|; never reverses it.
+ * @brief Implicit Manning friction on a cell's unit discharge over Δt: q⃗ ← q⃗ / (½(1 + √(1 +
+ * 4·g·Δt·n²·|q⃗| / h^{7/3}))). Only shrinks |q⃗|; never reverses it.
  *
  * @param[in,out] qx X unit-width discharge, m2/s.
  * @param[in,out] qy Y unit-width discharge, m2/s; distinct from qx.
  * @param[in] h Finite cell mean depth, m; nonpositive zeros both discharges.
  * @param[in] n Finite nonnegative Manning roughness, s/m^(1/3).
  * @param[in] dt Finite nonnegative update duration, s.
- * @note In-place pure host/device scalar update; semi-implicit denominator preserves direction
- * for valid inputs. No allocation, ledger update, or other model-state mutation.
+ * @note In-place pure host/device scalar update; the denominator is at least one, so the
+ * direction is preserved for valid inputs. No allocation, ledger update, or other model-state mutation.
  */
 template <class Real>
 OPENSWMM_KERNEL_FN void frictionUpdate(Real& qx, Real& qy, std::type_identity_t<Real> h,
@@ -563,14 +585,19 @@ OPENSWMM_KERNEL_FN void frictionUpdate(Real& qx, Real& qy, std::type_identity_t<
     if (qm == Real(0.0))
         return;
     const Real h73 = h * h * ::openswmm::pmath::kernelCbrt(h);
-    const Real den = Real(1.0) + Real(kGravity) * dt * n * n * qm / h73;
+    // Solved for the discharge after the step, q + a q|q| = q* with a = g dt n^2 / h^(7/3):
+    // q = q* / (1/2 (1 + sqrt(1 + 4 a |q*|))). With the discharge before the step in the
+    // friction term (q* / (1 + a |q*|)), strong friction left a flow set by the step length
+    // and not by the slope (#477).
+    const Real a = Real(kGravity) * dt * n * n * qm / h73;
+    const Real den = Real(0.5) * (Real(1.0) + std::sqrt(Real(1.0) + Real(4.0) * a));
     qx /= den;
     qy /= den;
 }
 
 /**
  * @brief FULL_SWE momentum update of one cell: A·q⃗ plus the momentum its sides booked, then the
- * semi-implicit friction against the new depth. A cell at or below the dry depth carries none.
+ * implicit friction against the new depth. A cell at or below the dry depth carries none.
  *
  * @param[in,out] qx X unit-width discharge, m2/s.
  * @param[in,out] qy Y unit-width discharge, m2/s; distinct from qx.

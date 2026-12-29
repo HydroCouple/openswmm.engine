@@ -2825,6 +2825,10 @@ void ExplicitKokkosSurfaceSolver::computeHancockPredictorSwe(int lo, int hi, dou
             const double h = depth(i);
             if (h <= 10 * dry)
                 return;
+            // A cell whose fit was dropped has no gradient to predict with (== serial).
+            if (gex(i) == 0 && gey(i) == 0 && gex(nt + i) == 0 && gey(nt + i) == 0 && gux(i) == 0 &&
+                guy(i) == 0 && gvx(i) == 0 && gvy(i) == 0)
+                return;
             const double u = qcx(i) / h, v = qcy(i) / h;
             const double dh = -half * (u * gex(nt + i) + v * gey(nt + i) + h * (gux(i) + gvy(i)));
             const double hp = h + dh;
@@ -3196,7 +3200,7 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
                 }
                 // FULL_SWE momentum update: M = A·q + Σ face bookings, the
                 // wall pressure fluxes at the beginning state, then
-                // semi-implicit friction against the NEW depth (== serial).
+                // implicit friction against the NEW depth (== serial).
                 if (swe) {
                     if (wall_h0 > dry) {
                         for (int w = wall_ptr(i); w < wall_ptr(i + 1); ++w) {

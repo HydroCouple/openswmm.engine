@@ -351,7 +351,7 @@ preceded `FULL_SWE`.
 | Closure | Prognostic state | Face law | Valid regime | Cost | Status |
 |---|---|---|---|---|---|
 | `LOCAL_INERTIAL` | \f$V\f$ per cell, \f$q\f$ per face | de Almeida and Bates, (9-7)–(9-10) | \f$Fr \lesssim 0.5\f$: ponds, streets, floodplains | 1× | \status{Implemented} |
-| `FULL_SWE` (default) | \f$V\f$, \f$hu\f$, \f$hv\f$ per cell | hydrostatic reconstruction (9-36), rotated HLLC (9-38), bed-slope correction (9-39), semi-implicit friction per cell (9-40) | all Froude numbers: transcritical control, jumps, dam breaks, drawdown over crests | ≈ 2–3× (Courant ≤ ½ on \f$2A/P\f$, (9-41)); CPU marcher and Kokkos plugins | \status{Implemented} |
+| `FULL_SWE` (default) | \f$V\f$, \f$hu\f$, \f$hv\f$ per cell | hydrostatic reconstruction (9-36), rotated HLLC (9-38), bed-slope correction (9-39), implicit friction per cell (9-40) | all Froude numbers: transcritical control, jumps, dam breaks, drawdown over crests | ≈ 2–3× (Courant ≤ ½ on \f$2A/P\f$, (9-41)); CPU marcher and Kokkos plugins | \status{Implemented} |
 | `DIFFUSIVE_WAVE` | \f$V\f$ per cell | Manning quasi-steady balance (9-42) with a slope floor | slow floodplain inundation; steady uniform flow (exact) | \f$\Delta x^{2}\f$-bound steps (9-43), carried by the LTS tiers; CPU marcher and Kokkos plugins | \status{Implemented} |
 | `ADVECTION YES` | as `LOCAL_INERTIAL` | (9-7) plus a staggered upwind convective term (Stelling and Duinmeijer, 2003) | — | — | \status{Retired} |
 
@@ -1698,11 +1698,22 @@ its storage, \f$z_L = \eta_L - \bar{h}_L\f$ and \f$z_R = \eta_R - \bar{h}_R\f$ �
 the cell mean bed under `FLAT`, the flat-equivalent bed under `VFR`,
 which is what keeps a uniform \f$\eta\f$ an exact rest state under either
 closure — and both depths are reconstructed against the higher of the
-two (Audusse et al., 2004):
+two (Audusse et al., 2004), after the side on the lower bed has been
+raised where the surface falls with the bed (Xia et al., 2017):
 
 | | | | |
 |---|---|---|---|
-| \f[z_{f} = \max(z_{L}, z_{R}), \qquad h_{L}^{*} = \max(0,\ \eta_{L} - z_{f}), \qquad h_{R}^{*} = \max(0,\ \eta_{R} - z_{f})\f] | | (9-36) | |
+| \f[z_{f} = \max(z_{L}, z_{R}), \qquad h_{L}^{*} = \max(0,\ \eta_{L} + d_{L} - z_{f}), \qquad h_{R}^{*} = \max(0,\ \eta_{R} + d_{R} - z_{f})\f] | | (9-36) | |
+| \f[d_{L} = \min(z_{R} - z_{L},\ \eta_{R} - \eta_{L})\ \ \text{if}\ z_{L} < z_{R}\ \text{and}\ \eta_{L} < \eta_{R}, \qquad d_{R} = \min(z_{L} - z_{R},\ \eta_{L} - \eta_{R})\ \ \text{if}\ z_{R} < z_{L}\ \text{and}\ \eta_{R} < \eta_{L}\f] | else zero | (9-36a) | |
+
+Without the raise, a sheet thinner than the bed step between two cells
+meets the face as a fall onto a dry bed: the lower side reconstructs to
+zero depth and the flux becomes \f$h(u + 2\sqrt{gh})/3\f$, which holds
+neither the slope nor the roughness (Delestre et al., 2012). With it,
+a uniform sheet has the same depth on both sides of every face and
+flows at the rate its momentum balance gives. A level surface is not
+raised, and a surface that falls less than the bed is raised only to
+level, so the lake at rest is unchanged.
 
 A side whose cell depth is at or below `DRY_DEPTH`, or whose
 reconstructed depth vanishes, carries zero velocity, which removes the
@@ -1742,9 +1753,15 @@ when both sides are at rest. Species ride the mass flux from the side
 
 | | | | |
 |---|---|---|---|
-| \f[\mathbf{c}_{L} = \tfrac{1}{2}\,g\left( h_{L}^{*2} - \bar{h}_{L}^{2} \right)\hat{\mathbf{n}}, \qquad \mathbf{c}_{R} = -\,\tfrac{1}{2}\,g\left( h_{R}^{*2} - \bar{h}_{R}^{2} \right)\hat{\mathbf{n}}\f] | | (9-39) | |
+| \f[\mathbf{c}_{L} = \left[ \tfrac{1}{2}\,g\left( h_{L}^{*2} - \bar{h}_{L}^{2} \right) + \tfrac{1}{2}\,g\,h_{L}^{*}\,(d_{R} - d_{L}) \right]\hat{\mathbf{n}}, \qquad \mathbf{c}_{R} = -\left[ \tfrac{1}{2}\,g\left( h_{R}^{*2} - \bar{h}_{R}^{2} \right) - \tfrac{1}{2}\,g\,h_{R}^{*}\,(d_{R} - d_{L}) \right]\hat{\mathbf{n}}\f] | | (9-39) | |
 
-At rest the HLLC flux is \f$[0,\ \tfrac{1}{2} g h^{*2},\ 0]\f$ and (9-39)
+The second term is half the weight of the side's face depth over the
+raise of (9-36a), directed toward the lower bed. The two sides together
+carry the centered bed-slope force
+\f$\tfrac{1}{2}\,g\,(h_{L}^{*} + h_{R}^{*})\,d\f$; a cell in a uniform
+sheet of depth \f$h\f$ over a bed step \f$\Delta z\f$ receives
+\f$g\,h\,\Delta z\f$ from its two faces, and a cell beside a dry higher
+cell receives the pressure of a wall. At rest the HLLC flux is \f$[0,\ \tfrac{1}{2} g h^{*2},\ 0]\f$ and (9-39)
 cancels it face by face, so a lake at rest over any bed is an exact
 steady state — the C-property of §9.5.3 in conservative form. Walls
 close the same balance: every `WALL` boundary slot of a wet cell
@@ -1775,10 +1792,16 @@ momentum by
 
 | | | | |
 |---|---|---|---|
-| \f[\mathbf{q}^{\,n+1} = \frac{A\,\mathbf{q}^{\,n} + \sum_{f}\text{macc}_{f,i}}{A}\ \Big/\ \left( 1 + \frac{g\,\Delta t_{c}\,n^{2}\,\lvert\mathbf{q}\rvert}{h_{new}^{7/3}} \right)\f] | | (9-40) | |
+| \f[\mathbf{q}^{\,n+1} = \mathbf{q}^{*}\ \Big/\ \tfrac{1}{2}\left( 1 + \sqrt{1 + 4a\,\lvert\mathbf{q}^{*}\rvert} \right), \qquad \mathbf{q}^{*} = \frac{A\,\mathbf{q}^{\,n} + \sum_{f}\text{macc}_{f,i}}{A}, \qquad a = \frac{g\,\Delta t_{c}\,n^{2}}{h_{new}^{7/3}}\f] | | (9-40) | |
 
-— the gathered momentum, then semi-implicit Manning friction against the
-**new** depth, which can only shrink \f$\lvert\mathbf{q}\rvert\f$. Sources
+— the gathered momentum, then implicit Manning friction against the
+**new** depth, which can only shrink \f$\lvert\mathbf{q}\rvert\f$. The
+divisor is the closed-form solution of
+\f$q + a\,q\lvert q\rvert = q^{*}\f$ for the discharge after the step
+(Xia and Liang, 2018), so a steady flow on a slope is Manning's flow at
+any step length. With the discharge before the step in the friction
+term, \f$q^{*}/(1 + a\lvert q^{*}\rvert)\f$, strong friction left a flow
+of \f$h^{7/3}/(g\,\Delta t\,n^{2})\f$ whatever the slope. Sources
 (rain, coupling, infiltration, evaporation) move volume only, so the
 velocity adjusts with the depth; a cell that fell to `DRY_DEPTH` or below
 carries no momentum. The cell momentum stands in for the Perot vector
@@ -1831,7 +1854,11 @@ than `DRY_DEPTH` above the equivalent-bed sill
 \f$\max(z_i,z_j)\f$. A wet cell behind a dry sill is not a sample of the
 same connected water surface. Boundary faces have no neighbour in the
 interior-face incidence list. Cells with
-\f$h_i\le10\,\texttt{DRY_DEPTH}\f$ retain zero gradients.
+\f$h_i\le10\,\texttt{DRY_DEPTH}\f$ retain zero gradients. Under
+`HANCOCK` a cell left with no gradient at all takes no half-step
+increment: its predictor would hold friction alone, without the slope
+force that such a cell receives at its faces (9-39), and would slow a
+sheet thinner than the bed step to its neighbors.
 
 The surface and the velocity components are fitted by
 inverse-distance-squared weighted least squares to the connected wet
@@ -3602,6 +3629,18 @@ behaviour it once configured is now described.
   stable step through (9-4), so a handful of tiny cells at a coupling
   point can set the substep for the entire mesh — and under
   `DIFFUSIVE_WAVE` the penalty is quadratic in the cell size (9-43).
+- **A block of very rough cells does not hold a thin sheet back under
+  `FULL_SWE`.** A uniform sheet flows at Manning's rate at any depth and
+  roughness (§9.5.10). Where the depth changes from one cell to the
+  next, as at the edge of a block with a high \f$n\f$, the face flux
+  also carries a wave term in proportion to the depth difference, and
+  friction acts on the cell momentum and not on that term. Rain on an
+  80 m plane with a block of \f$n = 10\f$ leaves the block about 16 mm
+  deep at \f$n = 10\f$ and at \f$n = 1000\f$ alike, where
+  `LOCAL_INERTIAL` and `DIFFUSIVE_WAVE`, which apply friction at the
+  face, pond it to more than 50 mm. Draw a building as a hole in the
+  mesh or as raised cells, or use one of those two closures, when a
+  rough block must hold water.
 - **`FACE_RECONSTRUCTION VFR_FACE` does nothing under `FULL_SWE`**
   (§9.5.2). A crest drawn as a line of high vertices needs
   `RECONSTRUCTION_ORDER 2` there, and still leaks next to a cell that
@@ -3711,6 +3750,10 @@ de Almeida, G. A. M., and Bates, P. (2013). "Applicability of the local
 inertial approximation of the shallow water equations to flood
 modeling." *Water Resources Research*, 49(8), 4833–4844.
 
+Delestre, O., Cordier, S., Darboux, F., and James, F. (2012). "A
+limitation of the hydrostatic reconstruction technique for Shallow
+Water equations." *Comptes Rendus Mathematique*, 350(13–14), 677–681.
+
 Delestre, O., Lucas, C., Ksinant, P.-A., Darboux, F., Laguerre, C., Vo,
 T.-N.-T., James, F., and Cordier, S. (2013). "SWASHES: a compilation of
 shallow water analytic solutions for hydraulic and environmental
@@ -3772,5 +3815,14 @@ with application to Voronoi polytopes." *The Computer Journal*, 24(2),
 
 Wu, J. (1982). "Wind-stress coefficients over sea surface from breeze
 to hurricane." *Journal of Geophysical Research*, 87(C12), 9704–9706.
+
+Xia, X., and Liang, Q. (2018). "A new efficient implicit scheme for
+discretising the stiff friction terms in the shallow water equations."
+*Advances in Water Resources*, 117, 87–97.
+
+Xia, X., Liang, Q., Ming, X., and Hou, J. (2017). "An efficient and
+stable hydrodynamic model with novel source term discretization schemes
+for overland flow and flood simulations." *Water Resources Research*,
+53(5), 3730–3759.
 
 <!-- source: docs/manuals/reference/hydraulics/sections/Chapter9-TwoDimensional.md:1473-1540 (retained entries); new entries cited from src/engine/2d/solver/SweKernels.hpp:17-47 (Audusse, Toro, Liang and Marche), src/engine/2d/solver/DiffusiveKernels.hpp:17-39 (Hunter), src/engine/2d/solver/ExplicitInertialSolver.cpp:1790-1795,1859-1861 (Barth–Jespersen, SSP-RK2), src/engine/2d/solver/InertialKernels.hpp:277-292 (Stelling and Duinmeijer) -->

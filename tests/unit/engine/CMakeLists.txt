@@ -1473,7 +1473,8 @@ if(OPENSWMM_BUILD_2D)
     # FULL_SWE open boundary edges (#472): still pools stay still and a staircase outlet passes a
     # flow without recirculating, on the CPU marcher and the Kokkos OpenMP plugin.
     add_gtest_unit(test_engine_2d_open_boundary_rest test_2d_open_boundary_rest.cpp)
-    # FULL_SWE (#473): a partly closed edge keeps a still pool still.
+    # FULL_SWE (#473, #477): a partly closed edge keeps a still pool still, and a sheet thinner
+    # than the bed step between its cells runs at its Manning flow.
     add_gtest_unit(test_engine_2d_swe_barrier_and_sheet test_2d_swe_barrier_and_sheet.cpp)
     # ORDER2_TIME_SCHEME HANCOCK: the key, its writers, the capability bit and its refusals.
     add_gtest_unit(test_engine_2d_order2_hancock test_2d_order2_hancock.cpp)
@@ -1774,7 +1775,7 @@ if(OPENSWMM_BUILD_2D)
     # the surface alone with Coriolis, taken on arm64 macOS; every CI platform must reproduce them.
     target_compile_definitions(test_engine_2d_aquifer PRIVATE
         OPENSWMM_AQUIFER_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output"
-        AQUIFER_2D_ONE_RESULT_HASHES="ebb2198c34471ed4 31fe3d7535682068 156b154ba24d5db9 ")
+        AQUIFER_2D_ONE_RESULT_HASHES="ebb2198c34471ed4 31fe3d7535682068 2b80d5ec92653f24 ")
     # T7.1 (2026-09-20) — the transported tuple INSIDE the two-zone kernel:
     # the gate-6 conservation stub on tri / quad / mixed meshes, the surface
     # seam in both directions, ET up-concentration, and the groundwater row

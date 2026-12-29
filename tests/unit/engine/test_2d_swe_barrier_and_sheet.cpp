@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * @file test_2d_swe_barrier_and_sheet.cpp
- * @brief FULL_SWE: a partly closed edge keeps still water still (issue #473).
+ * @brief FULL_SWE: a partly closed edge keeps still water still (issue #473), and a sheet of water
+ * thinner than the bed step between its cells answers to Manning's n (issue #477).
  *
- * `[2D_EDGE_CONVEYANCE]` below 1 scaled a face's whole momentum flux, its hydrostatic pressure
- * included, so the water on both sides of the edge fell toward it: 6 m/s in a still pool 1.2 m
- * deep at factor 0. The closed share of the edge is now a wall to each side.
+ * #473. `[2D_EDGE_CONVEYANCE]` below 1 scaled a face's whole momentum flux, its hydrostatic
+ * pressure included, so the water on both sides of the edge fell toward it: 6 m/s in a still pool
+ * 1.2 m deep at factor 0. The closed share of the edge is now a wall to each side.
+ *
+ * #477. Where the bed fell by more than the water depth from one cell to the next, the face saw a
+ * dry bed downstream and passed h (u + 2 sqrt(g h)) / 3 whatever the roughness: a block of n = 10
+ * let a rain sheet through at 500 times its Manning flow. The friction step also tended to
+ * h^(7/3) / (g dt n^2) under strong friction, whatever the slope.
  *
  * Decks and results are written as _*.inp, .rpt and .out beside each other in
  * tests/unit/engine/data/2d_swe_barrier_and_sheet; the working directory is
@@ -215,6 +221,67 @@ double volumePastTheLine(const std::string& name, const std::string& scheme, dou
     return past;
 }
 
+// ---- issue #477 ---------------------------------------------------------------------------
+
+constexpr double kSlope = 0.01;
+
+/// A uniform sheet on a plane falling toward +x. Returns the flow through the middle section over
+/// the last engine step, as a multiple of the Manning flow of the depth there.
+double sheetFlowOverManning(const std::string& name, const std::string& scheme, double depth,
+                            double n, const std::string& max_step = "1") {
+    Deck d;
+    d.name = name;
+    d.scheme = scheme;
+    d.nx = 60;
+    d.ny = 2;
+    d.dx = 4.0;
+    d.bed = [&d](double x, double) { return kSlope * (d.dx * d.nx - x); };
+    d.roughness = [n](int) { return n; };
+    d.cells_extra = " " + std::to_string(depth);
+    d.sections = "[2D_BOUNDARY_CONDITIONS]\n";
+    for (int j = 0; j < d.ny; ++j)
+        d.sections += std::to_string((d.nx - 1) * d.ny + j) + " 0 NORMAL_FLOW 0.01\n";
+    d.max_step = max_step;
+    const Result r = run(d);
+    EXPECT_TRUE(r.ran) << r.error;
+    if (!r.ran || r.step <= 0.0)
+        return -1.0;
+    // The water upstream of the middle section changes only by what crosses the section.
+    double lost = 0.0;
+    const auto half = static_cast<std::size_t>(d.nx / 2 * d.ny);
+    for (std::size_t c = 0; c < half; ++c)
+        lost += (r.depth_before[c] - r.depth[c]) * r.area[c];
+    const double flow = lost / r.step / (d.dx * d.ny); // m2/s
+    const double h = 0.5 * (r.depth[half - 1] + r.depth[half]);
+    return flow / (std::pow(h, 5.0 / 3.0) * std::sqrt(kSlope) / n);
+}
+
+/// The deck of issue #477: 60 mm/h of rain on an 80 m plane at 1 %, 8 m cells, with a block of
+/// roughness n between x = 24 and 48 m. Returns the mean depth in the block after 30 min (m).
+double blockDepth(const std::string& name, const std::string& scheme, double n) {
+    Deck d;
+    d.name = name;
+    d.scheme = scheme + "RAINFALL_MODE SYSTEM\nCELL_CLOSURE VFR\nFACE_RECONSTRUCTION VFR_FACE\n"
+                        "DRY_DEPTH 0.0002\n";
+    d.nx = 10;
+    d.ny = 2;
+    d.dx = 8.0;
+    d.bed = [](double x, double) { return 0.8 - kSlope * x; };
+    d.roughness = [n](int c) { return c >= 6 && c <= 11 ? n : 0.03; };
+    d.rain = "[RAINGAGES]\nRG1 INTENSITY 1:00 1.0 TIMESERIES RAIN\n[TIMESERIES]\nRAIN 0:00 60\n"
+             "RAIN 1:00 60\n";
+    d.sections = "[2D_BOUNDARY_CONDITIONS]\n18 0 NORMAL_FLOW 0.01\n19 0 NORMAL_FLOW 0.01\n";
+    d.end = "0:30:00";
+    const Result r = run(d);
+    EXPECT_TRUE(r.ran) << r.error;
+    if (!r.ran)
+        return -1.0;
+    double sum = 0.0;
+    for (int c = 6; c <= 11; ++c)
+        sum += r.depth[static_cast<std::size_t>(c)];
+    return sum / 6.0;
+}
+
 } // namespace
 
 TEST(SweBarrier, StillPoolStaysStillAtAnyFactor) {
@@ -239,5 +306,66 @@ TEST(SweBarrier, FactorRunsFromAWallToAnOpenEdge) {
         EXPECT_EQ(shut, 0.0);
         EXPECT_GT(half, 1.0);
         EXPECT_LT(half, open);
+    }
+}
+
+// A sheet thinner than the 40 mm bed step between its cells, and one deeper, both run at their
+// Manning flow at an ordinary and at a very large roughness.
+TEST(SweSheet, UniformSheetRunsAtItsManningFlow) {
+    Backend cpu("cpu");
+    for (const auto& [scheme, options] : kSchemes)
+        for (const double n : {0.03, 10.0})
+            for (const double depth : {0.01, 0.03, 0.08}) {
+                const std::string name = "cpu_sheet_" + scheme + "_n" + (n > 1.0 ? "10" : "003") +
+                                         "_d" + std::to_string(static_cast<int>(1000 * depth));
+                SCOPED_TRACE(name);
+                const double ratio = sheetFlowOverManning(name, options, depth, n);
+                ::testing::Test::RecordProperty(name, std::to_string(ratio));
+                EXPECT_GT(ratio, 0.9);
+                EXPECT_LT(ratio, 1.1);
+            }
+}
+
+TEST(SweSheet, KokkosOpenMpRunsTheSheetAtItsManningFlow) {
+    Backend omp("omp");
+    const double ratio =
+        sheetFlowOverManning("omp_sheet_order1_n10_d10", kSchemes[0].second, 0.01, 10.0);
+    if (ratio < 0.0)
+        GTEST_SKIP() << "surface plugin unavailable";
+    EXPECT_GT(ratio, 0.9);
+    EXPECT_LT(ratio, 1.1);
+}
+
+// Under strong friction the flow used to follow the step length instead of the slope.
+TEST(SweSheet, StrongFrictionDoesNotDependOnTheStep) {
+    Backend cpu("cpu");
+    const double coarse =
+        sheetFlowOverManning("cpu_friction_step1", kSchemes[2].second, 0.08, 10.0, "1");
+    const double fine =
+        sheetFlowOverManning("cpu_friction_step01", kSchemes[2].second, 0.08, 10.0, "0.1");
+    ::testing::Test::RecordProperty("coarse", std::to_string(coarse));
+    ::testing::Test::RecordProperty("fine", std::to_string(fine));
+    EXPECT_NEAR(coarse, fine, 0.02);
+    EXPECT_NEAR(coarse, 1.0, 0.1);
+}
+
+// The deck of the issue: a rough block holds more of the rain sheet than a smooth one. Before,
+// n = 0.03, 10 and 1000 all gave a block 4.0 to 5.3 mm deep; now 6 mm at n = 0.03 and 13 mm at
+// n = 10. It still does not pond as LOCAL_INERTIAL does (above 50 mm): the wave part of the face
+// flux does not feel friction, which the manual lists as a limit.
+TEST(SweSheet, RoughBlockHoldsMoreOfTheRain) {
+    Backend cpu("cpu");
+    for (const auto& [scheme, options] : kSchemes) {
+        if (scheme == "hancock_lts4")
+            continue;
+        SCOPED_TRACE(scheme);
+        const double smooth = blockDepth("cpu_block_" + scheme + "_n003", options, 0.03);
+        const double rough = blockDepth("cpu_block_" + scheme + "_n10", options, 10.0);
+        const double rougher = blockDepth("cpu_block_" + scheme + "_n1000", options, 1000.0);
+        ::testing::Test::RecordProperty(scheme, std::to_string(smooth) + ", " +
+                                                    std::to_string(rough) + ", " +
+                                                    std::to_string(rougher) + " m");
+        EXPECT_GT(rough, 1.5 * smooth);
+        EXPECT_GE(rougher, rough);
     }
 }

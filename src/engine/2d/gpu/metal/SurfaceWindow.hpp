@@ -537,7 +537,7 @@ inline void iterate(const Space& sp, const Window* wp) {
             w.vol[i] = b.volume;
             close(w, i);
             // Momentum: A q + the face bookings + the wall pressure at the beginning state, then
-            // semi-implicit friction against the new depth. A cell with boundary edges leaves
+            // implicit friction against the new depth. A cell with boundary edges leaves
             // that landing to window_bc, which adds their share at the same beginning state.
             if (h0 > w.dry) {
                 for (int k = w.wptr[i]; k < w.wptr[i + 1]; ++k) {

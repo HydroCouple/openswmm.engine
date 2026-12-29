@@ -2758,7 +2758,7 @@ void ExplicitInertialSolver::fireCellsImpl(const std::vector<int>& cells, double
     std::vector<double> boundary_donor(boundary_stage ? state_->volume.size() : 0);
     const double dry = opts_->dry_depth;
     // FULL_SWE momentum update: M = A·q⃗ + Σ side bookings (fluxes and
-    // bed-slope corrections), then semi-implicit friction against the
+    // bed-slope corrections), then implicit friction against the
     // NEW depth. Sources (rain, coupling, infiltration, evaporation)
     // move volume only, so the velocity adjusts with the depth. A cell
     // that fell below the dry depth carries no momentum.
@@ -2769,7 +2769,7 @@ void ExplicitInertialSolver::fireCellsImpl(const std::vector<int>& cells, double
             double qx = (A * qcx_[i] + dmx) / A;
             double qy = (A * qcy_[i] + dmy) / A;
             // WIND_STRESS: surface stress τ/ρw (m²/s²) is a momentum source per unit
-            // area, added before the semi-implicit friction so the bed balances it.
+            // area, added before the implicit friction so the bed balances it.
             if (opts_->wind_stress) {
                 const double r = windRamp(h_new, dry, opts_->wind_min_depth) * dt_c;
                 qx += r * state_->wind_kx[i];
@@ -3657,6 +3657,12 @@ void ExplicitInertialSolver::computeHancockPredictorSwe(const std::vector<int>& 
         // Thin cells run first order, as their gradients do (computeLimitedGradientsSwe).
         const double h = state_->depth[i];
         if (h <= 10 * dry)
+            continue;
+        // So does a cell whose fit was dropped (a sheet thinner than the bed step to its
+        // neighbors): with no gradient the predictor would apply friction alone, without the
+        // slope force that such a cell takes at its faces, and slow the sheet (#477).
+        if (gex_[i] == 0 && gey_[i] == 0 && gex_[n + i] == 0 && gey_[n + i] == 0 && gux_[i] == 0 &&
+            guy_[i] == 0 && gvx_[i] == 0 && gvy_[i] == 0)
             continue;
         const double u = qcx_[i] / h, v = qcy_[i] / h;
         const double dh = -half * (u * gex_[n + i] + v * gey_[n + i] + h * (gux_[i] + gvy_[i]));
