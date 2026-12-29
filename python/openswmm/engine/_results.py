@@ -187,7 +187,8 @@ class SeriesField(ResultField):
         if objects is not None and scalar_field:
             raise ValueError('This field is already bound to one object or the system')
         indices, scalar_object = ([self._object_index], True) if scalar_field else _indices(objects, len(collection), collection.ids)
-        values = np.empty((len(time_indices), len(indices)), dtype=np.float32)
+        # Any shape: a scalar selector takes an axis away below.
+        values: NDArray[np.float32] = np.empty((len(time_indices), len(indices)), dtype=np.float32)
         if time_indices and indices:
             low, high = min(time_indices), max(time_indices)
             take = np.asarray(time_indices) - low
