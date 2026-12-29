@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The version CI builds the Python packages at, and stamping it into the checkout.
+"""The version CI builds the Python package at, and stamping it into the checkout.
 
     python scripts/python_release_version.py resolve --ref "$GITHUB_REF" [--dev-run N]
     python scripts/python_release_version.py stamp 6.0.0a4.dev355
@@ -8,14 +8,13 @@ resolve prints the version to stamp, or nothing when the committed version stand
 
     refs/tags/v<X.Y.Z[-phase.N]>  an engine release. The tag must equal CMakeLists.txt's
                                   version; prints its PEP 440 form (v6.0.0-alpha.4 -> 6.0.0a4).
-    refs/tags/py-v<version>       the Python packages alone at that engine version: its PEP 440
+    refs/tags/py-v<version>       the Python package alone at that engine version: its PEP 440
                                   form, optionally with .postN and/or .devN (py-v6.0.0a4,
                                   py-v6.0.0a4.post1).
     --dev-run N                   development wheels: the PEP 440 form plus .devN.
 
 It exits 1, naming the problem, for a tag that does not fit. stamp writes a version of that
-shape into python/pyproject.toml, packages/gpu-omp/pyproject.toml and the companion's
-openswmm == pin. It is for CI's checkout: bump_version.py sets the committed version.
+shape into python/pyproject.toml. It is for CI's checkout: bump_version.py sets the committed version.
 """
 from __future__ import annotations
 
@@ -58,7 +57,7 @@ def resolve(ref: str, dev_run: int | None = None, root: Path | None = None) -> s
 
 
 def stamp(version: str, root: Path | None = None) -> None:
-    """Write version into both Python packages and the companion's pin."""
+    """Write version into the Python package."""
     root = sync.ROOT if root is None else root
     release = engine_release(root)["pep440"]
     if re.fullmatch(re.escape(release) + SUFFIX, version) is None:
@@ -78,7 +77,7 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("resolve", help="print the version to stamp for a git ref")
     r.add_argument("--ref", required=True, help="the git ref, as in GITHUB_REF")
     r.add_argument("--dev-run", type=int, help="build development wheels numbered N")
-    s = sub.add_parser("stamp", help="write a version into the Python packages")
+    s = sub.add_parser("stamp", help="write a version into the Python package")
     s.add_argument("version")
     args = parser.parse_args(argv)
     try:
@@ -86,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
             print(resolve(args.ref, args.dev_run))
         else:
             stamp(args.version)
-            print(f"Python packages stamped {args.version}")
+            print(f"Python package stamped {args.version}")
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

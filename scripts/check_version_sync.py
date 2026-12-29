@@ -5,8 +5,7 @@ Single-source-of-truth *enforcement* (review finding #6): rather than derive
 all three from one file (which would mean a fragile dynamic-version refactor of
 the CMake + scikit-build-core build), we keep the three declarations and gate
 them with this check in CI. They must normalize to the same (base, phase, num).
-Python wheels may add a .devN suffix before that native release; both Python
-packages and the companion dependency pin must share the exact full version.
+Python wheels may add a .devN suffix before that native release.
 
 Sources:
   - CMakeLists.txt          project(... VERSION X.Y.Z) + OPENSWMM_PRERELEASE
@@ -33,21 +32,17 @@ _PEP440_PHASE = {"alpha": "a", "beta": "b", "rc": "rc"}
 
 # Where the version is written: (file, pattern whose one group is the version text, spelling).
 # Spellings: "base" X.Y.Z, "prerelease" alpha.N (empty for a final release), "semver"
-# X.Y.Z-alpha.N, "python" the Python packages' exact version (PEP 440, X.Y.ZaN; a CI build may
+# X.Y.Z-alpha.N, "python" the Python package's exact version (PEP 440, X.Y.ZaN; a CI build may
 # add .devN). Each pattern must match exactly once.
 CORE = [
     ("CMakeLists.txt", r"project\(\s*openswmm\s+VERSION\s+([0-9.]+)", "base"),
     ("CMakeLists.txt", r'set\(OPENSWMM_PRERELEASE "([^"]*)"', "prerelease"),
     ("vcpkg.json", r'"version-semver"\s*:\s*"([^"]+)"', "semver"),
     ("python/pyproject.toml", r'^version\s*=\s*"([^"]+)"', "python"),
-    ("packages/gpu-omp/pyproject.toml", r'^version\s*=\s*"([^"]+)"', "python"),
-    ("packages/gpu-omp/pyproject.toml", r"openswmm\s*==\s*([^\"'\s]+)", "python"),
 ]
 RESTATED = [
     ("CMakeLists.txt", r"^# Version:\s+(\S+) \(refactored engine\)", "semver"),
     ("python/CMakeLists.txt", r"project\(\s*openswmm-python\s+VERSION\s+([0-9.]+)", "base"),
-    ("packages/gpu-omp/CMakeLists.txt", r"project\(openswmm-gpu-omp\s+VERSION\s+([0-9.]+)",
-     "base"),
     ("docs/Doxyfile", r"^PROJECT_NUMBER\s*=\s*(\S+)", "semver"),
     ("docs/Doxyfile", r'^PROJECT_BRIEF\s*=\s*"[^"]*\(([^()"]+)\)"', "semver"),
     ("CITATION.cff", r'^version:\s*"([^"]+)"', "semver"),
@@ -136,8 +131,6 @@ def main() -> int:
         "CMakeLists.txt":       from_cmake(ROOT / "CMakeLists.txt"),
         "vcpkg.json":           from_vcpkg(ROOT / "vcpkg.json"),
         "python/pyproject.toml": from_pyproject(ROOT / "python" / "pyproject.toml"),
-        "packages/gpu-omp/pyproject.toml":
-            from_pyproject(ROOT / "packages" / "gpu-omp" / "pyproject.toml"),
     }
     for name, v in got.items():
         print(f"  {name:32s} -> {v[0]}-{v[1] or 'final'}.{v[2]}")
@@ -146,26 +139,8 @@ def main() -> int:
         print("\nERROR: version mismatch across declarations.", file=sys.stderr)
         return 1
 
-    # The GPU-omp companion is version-locked to the base engine at runtime via
-    # its `openswmm == <ver>` dependency pin; that pin must track the shared
-    # version too (the pyproject `version =` check above only covers the
-    # companion's OWN version).
-    companion_path = ROOT / "packages" / "gpu-omp" / "pyproject.toml"
     base_ver = python_version(ROOT / "python" / "pyproject.toml")
-    companion_ver = python_version(companion_path)
-    if companion_ver != base_ver:
-        print(f"\nERROR: gpu-omp version {companion_ver} differs from base {base_ver}.",
-              file=sys.stderr)
-        return 1
-    print(f"  Python packages                  -> {base_ver} (exact match)")
-    companion = companion_path.read_text()
-    pin = re.search(r"openswmm\s*==\s*([^\"'\s]+)", companion)
-    if not pin or pin.group(1) != base_ver:
-        print(f"\nERROR: gpu-omp companion pins 'openswmm == "
-              f"{pin.group(1) if pin else '?'}' but base is {base_ver}.",
-              file=sys.stderr)
-        return 1
-    print(f"  gpu-omp 'openswmm==' pin           -> {pin.group(1)} (matches base)")
+    print(f"  Python package                   -> {base_ver}")
 
     # Every declaration, the restatements included, holds the release once.
     forms = release_forms(*got["CMakeLists.txt"])

@@ -65,11 +65,9 @@ print(json.dumps({
 """
 
 _PLUGIN_PATH = r"""
-import json, os, sys
-sys.path.insert(0, sys.argv[1])
+import json, os
 os.environ["OPENSWMM_GPU_PLUGIN_PATH"] = "host-set"
 import openswmm
-import openswmm_gpu_omp  # the fake companion is importable
 print(json.dumps({"path": os.environ.get("OPENSWMM_GPU_PLUGIN_PATH")}))
 """
 
@@ -143,10 +141,7 @@ class TestExternalEngineBuild(unittest.TestCase):
         self.assertTrue(found["abi"].startswith("openswmm-engine-abi/"))
 
     def test_import_leaves_the_gpu_plugin_path_to_the_host(self):
-        companion = Path(artifact_dir(self)) / "companion" / "openswmm_gpu_omp"
-        companion.mkdir(parents=True, exist_ok=True)
-        (companion / "__init__.py").write_text('"""Stands in for the GPU plugin companion."""\n')
-        found = _run(self, _PLUGIN_PATH, str(companion.parent))
+        found = _run(self, _PLUGIN_PATH)
         self.assertEqual(found["path"], "host-set")
 
 

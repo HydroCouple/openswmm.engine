@@ -85,8 +85,8 @@ if(NOT OPENSWMM_USE_PREBUILT_ENGINE)
         )
     endif()
 
-    # The engine is added EXCLUDE_FROM_ALL, so its plugin is neither built nor installed here; the other
-    # wheels take it from the openswmm-gpu-omp companion. A Metal build (the macOS 26 arm64 wheels) ships
+    # The engine is added EXCLUDE_FROM_ALL, so its plugin is neither built nor installed here, and
+    # most wheels have no OpenMP plugin. A Metal build (the macOS 26 arm64 wheels) ships
     # the plugin with the Apple GPU worker and its runtime beside the engine, since the plugin starts the
     # worker from its own directory: build the plugin and run its directory's install rules.
     if(OPENSWMM_ENABLE_METAL_FACES)

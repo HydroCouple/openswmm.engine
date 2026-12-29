@@ -23,6 +23,13 @@ retroactive.
 
 ## [Unreleased]
 
+- **The `openswmm-gpu-omp` Python package ends with alpha 3.** It held the OpenMP compute plugin,
+  which measured slower than the engine's own OpenMP-threaded 2D solver at every mesh size tried
+  and which `BACKEND AUTO` never chose. `pip install openswmm` needs no replacement: a model with
+  `BACKEND OMP` or `FV_BACKEND OMP` runs on the CPU solver with a notice. Uninstall the old package
+  when upgrading, since it requires its own `openswmm` version. The engine archives keep the plugin,
+  and the Linux x86_64 and Windows wheels keep the CUDA one.
+
 - **GeoPackage results are smaller, and single precision by default.** A run's time series are
   stored as blocks of 128 objects by 64 report steps (schema 1.4.0) instead of one row per value,
   so a results file is close to the size of the `.out`. **They were doubles and are now single

@@ -306,8 +306,8 @@ openswmm_gpu_contract(${_OPENSWMM_GPU_TARGET})
 # must sit beside it for `auto` to discover it with no env var.
 #
 # Guarded on the engine target existing: when this CMakeLists is built standalone
-# (the Python companion wheel and the Phase-1 p1b_omp_plugin wrapper both do
-# add_subdirectory() on it without the engine), there is no openswmm_engine to
+# (the Phase-1 p1b_omp_plugin wrapper does add_subdirectory() on it without the
+# engine), there is no openswmm_engine to
 # co-locate beside, so the copy is simply skipped.
 if(TARGET openswmm_engine)
     add_custom_command(TARGET ${_OPENSWMM_GPU_TARGET} POST_BUILD
@@ -330,7 +330,7 @@ endif()
 if(OPENSWMM_INSTALL)
     # Installed layout: place the plugin where the engine library lands (lib/ on
     # Unix, bin/ on Windows) so the factory's engine-dir search finds it. The
-    # Python companion wheel overrides this to its own import-package dir.
+    # Python wheels override this to openswmm/engine.
     if(WIN32)
         set(_OPENSWMM_GPU_INSTALL_DEST_DEFAULT "${CMAKE_INSTALL_BINDIR}")
     else()

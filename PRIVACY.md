@@ -36,7 +36,7 @@ Nothing, for us. Using the software sends no information to the project, and the
 
 The OpenSWMM Engine is a C++ simulation library, a command-line program, and the `openswmm` Python package. It has no accounts, telemetry, analytics, crash reporting, or update checks, and it never contacts a project-run server.
 
-**Network connections: none.** The engine, the command-line program, and the Python package make no network connections. The HDF5 library is built without its remote (S3/HTTP) drivers. The Python package depends only on NumPy, and the optional GPU companion is found among packages you have installed; nothing is downloaded at run time.
+**Network connections: none.** The engine, the command-line program, and the Python package make no network connections. The HDF5 library is built without its remote (S3/HTTP) drivers. The Python package depends only on NumPy; nothing is downloaded at run time.
 
 **Files on your device.**
 

@@ -321,9 +321,7 @@ retry /host/vcpkg/bootstrap-vcpkg.sh -disableMetrics
 # future edit of vcpkg.json. Keep in step with VCPKG_MANIFEST_FEATURES in
 # python/CMakeLists.txt, which the BUILD phase reads when it re-runs the vcpkg
 # toolchain in manifest mode.
-# `gpu` pulls Kokkos for the OpenMP surface-solver plugin, which the base wheel
-# now builds and ships in openswmm/engine/ (the companion wheel still builds
-# the same plugin; the discovery shim prefers the in-wheel copy).
+# `gpu` pulls Kokkos for the surface-solver plugin python/CMakeLists.txt configures.
 /host/vcpkg/vcpkg install \
   --triplet "$VCPKG_TRIPLET" \
   --x-manifest-root /project \

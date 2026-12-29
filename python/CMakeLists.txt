@@ -57,19 +57,10 @@ if(NOT DEFINED CACHE{VCPKG_MANIFEST_DIR})
 endif()
 
 # ============================================================================
-# Base wheel builds the Kokkos-OpenMP plugin, like every other build.
-#
-# The engine's vcpkg.json lists "gpu" in default-features (pulling Kokkos) and
-# OPENSWMM_BUILD_GPU_PLUGIN defaults ON. The wheel follows that default rather
-# than opting out of it: OpenMP acceleration of the 2D surface solver is a
-# shipped default everywhere, not something a user has to go and find.
-#
-# The `openswmm-gpu-omp` companion wheel (packages/gpu-omp/) still exists and
-# still builds the same plugin — it remains the way to add or refresh the
-# plugin against an already-installed base. Both copies are the same artifact
-# from the same source; the discovery shim in openswmm/__init__.py prefers the
-# in-wheel one, so exactly one is ever dlopen()ed (see the note there about
-# OpenMP runtimes).
+# Kokkos (the "gpu" feature) is here for the plugins some wheels carry: CUDA on
+# Linux x86_64 and Windows, and the Metal-enabled one on macOS 26 arm64
+# (openswmm/CMakeLists.txt). No wheel carries the plain OpenMP plugin: the
+# engine's own CPU solver is OpenMP-threaded and measured faster.
 #
 # The features are still pinned explicitly rather than left to
 # default-features, so the wheel's dependency set is stated here and does not
@@ -82,7 +73,7 @@ endif()
 if(NOT DEFINED CACHE{VCPKG_MANIFEST_FEATURES})
     # 2d  → HDF5 for the CF-1.11/UGRID output of the explicit marcher (the only
     #       2D integrator since the D2 retirement — no SUNDIALS, no hypre).
-    # gpu → Kokkos, for the OpenMP surface-solver plugin built below.
+    # gpu → Kokkos, for the surface-solver plugin configured below.
     set(VCPKG_MANIFEST_FEATURES "2d;gpu" CACHE STRING
         "Explicit vcpkg features for the base wheel (2d, gpu)" FORCE)
 endif()
@@ -171,16 +162,15 @@ else()
     set(OPENSWMM_BUILD_REGRESSION_TESTS  OFF CACHE BOOL "" FORCE)
     set(OPENSWMM_BUILD_BENCHMARKS        OFF CACHE BOOL "" FORCE)
     set(OPENSWMM_BUILD_PYTHON            OFF CACHE BOOL "" FORCE)
-    # Build the Kokkos-OpenMP surface plugin into the wheel. Pairs with the
-    # "gpu" vcpkg feature selected above.
+    # Configure the Kokkos surface plugin. Pairs with the "gpu" vcpkg feature
+    # selected above; openswmm/CMakeLists.txt decides whether the wheel has it.
     if(NOT DEFINED CACHE{OPENSWMM_BUILD_GPU_PLUGIN})
         set(OPENSWMM_BUILD_GPU_PLUGIN    ON CACHE BOOL "" FORCE)
     endif()
     # The plugin is dlopen()ed by path, so it has to land inside the import
     # package rather than at the engine's installed-tree default of lib/ (or
     # bin/ on Windows) — src/engine/2d/gpu/CMakeLists.txt exposes this cache
-    # variable for exactly this purpose, and packages/gpu-omp/ overrides it the
-    # same way to its own package dir.
+    # variable for exactly this purpose.
     #
     # openswmm/engine specifically: it is where openswmm_engine and its bundled
     # runtime dependencies (libomp included) already install, so the plugin sits
