@@ -193,6 +193,10 @@ retroactive.
   a node bed still depend on the time step: they moved by up to 0.13 m on that storm at the default
   options, and by up to 0.24 m with `GW_CHECK_MARGIN 5`. A checkpoint an earlier build wrote with
   this clock is refused.
+- **Long groundwater runs no longer stop over a rounding-size balance miss (#471).** With the
+  default equal layers, a run could end with "SIGMA table/column water settlement did not converge"
+  when one cell's water balance was off by a billionth of a metre or less. That miss now goes into
+  the water table's storage. Runs that finished before give the same results.
 - **`[2D_AQUIFER_OPTIONS] SIGMA_LAYERS GRADED` and `MOVING` (`EQUAL` by default, #460).** Two new
   ways to share a SIGMA column between its layers. `GRADED` (20 layers, `TOP_LAYER` 1 cm) is thin at
   the ground and toward the water table; `MOVING` (8 layers) follows the wetting front and the water
