@@ -2575,7 +2575,7 @@ Solver
 | THETA_REFERENCE_STEP | finite seconds ≥ 0 | 0 | Zero applies THETA on each face firing. A positive interval makes THETA the retention over that many seconds; each face uses `theta_eff = exp(log(THETA)*dt_face/reference_step)`. The actual local face step and window tails are used. THETA=1 disables blending. Positive values persist in model files and checkpoint identities; zero is omitted by the writer. |
 | FROUDE_MAX | > 0 | 1.5 | Clamp on the face Froude number of the local-inertial law. The same bound limits the cell speed in its CFL time step. |
 | CELL_CLOSURE | FLAT / VFR | FLAT | Volume-to-free-surface closure of a cell. FLAT is the flat-cell relation; VFR is the planar-bed volume/free-surface relationship, which restores the lake-at-rest property at shorelines at the cost of more substeps. |
-| FACE_RECONSTRUCTION | MEAN / VFR_FACE | MEAN | Conveyance depth at a shared edge. MEAN uses the upwind cell-mean depth; VFR_FACE reconstructs the wetted depth over the edge's own endpoint elevations, so a crest resolved as a line of high vertices blocks flow until the water reaches it. |
+| FACE_RECONSTRUCTION | MEAN / VFR_FACE | MEAN | Conveyance depth at a shared edge. MEAN uses the upwind cell-mean depth; VFR_FACE reconstructs the wetted depth over the edge's own endpoint elevations, so a crest resolved as a line of high vertices blocks flow until the water reaches it. Read by LOCAL_INERTIAL and DIFFUSIVE_WAVE only. FULL_SWE ignores it and logs a warning when VFR_FACE is set; a crest there needs RECONSTRUCTION_ORDER 2. |
 | VFR_MIN_WET_FRAC | (0, 0.5] | 0.01 | Wetted-area-fraction floor of the regularised VFR closure. Used only under CELL_CLOSURE VFR. |
 | FLUX_DH_EPS | number, metres | 0.004 | Head-difference floor below which the diffusive flux is linearised. 0 restores the bare square root. Always metres. |
 | LIMITER_EPSILON | number | 1.0e-6 | Regularisation of the slope limiter applied to the reported gradient fields. |
@@ -3072,7 +3072,7 @@ Conveyance    fraction of the edge's flux that passes, in [0, 1]: 0 blocks the e
 Remarks:
 Exactly three tokens. The vertex pair is undirected; a repeated pair takes the last row. A conveyance outside [0, 1] is a parse error; a pair that is not an edge of the mesh is fatal when the model initialises. Edges not listed have a conveyance of 1.
 
-For a feature that must hold water until a true crest elevation, resolve the crest as a line of high vertices and use [2D_OPTIONS] FACE_RECONSTRUCTION VFR_FACE; edge conveyance is the complementary control for partial blockage. The section may also be placed in the external mesh file.
+For a feature that must hold water until a true crest elevation, resolve the crest as a line of high vertices and use [2D_OPTIONS] FACE_RECONSTRUCTION VFR_FACE (LOCAL_INERTIAL and DIFFUSIVE_WAVE) or RECONSTRUCTION_ORDER 2 (FULL_SWE, which does not read FACE_RECONSTRUCTION); edge conveyance is the complementary control for partial blockage. The section may also be placed in the external mesh file.
 
 This section has no counterpart in SWMM 5.
 

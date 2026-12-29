@@ -894,6 +894,19 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
                                    "(PARAM_1) — Manning outflow is zero, so they behave as "
                                    "WALL edges. Author a non-zero slope to enable outflow.");
         }
+        // FULL_SWE takes its face bed from the two cells (the higher bed, or at order 2 the
+        // reconstructed one) and never reads the edge's endpoint elevations, so VFR_FACE
+        // changes nothing there. Say so once: the option is chosen to hold water behind a
+        // crest (issue #474).
+        if (options_.momentum == Momentum2D::FULL_SWE &&
+            options_.face_reconstruction == FaceDepth2D::VFR_FACE) {
+            ctx.warnings.push_back(
+                "WARNING: [2D_OPTIONS] FACE_RECONSTRUCTION VFR_FACE has no effect under "
+                "MOMENTUM_EQUATION FULL_SWE. There a crest drawn as a line of high vertices "
+                "holds water only with RECONSTRUCTION_ORDER 2, and not next to a cell that "
+                "falls back to first order (a strip one cell wide, or water thinner than "
+                "10 x DRY_DEPTH).");
+        }
     }
 
     // AMR DYNAMIC: attach the forest and the identity run mesh here, after every authored

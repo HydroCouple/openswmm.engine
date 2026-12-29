@@ -790,9 +790,11 @@ measured at three to eight times more solver substeps. For deep urban
 flooding, where partially wet cells are a thin fringe around a large
 wetted area, the flat closure is both faster and adequate. For shallow
 sheet flow on gentle slopes, where most cells are partially wet, VFR is
-the right choice and the cost is the price of the answer. Pair it with
+the right choice and the cost is the price of the answer. Under
+`LOCAL_INERTIAL` and `DIFFUSIVE_WAVE`, pair it with
 `FACE_RECONSTRUCTION VFR_FACE` (§9.5.2); the two halves address the same
-artifact from the cell side and the face side.
+artifact from the cell side and the face side. `FULL_SWE` does not read
+that option.
 
 ### 9.4.1 The closure algorithm as implemented
 
@@ -1097,8 +1099,11 @@ mass it moved.
 ### 9.5.2 Face flow depth and wetting/drying
 
 The depth in (9-7) is a property of the face, and how it is defined
-decides when water is allowed to cross. Under
-`FACE_RECONSTRUCTION MEAN` (the default):
+decides when water is allowed to cross. This section applies to
+`LOCAL_INERTIAL` and `DIFFUSIVE_WAVE`. `FULL_SWE` takes its face bed
+from the two cells (§9.5.10) and does not read `FACE_RECONSTRUCTION`;
+the note at the end of this section says what that means for a crest.
+Under `FACE_RECONSTRUCTION MEAN` (the default):
 
 | | | | |
 |---|---|---|---|
@@ -1133,6 +1138,18 @@ and drainage no longer strands water on slopes.
 
 Both branches are single-sourced and used identically by the interior
 faces, the boundary edges and the GPU kernels, so all backends agree.
+
+**Under `FULL_SWE` the option has no effect**, and the log says so when
+`VFR_FACE` is set. The face bed there is the higher of the two cells'
+equivalent beds (9-36), which lies below a crest drawn as a line of
+high vertices. At `RECONSTRUCTION_ORDER 1` water crosses such a crest
+before it reaches it. At `RECONSTRUCTION_ORDER 2` the face bed is the
+bed of the edge itself (§9.5.10) and the crest holds, except next to a
+cell that falls back to first order: a cell whose wet neighbors lie on
+one line, such as a strip one cell wide, and a cell no deeper than
+10 × `DRY_DEPTH`. To hold water at a crest under `FULL_SWE`, use
+order 2 and keep more than one cell between the crest and the nearest
+wall.
 
 ### 9.5.3 Well-balancedness
 
@@ -2012,7 +2029,9 @@ the project's flow units, so both are converted to SI on the same terms
 as the mesh itself (§9.7.4). Under `FACE_RECONSTRUCTION VFR_FACE` every
 type conveys with the wetted-edge depth (9-12) of the driving surface
 over the boundary edge's own endpoint beds, so a cell whose water pools
-away from an outlet edge does not leak through it.
+away from an outlet edge does not leak through it. This holds for
+`LOCAL_INERTIAL` and `DIFFUSIVE_WAVE`; `FULL_SWE` does not read the
+option (§9.5.2).
 
 How a boundary edge is integrated depends on the momentum closure.
 
@@ -3574,6 +3593,10 @@ behaviour it once configured is now described.
   stable step through (9-4), so a handful of tiny cells at a coupling
   point can set the substep for the entire mesh — and under
   `DIFFUSIVE_WAVE` the penalty is quadratic in the cell size (9-43).
+- **`FACE_RECONSTRUCTION VFR_FACE` does nothing under `FULL_SWE`**
+  (§9.5.2). A crest drawn as a line of high vertices needs
+  `RECONSTRUCTION_ORDER 2` there, and still leaks next to a cell that
+  falls back to first order.
 - **Second-order feature limits.** `RECONSTRUCTION_ORDER 2` runs in
   global-step mode. Overland transport keeps it, with the rows carried
   upwind in space. Groundwater RK2 has a standalone CPU water-only profile;

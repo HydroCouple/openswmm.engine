@@ -33,6 +33,9 @@ retroactive.
   tidal river test). The CPU, OpenMP, CUDA, HIP, Metal and browser solvers all change.
   `LOCAL_INERTIAL` and `DIFFUSIVE_WAVE` are unchanged. (#472)
 
+- **`FACE_RECONSTRUCTION VFR_FACE` with `FULL_SWE` logs a warning.** `FULL_SWE` never read the
+  option, and the manual now says so and says what holds water at a crest there. (#474)
+
 - **Results change for submerged surcharging weirs crossing their crown and for flap-gated weirs
   that can surcharge (issue #248, Part 1.1; both refactored and legacy engines).** With `Surcharge
   YES` and tailwater between the weir crest and crown, the Villemonte-corrected weir equation below
