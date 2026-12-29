@@ -2017,6 +2017,27 @@ TEST(Aquifer2D, AShallowTableKeepsAUsableStep) {
     finish(r);
 }
 
+TEST(Aquifer2D, IntakeCountsWaterWaitingForTheCellsUpdate) {
+    // Water that soaks in between two updates wets the top layer, so the next intake is slower.
+    // With the rate held from the last update this took in 13 % too much.
+    double taken[2];
+    for (const bool fine : {false, true}) {
+        auto r = openDeck(std::string("intake-waiting-") + (fine ? "fine" : "clock"),
+                          deck("[2D_AQUIFER_OPTIONS]\nGW_CLOCK INDEPENDENT\nCLOSURE SIGMA\n"
+                               "SOIL_CHAR VAN_GENUCHTEN\nNODE_ENROLMENT ROWS\nLINK_SEEPAGE NONE\n" +
+                                   std::string(fine ? "GW_BASE_STEP 0.5\nGW_MAX_STEP 0.5\n"
+                                                    : "GW_HEAD_TOLERANCE 0.5\n") +
+                                   "\n[2D_AQUIFER]\n* 2.6 5 0.41 0.095 1.9 N 1.31 HG0 3\n\n",
+                               "INFIL_STEP 5\n", 0.05, 50.));
+        ASSERT_TRUE(r.opened);
+        ASSERT_TRUE(run(r));
+        const auto& gw = r.eng->surfaceRouter2D().subsurface().state();
+        taken[fine] = gw.storage() - gw.led_init_storage;
+        finish(r);
+    }
+    EXPECT_NEAR(taken[0], taken[1], 0.01 * taken[1]);
+}
+
 TEST(Aquifer2D, SplitZonesUpdateTheTableWithoutTheColumn) {
     // 0 a fine-step reference, 1 both zones together, 2 split.
     const std::string options[] = {"GW_BASE_STEP 0.5\nGW_MAX_STEP 0.5\n", "",

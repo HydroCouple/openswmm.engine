@@ -2798,12 +2798,16 @@ double SubsurfaceSolver::sourceInfiltrationCapacity(int i, double pond,
         const auto p = paramsOf(i);
         const auto cl = static_cast<GwClosure>(state_.closure[u]);
         if (cl == GwClosure::SIGMA) {
-            const double Se = std::clamp(
-                (state_.theta_sigma[u] - p.theta_r) / (p.theta_s - p.theta_r), 1e-6, 1.0);
-            const double suction = soil::suctionAtSaturation(p, Se);
             const sigma::Layers layers = state_.layers(u);
             const double half = !layers.equal() ? 0.5 * L * sigma::topLayer(state_.m_layers, layers)
                                                 : 0.5 * L / state_.m_layers;
+            // On its own clock a cell can wait long for its update; the water booked meanwhile
+            // already wets the top layer.
+            double theta = state_.theta_sigma[u];
+            if (clock_state_)
+                theta += std::max(0.0, state_.xacc_from_surface[u]) / (A * 2.0 * half);
+            const double Se = std::clamp((theta - p.theta_r) / (p.theta_s - p.theta_r), 1e-6, 1.0);
+            const double suction = soil::suctionAtSaturation(p, Se);
             rate = p.Ks * (1.0 + (pond + suction) / half);
         } else if (cl == GwClosure::ENSLAVED) {
             rate = p.Ks * (1.0 + pond / L);

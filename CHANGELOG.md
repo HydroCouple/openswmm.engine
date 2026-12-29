@@ -290,6 +290,14 @@ retroactive.
   a node bed still depend on the time step: they moved by up to 0.13 m on that storm at the default
   options, and by up to 0.24 m with `GW_CHECK_MARGIN 5`. A checkpoint an earlier build wrote with
   this clock is refused.
+- **Results change under `GW_CLOCK INDEPENDENT`: rain soaks in at the rate of the soil as it is now
+  (#480).**
+  A cell with a `SIGMA` column and equal layers set its intake rate from the soil at the cell's last
+  update, so after a burst of rain it could take water meant for its neighbors. The rate now counts
+  the water taken in since. On a 30-day, 392-cell test model the final water tables come within
+  2.5 mm of the shared clock's (166 mm before); on a 12 h Bellinge storm the total intake moves from
+  0.40 % to 0.03 % above a fine-step run. Run times are unchanged, and so are `GW_CLOCK SHARED`, the
+  default, and the other layer layouts.
 - **Groundwater runs no longer slow to a crawl when the water table nears the ground (#479).**
   With equal soil layers, the default, the layers thin as the table rises and the step shrank towards
   zero with them, for every cell on the shared clock. The step limit now takes the soil above the

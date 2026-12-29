@@ -789,6 +789,11 @@ waiting cells at their deadlines inside that step, with the water delivered up
 to the previous check. Every stability limit keeps `MAX_TIMESTEP`, and so does
 a node bed's own limit (below).
 
+The rate at which the ground takes in water is refreshed every `INFIL_STEP`,
+more often than most cells are updated. In a `SIGMA` cell with equal layers it uses
+the suction of the top layer with the water taken in since the cell's last update
+added to it, so a cell that waits does not go on taking water at its drier rate.
+
 Stability can select negative rungs, periods below the base, so a stiff cell
 subcycles. Accuracy alone never selects a period below the cell's accuracy
 floor. `GW_BASE_STEP AUTO` is 1 s, or 0.125 s when a node bed exchanges with
