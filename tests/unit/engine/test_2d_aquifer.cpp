@@ -2038,6 +2038,26 @@ TEST(Aquifer2D, IntakeCountsWaterWaitingForTheCellsUpdate) {
     EXPECT_NEAR(taken[0], taken[1], 0.01 * taken[1]);
 }
 
+TEST(Aquifer2D, AShallowTableDoesNotDriveTheIndependentClock) {
+    // An implicit column's interval is about accuracy. Taken as a stability limit it sent cells
+    // whose table is near the ground below the base step of 1 s.
+    for (const bool split : {false, true}) {
+        auto r = openDeck(std::string("shallow-clock-") + (split ? "split" : "whole"),
+                          deck("[2D_AQUIFER_OPTIONS]\nGW_CLOCK INDEPENDENT\nCLOSURE SIGMA\n"
+                               "SOIL_CHAR VAN_GENUCHTEN\nNODE_ENROLMENT ROWS\nLINK_SEEPAGE NONE\n" +
+                                   std::string(split ? "ZONE_CLOCKS SPLIT\n" : "") +
+                                   "\n[2D_AQUIFER]\n* 100 5 0.43 0.078 3.6 N 1.56 HG0 4.95\n\n",
+                               "", 0., 0.));
+        ASSERT_TRUE(r.opened);
+        ASSERT_TRUE(run(r));
+        const auto& gw = r.eng->surfaceRouter2D().subsurface();
+        const auto& clock = *gw.clockState();
+        const double updates = double(clock.firings[0] + clock.firings[1] + clock.firings[2]);
+        EXPECT_LT(updates, 1.01 * clock.schedule->time() * gw.state().n_cells) << split;
+        finish(r);
+    }
+}
+
 TEST(Aquifer2D, SplitZonesUpdateTheTableWithoutTheColumn) {
     // 0 a fine-step reference, 1 both zones together, 2 split.
     const std::string options[] = {"GW_BASE_STEP 0.5\nGW_MAX_STEP 0.5\n", "",

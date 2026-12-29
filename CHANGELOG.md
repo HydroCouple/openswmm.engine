@@ -322,6 +322,13 @@ retroactive.
   a node bed still depend on the time step: they moved by up to 0.13 m on that storm at the default
   options, and by up to 0.24 m with `GW_CHECK_MARGIN 5`. A checkpoint an earlier build wrote with
   this clock is refused.
+- **Results change under `GW_CLOCK INDEPENDENT`: a water table at the ground no longer slows the whole
+  run (#482).** A `SIGMA` column with `CAPILLARY_DIFF YES` is stable at any step, but the clock took the
+  limit that keeps it accurate as a stability limit. Cells whose water table stood near the ground
+  were then updated every half second or more often. The limit now counts with the other accuracy
+  limits, which never go below `GW_BASE_STEP`. A 30-day run on a 392-cell model took 4,326 s of
+  processor time instead of 8,971 s (`GW_CLOCK SHARED`: 3,163 s), and its water table stayed within
+  3 mm of `SHARED` on the last day. A 12 h storm on a 25,600-cell model gave identical results.
 - **Results change under `GW_CLOCK INDEPENDENT`: rain soaks in at the rate of the soil as it is now
   (#480).**
   A cell with a `SIGMA` column and equal layers set its intake rate from the soil at the cell's last

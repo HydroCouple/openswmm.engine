@@ -334,26 +334,38 @@ struct SubsurfaceSolver::IndependentOwner final : GwClock::Owner {
         for (int rung : rungs)
             ++state.rung_batches[rung];
     }
+    // An implicit column is stable at any step; how long it may wait is a question of accuracy.
+    double columnAccuracy(int cell) const {
+        return gw.options_.capillary_diff &&
+                       gw.state_.closure[cell] == static_cast<int>(GwClosure::SIGMA)
+                   ? gw.columnStep(cell)
+                   : 1e30;
+    }
     double stability(int id) const override {
         const int cell = cellOf(id);
         if (isColumn(id))
-            return gw.columnStep(cell);
+            return 1e30;
         gw.refreshCellBound(cell, *gw.mesh_, *gw.edges_);
         return state.column_ids[cell] >= 0 ? gw.saturated_bound_[cell] : gw.state_.dt_cell[cell];
     }
     double accuracy(int id) const override {
         const int cell = cellOf(id);
         if (isColumn(id))
-            return std::max(gw.options_.base_step, state.column_limit[cell]);
+            return std::max(gw.options_.base_step,
+                            std::min(state.column_limit[cell], columnAccuracy(cell)));
+        // A column with a clock of its own keeps its limit there.
+        const double column = state.column_ids[cell] >= 0 ? 1e30 : columnAccuracy(cell);
         auto& telemetry = gw.clock_telemetry_;
         if (!telemetry.active())
-            return std::max(gw.options_.base_step,
-                            std::min(gw.clockAccuracyLimit(cell), state.receipt_limit[cell]));
+            return std::max(gw.options_.base_step, std::min({gw.clockAccuracyLimit(cell),
+                                                             state.receipt_limit[cell], column}));
         unsigned char largest = GwClockTelemetry::kNone;
         const double head = gw.clockAccuracyLimit(cell, &largest);
         telemetry.pending_accuracy =
-            state.receipt_limit[cell] < head ? telemetry.cells[cell].receipt : largest;
-        return std::max(gw.options_.base_step, std::min(head, state.receipt_limit[cell]));
+            column < std::min(head, state.receipt_limit[cell]) ? GwClockTelemetry::kColumn
+            : state.receipt_limit[cell] < head                 ? telemetry.cells[cell].receipt
+                                                               : largest;
+        return std::max(gw.options_.base_step, std::min({head, state.receipt_limit[cell], column}));
     }
     double bedAccuracy(int id) const override {
         const int cell = state.cells[id];

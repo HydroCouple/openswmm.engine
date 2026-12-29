@@ -746,7 +746,10 @@ void SubsurfaceSolver::refreshCellBound(int i, const MeshData& mesh, const Inert
         // velocity implied by q0_last, which is the term that actually
         // drives it.
         const double Ldot = -state_.q0_last[u] / Sy;
-        dt_u = columnBound(i, p, L, Ldot);
+        // An implicit column's interval is about accuracy, and the independent clock takes it
+        // as an accuracy limit (IndependentOwner::columnAccuracy).
+        if (!(clock_state_ && options_.capillary_diff))
+            dt_u = columnBound(i, p, L, Ldot);
     } else if (cl == GwClosure::CLOSED_FORM) {
         // The closed form is a relaxation ẏ = −C·(y − y*). fireCell integrates it
         // exactly over the firing (2026-11-27), so the column sets no step bound; the

@@ -769,7 +769,8 @@ within three limits:
 
 - the cell's stability bound \f$\min(\Delta t_g, \Delta t_u)\f$ of (9-17) and
   (9-18), less the surface's `MAX_TIMESTEP`, the longest a cell may wait for a
-  check;
+  check. A capillary `SIGMA` column has no stability bound, so its
+  \f$\Delta t_u\f$ counts as an accuracy limit instead;
 - `GW_MAX_STEP` (default 3600 s);
 - an accuracy limit: the time the cell's head takes to move by
   `GW_HEAD_TOLERANCE` (default 0.05) of \f$\max(h_g, 0.01\ \mathrm{m})\f$ at its
@@ -777,7 +778,10 @@ within three limits:
   `GW_CHECK_MARGIN`. A cell with a deep loss and `SIGMA_LAYERS` `GRADED` or
   `MOVING` also uses the speed its table had over its last update: soil that has
   just begun to drain gives far less water per metre than soil at rest, so its
-  table falls much faster than the flow alone suggests.
+  table falls much faster than the flow alone suggests. In a capillary `SIGMA`
+  cell with equal layers the limit is at most \f$\Delta t_u\f$ of (9-18), again less
+  `GW_CHECK_MARGIN`. It was a stability limit before, and cells whose table stood
+  near the ground were then updated every half second or more often.
 
 `GW_CHECK_MARGIN` is how long a cell may wait for a check after a deadline
 that accuracy set. `AUTO`, the default, is the surface's `MAX_TIMESTEP`. With
