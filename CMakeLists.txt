@@ -599,6 +599,8 @@ include(CPack)
 # not part of `all`: build everything first, then
 #   cmake --build <dir> --target hydrocouple_component_archive
 if(OPENSWMM_WITH_HYDROCOUPLE)
+    # NOTICE holds the license text of the libraries compiled into the components.
+    install(FILES LICENSE NOTICE DESTINATION ${CMAKE_INSTALL_DATADIR}/openswmm)
     add_custom_target(hydrocouple_component_archive
         COMMAND ${CMAKE_COMMAND}
             -DBUILD_DIR=${CMAKE_BINARY_DIR} -DCONFIG=$<CONFIG>

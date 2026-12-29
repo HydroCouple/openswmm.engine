@@ -528,6 +528,12 @@ jobs:
               echo "::error::the engine archive has no lib/hydrocouple/components/*$name*"; exit 1
             fi
           done
+          # The license text of the code compiled into the components.
+          for name in LICENSE NOTICE; do
+            if ! grep -q "share/openswmm/$name\$" <<<"$listing"; then
+              echo "::error::the engine archive has no share/openswmm/$name"; exit 1
+            fi
+          done
           ls -l build-${{ matrix.vcpkg_triplet }}/hydrocouple-component/*.zip
 
       - name: Upload release artifacts

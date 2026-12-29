@@ -139,7 +139,10 @@ retroactive.
   HydroCouple Registry. `deployment.yml` unpacks each archive on a machine that never built the
   engine and runs `split-water` from it, then writes
   `org.hydrocouple.openswmm.engine.hydrocouple-component.json` with each archive's address,
-  SHA-256, size and toolchain; the release waits for both. The Python wheels are unchanged.
+  SHA-256, size and toolchain; the release waits for both. `NOTICE` holds the MIT license text
+  of the two libraries compiled into the components (the HydroCouple interfaces and JSON for
+  Modern C++), and the engine archives now carry `LICENSE` and `NOTICE` in `share/openswmm`.
+  The Python wheels are unchanged.
 - **The 2D surface can be driven by wind (`[2D_OPTIONS] WIND_STRESS YES`).** A 10 m wind, read
   from two `[TIMESERIES]` (speed in `WIND_SPEED_UNITS`; the bearing it blows from, interpolated on
   the shorter arc), adds the surface stress ρa·Cd·|W|·W/ρw to the FULL_SWE cell momentum (and the
