@@ -1416,11 +1416,26 @@ fn sweFace(e: u32, dt: f32, kf: u32) {
   let sL = dEtaL - dA; let sR = dEtaR - dB;
   let srcL = -0.5 * P.g * (hAc + hLf) * sL * n;
   let srcR = 0.5 * P.g * (hBc + hRf) * sR * n;
+  // The closed share of an edge with a conveyance factor below 1 is a wall to each side
+  // (swe::wallSide, issue #473): the mirror-state flux of the side's own trace, less the
+  // cell's own pressure as everywhere here.
+  let c0 = fg(8u, e);
+  var wallL = vec2<f32>(0.0, 0.0); var wallR = vec2<f32>(0.0, 0.0);
+  if (c0 < 1.0) {
+    let hwL = max(hLf + dA, 0.0); let hwR = max(hRf + dB, 0.0);
+    var wL = vec2<f32>(0.0, 0.0); var wR = vec2<f32>(0.0, 0.0);
+    if (hAc > P.dry && hwL > 0.0) { wL = vec2<f32>(dot(uA, n), dot(uA, t)); }
+    if (hBc > P.dry && hwR > 0.0) { wR = vec2<f32>(dot(uB, n), dot(uB, t)); }
+    let WL = hllc(Side(hwL, wL.x, wL.y), Side(hwL, -wL.x, wL.y), 0.0);
+    let WR = hllc(Side(hwR, -wR.x, -wR.y), Side(hwR, wR.x, -wR.y), 0.0);
+    wallL = -(1.0 - c0) * (WL.fnL * n + WL.ft * t);
+    wallR = (1.0 - c0) * (WR.fnL * n + WR.ft * t);
+  }
   if (Lh <= 0.0 && Rh <= 0.0) {
-    // No flux; at second order the bed source still acts on a wet side. Row dispersion still
-    // gets its call.
+    // No flux; at second order the bed source still acts on a wet side, and a closed share
+    // is still a wall. Row dispersion still gets its call.
     faceS[e] = 0.0;
-    if (sL != 0.0 || sR != 0.0) { addMomentum(e, srcL * xdt, srcR * xdt); }
+    if (sL != 0.0 || sR != 0.0 || c0 < 1.0) { addMomentum(e, (srcL + wallL) * xdt, (srcR + wallR) * xdt); }
     if (P.ns > 0u) { spFace(e, 0.0, spSweDepth(e), dt, kf, 1.0); }
     return;
   }
@@ -1430,8 +1445,9 @@ fn sweFace(e: u32, dt: f32, kf: u32) {
   if (hAc > P.dry && Lh > 0.0) { L.un = dot(uA, n); L.ut = dot(uA, t); }
   if (hBc > P.dry && Rh > 0.0) { R.un = dot(uB, n); R.ut = dot(uB, t); }
   let F = hllc(L, R, dh);
-  // Conveyance scales the whole flux; the positivity share scales mass and momentum together.
-  var c = fg(8u, e);
+  // Conveyance scales the flux of the open share; the positivity share scales mass and
+  // momentum together.
+  var c = c0;
   let fh = F.fh * c;
   if (fh != 0.0) {
     var ex = b; if (fh > 0.0) { ex = a; }
@@ -1442,11 +1458,13 @@ fn sweFace(e: u32, dt: f32, kf: u32) {
   faceS[e] = F.fh * c;
   bookTransfer(e, F.fh * c * xdt);
   if (P.ns > 0u) { spFace(e, quantize(F.fh * c * xdt) * M3_PER_UNIT, spSweDepth(e), dt, kf, 1.0); }
-  // Left: -c (fnL n + ft t) + (1 - c) g/2 L.h^2 n; right: c (fnR n + ft t) - (1 - c) g/2 R.h^2 n,
-  // with fnR = fnL - g/2 (R.h^2 - L.h^2); plus the bed sources.
+  // Left: -c (fnL n + ft t) + (c0 - c) g/2 L.h^2 n + the wall share;
+  // right: c (fnR n + ft t) - (c0 - c) g/2 R.h^2 n + the wall share,
+  // with fnR = fnL - g/2 (R.h^2 - L.h^2); plus the bed sources. c0 - c is what the positivity
+  // share held back of the open share: it keeps the pressure of its face depth.
   let fnR = F.fnL - 0.5 * P.g * dh * (Rh + Lh);
-  let bookL = (-c * (F.fnL * n + F.ft * t) + (1.0 - c) * 0.5 * P.g * Lh * Lh * n + srcL) * xdt;
-  let bookR = (c * (fnR * n + F.ft * t) - (1.0 - c) * 0.5 * P.g * Rh * Rh * n + srcR) * xdt;
+  let bookL = (-c * (F.fnL * n + F.ft * t) + (c0 - c) * 0.5 * P.g * Lh * Lh * n + wallL + srcL) * xdt;
+  let bookR = (c * (fnR * n + F.ft * t) - (c0 - c) * 0.5 * P.g * Rh * Rh * n + wallR + srcR) * xdt;
   addMomentum(e, bookL, bookR);
 }
 // Gather and clear this cell's side of every incident face's momentum accumulators.
@@ -1745,10 +1763,16 @@ fn sweBoundary(i: u32, k: u32, ty: u32, L: f32, nMan: f32, dt: f32, hi: f32, eta
   if (hi <= 0.0 && hg <= 0.0) { return OpenSide(flow, vec2<f32>(0.0, 0.0), vec2<f32>(0.0, 0.0)); }
   let F = hllc(Lside, Rside, hg - hi);
   if (!prescribed) { flow = -F.fh * c * L; }
-  let dev = -c * (F.fnL * nrm + F.ft * vec2<f32>(-nrm.y, nrm.x));
+  let tng = vec2<f32>(-nrm.y, nrm.x);
+  var dev = -c * (F.fnL * nrm + F.ft * tng);
+  if (c < 1.0) {
+    // The closed share of the edge is a wall to the cell (swe::boundaryFlux, issue #473).
+    let W = hllc(Lside, Side(hi, -Lside.un, Lside.ut), 0.0);
+    dev = dev - (1.0 - c) * (W.fnL * nrm + W.ft * tng);
+  }
   let hc = hi + sweDh(i);
-  return OpenSide(flow, (dev + 0.5 * P.g * (hc * hc - c * hi * hi) * nrm) * (L * dt),
-                  (dev - c * 0.5 * P.g * hi * hi * nrm) * (L * dt));
+  return OpenSide(flow, (dev + 0.5 * P.g * (hc * hc - hi * hi) * nrm) * (L * dt),
+                  (dev - 0.5 * P.g * hi * hi * nrm) * (L * dt));
 }
 // Run r's boundary edges (one cell's), from cells() after that cell's update: dt0 with the tier-0
 // cells at every base substep, or dtTail at every tail step. FULL_SWE reads the beginning state h0,

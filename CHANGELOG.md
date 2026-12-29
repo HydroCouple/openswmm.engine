@@ -33,6 +33,13 @@ retroactive.
   tidal river test). The CPU, OpenMP, CUDA, HIP, Metal and browser solvers all change.
   `LOCAL_INERTIAL` and `DIFFUSIVE_WAVE` are unchanged. (#472)
 
+- **A partly closed 2D edge keeps still water still under `FULL_SWE`.** A `[2D_EDGE_CONVEYANCE]`
+  factor below 1 scaled the whole flux across the edge, pressure included, so the water on both
+  sides fell toward it: a pool at rest behind a factor of 0.5 reached 1.4 m/s, and a factor of 0
+  reached 6 m/s instead of acting as a wall. The factor is now the open share of the edge and the
+  rest is a wall to each side. **Results of `FULL_SWE` models with a factor below 1 change.**
+  Factors of 1, `LOCAL_INERTIAL` and `DIFFUSIVE_WAVE` are unchanged. (#473)
+
 - **`FACE_RECONSTRUCTION VFR_FACE` with `FULL_SWE` logs a warning.** `FULL_SWE` never read the
   option, and the manual now says so and says what holds water at a crest there. (#474)
 

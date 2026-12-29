@@ -469,6 +469,18 @@ inline void iterate(const Space& sp, const Window* wp) {
             }
             const float cv = w.conv[e];
             float fh = F.mass * cv, fmx = F.mx * cv, fmy = F.my * cv;
+            if (cv < 1.0f) {
+                // The closed share of the edge is a wall to each side (issue #473).
+                float wLx, wLy, wRx, wRy;
+                swe::wallSide<float>(w.eta[a], w.h[a], w.qx[a], w.qy[a], w.nx[e], w.ny[e], w.dry,
+                                     wLx, wLy);
+                swe::wallSide<float>(w.eta[b], w.h[b], w.qx[b], w.qy[b], -w.nx[e], -w.ny[e], w.dry,
+                                     wRx, wRy);
+                cLx = cv * cLx + (1.0f - cv) * wLx;
+                cLy = cv * cLy + (1.0f - cv) * wLy;
+                cRx = cv * cRx + (1.0f - cv) * wRx;
+                cRy = cv * cRy + (1.0f - cv) * wRy;
+            }
             if (fh != 0.0f) {
                 // Positivity share (refire = 1 at K = 1).
                 const int exp_cell = (fh > 0.0f) ? a : b;

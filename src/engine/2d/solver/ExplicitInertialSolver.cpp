@@ -2323,6 +2323,11 @@ void ExplicitInertialSolver::fireFacesSwe(const std::vector<int>& faces, double 
         swe::FaceFlux F;
         double cLx, cLy, cRx, cRy;
         bool wet;
+        // Face conveyance (leaky barriers): the open share of the edge carries the flux and
+        // the closed share is a wall to each side (wL, wR), so that still water stays
+        // balanced at any factor (issue #473).
+        const double conv = mesh_->edge_conveyance[ed.slotL[e]];
+        double wLx = 0.0, wLy = 0.0, wRx = 0.0, wRy = 0.0;
         if (c.so) {
             // MUSCL: extrapolate eta, depth and velocity to the face.
             // Reconstructing depth with eta removes the artificial bed step
@@ -2380,9 +2385,21 @@ void ExplicitInertialSolver::fireFacesSwe(const std::vector<int>& faces, double 
             }
             wet = swe::faceFluxReconBed(etaLf, uLf, vLf, za, hLc, etaRf, uRf, vRf, zb, hRc,
                                         ed.nx[e], ed.ny[e], c.dry, F, cLx, cLy, cRx, cRy, zLf, zRf);
+            if (wet && conv < 1.0) {
+                swe::wallSideRecon(etaLf, uLf, vLf, za, hLc, ed.nx[e], ed.ny[e], c.dry, zLf, wLx,
+                                   wLy);
+                swe::wallSideRecon(etaRf, uRf, vRf, zb, hRc, -ed.nx[e], -ed.ny[e], c.dry, zRf, wRx,
+                                   wRy);
+            }
         } else {
             wet = swe::faceFlux(head[a], depth[a], qcx_[a], qcy_[a], head[b], depth[b], qcx_[b],
                                 qcy_[b], ed.nx[e], ed.ny[e], c.dry, F, cLx, cLy, cRx, cRy);
+            if (wet && conv < 1.0) {
+                swe::wallSide(head[a], depth[a], qcx_[a], qcy_[a], ed.nx[e], ed.ny[e], c.dry, wLx,
+                              wLy);
+                swe::wallSide(head[b], depth[b], qcx_[b], qcy_[b], -ed.nx[e], -ed.ny[e], c.dry, wRx,
+                              wRy);
+            }
         }
         // Dry-dry face: no flux, no correction (faceFlux zeroes both), so
         // nothing to book — the accumulator read-modify-writes of zero and
@@ -2396,9 +2413,13 @@ void ExplicitInertialSolver::fireFacesSwe(const std::vector<int>& faces, double 
             }
             continue;
         }
-        // Face conveyance (leaky barriers) scales the whole flux vector.
-        const double conv = mesh_->edge_conveyance[ed.slotL[e]];
         double fh = F.mass * conv, fmx = F.mx * conv, fmy = F.my * conv;
+        if (conv < 1.0) {
+            cLx = conv * cLx + (1.0 - conv) * wLx;
+            cLy = conv * cLy + (1.0 - conv) * wLy;
+            cRx = conv * cRx + (1.0 - conv) * wRx;
+            cRy = conv * cRy + (1.0 - conv) * wRy;
+        }
 
         // Positivity share (same contract as the inertial law): the mass a
         // face may take from its exporter over the exporter's cycle. Mass

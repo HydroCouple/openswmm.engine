@@ -3072,7 +3072,7 @@ Conveyance    fraction of the edge's flux that passes, in [0, 1]: 0 blocks the e
 Remarks:
 Exactly three tokens. The vertex pair is undirected; a repeated pair takes the last row. A conveyance outside [0, 1] is a parse error; a pair that is not an edge of the mesh is fatal when the model initialises. Edges not listed have a conveyance of 1.
 
-For a feature that must hold water until a true crest elevation, resolve the crest as a line of high vertices and use [2D_OPTIONS] FACE_RECONSTRUCTION VFR_FACE (LOCAL_INERTIAL and DIFFUSIVE_WAVE) or RECONSTRUCTION_ORDER 2 (FULL_SWE, which does not read FACE_RECONSTRUCTION); edge conveyance is the complementary control for partial blockage. The section may also be placed in the external mesh file.
+For a feature that must hold water until a true crest elevation, resolve the crest as a line of high vertices and use [2D_OPTIONS] FACE_RECONSTRUCTION VFR_FACE (LOCAL_INERTIAL and DIFFUSIVE_WAVE) or RECONSTRUCTION_ORDER 2 (FULL_SWE, which does not read FACE_RECONSTRUCTION); edge conveyance is the complementary control for partial blockage. Under FULL_SWE the factor is the open share of the edge and the rest is a wall to each side, so 0 is a wall and still water stays still at any value. The section may also be placed in the external mesh file.
 
 This section has no counterpart in SWMM 5.
 

@@ -608,7 +608,10 @@ transmissivity \f$\psi\f$ of the integral-porosity shallow-water literature
 (Sanders et al., 2008; Bruwier et al., 2017), used to represent
 sub-grid obstructions such as walls and fences without meshing them.
 Values are mirrored onto both slots of an interior edge, so the
-restriction stays symmetric and the flux stays conservative.
+restriction stays symmetric and the flux stays conservative. Under
+`FULL_SWE` the factor is the open share of the edge: the rest of the
+edge is a wall to each side (§9.5.10), so still water stays still at
+any factor.
 
 Initial conditions come from `INIT_DEPTH` in `[2D_TRIANGLES]` (a depth
 in mesh units, converted to a cell volume through the closure of §9.4)
@@ -1149,7 +1152,7 @@ cell that falls back to first order: a cell whose wet neighbors lie on
 one line, such as a strip one cell wide, and a cell no deeper than
 10 × `DRY_DEPTH`. To hold water at a crest under `FULL_SWE`, use
 order 2 and keep more than one cell between the crest and the nearest
-wall.
+wall, or close the crest's edges with `[2D_EDGE_CONVEYANCE]`.
 
 ### 9.5.3 Well-balancedness
 
@@ -1751,8 +1754,14 @@ momentum, booked at the cell's own cadence from a per-cell list of wall
 slots; without it a cell at rest beside a wall would accelerate away
 from it. An open boundary edge adds its share to the same balance (§9.6).
 
-**Booking.** The per-edge conveyance factor of §9.3 scales the whole
-flux vector. The positivity share of (9-15), with \f$\beta/n_v\f$ per face,
+**Booking.** The per-edge conveyance factor \f$\psi\f$ of §9.3 is the
+open share of the edge. The mass flux is \f$\psi F_h\f$. Each side's
+momentum is \f$\psi\f$ times its open-face momentum, \f$\mp\mathbf{F} +
+\mathbf{c}\f$, plus \f$1-\psi\f$ times the mirror-state wall flux of its
+own state, the same flux a `WALL` slot gives. Scaling the flux vector
+alone, as the scheme did before, left the pressure of the closed share
+unanswered: a pool at rest behind a factor of 0.5 reached more than
+1 m/s, and a factor of 0 was not a wall. The positivity share of (9-15), with \f$\beta/n_v\f$ per face,
 scales mass and momentum together so the two stay consistent; under
 this closure it is a backstop rather than the guarantee (below). The
 stored face discharge is the limited mass flux, \f$\pm\Delta M\f$ is booked

@@ -407,6 +407,71 @@ OPENSWMM_KERNEL_FN bool faceFluxRecon(double etaLf, double uxLf, double uyLf, do
 }
 
 /**
+ * @brief Momentum a cell receives per meter of a reflecting side: the Riemann flux against the
+ * mirror state (same depth, reversed normal velocity). It carries no mass.
+ *
+ * The closed share of an edge whose conveyance factor is below 1 uses it, so that the edge gives
+ * each side the pressure a wall would (issue #473).
+ *
+ * @param[in] eta Finite cell free surface, m.
+ * @param[in] h Finite nonnegative cell mean depth, m.
+ * @param[in] qx Finite X unit-width discharge, m2/s.
+ * @param[in] qy Finite Y unit-width discharge, m2/s.
+ * @param[in] nx X component of the side's unit normal, directed out of the cell.
+ * @param[in] ny Y component of the same normal.
+ * @param[in] h_dry Finite nonnegative depth threshold in m for shoreline velocity suppression.
+ * @param[out] mx X momentum flux into the cell, m3/s2 per meter of side; zero for a dry cell.
+ * @param[out] my Y momentum flux into the cell in the same units.
+ * @note Pure host/device function; no validation, allocation or state mutation.
+ */
+template <class Real>
+OPENSWMM_KERNEL_FN void wallSide(std::type_identity_t<Real> eta, std::type_identity_t<Real> h,
+                                 std::type_identity_t<Real> qx, std::type_identity_t<Real> qy,
+                                 std::type_identity_t<Real> nx, std::type_identity_t<Real> ny,
+                                 std::type_identity_t<Real> h_dry, Real& mx, Real& my) noexcept {
+    const Real qn = Real(2.0) * (qx * nx + qy * ny);
+    FaceFluxT<Real> F;
+    Real cLx, cLy, cRx, cRy;
+    mx = my = Real(0.0);
+    if (faceFlux<Real>(eta, h, qx, qy, eta, h, qx - qn * nx, qy - qn * ny, nx, ny, h_dry, F, cLx,
+                       cLy, cRx, cRy)) {
+        mx = -F.mx + cLx;
+        my = -F.my + cLy;
+    }
+}
+
+/**
+ * @brief wallSide() for a second-order face trace: the reconstructed surface and velocity at the
+ * side, the cell-equivalent bed and depth, and the reconstructed bed at the side.
+ *
+ * @param[in] etaf Finite reconstructed free surface at the side, m.
+ * @param[in] uxf Finite reconstructed X velocity at the side, m/s.
+ * @param[in] uyf Finite reconstructed Y velocity at the side, m/s.
+ * @param[in] z Finite cell-equivalent bed elevation, m.
+ * @param[in] h_cell Finite nonnegative cell mean depth, m.
+ * @param[in] nx X component of the side's unit normal, directed out of the cell.
+ * @param[in] ny Y component of the same normal.
+ * @param[in] h_dry Finite nonnegative depth threshold in m for shoreline velocity suppression.
+ * @param[in] zf Finite reconstructed bed elevation at the side, m.
+ * @param[out] mx X momentum flux into the cell, m3/s2 per meter of side.
+ * @param[out] my Y momentum flux into the cell in the same units.
+ * @note Pure host/device function; no validation, allocation or state mutation.
+ */
+OPENSWMM_KERNEL_FN void wallSideRecon(double etaf, double uxf, double uyf, double z, double h_cell,
+                                      double nx, double ny, double h_dry, double zf, double& mx,
+                                      double& my) noexcept {
+    const double un = 2.0 * (uxf * nx + uyf * ny);
+    FaceFlux F;
+    double cLx, cLy, cRx, cRy;
+    mx = my = 0.0;
+    if (faceFluxReconBed(etaf, uxf, uyf, z, h_cell, etaf, uxf - un * nx, uyf - un * ny, z, h_cell,
+                         nx, ny, h_dry, F, cLx, cLy, cRx, cRy, zf, zf)) {
+        mx = -F.mx + cLx;
+        my = -F.my + cLy;
+    }
+}
+
+/**
  * @brief Barth–Jespersen limiter factor φ ∈ [0, 1] for one cell/variable given the cell value w,
  * the extrapolated face value wf and the min/max over the cell and its neighbours.
  *
@@ -788,6 +853,13 @@ boundaryFlux(int type, Real length, Real nx, Real ny, Real eta_i, Real h_i, Real
     }
     out.fmx = -F.mx * conv + cLx;
     out.fmy = -F.my * conv + cLy;
+    if (conv < Real(1.0)) {
+        // The closed share of the edge is a wall to the cell (issue #473).
+        Real wx, wy;
+        wallSide<Real>(eta_i, h_i, qx_i, qy_i, nx, ny, dry, wx, wy);
+        out.fmx = conv * out.fmx + (Real(1.0) - conv) * wx;
+        out.fmy = conv * out.fmy + (Real(1.0) - conv) * wy;
+    }
     // Mass: the prescribed discharge verbatim (the local-inertial law's
     // contract, SurfaceFluxCalculator::boundaryEdgeFlux) — the Riemann
     // solve's own mass flux is a wave-speed-weighted BLEND of the interior

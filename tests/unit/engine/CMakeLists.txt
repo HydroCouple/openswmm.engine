@@ -1473,6 +1473,8 @@ if(OPENSWMM_BUILD_2D)
     # FULL_SWE open boundary edges (#472): still pools stay still and a staircase outlet passes a
     # flow without recirculating, on the CPU marcher and the Kokkos OpenMP plugin.
     add_gtest_unit(test_engine_2d_open_boundary_rest test_2d_open_boundary_rest.cpp)
+    # FULL_SWE (#473): a partly closed edge keeps a still pool still.
+    add_gtest_unit(test_engine_2d_swe_barrier_and_sheet test_2d_swe_barrier_and_sheet.cpp)
     # ORDER2_TIME_SCHEME HANCOCK: the key, its writers, the capability bit and its refusals.
     add_gtest_unit(test_engine_2d_order2_hancock test_2d_order2_hancock.cpp)
     # The results-file test reads the scheme's root attribute back; without the 2D HDF5

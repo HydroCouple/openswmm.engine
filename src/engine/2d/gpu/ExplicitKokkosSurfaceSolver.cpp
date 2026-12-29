@@ -2407,6 +2407,10 @@ void ExplicitKokkosSurfaceSolver::fireFacesSwe(int lo, int hi, double dt_f, bool
             swe::FaceFlux F;
             double cLx, cLy, cRx, cRy;
             bool wet;
+            // Face conveyance (leaky barriers): the open share of the edge carries the flux and
+            // the closed share is a wall to each side (== serial, issue #473).
+            const double c = conv(e);
+            double wLx = 0.0, wLy = 0.0, wRx = 0.0, wRy = 0.0;
 #ifdef OPENSWMM_ENABLE_METAL_FACES
             if (metal_fluxes) {
                 const auto v = metal_fluxes[idx - lo];
@@ -2466,6 +2470,12 @@ void ExplicitKokkosSurfaceSolver::fireFacesSwe(int lo, int hi, double dt_f, bool
                 }
                 wet = swe::faceFluxReconBed(etaLf, uLf, vLf, za, hLc, etaRf, uRf, vRf, zb, hRc,
                                             nxv(e), nyv(e), dry, F, cLx, cLy, cRx, cRy, zLf, zRf);
+                if (wet && c < 1.0) {
+                    swe::wallSideRecon(etaLf, uLf, vLf, za, hLc, nxv(e), nyv(e), dry, zLf, wLx,
+                                       wLy);
+                    swe::wallSideRecon(etaRf, uRf, vRf, zb, hRc, -nxv(e), -nyv(e), dry, zRf, wRx,
+                                       wRy);
+                }
             } else if (single) {
                 // FLUX_PRECISION SINGLE: the head difference is formed in double first, so it
                 // keeps its digits at large elevations. The result is booked in double.
@@ -2494,9 +2504,18 @@ void ExplicitKokkosSurfaceSolver::fireFacesSwe(int lo, int hi, double dt_f, bool
                 }
                 return;
             }
-            // Face conveyance (leaky barriers) scales the whole flux vector.
-            const double c = conv(e);
             double fh = F.mass * c, fmx = F.mx * c, fmy = F.my * c;
+            if (c < 1.0) {
+                if (!so) {
+                    swe::wallSide(head(a), depth(a), qcx(a), qcy(a), nxv(e), nyv(e), dry, wLx, wLy);
+                    swe::wallSide(head(b), depth(b), qcx(b), qcy(b), -nxv(e), -nyv(e), dry, wRx,
+                                  wRy);
+                }
+                cLx = c * cLx + (1.0 - c) * wLx;
+                cLy = c * cLy + (1.0 - c) * wLy;
+                cRx = c * cRx + (1.0 - c) * wRx;
+                cRy = c * cRy + (1.0 - c) * wRy;
+            }
             // Positivity share: mass and momentum are scaled together.
             if (fh != 0.0) {
                 const int exp_cell = (fh > 0.0) ? a : b;
