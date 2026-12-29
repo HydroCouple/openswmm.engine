@@ -2000,6 +2000,23 @@ std::string splitDeck(const std::string& options) {
         "", 0., 0.);
 }
 
+TEST(Aquifer2D, AShallowTableKeepsAUsableStep) {
+    // Equal layers thin to nothing as the table nears the ground; the step must not follow them
+    // below the surface's own (MAX_TIMESTEP 5), or one such cell slows the whole model.
+    auto r = openDeck("step-shallow",
+                      deck("[2D_AQUIFER_OPTIONS]\nCLOSURE SIGMA\nSOIL_CHAR VAN_GENUCHTEN\n\n"
+                           "[2D_AQUIFER]\n* 10.4 5 0.43 0.078 3.6 N 1.56 HG0 4.999\n\n",
+                           "", 0., 0.));
+    ASSERT_TRUE(r.opened);
+    ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(r.e, 0), SWMM_OK);
+    r.started = true;
+    double elapsed = 0;
+    ASSERT_EQ(swmm_engine_step(r.e, &elapsed), SWMM_OK);
+    EXPECT_GT(r.eng->surfaceRouter2D().subsurface().state().dt_cell[0], 5.0);
+    finish(r);
+}
+
 TEST(Aquifer2D, SplitZonesUpdateTheTableWithoutTheColumn) {
     // 0 a fine-step reference, 1 both zones together, 2 split.
     const std::string options[] = {"GW_BASE_STEP 0.5\nGW_MAX_STEP 0.5\n", "",

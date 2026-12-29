@@ -204,6 +204,11 @@ retroactive.
   a node bed still depend on the time step: they moved by up to 0.13 m on that storm at the default
   options, and by up to 0.24 m with `GW_CHECK_MARGIN 5`. A checkpoint an earlier build wrote with
   this clock is refused.
+- **Groundwater runs no longer slow to a crawl when the water table nears the ground (#479).**
+  With equal soil layers, the default, the layers thin as the table rises and the step shrank towards
+  zero with them, for every cell on the shared clock. The step limit now takes the soil above the
+  table as at least 0.2 m deep. Results can change slightly where less than that is left: in the test
+  case, by 0.5 mm in the water table.
 - **Long groundwater runs no longer stop over a rounding-size balance miss (#471).** With the
   default equal layers, a run could end with "SIGMA table/column water settlement did not converge"
   when one cell's water balance was off by a billionth of a metre or less. That miss now goes into

@@ -623,6 +623,11 @@ double SubsurfaceSolver::columnBound(int i, const soil::Params& p, double L, dou
     // a thin column fills, does not apply.
     if (options_.graded_layers)
         return std::max(options_.c_col, 1.0e-6) * 1.0e30;
+    // An implicit column needs the wave-speed interval for accuracy only, and layers that thin
+    // to nothing as the table nears the ground would take the step to zero with them.
+    constexpr double kBoundThickness = 0.2; // m
+    if (options_.capillary_diff && !(opts_ && opts_->rk2Stages()))
+        L = std::max(L, kBoundThickness);
     const auto compute = [&] {
         return sigma::columnDtLimit(p, &state_.theta_sigma[static_cast<std::size_t>(i)], m, n, L,
                                     Ldot, options_.c_col);
