@@ -48,6 +48,7 @@
 #include "../data/SolverOptions2D.hpp"
 #include "../data/SurfaceStateData.hpp"
 #include "../solver/InertialKernels.hpp"
+#include "../solver/MomentumPhysics2D.hpp"
 
 // True when this worker exposes WebGPU (navigator.gpu); checked before any wgpu call, which
 // would otherwise throw inside JavaScript. The body is JavaScript, so clang-format stays out.
@@ -1515,6 +1516,7 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
     cycles_since_rebuild_ = 1000;
     last_dt_ = 0.0;
     last_steps_ = substeps_run_ = face_passes_ = 0;
+    mixing_substeps_ = mixing_retries_ = opts.turbulence == Turbulence2D::NONE ? -1 : 0;
     tier_occupancy_.fill(0);
     initialized_ = true;
     std::fprintf(stderr,
@@ -2388,7 +2390,8 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
         ctl_.ph_state = kPhMix | kPhEval0;
         ctl_.ph_sub = ctl_.ph_retry = 0;
         dirty = true;
-        for (long candidate = 0;; ++candidate) {
+        long candidate = 0;
+        for (;; ++candidate) {
             run(
                 false,
                 [&](WGPUComputePassEncoder pass) {
@@ -2413,6 +2416,8 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
                 break;
         }
         perf_.ph_runs[2] += ctl_.ph_sub;
+        mixing_substeps_ += ctl_.ph_sub;
+        mixing_retries_ += candidate + 1 - static_cast<long>(ctl_.ph_sub); // one accept or halving
         // Leave the interval: the last accepted velocities land with the next record.
         ctl_.ph_state = 0;
         dirty = true;
@@ -2488,7 +2493,10 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
         const float dt0 = ctl_.dt0;
         if (!(std::isfinite(dt0) && dt0 > 0.0f))
             throw std::runtime_error("WebGPU 2D: the time step became non-finite or zero");
-        double dt = std::min(double(dt0), span - t);
+        double dt = double(dt0);
+        if (dt < o.max_timestep)
+            dt *= 1 - MomentumPhysics2D::wave_headroom;
+        dt = std::min(dt, span - t);
         if (f != 0)
             dt = std::min(dt, 0.25 / std::abs(f));
         if (bound_mixing)
@@ -2511,7 +2519,9 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
                 throw std::runtime_error("WebGPU 2D: optional momentum physics cannot satisfy "
                                          "the wave CFL.");
             }
-            dt = std::min(0.5 * dt, stable);
+            // Step to the limit the mixed state allows; halve only if that misses again.
+            dt = std::min(trial == 0 ? dt : 0.5 * dt,
+                          (1 - MomentumPhysics2D::wave_headroom) * stable);
         }
         // The hydrodynamic step (one tier: faces, cells, boundary; or one RK2 step).
         ctl_.mode = kModeMarch;
@@ -3100,6 +3110,8 @@ ISurfaceSolver::RunStats WebGpuSurfaceSolver::run_stats() const noexcept {
     s.n_tiers = static_cast<int>(params_.tiers);
     for (int k = 0; k < s.n_tiers; ++k)
         s.tier_cells[k] = tier_occupancy_[static_cast<std::size_t>(k)];
+    s.mixing_substeps = mixing_substeps_;
+    s.mixing_retries = mixing_retries_;
     return s;
 }
 

@@ -30,6 +30,17 @@ retroactive.
   when upgrading, since it requires its own `openswmm` version. The engine archives keep the plugin,
   and the Linux x86_64 and Windows wheels keep the CUDA one.
 
+- **Eddy-viscosity mixing on the mesh takes about half the work** (#475). Under
+  `TURBULENCE_MODEL SMAGORINSKY` or `MIXING_LENGTH`, a step whose first mixing half passed the wave
+  limit by a rounding-sized amount was halved and that half repeated; the step now goes to the limit
+  the mixed state allows. The viscosity is evaluated four times a step instead of seven when neither
+  Coriolis nor wall drag is on, and five times otherwise. On a device the energy check reads back one
+  number per 64 cells instead of two per cell. Steps under any of the optional momentum physics
+  (mixing, Coriolis, wall drag) now stay 0.001 % below the wave limit, so those results change
+  slightly; other runs are unchanged. The *2D Solver Statistics* block of the
+  report now counts the mixing sub-steps and retries. Surface plugins must be rebuilt (interface
+  version 25).
+
 - **GeoPackage results are smaller, and single precision by default.** A run's time series are
   stored as blocks of 128 objects by 64 report steps (schema 1.4.0) instead of one row per value,
   so a results file is close to the size of the `.out`. **They were doubles and are now single

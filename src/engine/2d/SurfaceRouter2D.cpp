@@ -4732,6 +4732,10 @@ ISurfaceSolver::RunStats foldRunStats(const ISurfaceSolver::RunStats& a,
     out.nsteps = a.nsteps + b.nsteps;
     out.nrhs = a.nrhs + b.nrhs;
     out.align_cliffs = a.align_cliffs + b.align_cliffs;
+    if (a.mixing_substeps >= 0 && b.mixing_substeps >= 0) {
+        out.mixing_substeps = a.mixing_substeps + b.mixing_substeps;
+        out.mixing_retries = a.mixing_retries + b.mixing_retries;
+    }
     out.n_tiers = std::max(a.n_tiers, b.n_tiers);
     for (int k = 0; k < 8; ++k)
         out.tier_cells[k] = a.tier_cells[k] + b.tier_cells[k];
@@ -4784,6 +4788,8 @@ void SurfaceRouter2D::finalize(SimulationContext& ctx) {
         mb.solver_n_tiers = s.n_tiers;
         for (int k = 0; k < s.n_tiers && k < 8; ++k)
             mb.solver_tier_cells[k] = s.tier_cells[k];
+        mb.solver_mixing_substeps = s.mixing_substeps;
+        mb.solver_mixing_retries = s.mixing_retries;
         if (amr_dynamic_) {
             mb.amr_adapts = amr_stats_.adapts;
             mb.amr_families_joined = amr_stats_.families_joined;

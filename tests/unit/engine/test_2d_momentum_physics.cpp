@@ -857,3 +857,66 @@ TEST(MomentumPhysics, FullSolverWallAndSmagorinskyKeepClosedMassAndRemoveEnergy)
                 EXPECT_GT(ExplicitInertialSolverTestAccess::wallEnergy(solver), 0);
             }
 }
+
+TEST(MomentumPhysics, PreparedAdvanceIsBitIdenticalToEvaluatingAgain) {
+    // One sub-step and several: only the first may use the prepared evaluation.
+    for (double seconds : {1e-4, .4})
+        for (double c : {0., .5}) {
+            Fields a(9, true), b(9, true);
+            for (Fields* f : {&a, &b})
+                for (int i = 0; i < f->m.n_cells(); ++i) {
+                    f->h[i] = f->eta[i] = .3 + f->m.tri_cx[i];
+                    f->x[i] = f->h[i] * std::sin(19 * f->m.tri_cy[i]);
+                    f->y[i] = f->h[i] * std::cos(13 * f->m.tri_cx[i]);
+                }
+            const double cs = c > 0 ? 0 : .2;
+            a.physics.advance(a.m, a.edges, a.h, a.eta, a.x, a.y, 1e-8, cs, seconds, .01, c);
+            b.physics.prepare(b.m, b.edges, b.h, b.eta, b.x, b.y, 1e-8, cs, .01, c);
+            b.physics.advance(b.m, b.edges, b.h, b.eta, b.x, b.y, 1e-8, cs, seconds, .01, c, true);
+            EXPECT_EQ(a.x, b.x);
+            EXPECT_EQ(a.y, b.y);
+            EXPECT_EQ(a.physics.substeps, b.physics.substeps);
+            EXPECT_EQ(a.physics.substeps > 1, seconds > .1);
+            // A second interval starts from another state, so it must not reuse the first one's.
+            a.physics.advance(a.m, a.edges, a.h, a.eta, a.x, a.y, 1e-8, cs, seconds, .01, c);
+            b.physics.advance(b.m, b.edges, b.h, b.eta, b.x, b.y, 1e-8, cs, seconds, .01, c);
+            EXPECT_EQ(a.x, b.x);
+            EXPECT_EQ(a.y, b.y);
+        }
+}
+
+TEST(MomentumPhysics, WeakMixingDoesNotRepeatOrHalveSteps) {
+    // Issue 475: the deepest cells set the wave limit and the faster shallow flow beside them
+    // speeds them up by a rounding-sized amount, which halved the step and repeated its first half.
+    auto m = grid(12, false, true);
+    for (int v = 0; v < m.n_vertices(); ++v)
+        m.vz[v] = .2 * std::abs(m.vy[v] - .5);
+    buildMeshTopology(m);
+    SurfaceStateData a;
+    a.resize(m.n_cells(), m.n_vertices());
+    for (int i = 0; i < m.n_cells(); ++i) {
+        a.head[i] = 1;
+        a.depth[i] = 1 - m.tri_cz[i];
+        a.volume[i] = a.depth[i] * m.tri_area[i];
+        m.tri_init_u.set(i, .02 * std::abs(m.tri_cy[i] - .5));
+    }
+    auto b = a;
+    SolverOptions2D o;
+    o.momentum = Momentum2D::FULL_SWE;
+    o.lts_tiers = 1;
+    o.cfl_number = .7;
+    auto p = o;
+    p.turbulence = Turbulence2D::SMAGORINSKY;
+    ExplicitInertialSolver plain, mixed;
+    plain.initialize(m, a, o);
+    mixed.initialize(m, b, p);
+    plain.advance(0, 2);
+    mixed.advance(0, 2);
+    const auto off = plain.run_stats(), on = mixed.run_stats();
+    EXPECT_EQ(off.mixing_substeps, -1);
+    EXPECT_EQ(off.mixing_retries, -1);
+    EXPECT_GT(on.nsteps, 20);
+    EXPECT_LE(on.nsteps, off.nsteps + 1);
+    EXPECT_EQ(on.mixing_substeps, 2 * on.nsteps);
+    EXPECT_EQ(on.mixing_retries, 0);
+}

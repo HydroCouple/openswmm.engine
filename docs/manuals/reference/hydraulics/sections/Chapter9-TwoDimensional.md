@@ -371,7 +371,7 @@ New models should not use it.
 
 ### 9.2.4 Optional rotating flow and Smagorinsky horizontal mixing
 
-The CPU full shallow-water solver accepts the following `[2D_OPTIONS]` keys. Defaults preserve the existing solver path.
+The full shallow-water solver accepts the following `[2D_OPTIONS]` keys, on the CPU and on the device plugins (§9.11.1). Defaults preserve the existing solver path.
 
 | Key | Values and units | Default |
 | --- | --- | --- |
@@ -385,7 +385,7 @@ The CPU full shallow-water solver accepts the following `[2D_OPTIONS]` keys. Def
 
 `UNSET` clears either optional Coriolis input through the extended option API. Inactive values can remain authored; the active mode selects the parameter. The input writer omits default process switches and preserves authored parameters. Generic extended-option access also makes the controls available to programmatic clients without changing C ABI option structures.
 
-Qualification is limited to CPU `FULL_SWE`, `LTS_TIERS 1`, first-order or second-order reconstruction. Unsupported momentum modes and coupled surface/source profiles produce a diagnostic. Inertial and diffusive-wave closures and accelerator kernels do not acquire these processes implicitly. A selected accelerator follows the established full-SWE CPU fallback policy.
+Qualification is limited to `FULL_SWE`, `LTS_TIERS 1`, first-order or second-order reconstruction, on the CPU marcher and the Kokkos plugins (OpenMP, CUDA, HIP, SYCL), which run the same operators (§9.11.1). Unsupported momentum modes and coupled surface/source profiles produce a diagnostic. Inertial and diffusive-wave closures do not acquire these processes implicitly.
 
 In a right-handed horizontal frame, Coriolis adds `(f hv, -f hu)` to the two momentum equations, with `f = 2 Ω sin(latitude)` and `Ω = 7.2921158553 × 10⁻⁵ s⁻¹`. Exact local momentum rotations are symmetrically composed around the hydrodynamic step. Isolated rotation preserves kinetic energy up to floating-point roundoff. This source integration is not a claim of exact geostrophic well-balancing; rotating pressure equilibria must be checked for convergence.
 
@@ -407,6 +407,8 @@ The model has no transported state and no bed-generated term. It is intended for
 The added term is the conservative depth-integrated stress divergence `div(2 h νt S)`. Unrestricted least-squares velocity gradients are separate from shock-limited MUSCL reconstruction. Shared-face gradients include an over-relaxed normal correction reproducing the centroid velocity difference on nonorthogonal cells. Face coefficients use interpolated cell viscosity, connected wet depth and conveyance. Each face transfers equal/opposite momentum; dry sills, holes and zero-conveyance edges transmit no turbulent momentum. Rank-deficient corner gradients borrow a connected complete stencil where available. Otherwise their cell gradient remains zero. Walls and open boundaries have zero turbulent traction; no wall-friction or wall-damping model is included.
 
 The mixing operator is integrated with SSP-RK2 at fixed water storage inside symmetric source splitting. Its timestep uses absolute row sums of the reconstructed face operator, including cross stresses. Nonlinear stage coefficients are reevaluated; a tighter bound or increasing kinetic energy retries the unpublished momentum substep. Viscosity is never clipped to meet a desired timestep. A mesh/state for which no dissipative admissible substep can be found is refused. Both stage checks and energy checks are necessary: conservation alone does not prove a skew-mesh stress discretization is accurate or dissipative.
+
+Each step mixes for half its length before the hydrodynamic step and half after it. The first half changes velocities, so the wave limit is checked again on the mixed state. The step starts 10⁻⁵ below the wave limit, which leaves room for the usual change. If the mixed state still misses the limit, the step is reduced to the limit that state allows and the first half is repeated from the beginning state; only a second miss halves the step. The *2D Solver Statistics* block of the report counts the accepted mixing sub-steps, repeated halves included, and the retries (§9.9).
 
 The optional global mode includes all cells in the schedule and evaluates exterior Riemann states at the same beginning-of-stage time as interior states. This prevents boundary splitting from generating a nonuniform flow in the uniform inertial-oscillation test. The disabled path retains its prior numerical behavior.
 
@@ -2898,7 +2900,12 @@ same about local time stepping. A run under `[2D_OPTIONS] AMR DYNAMIC`
 adds the adapts that changed the run mesh, the families joined and leaves
 split, the coarsening marks the tree's closure refused, and the fewest and
 most run cells; its substep counters sum over the marchers the adapts
-replaced.
+replaced. A run with a `TURBULENCE_MODEL` adds the accepted mixing sub-steps
+and the retries that halved one (§9.2.4). Two sub-steps per time step are the
+least: more means that the diffusion limit divided a half or that the wave
+limit made the solver repeat one. (`ORDER2_TIME_SCHEME RK2` counts one time
+step as two internal steps, and after a restart from a checkpoint the mixing
+counts cover only the resumed part.)
 
 Per-cell results — depth, free-surface elevation, velocity, gradients,
 maximum-depth and maximum-velocity envelopes, cumulative volume and a
@@ -3402,8 +3409,9 @@ physics (Coriolis, eddy-viscosity mixing, wall drag) runs on the plugin
 as well: the face stresses are gathered per cell in face order, the few
 corner cells that borrow a neighbor's gradient stencil are processed in
 order on one thread, and the kinetic-energy total that accepts or rejects
-a mixing sub-step is summed on the host in cell order, so each decision
-matches the CPU marcher's.
+a mixing sub-step is summed in blocks of 64 cells on the device and over the
+blocks on the host. The CPU marcher sums the same blocks in the same order, so
+each decision matches.
 
 Transport rows (pollutants, reaction species, water age and a passive
 temperature row) ride the same kernels. Each face books its advective and

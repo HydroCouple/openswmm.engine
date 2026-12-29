@@ -216,11 +216,23 @@ double MomentumPhysics2D::evaluate(const MeshData& m, const InertialEdges& edges
     return last_limit;
 }
 
+double MomentumPhysics2D::prepare(const MeshData& m, const InertialEdges& edges,
+                                  const std::vector<double>& h, const std::vector<double>& eta,
+                                  const std::vector<double>& qx, const std::vector<double>& qy,
+                                  double dry, double cs, double background,
+                                  double depth_coefficient) {
+    start_valid_ = false;
+    start_bound_ =
+        evaluate(m, edges, h, eta, qx, qy, dry, cs, rx_, ry_, -1, background, depth_coefficient);
+    start_valid_ = true;
+    return start_bound_;
+}
+
 void MomentumPhysics2D::advance(const MeshData& m, const InertialEdges& edges,
                                 const std::vector<double>& h, const std::vector<double>& eta,
                                 std::vector<double>& qx, std::vector<double>& qy, double dry,
                                 double cs, double seconds, double background,
-                                double depth_coefficient) {
+                                double depth_coefficient, bool prepared) {
     if (seconds <= 0 || (cs == 0 && background == 0 && depth_coefficient == 0))
         return;
     struct Rollback {
@@ -236,11 +248,16 @@ void MomentumPhysics2D::advance(const MeshData& m, const InertialEdges& edges,
         }
     } rollback{qx, qy, qx, qy};
     double elapsed = 0;
+    double e0 = energy(m, h, qx, qy, dry);
     while (elapsed < seconds) {
-        const double bound = evaluate(m, edges, h, eta, qx, qy, dry, cs, rx_, ry_, -1, background,
-                                      depth_coefficient);
+        double bound = start_bound_;
+        if (!prepared || !start_valid_ || elapsed > 0) {
+            start_valid_ = false;
+            bound = evaluate(m, edges, h, eta, qx, qy, dry, cs, rx_, ry_, -1, background,
+                             depth_coefficient);
+        }
         double dt = std::min(seconds - elapsed, bound);
-        const double e0 = energy(m, h, qx, qy, dry);
+        double e1 = 0;
         bool accepted = false;
         for (int retry = 0; retry < 40; ++retry) {
             tx_ = qx;
@@ -256,7 +273,7 @@ void MomentumPhysics2D::advance(const MeshData& m, const InertialEdges& edges,
                     tx_[j] = .5 * (qx[j] + tx_[j] + dt * sx_[j]);
                     ty_[j] = .5 * (qy[j] + ty_[j] + dt * sy_[j]);
                 }
-                const double e1 = energy(m, h, tx_, ty_, dry);
+                e1 = energy(m, h, tx_, ty_, dry);
                 if (std::isfinite(e1) && e1 <= e0 + 1e-13 * std::max(e0, 1e-30)) {
                     accepted = true;
                     break;
@@ -269,10 +286,10 @@ void MomentumPhysics2D::advance(const MeshData& m, const InertialEdges& edges,
             throw std::runtime_error("Smagorinsky mixing cannot find an admissible timestep.");
         qx.swap(tx_);
         qy.swap(ty_);
+        e0 = e1;
         elapsed = dt == seconds - elapsed ? seconds : elapsed + dt;
         ++substeps;
     }
-    evaluate(m, edges, h, eta, qx, qy, dry, cs, rx_, ry_, -1, background, depth_coefficient);
     rollback.accepted = true;
 }
 
@@ -303,9 +320,14 @@ double MomentumPhysics2D::energy(const MeshData& m, const std::vector<double>& h
                                  const std::vector<double>& qx, const std::vector<double>& qy,
                                  double dry) {
     double sum = 0;
-    for (int i = 0; i < m.n_cells(); ++i)
-        if (h[i] > dry)
-            sum += .5 * m.tri_area[i] * (qx[i] * qx[i] + qy[i] * qy[i]) / h[i];
+    const int n = m.n_cells();
+    for (int first = 0; first < n; first += energy_block) {
+        double part = 0;
+        for (int i = first; i < std::min(n, first + energy_block); ++i)
+            if (h[i] > dry)
+                part += .5 * m.tri_area[i] * (qx[i] * qx[i] + qy[i] * qy[i]) / h[i];
+        sum += part;
+    }
     return sum;
 }
 } // namespace openswmm::twoD

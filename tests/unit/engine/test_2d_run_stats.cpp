@@ -166,3 +166,51 @@ TEST(RunStats2D, GetterPopulatesDuringTheRunAndReportNamesTheSolver) {
     EXPECT_NE(report.find("LTS_TIERS 2"), std::string::npos);
     EXPECT_NE(report.find("LTS Tier 0 Occupancy"), std::string::npos);
 }
+
+/// The report counts the eddy-viscosity mixing sub-steps, and only for a run that mixes (#475).
+TEST(RunStats2D, ReportCountsMixingSubStepsOnlyWithATurbulenceModel) {
+    plattest::setEnvVar("OPENSWMM_2D_BACKEND", "cpu");
+    std::error_code ec;
+    fs::create_directories(kOutDir, ec);
+    for (const bool mixing : {false, true}) {
+        const std::string stem = mixing ? "mixing_on" : "mixing_off";
+        const fs::path inp = kOutDir / (stem + ".inp");
+        const fs::path rpt = kOutDir / (stem + ".rpt");
+        const fs::path out = kOutDir / (stem + ".out");
+        std::string deck = buildModel();
+        const std::string tiers = "LTS_TIERS 2\n";
+        deck.replace(deck.find(tiers), tiers.size(),
+                     std::string("LTS_TIERS 1\nTURBULENCE_MODEL ") +
+                         (mixing ? "SMAGORINSKY\n" : "NONE\n"));
+        {
+            std::ofstream f(inp);
+            f << deck;
+        }
+        SWMM_Engine eng = swmm_engine_create();
+        ASSERT_NE(eng, nullptr);
+        ASSERT_EQ(swmm_engine_open(eng, inp.string().c_str(), rpt.string().c_str(),
+                                   out.string().c_str(), nullptr),
+                  SWMM_OK);
+        ASSERT_EQ(swmm_engine_initialize(eng), SWMM_OK);
+        ASSERT_EQ(swmm_engine_start(eng, 1), SWMM_OK);
+        double elapsed = 0.0;
+        while (swmm_engine_step(eng, &elapsed) == SWMM_OK && elapsed > 0.0) {
+        }
+        ASSERT_EQ(swmm_engine_end(eng), SWMM_OK);
+        ASSERT_EQ(swmm_engine_report(eng), SWMM_OK);
+        swmm_engine_close(eng);
+        swmm_engine_destroy(eng);
+
+        const std::string report = readAll(rpt);
+        const auto count = [&](const std::string& label) {
+            const auto at = report.find(label);
+            return at == std::string::npos ? -1L : std::atol(report.c_str() + at + label.size());
+        };
+        EXPECT_GT(count("Internal Steps ..........."), 0);
+        if (mixing)
+            EXPECT_GE(count("Mixing Sub-Steps ........."), 2 * count("Internal Steps ..........."));
+        else
+            EXPECT_EQ(count("Mixing Sub-Steps ........."), -1);
+        EXPECT_EQ(report.find("Mixing Retries") != std::string::npos, mixing);
+    }
+}

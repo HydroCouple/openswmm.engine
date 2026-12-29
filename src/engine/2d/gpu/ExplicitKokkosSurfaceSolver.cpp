@@ -49,6 +49,7 @@
 #include "../coupling/NodeCoupling.hpp" // CouplingPoint
 #include "../coupling/PondModel.hpp"
 #include "../solver/InertialKernels.hpp"
+#include "../solver/MomentumPhysics2D.hpp"
 #include "../solver/DiffusiveKernels.hpp"
 #include "../solver/SweKernels.hpp"
 #include "../solver/SurfaceCapabilities.hpp"
@@ -744,11 +745,14 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
         d_wd_removed_ = DView("wall_drag_removed", 2 * n_wall_drag_);
         const int ntp = physics_ ? nt : 0, nep = physics_ ? ne : 0;
         for (DView* v : {&d_ph_rx_, &d_ph_ry_, &d_ph_sx_, &d_ph_sy_, &d_ph_tx_, &d_ph_ty_,
-                         &d_ph_x0_, &d_ph_y0_, &d_ph_oldx_, &d_ph_oldy_, &d_ph_visc_, &d_ph_term_,
-                         &d_held_vol_, &d_held_qx_, &d_held_qy_})
+                         &d_ph_x0_, &d_ph_y0_, &d_ph_oldx_, &d_ph_oldy_, &d_ph_visc_, &d_held_vol_,
+                         &d_held_qx_, &d_held_qy_})
             *v = DView("physics_cell", ntp);
         for (DView* v : {&d_ph_etx_, &d_ph_ety_, &d_ph_ebx_, &d_ph_eby_})
             *v = DView("physics_face", nep);
+        constexpr int block = MomentumPhysics2D::energy_block;
+        d_ph_energy_ = DView("physics_energy", (ntp + block - 1) / block);
+        ph_energy_host_ = Kokkos::create_mirror_view(d_ph_energy_);
         d_ph_stgx_ = DView("stencil_gx", 5 * ntp);
         d_ph_stgy_ = DView("stencil_gy", 5 * ntp);
         d_ph_stid_ = IView("stencil_id", 5 * ntp);
@@ -3829,20 +3833,25 @@ double ExplicitKokkosSurfaceSolver::physicsWallDrag(double seconds) {
 
 double ExplicitKokkosSurfaceSolver::physicsEnergy(const DView& qx, const DView& qy) {
     const int nt = mesh_->n_triangles();
-    auto h = d_depth_, area = d_tri_area_, term = d_ph_term_;
+    auto h = d_depth_, area = d_tri_area_, part = d_ph_energy_;
     const double dry = opts_->dry_depth;
-    Kokkos::parallel_for(
-        "ph_energy", Kokkos::RangePolicy<ExecSpace>(0, nt), KOKKOS_LAMBDA(int i) {
-            term(i) = h(i) > dry ? .5 * area(i) * (qx(i) * qx(i) + qy(i) * qy(i)) / h(i) : 0.0;
-        });
+    constexpr int block = MomentumPhysics2D::energy_block;
     // The total decides whether a mixing sub-step is accepted, so it is folded
-    // in cell order like the CPU's.
-    auto term_h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), term);
-    auto h_h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), h);
+    // in the CPU's order. Only the blocks' sums cross to the host.
+    Kokkos::parallel_for(
+        "ph_energy", Kokkos::RangePolicy<ExecSpace>(0, static_cast<int>(part.extent(0))),
+        KOKKOS_LAMBDA(int b) {
+            const int end = (b + 1) * block < nt ? (b + 1) * block : nt;
+            double sum = 0;
+            for (int i = b * block; i < end; ++i)
+                if (h(i) > dry)
+                    sum += .5 * area(i) * (qx(i) * qx(i) + qy(i) * qy(i)) / h(i);
+            part(b) = sum;
+        });
+    Kokkos::deep_copy(ph_energy_host_, part);
     double sum = 0;
-    for (int i = 0; i < nt; ++i)
-        if (h_h(i) > dry)
-            sum += term_h(i);
+    for (std::size_t b = 0; b < ph_energy_host_.extent(0); ++b)
+        sum += ph_energy_host_(b);
     return sum;
 }
 
@@ -4127,7 +4136,7 @@ double ExplicitKokkosSurfaceSolver::physicsEvaluate(const DView& qx, const DView
 }
 
 void ExplicitKokkosSurfaceSolver::physicsAdvance(double cs, double seconds, double background,
-                                                 double depth_coefficient) {
+                                                 double depth_coefficient, bool prepared) {
     if (seconds <= 0 || (cs == 0 && background == 0 && depth_coefficient == 0))
         return;
     const int nt = mesh_->n_triangles();
@@ -4138,10 +4147,15 @@ void ExplicitKokkosSurfaceSolver::physicsAdvance(double cs, double seconds, doub
     Kokkos::deep_copy(d_ph_oldy_, qy);
     try {
         double elapsed = 0;
+        double e0 = physicsEnergy(qx, qy);
         while (elapsed < seconds) {
-            const double bound = physicsEvaluate(qx, qy, rx, ry, cs, background, depth_coefficient);
+            double bound = ph_start_bound_;
+            if (!prepared || !ph_start_valid_ || elapsed > 0) {
+                ph_start_valid_ = false;
+                bound = physicsEvaluate(qx, qy, rx, ry, cs, background, depth_coefficient);
+            }
             double dt = std::min(seconds - elapsed, bound);
-            const double e0 = physicsEnergy(qx, qy);
+            double e1 = 0;
             bool accepted = false;
             for (int retry = 0; retry < 40; ++retry) {
                 Kokkos::parallel_for(
@@ -4157,7 +4171,7 @@ void ExplicitKokkosSurfaceSolver::physicsAdvance(double cs, double seconds, doub
                             tx(j) = .5 * (qx(j) + tx(j) + dt * sx(j));
                             ty(j) = .5 * (qy(j) + ty(j) + dt * sy(j));
                         });
-                    const double e1 = physicsEnergy(tx, ty);
+                    e1 = physicsEnergy(tx, ty);
                     if (std::isfinite(e1) && e1 <= e0 + 1e-13 * std::max(e0, 1e-30)) {
                         accepted = true;
                         break;
@@ -4170,10 +4184,10 @@ void ExplicitKokkosSurfaceSolver::physicsAdvance(double cs, double seconds, doub
                 throw std::runtime_error("Smagorinsky mixing cannot find an admissible timestep.");
             Kokkos::deep_copy(qx, tx);
             Kokkos::deep_copy(qy, ty);
+            e0 = e1;
             elapsed = dt == seconds - elapsed ? seconds : elapsed + dt;
             ++ph_substeps_;
         }
-        physicsEvaluate(qx, qy, rx, ry, cs, background, depth_coefficient);
     } catch (...) {
         Kokkos::deep_copy(qx, d_ph_oldx_);
         Kokkos::deep_copy(qy, d_ph_oldy_);
@@ -4181,15 +4195,16 @@ void ExplicitKokkosSurfaceSolver::physicsAdvance(double cs, double seconds, doub
     }
 }
 
-void ExplicitKokkosSurfaceSolver::applyMomentumPhysics(double seconds) {
+void ExplicitKokkosSurfaceSolver::applyMomentumPhysics(double seconds, bool prepared) {
     wall_drag_energy_ += physicsWallDrag(.5 * seconds);
     const double f = opts_->coriolisParameter();
     physicsRotate(.5 * seconds * f);
     if (opts_->turbulence == Turbulence2D::SMAGORINSKY)
-        physicsAdvance(opts_->smagorinsky_cs, seconds, opts_->eddy_viscosity_background, 0.0);
+        physicsAdvance(opts_->smagorinsky_cs, seconds, opts_->eddy_viscosity_background, 0.0,
+                       prepared);
     else if (opts_->turbulence == Turbulence2D::MIXING_LENGTH)
         physicsAdvance(0.0, seconds, opts_->eddy_viscosity_background,
-                       opts_->mixing_length_coefficient);
+                       opts_->mixing_length_coefficient, prepared);
     physicsRotate(.5 * seconds * f);
     wall_drag_energy_ += physicsWallDrag(.5 * seconds);
 }
@@ -4207,14 +4222,20 @@ double ExplicitKokkosSurfaceSolver::runMomentumStep(double limit) {
         dt = std::min(dt, .25 / f);
     if (opts_->turbulence == Turbulence2D::SMAGORINSKY &&
         (opts_->smagorinsky_cs > 0 || opts_->eddy_viscosity_background > 0)) {
-        dt = std::min(dt, physicsEvaluate(d_qcx_, d_qcy_, d_ph_rx_, d_ph_ry_, opts_->smagorinsky_cs,
-                                          opts_->eddy_viscosity_background, 0.0));
+        ph_start_bound_ = physicsEvaluate(d_qcx_, d_qcy_, d_ph_rx_, d_ph_ry_, opts_->smagorinsky_cs,
+                                          opts_->eddy_viscosity_background, 0.0);
+        ph_start_valid_ = true;
+        dt = std::min(dt, ph_start_bound_);
     } else if (opts_->turbulence == Turbulence2D::MIXING_LENGTH &&
                (opts_->mixing_length_coefficient > 0 || opts_->eddy_viscosity_background > 0)) {
-        dt = std::min(dt, physicsEvaluate(d_qcx_, d_qcy_, d_ph_rx_, d_ph_ry_, 0.0,
-                                          opts_->eddy_viscosity_background,
-                                          opts_->mixing_length_coefficient));
+        ph_start_bound_ =
+            physicsEvaluate(d_qcx_, d_qcy_, d_ph_rx_, d_ph_ry_, 0.0,
+                            opts_->eddy_viscosity_background, opts_->mixing_length_coefficient);
+        ph_start_valid_ = true;
+        dt = std::min(dt, ph_start_bound_);
     }
+    // Drag and rotation move the momentum before the first half mixes it.
+    const bool prepared = f == 0 && n_wall_drag_ == 0;
     // Only momentum changes during a trial. Tighten the hydrodynamic CFL after
     // the first split half.
     Kokkos::deep_copy(d_ph_x0_, d_qcx_);
@@ -4226,7 +4247,7 @@ double ExplicitKokkosSurfaceSolver::runMomentumStep(double limit) {
         Kokkos::deep_copy(d_qcx_, d_ph_x0_);
         Kokkos::deep_copy(d_qcy_, d_ph_y0_);
         wall_drag_energy_ = wall_energy0;
-        applyMomentumPhysics(.5 * dt);
+        applyMomentumPhysics(.5 * dt, prepared);
         double stable = 1.0e300;
         Kokkos::parallel_reduce(
             "ph_wave_cfl", Kokkos::RangePolicy<ExecSpace>(0, nt),
@@ -4249,7 +4270,8 @@ double ExplicitKokkosSurfaceSolver::runMomentumStep(double limit) {
             wall_drag_energy_ = wall_energy0;
             throw std::runtime_error("Optional momentum physics cannot satisfy the wave CFL.");
         }
-        dt = std::min(.5 * dt, stable);
+        // Step to the limit the mixed state allows; halve only if that misses again (== serial).
+        dt = std::min(trial == 0 ? dt : .5 * dt, (1 - MomentumPhysics2D::wave_headroom) * stable);
     }
     if (rk2_)
         runRk2Step(dt);
@@ -5094,7 +5116,9 @@ double ExplicitKokkosSurfaceSolver::advance(double t_current, double t_target) {
             cycles_since_rebuild = 0;
         }
         if (physics_) {
-            const double dt = runMomentumStep(std::min(dt0_, t_target - t));
+            const double wave =
+                dt0_ < opts_->max_timestep ? (1 - MomentumPhysics2D::wave_headroom) * dt0_ : dt0_;
+            const double dt = runMomentumStep(std::min(wave, t_target - t));
             if (!(dt > 0) || t + dt == t)
                 throw std::runtime_error("Optional momentum physics cannot advance the clock.");
             t = dt == t_target - t ? t_target : t + dt;
@@ -6567,6 +6591,10 @@ ISurfaceSolver::RunStats ExplicitKokkosSurfaceSolver::run_stats() const noexcept
     s.nrhs = face_passes_;
     s.last_h = last_dt_;
     s.align_cliffs = align_cliffs_;
+    if (opts_ && opts_->turbulence != Turbulence2D::NONE) {
+        s.mixing_substeps = static_cast<long>(ph_substeps_);
+        s.mixing_retries = static_cast<long>(ph_retries_);
+    }
     if (!telemetry_.empty() && mesh_ && mesh_->n_triangles() > 0) {
         const double nt = static_cast<double>(mesh_->n_triangles());
         double mn = 1.0e30, mx = -1.0e30, sum = 0.0;

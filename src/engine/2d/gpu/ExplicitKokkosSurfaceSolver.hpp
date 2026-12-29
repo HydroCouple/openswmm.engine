@@ -359,7 +359,8 @@ private:
     // borrowed from a neighbor, each cell's edges in ascending edge order, the wall-drag slots
     // grouped by cell, and the state held for the boundary edges of one cell firing.
     DView d_ph_rx_, d_ph_ry_, d_ph_sx_, d_ph_sy_, d_ph_tx_, d_ph_ty_, d_ph_x0_, d_ph_y0_;
-    DView d_ph_oldx_, d_ph_oldy_, d_ph_visc_, d_ph_bx_, d_ph_by_, d_ph_term_, d_ph_walld_;
+    DView d_ph_oldx_, d_ph_oldy_, d_ph_visc_, d_ph_bx_, d_ph_by_, d_ph_energy_, d_ph_walld_;
+    DView::HostMirror ph_energy_host_; ///< the blocks' energies on the host
     DView d_ph_etx_, d_ph_ety_, d_ph_ebx_, d_ph_eby_, d_ph_stgx_, d_ph_stgy_;
     IView d_ph_conn_, d_ph_stid_, d_ph_stn_, d_ph_single_, d_ph_sedge_;
     IView d_wd_slot_, d_wd_group_;
@@ -505,6 +506,8 @@ private:
     double wall_drag_energy_ = 0.0; ///< kinetic energy removed by wall drag, per unit density
     double ph_last_limit_ = 0.0;    ///< last diffusion step bound, seconds
     unsigned long long ph_substeps_ = 0, ph_retries_ = 0;
+    double ph_start_bound_ = 0.0; ///< step bound of the evaluation at the start of the step
+    bool ph_start_valid_ = false; ///< d_ph_rx_, d_ph_ry_ still hold that evaluation
     bool muscl_ = false;         ///< second order with the MUSCL reconstruction enabled
     bool front_rebuild_ = false; ///< widened halo and breach-triggered rebuild
     bool front_breach_ = false;  ///< a wetting front reached the halo's outer ring
@@ -883,7 +886,8 @@ public:
      */
     double runMomentumStep(double limit);
     /// Wall drag, half a rotation, turbulent mixing, half a rotation, wall drag over @p seconds.
-    void applyMomentumPhysics(double seconds);
+    /// @p prepared: the state is the one runMomentumStep evaluated for the step bound.
+    void applyMomentumPhysics(double seconds, bool prepared = false);
     /// Rotate every cell's momentum by @p angle radians (Coriolis).
     void physicsRotate(double angle);
     /// Quadratic wall drag over @p seconds; returns the kinetic energy removed per unit density.
@@ -903,8 +907,10 @@ public:
     double physicsEvaluate(const DView& qx, const DView& qy, const DView& rx, const DView& ry,
                            double cs, double background, double depth_coefficient);
     /// Heun sub-steps of turbulent mixing over @p seconds (MomentumPhysics2D::advance).
-    void physicsAdvance(double cs, double seconds, double background, double depth_coefficient);
-    /// Kinetic energy per unit density of a momentum field, summed in cell order on the host.
+    void physicsAdvance(double cs, double seconds, double background, double depth_coefficient,
+                        bool prepared);
+    /// Kinetic energy per unit density of a momentum field: the device sums each block of
+    /// MomentumPhysics2D::energy_block cells in order, the host adds the blocks (== energy()).
     double physicsEnergy(const DView& qx, const DView& qy);
     /**
      * @brief Refresh each active cell's largest face surface slope for the DIFFUSIVE_WAVE step

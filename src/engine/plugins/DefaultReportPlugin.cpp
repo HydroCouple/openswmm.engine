@@ -1663,6 +1663,11 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
                                          static_cast<double>(total));
                 }
             }
+            // Eddy-viscosity mixing (populated only when TURBULENCE_MODEL is on).
+            if (mb2.solver_mixing_substeps >= 0) {
+                srow("Mixing Sub-Steps .........", mb2.solver_mixing_substeps);
+                srow("Mixing Retries ...........", mb2.solver_mixing_retries);
+            }
             // AMR DYNAMIC: how the run mesh moved (populated only for a dynamic run).
             if (mb2.amr_adapts >= 0) {
                 srow("AMR Adapts ...............", mb2.amr_adapts);

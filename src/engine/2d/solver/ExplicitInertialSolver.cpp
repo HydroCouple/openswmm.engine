@@ -4701,7 +4701,7 @@ bool ExplicitInertialSolver::publishMomentumVelocity() {
     return true;
 }
 
-void ExplicitInertialSolver::applyMomentumPhysics(double seconds) {
+void ExplicitInertialSolver::applyMomentumPhysics(double seconds, bool prepared) {
     const auto wall = [&] {
         if (!wall_drag_slots_.empty())
             wall_drag_energy_ += MomentumPhysics2D::wallDrag(
@@ -4714,11 +4714,11 @@ void ExplicitInertialSolver::applyMomentumPhysics(double seconds) {
     if (opts_->turbulence == Turbulence2D::SMAGORINSKY)
         momentum_physics_.advance(*mesh_, edges_, state_->depth, state_->head, qcx_, qcy_,
                                   opts_->dry_depth, opts_->smagorinsky_cs, seconds,
-                                  opts_->eddy_viscosity_background);
+                                  opts_->eddy_viscosity_background, 0, prepared);
     else if (opts_->turbulence == Turbulence2D::MIXING_LENGTH)
         momentum_physics_.advance(*mesh_, edges_, state_->depth, state_->head, qcx_, qcy_,
                                   opts_->dry_depth, 0, seconds, opts_->eddy_viscosity_background,
-                                  opts_->mixing_length_coefficient);
+                                  opts_->mixing_length_coefficient, prepared);
     MomentumPhysics2D::rotate(qcx_, qcy_, .5 * seconds * f);
     wall();
 }
@@ -4736,19 +4736,19 @@ double ExplicitInertialSolver::runMomentumStep(double limit, double time) {
         dt = std::min(dt, .25 / f);
     if (opts_->turbulence == Turbulence2D::SMAGORINSKY &&
         (opts_->smagorinsky_cs > 0 || opts_->eddy_viscosity_background > 0)) {
-        std::vector<double> rx, ry;
         dt = std::min(dt,
-                      momentum_physics_.evaluate(*mesh_, edges_, state_->depth, state_->head, qcx_,
-                                                 qcy_, opts_->dry_depth, opts_->smagorinsky_cs, rx,
-                                                 ry, -1, opts_->eddy_viscosity_background));
+                      momentum_physics_.prepare(*mesh_, edges_, state_->depth, state_->head, qcx_,
+                                                qcy_, opts_->dry_depth, opts_->smagorinsky_cs,
+                                                opts_->eddy_viscosity_background, 0));
     } else if (opts_->turbulence == Turbulence2D::MIXING_LENGTH &&
                (opts_->mixing_length_coefficient > 0 || opts_->eddy_viscosity_background > 0)) {
-        std::vector<double> rx, ry;
-        dt = std::min(dt, momentum_physics_.evaluate(*mesh_, edges_, state_->depth, state_->head,
-                                                     qcx_, qcy_, opts_->dry_depth, 0, rx, ry, -1,
-                                                     opts_->eddy_viscosity_background,
-                                                     opts_->mixing_length_coefficient));
+        dt = std::min(dt, momentum_physics_.prepare(*mesh_, edges_, state_->depth, state_->head,
+                                                    qcx_, qcy_, opts_->dry_depth, 0,
+                                                    opts_->eddy_viscosity_background,
+                                                    opts_->mixing_length_coefficient));
     }
+    // Drag and rotation move the momentum before the first half mixes it.
+    const bool prepared = f == 0 && wall_drag_slots_.empty();
     // Only momentum has changed during this trial; sources and their receipts
     // are untouched. Tighten the hydrodynamic CFL after the first split half.
     const auto x0 = qcx_, y0 = qcy_;
@@ -4757,7 +4757,7 @@ double ExplicitInertialSolver::runMomentumStep(double limit, double time) {
         qcx_ = x0;
         qcy_ = y0;
         wall_drag_energy_ = wall_energy0;
-        applyMomentumPhysics(.5 * dt);
+        applyMomentumPhysics(.5 * dt, prepared);
         double stable = opts_->max_timestep;
         for (int i = 0; i < mesh_->n_cells(); ++i)
             if (state_->depth[i] > opts_->dry_depth)
@@ -4773,7 +4773,8 @@ double ExplicitInertialSolver::runMomentumStep(double limit, double time) {
             wall_drag_energy_ = wall_energy0;
             throw std::runtime_error("Optional momentum physics cannot satisfy the wave CFL.");
         }
-        dt = std::min(.5 * dt, stable);
+        // Step to the limit the mixed state allows; halve only if that misses again.
+        dt = std::min(trial == 0 ? dt : .5 * dt, (1 - MomentumPhysics2D::wave_headroom) * stable);
     }
     if (rk2_)
         runRk2Step(dt, time);
@@ -5072,7 +5073,9 @@ double ExplicitInertialSolver::advanceImpl(double t_current, double t_target) {
             refreshDt0();
         }
         if (opts_->momentumPhysics()) {
-            const double dt = runMomentumStep(std::min(dt0_, t_target - t), t);
+            const double wave =
+                dt0_ < opts_->max_timestep ? (1 - MomentumPhysics2D::wave_headroom) * dt0_ : dt0_;
+            const double dt = runMomentumStep(std::min(wave, t_target - t), t);
             if (!(dt > 0) || t + dt == t)
                 throw std::runtime_error("Optional momentum physics cannot advance the clock.");
             t = dt == t_target - t ? t_target : t + dt;
@@ -5697,6 +5700,10 @@ ISurfaceSolver::RunStats ExplicitInertialSolver::run_stats() const noexcept {
     for (int k = 0; k < s.n_tiers; ++k)
         s.tier_cells[k] = tier_occupancy_[static_cast<std::size_t>(k)];
     s.align_cliffs = align_cliffs_;
+    if (opts_ && opts_->turbulence != Turbulence2D::NONE) {
+        s.mixing_substeps = static_cast<long>(momentum_physics_.substeps);
+        s.mixing_retries = static_cast<long>(momentum_physics_.retries);
+    }
     return s;
 }
 
