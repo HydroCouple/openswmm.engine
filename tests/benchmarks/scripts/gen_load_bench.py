@@ -541,10 +541,11 @@ def gen_roofs_2d(n_sub: int, *, n_gages: int = 4, storm: str = "full",
 
     Each roof subcatchment drains to its own FREE outfall, which
     [2D_TRIANGLE_NODE_MAP] couples to one triangle of a flat-ish structured
-    mesh (20 m squares, two triangles each, one roof per triangle). The
-    engine ignores the 2D coupling of an outfall that has no incident link,
-    so every outfall also gets one small conduit from its own upstream
-    junction that receives no inflow. SI units (the mesh is in metres),
+    mesh (20 m squares, two triangles each, one roof per triangle). Every
+    outfall also gets one small conduit from its own upstream junction that
+    receives no inflow. The engine needed that link before 01f61490, which
+    lets an outfall with no link discharge onto its cells; it is kept so
+    timings stay comparable. SI units (the mesh is in metres),
     3 h run with 1 h storms, no rain on the mesh itself.
 
     ``storm`` picks the forcing the zero-runoff skips are measured on
