@@ -422,6 +422,7 @@ struct StateAccessors {
 namespace twoD {
 struct MeshData;
 struct SolverOptions2D;
+struct AuthoredValues2D;
 struct BoundaryData;
 class Infil2D;
 class SurfaceRouter2D;
@@ -1167,6 +1168,8 @@ struct SimulationContext {
     struct TwoDModelIO {
         twoD::MeshData* mesh = nullptr;
         twoD::SolverOptions2D* options = nullptr;
+        /// The mesh and options values initialize() changes, as authored.
+        const twoD::AuthoredValues2D* authored = nullptr;
         twoD::BoundaryData* boundary = nullptr;
         std::vector<twoD::PendingBoundaryRow>* pending_bc = nullptr;
         std::vector<twoD::PendingEdgeConveyanceRow>* pending_ec = nullptr;

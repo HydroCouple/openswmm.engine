@@ -1021,6 +1021,22 @@ TEST(SigmaMovingColumn, ABurstOfRainEntersInLongUpdatesAsInShortOnes) {
     }
 }
 
+TEST(SigmaMovingColumn, WaterStandingOnTheGroundDoesNotGatherTheLayersThere) {
+    // Short updates offer little of the water that stands on the ground. Placing the layers for all
+    // of it left none for the wetting front, and the soil took in too much.
+    const auto taken = [](int m) {
+        MovingColumn c(bellingeSoil(), m);
+        for (int k = 0; k < 90; ++k)
+            c.advance(20., .4e-3 / 3600., 0.);
+        const double before = c.water();
+        for (int k = 0; k < 360; ++k)
+            c.advance(10., 2.5e-6, 0., 5e-3); // 0.025 mm of a 5 mm pond
+        return c.water() - before;
+    };
+    const double fine = taken(64);
+    EXPECT_NEAR(taken(8), fine, .03 * fine);
+}
+
 TEST(SigmaMovingColumn, LayersReachTheGroundWithinTheUpdateThatBringsTheRain) {
     // A column of the Bellinge model before a burst: dry weather has left its layers a centimetre
     // thick 1.5 m down and 22 cm at the ground. Stopping them on the way let in a third of this.
@@ -1092,6 +1108,85 @@ TEST(SigmaMovingColumn, ATableDrawnFastAtAManholeFallsAsFineRichardsSays) {
                 EXPECT_NEAR(drained, pipe.drained, .11 * pipe.drained)
                     << m << " layers, " << dt << " s";
             }
+}
+
+TEST(SigmaMovingColumn, ALongPieceKeepsADrainingTableMoving) {
+    // A column ten minutes into a deep loss of 4 mm/h, its lower layers full. Solved in one piece
+    // of 300 s, the table once fell by 3 cm where shorter pieces give 14 to 22 cm.
+    const soil::Params p = bellingeSoil();
+    constexpr double zs = 5., length = 2.286951820901142, dt = 300.;
+    const auto fall = [&](int parts) {
+        std::vector<double> theta{0.3076581603839476,  0.3481126140471872, 0.3894821349716257,
+                                  0.4005161381726577,  0.4069849891329389, 0.4098326704828455,
+                                  0.40998897999041534, 0.40997962291510714},
+            edge{0.34329327330158893, 0.7447454168440628, 0.810466899286256,  0.8489819235364572,
+                 0.8877764462839027,  0.9256885761446667, 0.9583961767680813, 1.0},
+            slope{0.9996935704175417,
+                  0.9976433574546111,
+                  0.9842925306274211,
+                  0.899160025288322,
+                  0.7532872544385131,
+                  0.3623331714537236,
+                  0.05,
+                  0.05};
+        double table = zs - length;
+        for (int k = 0; k < parts; ++k) {
+            sigma::ColumnStep st;
+            st.L_old = zs - table;
+            st.dt = dt / parts;
+            double deep = 4e-3 / 3600. * table / zs;
+            EXPECT_TRUE(sigma::advanceMoving(p, theta.data(), edge.data(), slope.data(), 8, zs, 0.,
+                                             deep, st, table));
+        }
+        return zs - length - table;
+    };
+    const double once = fall(1), fine = fall(30);
+    EXPECT_GT(once, .12);
+    EXPECT_NEAR(once, fine, .06);
+}
+
+TEST(SigmaMovingColumn, ALittlePipeWaterDoesNotLiftTheTableAcrossAThickLayer) {
+    // A column over a manhole that has been draining it and turns round: 0.19 mm come in below
+    // in five minutes while a pond infiltrates. The soil above the table needs about that much to
+    // fill 5 cm; the table once went up by 0.36 m, as if the rise took no water.
+    const soil::Params p = bellingeSoil();
+    constexpr double zs = 5., length = 2.2906343431099305, dt = 293.887;
+    const auto rise = [&](int parts) {
+        std::vector<double> theta{.40992553745186827, .39409100449215478, .37268599542838193,
+                                  .35023215514289507, .3117807291496843,  .30282835015056819,
+                                  .32186304018929074, .3713692463675054},
+            edge{.019652689478410375, .026642986566883336, .030289136507398898, .033950333507314835,
+                 .047734736248301275, .12210653772961283,  .4397664607564547,   1.},
+            slope{1., 1., 1., 1., 1., .47451289551941417, .90767886330005798, .80537251562635315};
+        const auto water = [&](double L) {
+            double sum = p.theta_s * (zs - L), above = 0.;
+            for (int j = 0; j < 8; ++j)
+                sum += theta[j] * (edge[j] - std::exchange(above, edge[j])) * L;
+            return sum;
+        };
+        const double before = water(length);
+        double L = length, table = zs - L, in = 0.;
+        for (int k = 0; k < parts; ++k) {
+            sigma::ColumnStep st;
+            st.L_old = L;
+            st.dt = dt / parts;
+            st.q_in = 1.6736136523303368e-06;
+            st.pond = .0078394844498125924;
+            st.table_pull = 3.1135119715632352e-07;
+            st.table_ref = 2.7109888556783268;
+            double deep = 0.;
+            EXPECT_TRUE(sigma::advanceMoving(p, theta.data(), edge.data(), slope.data(), 8, zs,
+                                             .00018587182955643271 / parts, deep, st, table));
+            L = zs - table;
+            in += st.external + st.f_top * st.dt;
+        }
+        EXPECT_NEAR(water(L) - before, in, 1e-9);
+        return length - L;
+    };
+    const double once = rise(1), fine = rise(30);
+    EXPECT_GT(once, 0.);
+    EXPECT_LT(once, .06);
+    EXPECT_NEAR(once, fine, .04);
 }
 
 TEST(SigmaLayerTransport, ReusedWorkspaceRetainsFreshPartialOutputsAfterRefusal) {

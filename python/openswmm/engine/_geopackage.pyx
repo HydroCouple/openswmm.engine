@@ -138,6 +138,7 @@ cdef extern from "openswmm_geopackage.h":
         char status[32]
         char engine_version[64]
     int swmm_gpkg_run_facts(SWMM_Gpkg gpkg, const char* sim_id, SWMM_GpkgRunFacts* out) nogil
+    int swmm_gpkg_run_surface_file(SWMM_Gpkg gpkg, const char* sim_id, char* buf, int bufsz) nogil
 
     int swmm_gpkg_read_result_part_ts(SWMM_Gpkg gpkg, const char* sim_id,
         const char* obj_type, const char* obj_id, const char* sub_id, const char* variable,
@@ -279,9 +280,9 @@ cdef class GeoPackage:
     cdef SWMM_Gpkg _handle
 
     def __cinit__(self, str path):
-        """Open a GeoPackage file.
+        """Open a GeoPackage file, or an HDF5 model as a project.
 
-        @param path: Path to the C{.gpkg} file.
+        @param path: Path to the C{.gpkg} file, or to an C{.h5} model.
         @type path: str
         @raise GeoPackageError: If the file cannot be opened.
         """
@@ -290,7 +291,8 @@ cdef class GeoPackage:
         cdef bytes b = path.encode('utf-8')
         self._handle = swmm_gpkg_open(b)
         if self._handle is NULL:
-            raise _gpkg_error(f"Failed to open GeoPackage {path}", "")
+            raise _gpkg_error(f"Failed to open {path}",
+                              (<bytes>swmm_gpkg_last_error(NULL)).decode("utf-8", "replace"))
 
     def __dealloc__(self):
         """Release the underlying C{SWMM_Gpkg} handle when garbage-collected."""
@@ -687,6 +689,27 @@ cdef class GeoPackage:
                         f.continuity_error_flow, f.continuity_error_quality,
                         None if f.flow_units < 0 else f.flow_units, f.step_count,
                         f.status.decode('utf-8'), f.engine_version.decode('utf-8'))
+
+    def run_surface_file(self, str sim_id):
+        """The 2D results a run kept beside its HDF5 results.
+
+        The 2D results of a run that keeps its series in the project are in
+        the file the model's C{OUTPUT_FILE} names, which each run replaces.
+
+        @param sim_id: The run's simulation identifier.
+        @type sim_id: str
+        @return: The file's path, or C{None} when the run has no such file.
+        @rtype: str or None
+        @raise GeoPackageError: If the file cannot be read.
+        """
+        cdef bytes b_sim = sim_id.encode('utf-8')
+        cdef int n = swmm_gpkg_run_surface_file(self._h(), b_sim, NULL, 0)
+        if n < 0:
+            raise _gpkg_error("run_surface_file", self.last_error)
+        cdef bytearray buf = bytearray(n + 1)
+        if swmm_gpkg_run_surface_file(self._h(), b_sim, <char*>buf, n + 1) != n:
+            raise _gpkg_error("run_surface_file", self.last_error)
+        return bytes(buf[:n]).decode('utf-8') if n else None
 
     # ====================================================================
     # Read operations - summary statistics
@@ -1454,6 +1477,7 @@ cdef extern from "openswmm_scenario.h":
     ctypedef struct SWMM_ScnExportOptions:
         int without_history
         int runs
+        int without_result_files
     int swmm_scn_export_project(SWMM_Gpkg g, const char* path,
                                 const SWMM_ScnExportOptions* opt) nogil
     ctypedef void* SWMM_ScnExportReport
@@ -1467,6 +1491,8 @@ cdef extern from "openswmm_scenario.h":
         long long history_bytes
         long long run_bytes
         long long newest_run_bytes
+        long long result_file_bytes
+        long long newest_result_file_bytes
     ctypedef struct SWMM_ScnExportFile:
         const char* name
         int stored
@@ -1676,6 +1702,8 @@ class ExportReport(NamedTuple):
     history_bytes: int
     run_bytes: int
     newest_run_bytes: int
+    result_file_bytes: int
+    newest_result_file_bytes: int
     files: list
 
 
@@ -2469,11 +2497,13 @@ cdef class History:
                                 revisions=s.revisions, runs=s.runs, newest_runs=s.newest_runs,
                                 model_bytes=s.model_bytes, history_bytes=s.history_bytes,
                                 run_bytes=s.run_bytes, newest_run_bytes=s.newest_run_bytes,
+                                result_file_bytes=s.result_file_bytes,
+                                newest_result_file_bytes=s.newest_result_file_bytes,
                                 files=files)
         finally:
             swmm_scn_export_project_free(report)
 
-    def export_project(self, str path, bint history=True, runs="all"):
+    def export_project(self, str path, bint history=True, runs="all", bint result_files=True):
         """Write a copy of the project to one self-contained GeoPackage.
 
         The copy holds the working copy as last saved, with the input files the
@@ -2485,6 +2515,8 @@ cdef class History:
         @param history: C{False} for the working copy alone, without any run.
         @param runs: C{"all"}, C{"newest"} (the newest run of each scenario and
             milestone) or C{"none"}.
+        @param result_files: C{False} leaves out the HDF5 files of the runs, which
+            are then listed without results.
         @raise HistoryError: Reason C{invalid} when C{path} is the project
             itself, its folder does not exist or the disk has no room.
         """
@@ -2494,6 +2526,7 @@ cdef class History:
         cdef SWMM_ScnExportOptions o
         o.without_history = 0 if history else 1
         o.runs = kept[runs]
+        o.without_result_files = 0 if result_files else 1
         cdef bytes b_path = _enc(path)
         cdef SWMM_Gpkg g = self._gpkg._h()
         cdef const char* c_path = _ptr(b_path)

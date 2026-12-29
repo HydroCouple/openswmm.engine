@@ -21,9 +21,11 @@
 #include "ResultBlocks.hpp"
 #include "ScenarioDetail.hpp"
 #include "ScenarioHistory.hpp"
+#include "core/RunResultsFile.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <limits>
 #include <memory>
 #include <string>
@@ -97,6 +99,9 @@ static int count_query(sqlite3* db, const std::string& sql, const char* param = 
 // C API
 // ============================================================================
 
+/// Why the last swmm_gpkg_open() of this thread returned no handle.
+static thread_local std::string open_error;
+
 extern "C" {
 
 // ---------- Lifecycle -------------------------------------------------------
@@ -104,20 +109,35 @@ extern "C" {
 SWMM_ENGINE_API SWMM_Gpkg swmm_gpkg_open(const char* path) {
     if (!path)
         return nullptr;
+    open_error.clear();
     try {
+        std::unique_ptr<Hdf5Project> project;
+        if (isHdf5Project(path)) {
+            project = openHdf5Project(path);
+        } else if (std::string(path).ends_with(".h5")) {
+            auto results = openResultsFile(path);
+            auto* h = new GpkgHandle();
+            h->db = std::move(results);
+            return h;
+        }
         auto* h = new GpkgHandle();
         // Default flags are SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE.
         // Matches the contract used by GeoPackageOutputPlugin / GeoPackageWriter
         // and the Python binding's "open creates file" semantics
         // (see python/tests/engine/test_geopackage.py::test_open_creates_file).
-        h->db = open_database(path);
+        h->db = open_database(project ? project->workingFile() : path);
+        h->project = std::move(project);
         // Idempotent: create_schema / populate_default_variables use
         // CREATE TABLE IF NOT EXISTS and write only catalog labels that differ,
         // so this is a no-op on an already-initialised GeoPackage.
-        create_schema(h->db.get());
-        populate_default_variables(h->db.get());
+        // The working file of an HDF5 project has had it.
+        if (!h->project) {
+            create_schema(h->db.get());
+            populate_default_variables(h->db.get());
+        }
         return h;
-    } catch (const std::exception&) {
+    } catch (const std::exception& e) {
+        open_error = e.what();
         return nullptr;
     }
 }
@@ -135,7 +155,7 @@ SWMM_ENGINE_API void swmm_gpkg_close(SWMM_Gpkg gpkg) {
 
 SWMM_ENGINE_API const char* swmm_gpkg_last_error(SWMM_Gpkg gpkg) {
     if (!gpkg)
-        return "";
+        return open_error.c_str();
     return as_handle(gpkg)->error_msg.c_str();
 }
 
@@ -170,6 +190,8 @@ SWMM_ENGINE_API int swmm_gpkg_commit(SWMM_Gpkg gpkg) {
     try {
         exec(h->db.get(), "COMMIT");
         h->in_transaction = false;
+        if (h->project)
+            h->project->store();
         return SWMM_GPKG_OK;
     } catch (const std::exception& e) {
         h->error_msg = e.what();
@@ -548,9 +570,37 @@ SWMM_ENGINE_API int swmm_gpkg_run_facts(SWMM_Gpkg gpkg, const char* simulation_i
         facts.report_step = optionValue("REPORT_STEP");
         const double units = optionValue("FLOW_UNITS");
         facts.flow_units = std::isnan(units) ? -1 : static_cast<int>(units);
-        facts.step_count = static_cast<int>(resultTimes(db, simulation_id).size());
+        // A run whose results file is missing, or still being written, has no steps to read.
+        try {
+            facts.step_count = static_cast<int>(resultTimes(db, simulation_id).size());
+        } catch (const std::exception& e) {
+            h->error_msg = e.what();
+        }
         *out = facts;
         return SWMM_GPKG_OK;
+    } catch (const std::exception& e) {
+        h->error_msg = e.what();
+        return SWMM_GPKG_ERR;
+    }
+}
+
+SWMM_ENGINE_API int swmm_gpkg_run_surface_file(SWMM_Gpkg gpkg, const char* simulation_id, char* buf,
+                                               int bufsz) {
+    if (!gpkg || !simulation_id || (buf && bufsz <= 0))
+        return SWMM_GPKG_ERR;
+    auto* h = as_handle(gpkg);
+    try {
+        std::string file = gpkg::resultsFileOf(h->db.get(), simulation_id);
+        if (!file.empty())
+            file = surfaceFileFor(file);
+        if (std::error_code ec; !file.empty() && !std::filesystem::exists(io::utf8_path(file), ec))
+            file.clear();
+        if (buf) {
+            const std::size_t n = std::min(file.size(), static_cast<std::size_t>(bufsz - 1));
+            std::memcpy(buf, file.data(), n);
+            buf[n] = '\0';
+        }
+        return static_cast<int>(file.size());
     } catch (const std::exception& e) {
         h->error_msg = e.what();
         return SWMM_GPKG_ERR;

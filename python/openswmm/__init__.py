@@ -73,34 +73,18 @@ if platform.system() == "Windows" and hasattr(os, "add_dll_directory"):
 
 
 # ---------------------------------------------------------------------------
-# GPU/OpenMP acceleration of the 2D surface solver
+# GPU acceleration of the 2D surface solver
 #
-# The plugin can be present twice:
-#
-#   1. IN-WHEEL — this wheel builds it and installs it into openswmm/engine/,
-#      beside openswmm_engine and the single bundled libomp.
-#   2. COMPANION — the `openswmm-gpu-omp` distribution installs a sibling
-#      import package (`openswmm_gpu_omp`) holding the same plugin, so it can
-#      be added or refreshed against an already-installed base.
-#
-# The engine discovers the plugin at runtime through the
-# OPENSWMM_GPU_PLUGIN_PATH search path (SurfaceSolverFactory::search_dirs), and
-# loads the FIRST match. Only one may ever be dlopen()ed: each copy is linked
-# against the libomp bundled next to it, and loading two OpenMP runtimes into
-# one process aborts every 2D run with "OMP: Error #15".
-#
-# So the in-wheel copy wins when it exists. It is the one guaranteed to match
-# both the engine binary it ships with and that engine's libomp; a companion
-# installed from a different build could satisfy neither. The companion is
-# registered only as a fallback, which is exactly the situation it was built
-# for — no in-wheel plugin, so nothing to conflict with.
+# A wheel built with a GPU plugin installs it into openswmm/engine/, beside
+# openswmm_engine: CUDA in the Linux x86_64 and Windows wheels, the Metal-enabled
+# plugin in the macOS 26 arm64 wheels. The engine discovers it at runtime through
+# the OPENSWMM_GPU_PLUGIN_PATH search path (SurfaceSolverFactory::search_dirs) and
+# loads the FIRST match. Without one, 2D runs use the engine's own CPU solver,
+# which is OpenMP-threaded.
 #
 # An OPENSWMM_GPU_PLUGIN_PATH the caller set is preserved, not clobbered — but
-# it is appended after ours, so it does not override the chosen copy. That is
-# the pre-existing behaviour of this shim, kept deliberately: prepending is what
-# makes the packaged plugin the default without the user opting in. A caller who
-# needs their own build to win should point the env var at it and uninstall the
-# packaged copy, or set it after import.
+# it is appended after ours, so it does not override the packaged plugin. A caller
+# who needs their own build to win should set the env var after import.
 #
 # This must happen before any 2D model is initialised; import time is early
 # enough, since the factory reads the env var lazily when it builds a solver.
@@ -134,20 +118,8 @@ def _in_wheel_plugin_dir() -> "str | None":
 
 def _register_gpu_plugin() -> None:
     in_wheel = _in_wheel_plugin_dir()
-    # The companion holds the OpenMP plugin, so it is left out only when the wheel
-    # has its own OpenMP plugin (the note above). The Linux x86_64 and Windows
-    # wheels carry the CUDA plugin alone, and take OpenMP from the companion.
-    if in_wheel is None or not any("openswmm_gpu_omp" in n for n in os.listdir(in_wheel)):
-        try:
-            import openswmm_gpu_omp
-        except ImportError:
-            pass  # no OpenMP plugin anywhere → 2D runs on the serial CPU solver
-        else:
-            plugin_dir = os.path.dirname(os.path.abspath(openswmm_gpu_omp.__file__))
-            if os.path.isdir(plugin_dir):
-                _prepend_plugin_dir(plugin_dir)
     if in_wheel is not None:
-        _prepend_plugin_dir(in_wheel)  # last, so the engine searches it first
+        _prepend_plugin_dir(in_wheel)
 
 
 # An external-engine build writes openswmm/_external_engine.py (python/openswmm/CMakeLists.txt);

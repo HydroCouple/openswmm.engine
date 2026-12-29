@@ -26,6 +26,9 @@
 
 #include "Hdf5PluginInfo.hpp"
 #include "Hdf5InputPlugin.hpp"
+#ifdef OPENSWMM_HAS_GEOPACKAGE
+#include "input/geopackage/GeoPackageOutputPlugin.hpp"
+#endif
 
 namespace openswmm::h5io {
 
@@ -35,6 +38,15 @@ IInputPlugin* Hdf5PluginInfo::create_input_plugin() const {
     // transiently per call and deletes it, so the engine's primary input
     // plugin is never disturbed.
     return new Hdf5InputPlugin();
+}
+
+// Contract: openswmm::h5io::Hdf5PluginInfo::create_output_plugin.
+IOutputPlugin* Hdf5PluginInfo::create_output_plugin() const {
+#ifdef OPENSWMM_HAS_GEOPACKAGE
+    return new gpkg::GeoPackageOutputPlugin(true);
+#else
+    return nullptr;
+#endif
 }
 
 } // namespace openswmm::h5io

@@ -331,6 +331,10 @@ ApplyReport applyPatchToInp(const std::string& inp_in, std::string_view text,
  */
 void exportInp(sqlite3* db, const std::string& ref, const std::string& inp_path);
 
+/// As exportInp(), into the HDF5 model @p path. An incomplete model is written as it is, and a
+/// history the file holds stays.
+void exportModel(sqlite3* db, const std::string& ref, const std::string& path);
+
 /**
  * @brief Record that a patch was applied in a revision, inside the caller's transaction.
  * @details A record of the patch in that revision already is kept: a series applied again from

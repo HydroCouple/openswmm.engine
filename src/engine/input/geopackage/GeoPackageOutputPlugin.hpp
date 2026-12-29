@@ -28,12 +28,13 @@
 #define OPENSWMM_GEOPACKAGE_OUTPUT_PLUGIN_HPP
 
 #include "GpkgUtils.hpp"
+#include "Hdf5Project.hpp"
 #include "ResultBlocks.hpp"
 #include "core/ControlRecorder.hpp"
 #include <openswmm/plugin_sdk/IOutputPlugin.hpp>
 #include <cstdint>
+#include <memory>
 #include <mutex>
-#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -53,8 +54,11 @@ class GeoPackageOutputPlugin : public IOutputPlugin, public ControlRecordSink {
 public:
     /**
      * @brief Create an unloaded output adapter with no open database.
+     * @param[in] hdf5 Keep the run's time series in an HDF5 file beside the project
+     *     (RunResultsFile.hpp); everything else about the run stays in the project. Given an .h5
+     *     path instead of a project, write that file alone.
      */
-    GeoPackageOutputPlugin() = default;
+    explicit GeoPackageOutputPlugin(bool hdf5 = false) : hdf5_(hdf5) {}
 
     /**
      * @brief Read the stored adapter lifecycle marker.
@@ -151,13 +155,17 @@ private:
     std::string error_msg_;
     std::string db_path_;
     std::string simulation_id_;
+    std::unique_ptr<Hdf5Project> project_; ///< The HDF5 project the run goes to, if it is one.
     DbPtr db_;
-    std::optional<ResultWriter> results_; ///< From prepare() to finalize().
+    bool hdf5_;          ///< Keep the time series in an HDF5 file.
+    bool alone_ = false; ///< No project: db_ is in memory and db_path_ is the results file.
+    std::unique_ptr<RunResultsBuffer> results_; ///< From prepare() to finalize().
     /// Where each variable of the optional series is in SimulationSnapshot::series.
     struct SeriesColumn {
         std::string type;
         int variable;
         std::size_t stride, offset;
+        std::vector<std::size_t> rows; ///< The declared object of each value; empty for all.
     };
     std::vector<SeriesColumn> series_;
 
@@ -187,6 +195,8 @@ private:
      * updates.
      */
     void flush_buffer();
+    /// Create the run's store of time series, and note it on the run's row.
+    void open_results(const SimulationContext& ctx, bool doubles);
     /**
      * @brief Resolve a cached exact-byte variable/object-type key.
      *

@@ -1191,7 +1191,8 @@ TEST(ContainerSave, AnOlderGeoPackageGivesUpItsTriangleKeysAndKeepsItsRows) {
             "  ON DELETE CASCADE ON UPDATE CASCADE);"
             "INSERT INTO mesh_2d_boundary_conditions SELECT * FROM bc_new;"
             "DROP TABLE bc_new;"
-            "CREATE INDEX idx_raingage_data ON raingage_data(simulation_id, gage_id, record_time);",
+            "CREATE INDEX idx_raingage_data ON raingage_data(simulation_id, gage_id, record_time);"
+            "CREATE INDEX idx_inflows_node ON inflows(simulation_id, node_id);",
             nullptr, nullptr, &error);
         const std::string message = error ? error : "";
         sqlite3_free(error);
@@ -1219,6 +1220,7 @@ TEST(ContainerSave, AnOlderGeoPackageGivesUpItsTriangleKeysAndKeepsItsRows) {
                   .find("BETWEEN 0 AND 3"),
               std::string::npos);
     EXPECT_EQ(scalar("SELECT count(*) FROM sqlite_master WHERE name='idx_raingage_data'"), "0");
+    EXPECT_EQ(scalar("SELECT count(*) FROM sqlite_master WHERE name='idx_inflows_node'"), "0");
     EXPECT_EQ(scalar("SELECT count(*) FROM sqlite_master WHERE name='idx_mesh2d_tc_node'"), "1");
     EXPECT_EQ(scalar("SELECT count(*) FROM sqlite_master WHERE type='table' AND name LIKE "
                      "'%\\_v1' ESCAPE '\\'"),

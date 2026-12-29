@@ -125,10 +125,8 @@ public:
 
     // --- capabilities -------------------------------------------------------
     //
-    // Only the model role is claimed today. Results and report plugins are
-    // designed in STRATEGY.md §7 but not built, and advertising a capability
-    // this plugin cannot honour would make swmm_model_write_with_plugin
-    // resolve and then fail at the call rather than at the lookup.
+    // The model, and the time series of a run of a GeoPackage project. Its
+    // summary goes to the project, so no report role is claimed.
 
     /**
      * @brief Report the plugin's has input metadata.
@@ -137,9 +135,15 @@ public:
     bool has_input() const noexcept override { return true; }
     /**
      * @brief Report the plugin's has output metadata.
-     * @return False: no simulation-result output plugin is provided.
+     * @return True in a build with GeoPackage: a run of a project can keep its results in HDF5.
      */
-    bool has_output() const noexcept override { return false; }
+    bool has_output() const noexcept override {
+#ifdef OPENSWMM_HAS_GEOPACKAGE
+        return true;
+#else
+        return false;
+#endif
+    }
     /**
      * @brief Report the plugin's has report metadata.
      * @return False: no report-generation plugin is provided.
@@ -155,7 +159,17 @@ public:
         const std::string desc = "OpenSWMM HDF5 model";
         const std::vector<std::string> patterns = {"*.h5", "*.hdf5"};
         const std::vector<std::string> mimes = {"application/x-hdf5"};
-        return {FileFilter{desc, patterns, PluginRole::INPUT_READ, mimes}};
+        std::vector<FileFilter> filters = {
+            FileFilter{desc, patterns, PluginRole::INPUT_READ, mimes}};
+        if (has_output()) {
+            filters.push_back(FileFilter{"GeoPackage project with HDF5 results",
+                                         {"*.gpkg"},
+                                         PluginRole::OUTPUT_WRITE,
+                                         {"application/geopackage+sqlite3"}});
+            filters.push_back(
+                FileFilter{"HDF5 results", {"*.h5"}, PluginRole::OUTPUT_WRITE, mimes});
+        }
+        return filters;
     }
 
     // --- factories ----------------------------------------------------------
@@ -167,6 +181,13 @@ public:
      * @throws std::bad_alloc Allocation fails. The metadata singleton is unchanged.
      */
     IInputPlugin* create_input_plugin() const override;
+
+    /**
+     * @brief Create a writer that records a run in a GeoPackage project and keeps its time series
+     * in an HDF5 file beside it, or writes only that file when given an .h5 path.
+     * @return Caller-owned writer; null in a build without GeoPackage.
+     */
+    IOutputPlugin* create_output_plugin() const override;
 
 private:
     /**

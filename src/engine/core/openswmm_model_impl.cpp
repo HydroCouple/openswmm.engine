@@ -351,7 +351,7 @@ int openswmm::preloadInputPlugin(SWMM_Engine engine, const char* plugin_id,
 }
 
 /// NONE, ALL or the names asked for a [REPORT] SERIES family, separated by commas.
-static std::string series_names(const openswmm::SimulationOptions& opt, const char* family) {
+static std::string series_names(const openswmm::SimulationOptions& opt, const std::string& family) {
     const auto asked = opt.rpt_series.find(family);
     if (asked == opt.rpt_series.end())
         return "NONE";
@@ -1189,6 +1189,15 @@ const char* const kStandardOptionKeys[] = {
     "RPT_STATS_COUNT",
     "RPT_SERIES_RDII",
     "RPT_SERIES_LANDUSES",
+    "RPT_SERIES_INFLOWS",
+    "RPT_SERIES_NODEBALANCE",
+    "RPT_SERIES_STORAGE",
+    "RPT_SERIES_SETTINGS",
+    "RPT_SERIES_REGIME",
+    "RPT_SERIES_LINKLOSSES",
+    "RPT_SERIES_LID",
+    "RPT_SERIES_INLETS",
+    "RPT_SERIES_SURFACE",
     "RPT_SUBCATCHMENTS",
     "RPT_NODES",
     "RPT_LINKS",
@@ -1368,10 +1377,8 @@ SWMM_ENGINE_API int swmm_options_get(SWMM_Engine engine, const char* key, char* 
         val = opt.rpt_link_steps ? "YES" : "NO";
     else if (k == "RPT_STATS_COUNT") // ALL or n (#41)
         val = opt.rpt_stats_count > 0 ? std::to_string(opt.rpt_stats_count) : "ALL";
-    else if (k == "RPT_SERIES_RDII")
-        val = series_names(opt, "RDII");
-    else if (k == "RPT_SERIES_LANDUSES")
-        val = series_names(opt, "LANDUSES");
+    else if (k.rfind("RPT_SERIES_", 0) == 0 && openswmm::isSeriesFamily(k.substr(11)))
+        val = series_names(opt, k.substr(11));
     else if (k == "RPT_SUBCATCHMENTS") {
         if (opt.rpt_subcatchments == 0)
             val = "NONE";
@@ -2027,7 +2034,7 @@ SWMM_ENGINE_API int swmm_options_set(SWMM_Engine engine, const char* key, const 
                         return SWMM_ERR_BADPARAM;
                     opt.rpt_stats_count = n;
                 }
-            } else if (k == "RPT_SERIES_RDII" || k == "RPT_SERIES_LANDUSES") {
+            } else if (k.rfind("RPT_SERIES_", 0) == 0 && openswmm::isSeriesFamily(k.substr(11))) {
                 int mode = 0;
                 std::vector<std::string> names;
                 parse_selector(mode, names);

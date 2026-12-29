@@ -109,10 +109,20 @@ typedef void* SWMM_Gpkg;
  * not a read-only open even when the caller intends only to query. Model/result APIs below read
  * those tables; observed-series APIs perform user writes.
  *
+ * An .h5 file a run wrote without a project ("org.hydrocouple.openswmm.plugins.hdf5" with an .h5
+ * path) opens too: its one run reads as a run of a GeoPackage does. The file is only read, so
+ * nothing written through the handle is kept.
+ *
+ * An .h5 model opens as a project, with its history and runs. The handle works on a database file
+ * beside it, "<path>-history", which goes when the last handle in the process closes; what a call
+ * changes is written into the .h5 before the call returns, or when the handle closes. A model
+ * saved into the .h5 meanwhile becomes the working copy at the next open. One process at a time
+ * can have it open.
+ *
  * @param[in] path Non-null NUL-terminated database path, borrowed for the call. An absent file may
- *     be created.
- * @return Caller-owned handle, or NULL for a null path or caught database/schema-open failure.
- *     Release with swmm_gpkg_close().
+ *     be created, except an .h5 file.
+ * @return Caller-owned handle, or NULL for a null path or caught database/schema-open failure;
+ *     swmm_gpkg_last_error(NULL) then says why. Release with swmm_gpkg_close().
  */
 SWMM_ENGINE_API SWMM_Gpkg swmm_gpkg_open(const char* path);
 
@@ -541,6 +551,23 @@ typedef struct SWMM_GpkgRunFacts {
  */
 SWMM_ENGINE_API int swmm_gpkg_run_facts(SWMM_Gpkg gpkg, const char* simulation_id,
                                         SWMM_GpkgRunFacts* out);
+
+/**
+ * @brief The 2D results a run kept beside its HDF5 results.
+ *
+ * Only a run with HDF5 results has such a file; the 2D results of any other are in the file the
+ * model's [2D_OPTIONS] OUTPUT_FILE names, which each run replaces.
+ *
+ * @param[in] gpkg Non-null live GeoPackage handle; caller serializes access.
+ * @param[in] simulation_id Non-null run ID.
+ * @param[out] buf Receives the UTF-8 path, NUL-terminated; empty when the run has no such file.
+ *     May be NULL with @p bufsz 0.
+ * @param[in] bufsz Size of @p buf in bytes.
+ * @return The path's length without the NUL, which may be @p bufsz or more (then @p buf is cut);
+ *     -1 for null arguments or a caught error.
+ */
+SWMM_ENGINE_API int swmm_gpkg_run_surface_file(SWMM_Gpkg gpkg, const char* simulation_id, char* buf,
+                                               int bufsz);
 
 /* =========================================================================
  * Read: Summary statistics

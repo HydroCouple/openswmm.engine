@@ -27,6 +27,7 @@
 #include "Hdf5InputPlugin.hpp"
 #include "Hdf5ModelWriter.hpp"
 #include "Hdf5Util.hpp"
+#include "io/Hdf5Mutex.hpp"
 #include "plugins/DefaultInputPlugin.hpp"
 #include "core/ContainerFolder.hpp"
 #include "core/SimulationContext.hpp"
@@ -52,6 +53,7 @@ int Hdf5InputPlugin::validate(const SimulationContext& /*ctx*/) {
 
 // Contract: openswmm::h5io::Hdf5InputPlugin::read.
 int Hdf5InputPlugin::read(const std::string& path, SimulationContext& ctx) {
+    const std::lock_guard<std::recursive_mutex> guard(io::resultHdf5Mutex());
     error_.clear();
     try {
         Handle file(H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT), Handle::Kind::File);
@@ -63,6 +65,12 @@ int Hdf5InputPlugin::read(const std::string& path, SimulationContext& ctx) {
             state_ = PluginState::ERROR;
             return 1;
         }
+        // A newer major version may mean something else by the same names.
+        std::string version;
+        if (read_attr(file.get(), "schema_version", version) &&
+            !same_major(version, kSchemaVersion))
+            throw std::runtime_error("This HDF5 model has format " + version +
+                                     "; this engine reads " + kSchemaVersion + ".");
         ctx.inp_file_path = path;
         ctx.gpkg_units_internal = false;
         DefaultInputPlugin parser;
@@ -119,6 +127,7 @@ int Hdf5InputPlugin::read(const std::string& path, SimulationContext& ctx) {
 
 // Contract: openswmm::h5io::Hdf5InputPlugin::write.
 int Hdf5InputPlugin::write(const std::string& path, const SimulationContext& ctx) {
+    const std::lock_guard<std::recursive_mutex> guard(io::resultHdf5Mutex());
     error_.clear();
     skipped_.clear();
     std::vector<std::string> warnings;

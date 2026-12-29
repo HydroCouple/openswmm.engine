@@ -451,7 +451,6 @@ CREATE TABLE IF NOT EXISTS inflows (
         REFERENCES nodes(simulation_id, node_id)
         ON DELETE CASCADE ON UPDATE CASCADE
 );
-CREATE INDEX IF NOT EXISTS idx_inflows_node ON inflows(simulation_id, node_id);
 
 -- Dry-weather flow ([DWF]) — one row per (node, constituent); up to 4 pattern
 -- names (monthly/daily/hourly/weekend). avg_value is ctx-native (not in the
@@ -471,7 +470,6 @@ CREATE TABLE IF NOT EXISTS dwf_inflows (
         REFERENCES nodes(simulation_id, node_id)
         ON DELETE CASCADE ON UPDATE CASCADE
 );
-CREATE INDEX IF NOT EXISTS idx_dwf_node ON dwf_inflows(simulation_id, node_id);
 
 )SQL";
 static_assert(sizeof(PART_A3_DDL) <= 16380, "MSVC C2026: split this DDL chunk");
@@ -1088,8 +1086,6 @@ CREATE TABLE IF NOT EXISTS hotstart_node_state (
         REFERENCES nodes(simulation_id, node_id)
         ON DELETE CASCADE ON UPDATE CASCADE
 );
-CREATE INDEX IF NOT EXISTS idx_hotstart_node_state_lookup
-    ON hotstart_node_state(simulation_id, slot_name, node_id);
 
 -- Per-link routing state.
 CREATE TABLE IF NOT EXISTS hotstart_link_state (
@@ -1111,8 +1107,6 @@ CREATE TABLE IF NOT EXISTS hotstart_link_state (
         REFERENCES links(simulation_id, link_id)
         ON DELETE CASCADE ON UPDATE CASCADE
 );
-CREATE INDEX IF NOT EXISTS idx_hotstart_link_state_lookup
-    ON hotstart_link_state(simulation_id, slot_name, link_id);
 
 -- Per-subcatchment hydrology state — runoff + infiltration (6-double) +
 -- groundwater zone + snowpack water-equivalent / free-water / ATI per
@@ -1138,8 +1132,6 @@ CREATE TABLE IF NOT EXISTS hotstart_subcatch_state (
         REFERENCES subcatchments(simulation_id, subcatch_id)
         ON DELETE CASCADE ON UPDATE CASCADE
 );
-CREATE INDEX IF NOT EXISTS idx_hotstart_subcatch_state_lookup
-    ON hotstart_subcatch_state(simulation_id, slot_name, subcatch_id);
 
 -- Water-quality state split by object kind so each row can FK into its
 -- owning state table and the model's pollutants. A polymorphic single
@@ -1634,6 +1626,11 @@ void create_schema(sqlite3* db) {
     // raingage_data's primary key already indexes these three columns; files written before
     // #347 carry a second, identical index.
     exec(db, "DROP INDEX IF EXISTS idx_raingage_data");
+    // The same for indexes on the leading columns of a table's own key, in older files.
+    for (const char* index :
+         {"idx_inflows_node", "idx_dwf_node", "idx_hotstart_node_state_lookup",
+          "idx_hotstart_link_state_lookup", "idx_hotstart_subcatch_state_lookup"})
+        exec(db, std::string("DROP INDEX IF EXISTS ") + index);
     // Older databases lack the newer hot-start columns. Their rows read back
     // as they were written: format AUTO (NULL), no subcatchment section, no
     // trailer, no residence times.

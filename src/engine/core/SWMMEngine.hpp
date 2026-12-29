@@ -99,6 +99,7 @@ class EngineSourceResultStream;
 #include <array>
 #include <atomic>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 
@@ -747,7 +748,8 @@ public:
      */
     const SimulationContext& context() const noexcept { return ctx_; }
     /// The optional series' values now, in display units, as ResultSeries::tables lays them out.
-    std::vector<double> resultSeriesValues() const;
+    /// @param f Weight of the latest routing step against the one before it, for the inflow parts.
+    std::vector<double> resultSeriesValues(double f = 1.0) const;
 
     /**
      * @brief Borrow this engine's LID solver.
@@ -1244,6 +1246,7 @@ private:
     DefaultOutputPlugin* binary_output_plugin_ = nullptr; // owned by PluginFactory
     /// Results [0] and report [1] have a selected plugin writer for this open.
     bool selected_writer_[2] = {false, false};
+    std::string hdf5_run_project_; ///< The project of a run with HDF5 results; else empty.
     /// Register plugin @p id as the results or report writer of this open, writing to @p target
     /// (relative to @p inp_path's folder; empty: @p inp_path with the writer's extension). False
     /// when the plugin is unknown, cannot write that role, or would overwrite a native input.
@@ -1818,6 +1821,12 @@ private:
 
     /// Set up the time series [REPORT] SERIES asks for (ctx_.result_series).
     void prepareResultSeries();
+    /// The series of the families that read the engine's arrays.
+    void addArraySeries(const std::map<std::string, std::vector<std::string>>& asked);
+    /// Keep the parts of the lateral inflow just summed, or zeros when nothing is routed.
+    void keepInflowParts(bool routed);
+    /// The values of one table addArraySeries() made.
+    void arraySeriesValues(const SeriesTable& table, double f, double* out) const;
     /// Take the RDII parts at this routing step and add them to their volumes and peaks.
     void stepRdiiSeries(double routing_secs, double dt_routing);
     /// The run's totals and peaks for the summary writers.

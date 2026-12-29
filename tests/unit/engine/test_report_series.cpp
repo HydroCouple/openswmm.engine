@@ -415,8 +415,271 @@ TEST(ReportSeries, TheRequestIsKeptWithTheModel) {
     }
 }
 
-// A node may name one unit hydrograph group on several rows: they are one part. The `.out` only,
-// as the GeoPackage model keeps one row for a node and group.
+/// The scenario fixture with what the other families report: two units of one LID control, a
+/// street inlet, a store that evaporates, leaks and treats, and a leaking conduit of two barrels.
+std::string otherModelText(const std::string& report, const std::string& units,
+                           const std::string& routing = "DYNWAVE") {
+    std::string model = modelText(report, units);
+    auto replace = [&](const std::string& from, const std::string& to) {
+        const auto at = model.find(from);
+        EXPECT_NE(at, std::string::npos) << from;
+        model.replace(at, from.size(), to);
+    };
+    for (std::size_t io; (io = model.find("\nIO_")) != std::string::npos;)
+        model.erase(io, model.find('\n', io + 1) - io);
+    const bool si = units == "LPS";
+    replace("FLOW_ROUTING         DYNWAVE", "FLOW_ROUTING         " + routing);
+    replace("CONSTANT   0.0", si ? "CONSTANT   5" : "CONSTANT   0.2");
+    replace("FUNCTIONAL  1000  0  0", "FUNCTIONAL  1000  0  0  0  1  3.0  0.5  0.2");
+    replace("C1       CIRCULAR  1.5    0      0      0      1",
+            "C1       CIRCULAR  1.5    0      0      0      2\n"
+            "C_ST1    STREET    StreetA\nC_ST2    STREET    StreetA");
+    replace("[CONDUITS]\n", "[CONDUITS]\nC_ST1 ST_UP ST_MID 50 0.016 0 0\n"
+                            "C_ST2 ST_MID OUT_ST 50 0.016 0 0\n");
+    replace("[JUNCTIONS]\n", "[JUNCTIONS]\nST_UP 100.0 1.0\nST_MID 99.5 1.0\n");
+    replace("[OUTFALLS]\n", "[OUTFALLS]\nOUT_ST 99.0 FREE NO\n");
+    replace("[DWF]\n", std::string("[DWF]\nST_UP FLOW ") + (si ? "50" : "2.0") + "\n");
+    replace("[CONTROLS]",
+            std::string("[LOSSES]\nC1 0 0 0 NO 0.5\n\n[STREETS]\n") +
+                "StreetA 20.0 0.5 4 0.016 0 0 1\n\n[INLETS]\nGrate1 GRATE 2.0 2.0 P_BAR-50\n\n"
+                "[INLET_USAGE]\nC_ST1 Grate1 J2 1 0 0 0 0 ON_GRADE\n\n"
+                "[TREATMENT]\nST1 TSS R=0.1*HRT\n\n[LID_CONTROLS]\nRG BC\n" +
+                (si ? "RG SURFACE 150 0 0.1 1 0\nRG SOIL 300 0.45 0.2 0.1 100 10 90\n"
+                      "RG STORAGE 300 0.75 5 0\nRG DRAIN 5 0.5 0 6\n"
+                    : "RG SURFACE 0.05 0 0.1 1 0\nRG SOIL 12 0.45 0.2 0.1 5 10 3.5\n"
+                      "RG STORAGE 6 0.75 0.05 0\nRG DRAIN 0.5 0.5 0 6\n") +
+                "\n[LID_USAGE]\n" +
+                (si ? "S2 RG 1 100 3 50 60 0\nS2 RG 2 40 3 50 20 0\n"
+                    : "S2 RG 1 1000 10 80 60 0\nS2 RG 2 400 10 80 20 0\n") +
+                "\n[CONTROLS]");
+    return model;
+}
+
+const char* const kOtherFamilies =
+    "SERIES INFLOWS ALL\nSERIES NODEBALANCE ALL\nSERIES STORAGE ALL\nSERIES SETTINGS ALL\n"
+    "SERIES REGIME ALL\nSERIES LINKLOSSES ALL\nSERIES LID ALL\nSERIES INLETS ALL\n"
+    "SERIES SURFACE ALL\n";
+
+// Every family against the arrays, the totals the run books, and the results already reported.
+TEST(ReportSeries, OtherFamiliesMatchTheRun) {
+    for (const std::string units : {"CFS", "LPS"}) {
+        SCOPED_TRACE(units);
+        const fs::path dir = caseDir("other_" + units);
+        int rc = SWMM_OK;
+        SWMM_Engine e = openModel(dir, otherModelText(kOtherFamilies, units), rc);
+        ASSERT_EQ(rc, SWMM_OK) << swmm_get_last_error_msg(e);
+        ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK) << swmm_get_last_error_msg(e);
+        ASSERT_EQ(swmm_engine_start(e, 1), SWMM_OK) << swmm_get_last_error_msg(e);
+        const auto& ctx = static_cast<SWMMEngine*>(e)->context();
+        const bool us = units == "CFS";
+        const double flow = us ? 1.0 : 28.317; // user flow of 1 cfs
+        const double inch = us ? 12.0 : 304.8; // user depth of 1 ft
+        const int count = swmm_result_series_count(e);
+        std::map<Key, int> column;
+        std::map<Key, std::string> unit;
+        for (int k = 0; k < count; ++k) {
+            SWMM_ResultSeries c{};
+            ASSERT_EQ(swmm_result_series_get(e, k, &c), SWMM_OK);
+            const Key key{c.object_type, c.object_id, c.sub_id ? c.sub_id : "", c.variable};
+            EXPECT_TRUE(column.emplace(key, k).second) << std::get<3>(key);
+            unit[key] = c.units;
+        }
+        // 7 nodes by 7 and 2; the store by 2 and 1; the pump by 2; 4 conduits by 2 and 2; 2 LID
+        // units by 8; an inlet by 4; 3 subcatchments by 2.
+        EXPECT_EQ(count, 7 * 9 + 3 + 2 + 4 * 4 + 2 * 8 + 4 + 3 * 2);
+        EXPECT_EQ(unit.at({"LID", "S2", "RG#1", "storage_depth"}), us ? "in" : "mm");
+        EXPECT_EQ(unit.at({"LID", "S2", "RG#2", "evaporation"}), us ? "in/hr" : "mm/hr");
+        EXPECT_EQ(unit.at({"NODE", "ST1", "", "exfiltration"}), units);
+
+        std::vector<double> now(static_cast<std::size_t>(count)), volume(now), peak(now);
+        auto at = [&](const Key& key) { return static_cast<std::size_t>(column.at(key)); };
+        const int st1 = ctx.node_names.find("ST1"), p1 = ctx.link_names.find("P1");
+        double elapsed = 0.0, before = 0.0;
+        while (rc == SWMM_OK) {
+            rc = swmm_engine_step(e, &elapsed);
+            if (elapsed <= 0.0)
+                break;
+            const double dt = (elapsed - before) * 86400.0;
+            before = elapsed;
+            ASSERT_EQ(swmm_result_series_values(e, now.data(), count), SWMM_OK);
+            for (std::size_t k = 0; k < now.size(); ++k) {
+                ASSERT_TRUE(std::isfinite(now[k])) << k;
+                volume[k] += now[k] * dt;
+                peak[k] = std::max(peak[k], std::abs(now[k]));
+            }
+            // The parts are the lateral inflow, before an inlet moves water between nodes.
+            for (const std::string node : {"J1", "ST1", "ST_UP"}) {
+                const auto i = static_cast<std::size_t>(ctx.node_names.find(node));
+                double sum = ctx.nodes.rdii_inflow[i] * flow;
+                for (const char* part :
+                     {"inflow_runoff", "inflow_groundwater", "inflow_external",
+                      "inflow_dry_weather", "inflow_interface", "inflow_lid_drain", "inflow_2d"})
+                    sum += now[at({"NODE", node, "", part})];
+                const double lateral = ctx.nodes.lat_flow[i] * flow;
+                ASSERT_NEAR(sum, lateral, 1e-9 * std::max(1.0, std::abs(lateral))) << node;
+            }
+            const auto s = static_cast<std::size_t>(st1);
+            ASSERT_NEAR(now[at({"NODE", "ST1", "", "evaporation"})] +
+                            now[at({"NODE", "ST1", "", "exfiltration"})],
+                        ctx.nodes.losses[s] * flow, 1e-9 * flow);
+            ASSERT_EQ(now[at({"LINK", "P1", "", "setting"})],
+                      ctx.links.setting[static_cast<std::size_t>(p1)]);
+        }
+        EXPECT_EQ(swmm_engine_end(e), SWMM_OK);
+        EXPECT_EQ(swmm_engine_report(e), SWMM_OK); // fills the totals read below
+
+        for (const Key& key :
+             {Key{"NODE", "J1", "", "inflow_runoff"}, Key{"NODE", "J1", "", "inflow_external"},
+              Key{"NODE", "J2", "", "inflow_dry_weather"}, Key{"NODE", "J1", "", "outflow"},
+              Key{"NODE", "J1", "", "inflow_lid_drain"}, Key{"NODE", "ST1", "", "residence_time"},
+              Key{"LINK", "C1", "", "froude"}, Key{"LINK", "C1", "", "seepage"},
+              Key{"LINK", "C_ST1", "", "evaporation"}, Key{"SUBCATCH", "S1", "", "runon"},
+              Key{"SUBCATCH", "S1", "", "ponded_depth"}, Key{"LID", "S2", "RG#1", "soil_moisture"}})
+            EXPECT_GT(peak[at(key)], 0.0) << std::get<1>(key) << " " << std::get<3>(key);
+
+        // Run totals: the LID units' and the inlet's.
+        const auto& solver = static_cast<SWMMEngine*>(e)->lid();
+        ASSERT_EQ(solver.usageOrder().size(), 2u);
+        for (const auto& [type, unit_index] : solver.usageOrder()) {
+            const auto& lid = solver.group(type);
+            const auto u = static_cast<std::size_t>(unit_index);
+            // The larger unit is the first in [LID_USAGE].
+            const double area = lid.area[u];
+            const std::string part = area > 900.0 ? "RG#1" : "RG#2"; // ft2
+            auto total = [&](const char* v) { return volume[at({"LID", "S2", part, v})]; };
+            const double tol = 0.01;
+            EXPECT_GT(lid.wb_drain_flow[u] + lid.wb_infil[u], 0.0);
+            EXPECT_NEAR(total("surface_outflow"), lid.wb_surf_flow[u] * area * flow,
+                        tol * lid.wb_surf_flow[u] * area * flow + 1e-9);
+            EXPECT_NEAR(total("drain_flow"), lid.wb_drain_flow[u] * area * flow,
+                        tol * lid.wb_drain_flow[u] * area * flow + 1e-9);
+            EXPECT_NEAR(total("infiltration") / 3600.0, lid.wb_infil[u] * inch,
+                        tol * lid.wb_infil[u] * inch + 1e-9);
+            EXPECT_NEAR(total("evaporation") / 3600.0, lid.wb_evap[u] * inch,
+                        tol * lid.wb_evap[u] * inch + 1e-9);
+        }
+        const auto& inlet = ctx.inlet_usages;
+        auto street = [&](const char* v) {
+            return volume[at({"INLET", "C_ST1", "Grate1", v})] / flow;
+        };
+        EXPECT_GT(inlet.stat_capture_vol[0], 0.0);
+        EXPECT_NEAR(street("captured_flow"), inlet.stat_capture_vol[0],
+                    1e-3 * inlet.stat_capture_vol[0]);
+        EXPECT_NEAR(street("bypass_flow"), inlet.stat_bypass_vol[0],
+                    1e-3 * inlet.stat_bypass_vol[0] + 1e-9);
+        swmm_engine_close(e);
+        swmm_engine_destroy(e);
+    }
+}
+
+// Kinematic wave computes neither a Froude number nor a flow class, so it reports none.
+TEST(ReportSeries, KinematicWaveHasNoRegime) {
+    const fs::path dir = caseDir("kinwave");
+    int rc = SWMM_OK;
+    SWMM_Engine e = openModel(
+        dir, otherModelText("SERIES REGIME ALL\nSERIES LINKLOSSES ALL\n", "CFS", "KINWAVE"), rc);
+    ASSERT_EQ(rc, SWMM_OK) << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK) << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_start(e, 1), SWMM_OK) << swmm_get_last_error_msg(e);
+    EXPECT_EQ(swmm_result_series_count(e), 4 * 2);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+}
+
+// At each report time the parts and the lateral inflow of the file are of the same moment, also
+// where steps do not end on it; a run without these families writes the same other results.
+TEST(ReportSeries, InflowPartsAddUpInTheFile) {
+    const fs::path dir = caseDir("inflow_file");
+    auto timed = [](const std::string& report) {
+        std::string model = otherModelText(report, "CFS");
+        const std::string step = "ROUTING_STEP         0:00:30";
+        model.replace(model.find(step), step.size(),
+                      "ROUTING_STEP 37\nVARIABLE_STEP 0.75\nIGNORE_RDII YES");
+        return model;
+    };
+    run(dir, timed("SERIES INFLOWS J1 ST_UP\nSERIES SETTINGS ALL\n"));
+    const OutFile out(dir / "model.out");
+    SWMM_Output o = swmm_output_open((dir / "model.out").string().c_str());
+    ASSERT_NE(o, nullptr);
+    ASSERT_GT(out.periods, 0);
+    for (const std::string node : {"J1", "ST_UP"}) {
+        int index = -1;
+        for (int n = 0; n < swmm_output_get_node_count(o); ++n)
+            if (node == swmm_output_get_node_id(o, n))
+                index = n;
+        std::vector<float> lateral(static_cast<std::size_t>(out.periods));
+        ASSERT_EQ(swmm_output_get_node_series(o, index, SWMM_OUT_NODE_LATERAL_INFLOW, 0,
+                                              out.periods - 1, lateral.data()),
+                  0);
+        std::vector<const std::vector<float>*> parts;
+        for (const char* part :
+             {"inflow_runoff", "inflow_groundwater", "inflow_external", "inflow_dry_weather",
+              "inflow_interface", "inflow_lid_drain", "inflow_2d"})
+            parts.push_back(&out.of({"NODE", node, "", part}));
+        expectSum(lateral, parts, node);
+    }
+    swmm_output_close(o);
+    EXPECT_EQ(out.series.count({"NODE", "J2", "", "inflow_runoff"}), 0u) << "not asked for";
+    EXPECT_EQ(out.series.count({"LINK", "C1", "", "setting"}), 0u) << "no rule moves it";
+
+    const fs::path plain = caseDir("inflow_file_plain");
+    run(plain, timed(""));
+    SWMM_Output a = swmm_output_open((dir / "model.out").string().c_str());
+    SWMM_Output b = swmm_output_open((plain / "model.out").string().c_str());
+    ASSERT_NE(b, nullptr);
+    EXPECT_EQ(swmm_output_column_count(b), 0);
+    std::vector<float> x(static_cast<std::size_t>(out.periods)), y(x);
+    for (int l = 0; l < swmm_output_get_link_count(b); ++l) {
+        ASSERT_EQ(
+            swmm_output_get_link_series(a, l, SWMM_OUT_LINK_FLOW, 0, out.periods - 1, x.data()), 0);
+        ASSERT_EQ(
+            swmm_output_get_link_series(b, l, SWMM_OUT_LINK_FLOW, 0, out.periods - 1, y.data()), 0);
+        EXPECT_EQ(x, y);
+    }
+    swmm_output_close(a);
+    swmm_output_close(b);
+}
+
+// A project file keeps a place for every reported object: the ones a family leaves out have no
+// value there, and the .out names only the ones it holds.
+TEST(ReportSeries, AProjectFileLeavesOtherObjectsEmpty) {
+    const fs::path dir = caseDir("other_project");
+    std::string model = otherModelText(kOtherFamilies, "CFS");
+    const std::string options = "[OPTIONS]\n";
+    model.insert(model.find(options) + options.size(), "IO_OUTPUT_WRITER " +
+                                                           std::string(kGeoPackagePlugin) +
+                                                           "\nIO_OUTPUT_PATH results.gpkg\n");
+    run(dir, model);
+    const OutFile out(dir / "model.out");
+    SWMM_Gpkg g = swmm_gpkg_open((dir / "results.gpkg").string().c_str());
+    ASSERT_NE(g, nullptr);
+    char id[128];
+    ASSERT_EQ(swmm_gpkg_simulation_id(g, 0, id, sizeof id), SWMM_GPKG_OK);
+    std::vector<double> times(96), values(96);
+    auto read = [&](const Key& key) {
+        const auto& [type, object, sub, variable] = key;
+        return swmm_gpkg_read_result_part_ts(g, id, type.c_str(), object.c_str(), sub.c_str(),
+                                             variable.c_str(), times.data(), values.data(), 96);
+    };
+    int compared = 0, wrong = 0;
+    for (const auto& [key, expected] : out.series) {
+        if (std::get<0>(key) == "SYSTEM" || std::get<3>(key) == "rdii_inflow")
+            continue;
+        ASSERT_EQ(read(key), 96) << std::get<0>(key) << " " << std::get<1>(key) << " "
+                                 << std::get<2>(key) << " " << std::get<3>(key);
+        for (std::size_t t = 0; t < 96; ++t, ++compared)
+            wrong += static_cast<float>(values[t]) != expected[t];
+    }
+    EXPECT_EQ(compared, 110 * 96);
+    EXPECT_EQ(wrong, 0);
+    // C1 is reported and no rule moves it.
+    EXPECT_EQ(out.series.count({"LINK", "C1", "", "setting"}), 0u);
+    const int steps = read({"LINK", "C1", "", "setting"});
+    for (int t = 0; t < steps; ++t)
+        EXPECT_TRUE(std::isnan(values[static_cast<std::size_t>(t)]));
+    swmm_gpkg_close(g);
+}
+
 TEST(ReportSeries, RepeatedAssignmentsAreOnePart) {
     const fs::path dir = caseDir("repeated");
     std::string model = modelText("SERIES RDII ALL\n");

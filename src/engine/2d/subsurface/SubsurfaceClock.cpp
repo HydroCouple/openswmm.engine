@@ -27,6 +27,11 @@ void SubsurfaceSolver::prepareClock(double epoch) {
         intake_front_.assign(state_.n_cells, {});
         intake_pond_.assign(state_.n_cells, 0.);
         intake_rate_.assign(state_.n_cells, -1.);
+        constexpr double first_yield = 1.0e-3; // until an update has shown how the table moves
+        table_speed_.resize(state_.n_cells);
+        for (int i = 0; i < state_.n_cells; ++i)
+            if (covers(i))
+                table_speed_[i] = state_.c_loss[i] * state_.hg[i] / state_.zs[i] / first_yield;
     }
     GwClockState state;
     state.dense.assign(state_.n_cells, -1);
@@ -794,7 +799,9 @@ double SubsurfaceSolver::clockAccuracyLimit(int i, unsigned char* largest) const
                    : l >= rest         ? GwClockTelemetry::kHeadLateral
                                        : GwClockTelemetry::kHeadBoundary;
     }
-    const double speed = std::max(incoming, outgoing) / (A * yield);
+    double speed = std::max(incoming, outgoing) / (A * yield);
+    if (options_.graded_layers && state_.c_loss[i] > 0.)
+        speed = std::max(speed, table_speed_[i]);
     return speed > 0 ? headAllowance(i) / speed : 1e30;
 }
 

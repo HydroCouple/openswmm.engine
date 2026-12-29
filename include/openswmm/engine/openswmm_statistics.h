@@ -663,9 +663,10 @@ SWMM_ENGINE_API int swmm_summary_labels_read(SWMM_Engine engine, int table, char
 
 /** @brief One optional series of a run. Strings belong to the engine, until the next start. */
 typedef struct SWMM_ResultSeries {
-    const char* object_type; /**< NODE, RDII, SUBCATCH or COVERAGE. */
-    const char* object_id;   /**< The node or subcatchment. */
-    const char* sub_id;   /**< Its unit hydrograph group or land use; NULL for the whole object. */
+    const char* object_type; /**< NODE, LINK, SUBCATCH, RDII, COVERAGE, LID or INLET. */
+    const char* object_id;   /**< The node, link or subcatchment. */
+    const char* sub_id;   /**< Its unit hydrograph group, land use, LID unit (control and number, as
+                               in RG#1) or inlet; NULL for the whole object. */
     const char* variable; /**< For example rdii_flow or washoff:TSS. */
     const char* units;    /**< Units of the values. */
 } SWMM_ResultSeries;
@@ -673,8 +674,8 @@ typedef struct SWMM_ResultSeries {
 /**
  * @brief Number of optional series the run writes.
  *
- * [REPORT] SERIES, or the option keys RPT_SERIES_RDII and RPT_SERIES_LANDUSES, ask for them; the
- * list is made when the run starts.
+ * [REPORT] SERIES, or the option key RPT_SERIES_ followed by the family, such as RPT_SERIES_RDII,
+ * asks for them; the list is made when the run starts.
  *
  * @param[in] engine Engine handle.
  * @return The count, 0 before the run starts or when it asks for none; -1 for a null handle.
@@ -693,8 +694,8 @@ SWMM_ENGINE_API int swmm_result_series_get(SWMM_Engine engine, int index, SWMM_R
 /**
  * @brief Read the present value of every optional series.
  *
- * RDII flows are those of the latest routing step; buildup and washoff those of the latest runoff
- * step, before LID units.
+ * Values of nodes, links and inlets are those of the latest routing step; those of subcatchments,
+ * land uses and LID units those of the latest runoff step, washoff before LID units.
  *
  * @param[in] engine Engine handle, after the run has started.
  * @param[out] values Caller-owned array of count doubles.

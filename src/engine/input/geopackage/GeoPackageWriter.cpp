@@ -35,6 +35,7 @@
 
 // 2D model definition (plain define-free data structs; reached at runtime
 // through ctx.twod_io — null in non-2D engine builds).
+#include "2d/data/AuthoredValues2D.hpp"
 #include "2d/data/MeshData.hpp"
 #include "2d/data/SolverOptions2D.hpp"
 #include "2d/input/SectionHandlers2D.hpp"
@@ -580,7 +581,10 @@ static void write_nodes(sqlite3* db, const SimulationContext& ctx, const std::st
                     raised ? ctx.nodes.full_depth_authored[ui] : safe_dbl(ctx.nodes.full_depth, i));
         bind_double(stmt.get(), 7, safe_dbl(ctx.nodes.init_depth, i));
         bind_double(stmt.get(), 8, safe_dbl(ctx.nodes.sur_depth, i));
-        bind_double(stmt.get(), 9, safe_dbl(ctx.nodes.ponded_area, i));
+        double ponded_area = safe_dbl(ctx.nodes.ponded_area, i);
+        if (const auto* kept = ctx.twod_io.authored; kept && ui < kept->ponded_area.size())
+            ponded_area = kept->ponded_area[ui].of(ponded_area);
+        bind_double(stmt.get(), 9, ponded_area);
         bind_double(stmt.get(), 14, safe_dbl(ctx.nodes.storage_area, i));
 
         const auto utag = static_cast<std::size_t>(i);
@@ -634,7 +638,11 @@ static void write_nodes(sqlite3* db, const SimulationContext& ctx, const std::st
             bind_text(of_stmt.get(), 2, name);
             bind_text(of_stmt.get(), 3,
                       outfall_type_str(r >= 0 ? O.bc_type[ur] : OutfallType::FREE));
-            bind_double(of_stmt.get(), 4, r >= 0 ? O.param[ur] : 0.0);
+            // A stage table is a position in the model's list, which another list order moves:
+            // its name is kept instead (write_model_supplement).
+            const bool table = r >= 0 && (O.bc_type[ur] == OutfallType::TIDAL ||
+                                          O.bc_type[ur] == OutfallType::TIMESERIES);
+            bind_double(of_stmt.get(), 4, table ? -1.0 : r >= 0 ? O.param[ur] : 0.0);
             bind_int(of_stmt.get(), 5, (r >= 0 && O.has_flap_gate[ur]) ? 1 : 0);
             const int rt = (r >= 0) ? O.route_to[ur] : -1; // subcatch index -> name
             bind_name(of_stmt.get(), 6,
@@ -2789,6 +2797,7 @@ static void write_options_2d(sqlite3* db, const SimulationContext& ctx, const st
     if (!ctx.twod_io.options)
         return;
     const auto& o = *ctx.twod_io.options;
+    const auto* authored = ctx.twod_io.authored;
 
     auto stmt = prepare(db, "INSERT INTO options (simulation_id, key, value) VALUES (?, ?, ?)");
     auto insert = [&](const char* key, const std::string& val) {
@@ -2813,9 +2822,11 @@ static void write_options_2d(sqlite3* db, const SimulationContext& ctx, const st
     insert("2D_VFR_MIN_WET_FRAC", fmt_g17(o.vfr_min_wet_frac));
     // Explicit-marcher configuration (the only 2D integrator).
     insert("2D_THETA", fmt_g17(o.theta));
-    insert("2D_CFL_NUMBER", fmt_g17(o.cfl_number));
+    insert("2D_CFL_NUMBER",
+           fmt_g17(authored ? authored->cfl_number.of(o.cfl_number) : o.cfl_number));
     insert("2D_H_MOVE", fmt_g17(o.h_move));
-    insert("2D_LTS_TIERS", std::to_string(o.lts_tiers));
+    insert("2D_LTS_TIERS",
+           std::to_string(authored ? authored->lts_tiers.of(o.lts_tiers) : o.lts_tiers));
     insert("2D_FROUDE_MAX", fmt_g17(o.froude_max));
     insert("2D_ADVECTION", o.advection ? "YES" : "NO");
     insert("2D_COUPLING_AREA", o.coupling_area_auto ? "AUTO" : "DEFAULT");
@@ -2986,15 +2997,21 @@ static void write_mesh_2d(sqlite3* db, const SimulationContext& ctx, const std::
     const double f =
         (opts && opts->mesh_scaled_to_si && opts->len_2d_to_1d > 0.0) ? opts->len_2d_to_1d : 1.0;
     const double f2 = f * f;
+    // Authored values where initialize() scaled the mesh: f alone does not return them exactly.
+    static const twoD::AuthoredValues2D kNone;
+    const auto& kept = f != 1.0 && ctx.twod_io.authored ? *ctx.twod_io.authored : kNone;
+    const auto vx = [&](int i) { return kept.vx.authored(i, mesh.vx[i], f); };
+    const auto vy = [&](int i) { return kept.vy.authored(i, mesh.vy[i], f); };
+    const auto vz = [&](int i) { return kept.vz.authored(i, mesh.vz[i], f); };
 
     const int nv = mesh.n_vertices();
     const int nt = mesh.n_triangles();
 
     // Layer bbox from actual (authored-unit) vertex extents.
-    double min_x = mesh.vx[0] * f, max_x = min_x;
-    double min_y = mesh.vy[0] * f, max_y = min_y;
+    double min_x = vx(0), max_x = min_x;
+    double min_y = vy(0), max_y = min_y;
     for (int i = 1; i < nv; ++i) {
-        const double x = mesh.vx[i] * f, y = mesh.vy[i] * f;
+        const double x = vx(i), y = vy(i);
         min_x = std::min(min_x, x);
         max_x = std::max(max_x, x);
         min_y = std::min(min_y, y);
@@ -3013,15 +3030,15 @@ static void write_mesh_2d(sqlite3* db, const SimulationContext& ctx, const std::
         for (int i = 0; i < nv; ++i) {
             sqlite3_reset(stmt.get());
             sqlite3_clear_bindings(stmt.get());
-            const double x = mesh.vx[i] * f;
-            const double y = mesh.vy[i] * f;
+            const double x = vx(i);
+            const double y = vy(i);
             bind_text(stmt.get(), 1, sim_id);
             bind_int(stmt.get(), 2, i);
             auto geom = encode_point(x, y, srs_id);
             bind_blob(stmt.get(), 3, geom.data(), static_cast<int>(geom.size()));
             bind_double(stmt.get(), 4, x);
             bind_double(stmt.get(), 5, y);
-            bind_double(stmt.get(), 6, mesh.vz[i] * f);
+            bind_double(stmt.get(), 6, vz(i));
             if (!mesh.vtag[i].empty())
                 bind_text(stmt.get(), 7, mesh.vtag[i]);
             else
@@ -3061,13 +3078,12 @@ static void write_mesh_2d(sqlite3* db, const SimulationContext& ctx, const std::
             bind_int(stmt.get(), 2, t);
             if (v[0] >= 0 && v[0] < nv && v[1] >= 0 && v[1] < nv && v[2] >= 0 && v[2] < nv) {
                 for (int k = 0; k < 3; ++k) {
-                    xs[static_cast<size_t>(k)] = mesh.vx[v[k]] * f;
-                    ys[static_cast<size_t>(k)] = mesh.vy[v[k]] * f;
+                    xs[static_cast<size_t>(k)] = vx(v[k]);
+                    ys[static_cast<size_t>(k)] = vy(v[k]);
                 }
                 auto geom = encode_polygon(xs, ys, srs_id);
                 bind_blob(stmt.get(), 3, geom.data(), static_cast<int>(geom.size()));
-                bind_double(stmt.get(), 9,
-                            (mesh.vz[v[0]] + mesh.vz[v[1]] + mesh.vz[v[2]]) / 3.0 * f);
+                bind_double(stmt.get(), 9, (vz(v[0]) + vz(v[1]) + vz(v[2])) / 3.0);
             } else {
                 bind_null(stmt.get(), 3);
                 bind_null(stmt.get(), 9);
@@ -3087,9 +3103,9 @@ static void write_mesh_2d(sqlite3* db, const SimulationContext& ctx, const std::
             else
                 bind_null(stmt.get(), 10);
             // Depth and elevation share the vertex datum: same units as z.
-            bind_double(stmt.get(), 11, mesh.tri_init_depth[t] * f);
+            bind_double(stmt.get(), 11, kept.tri_init_depth.authored(t, mesh.tri_init_depth[t], f));
             if (std::isfinite(mesh.tri_init_hgl[t]))
-                bind_double(stmt.get(), 12, mesh.tri_init_hgl[t] * f);
+                bind_double(stmt.get(), 12, kept.tri_init_hgl.authored(t, mesh.tri_init_hgl[t], f));
             else
                 bind_null(stmt.get(), 12);
             step_or_throw(db, stmt.get(), "mesh_2d_triangles insert failed");
@@ -3118,14 +3134,12 @@ static void write_mesh_2d(sqlite3* db, const SimulationContext& ctx, const std::
                 ok = ok && v[k] >= 0 && v[k] < nv;
             if (ok) {
                 for (int k = 0; k < 4; ++k) {
-                    xs[static_cast<size_t>(k)] = mesh.vx[v[k]] * f;
-                    ys[static_cast<size_t>(k)] = mesh.vy[v[k]] * f;
+                    xs[static_cast<size_t>(k)] = vx(v[k]);
+                    ys[static_cast<size_t>(k)] = vy(v[k]);
                 }
                 auto geom = encode_polygon(xs, ys, srs_id);
                 bind_blob(stmt.get(), 3, geom.data(), static_cast<int>(geom.size()));
-                bind_double(stmt.get(), 10,
-                            (mesh.vz[v[0]] + mesh.vz[v[1]] + mesh.vz[v[2]] + mesh.vz[v[3]]) / 4.0 *
-                                f);
+                bind_double(stmt.get(), 10, (vz(v[0]) + vz(v[1]) + vz(v[2]) + vz(v[3])) / 4.0);
             } else {
                 bind_null(stmt.get(), 3);
                 bind_null(stmt.get(), 10);
@@ -3143,9 +3157,9 @@ static void write_mesh_2d(sqlite3* db, const SimulationContext& ctx, const std::
                 bind_text(stmt.get(), 11, cn);
             else
                 bind_null(stmt.get(), 11);
-            bind_double(stmt.get(), 12, mesh.tri_init_depth[t] * f);
+            bind_double(stmt.get(), 12, kept.tri_init_depth.authored(t, mesh.tri_init_depth[t], f));
             if (std::isfinite(mesh.tri_init_hgl[t]))
-                bind_double(stmt.get(), 13, mesh.tri_init_hgl[t] * f);
+                bind_double(stmt.get(), 13, kept.tri_init_hgl.authored(t, mesh.tri_init_hgl[t], f));
             else
                 bind_null(stmt.get(), 13);
             step_or_throw(db, stmt.get(), "mesh_2d_quads insert failed");
@@ -3168,7 +3182,8 @@ static void write_mesh_2d(sqlite3* db, const SimulationContext& ctx, const std::
             bind_int(stmt.get(), 2, i);
             bind_text(stmt.get(), 3, cn);
             bind_double(stmt.get(), 4, mesh.vert_coupling_cd[i]);
-            bind_double(stmt.get(), 5, mesh.vert_coupling_area[i] * f2);
+            bind_double(stmt.get(), 5,
+                        kept.vert_coupling_area.authored(i, mesh.vert_coupling_area[i], f2));
             bind_int(stmt.get(), 6, mesh.vert_coupling_cd_set[i] != 0);
             bind_int(stmt.get(), 7, mesh.vert_coupling_area_set[i] != 0);
             step_or_throw(db, stmt.get(), "mesh_2d_vertex_coupling insert failed");
@@ -3189,17 +3204,19 @@ static void write_mesh_2d(sqlite3* db, const SimulationContext& ctx, const std::
             bind_int(stmt.get(), 2, t);
             bind_text(stmt.get(), 3, cn);
             bind_double(stmt.get(), 4, cd);
-            bind_double(stmt.get(), 5, area * f2);
+            bind_double(stmt.get(), 5, area);
             bind_int(stmt.get(), 6, cd_set);
             bind_int(stmt.get(), 7, area_set);
             step_or_throw(db, stmt.get(), "mesh_2d_triangle_coupling insert failed");
         };
         if (!mesh.tri_couplings.empty()) {
-            for (const auto& row : mesh.tri_couplings) {
+            for (std::size_t k = 0; k < mesh.tri_couplings.size(); ++k) {
+                const auto& row = mesh.tri_couplings[k];
                 const std::string cn = node_name_for(row.node_name, row.node);
                 if (cn.empty() || row.tri < 0 || row.tri >= nt)
                     continue;
-                insert_row(row.tri, cn, row.cd, row.area, row.cd_set, row.area_set);
+                insert_row(row.tri, cn, row.cd, kept.tri_couplings_area.authored(k, row.area, f2),
+                           row.cd_set, row.area_set);
             }
         } else {
             for (int t = 0; t < nt; ++t) {
@@ -3207,7 +3224,9 @@ static void write_mesh_2d(sqlite3* db, const SimulationContext& ctx, const std::
                     node_name_for(mesh.tri_coupled_node_name[t], mesh.tri_coupled_node[t]);
                 if (cn.empty())
                     continue;
-                insert_row(t, cn, mesh.tri_coupling_cd[t], mesh.tri_coupling_area[t], true, true);
+                insert_row(t, cn, mesh.tri_coupling_cd[t],
+                           kept.tri_coupling_area.authored(t, mesh.tri_coupling_area[t], f2), true,
+                           true);
             }
         }
     }

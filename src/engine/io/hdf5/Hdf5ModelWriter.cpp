@@ -25,6 +25,7 @@
  */
 
 #include "Hdf5ModelWriter.hpp"
+#include "Hdf5History.hpp"
 #include "Hdf5Util.hpp"
 #include "core/InpWriter.hpp"
 #include "core/ExternalInputs.hpp"
@@ -1219,6 +1220,12 @@ int write_model(const std::string& path, const SimulationContext& ctx_internal,
                 warnings->push_back("HDF5: cannot store the model's input files");
             return 1;
         }
+    }
+    // The file is written anew: the scenario history of the one it replaces comes with it.
+    if (!carry_history(path, file.get())) {
+        if (warnings)
+            warnings->push_back("HDF5: cannot keep the scenario history of '" + path + "'");
+        return 1;
     }
     if (H5Fflush(file.get(), H5F_SCOPE_GLOBAL) < 0) {
         if (warnings)

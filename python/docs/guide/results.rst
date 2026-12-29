@@ -105,6 +105,25 @@ degrees C. 2D species units come from the file's per-species metadata; they
 must not be inferred from the 1D convention. Unrecorded species raise
 ``KeyError``; they are not returned as zero concentrations.
 
+Optional series
+===============
+
+A run that asked for them with ``[REPORT] SERIES`` also keeps RDII by unit
+hydrograph group, buildup and washoff by land use, and other results:
+
+.. code-block:: python
+
+   with Results.open("model.out") as results:
+       print(results.rdii.parts)            # (("J1", "UH1"), ("J1", "UH2"))
+       flow = results.rdii["J1 UH2"].rdii_flow.read()
+       washoff = results.coverages.variables["washoff:TSS"].read()
+       froude = results.series("LINK")["C1"].froude.read()
+
+``series()`` takes ``RDII``, ``COVERAGE``, ``NODE``, ``LINK``, ``SUBCATCH``,
+``LID`` or ``INLET``. An ID is the object's name and its part's. A variable that
+a part does not have reads as NaN. The collection is empty for a run that asked
+for none, and for a live file until its run ends.
+
 Mesh and coordinate reference
 =============================
 

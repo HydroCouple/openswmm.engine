@@ -1185,6 +1185,48 @@ TEST(GeoPackageRunLifecycle, RunWritersKeepARunWithoutChangingTheModel) {
     EXPECT_GT(fs::file_size(dir / "flooding.out", ec), 0u) << ec.message();
 }
 
+#ifdef OPENSWMM_HAS_2D
+// A run of an unedited 2D model belongs to the revision that was committed. Preparing the run
+// converts a US mesh to meters, gives the coupled node a ponded area from the mesh and lowers
+// CFL_NUMBER and LTS_TIERS for the solver; the stored model keeps the values as they were written.
+TEST(GeoPackageRunLifecycle, ARunOfA2DModelUsesTheCommittedModel) {
+    for (const std::string units : {"CFS", "CMS"}) {
+        for (const std::string order : {"1", "2"}) {
+            SCOPED_TRACE(units + ", order " + order);
+            const fs::path dir = caseDir("mesh_run_" + units + "_order" + order);
+            const fs::path inp = writeModel(dir, "", "");
+            std::stringstream text;
+            text << std::ifstream(inp).rdbuf();
+            std::string model = text.str();
+            model.replace(model.find("FLOW_UNITS CFS"), 14, "FLOW_UNITS " + units);
+            model.replace(model.find("J1 10 5 0 0 0"), 13, "J1 10 5 0 0 35.7");
+            std::ofstream(inp) << model << "\n[2D_OPTIONS]\nRECONSTRUCTION_ORDER " << order
+                               << "\nORDER2_TIME_SCHEME RK2\n\n[2D_VERTICES]\n"
+                                  "0.1 0.3 15.7\n10.7 0.9 15.3\n10.1 10.3 15.1\n0.7 9.7 15.9\n\n"
+                                  "[2D_TRIANGLES]\n0 1 2 0.03 0.7\n0 2 3 0.03 0\n\n"
+                                  "[2D_INITIAL_HGL]\n2 16.1\n\n"
+                                  "[2D_VERTEX_NODE_MAP]\n3 J1 0.7 1.7\n";
+            const fs::path gpkg = dir / "project.gpkg";
+            ASSERT_EQ(openswmm::scn_test::saveAsGeoPackage(inp, gpkg, false), "");
+            scn::CommitResult base;
+            {
+                Db db(gpkg);
+                base = scn::commit(db.get(), "Base", kAda);
+                ASSERT_NE(db.scalar("SELECT count(*) FROM mesh_2d_triangles"), "0");
+            }
+            double volume = 0.0;
+            std::string why;
+            ASSERT_EQ(runWithReport(gpkg, kGeoPackagePlugin, &volume, &why, &gpkg), SWMM_OK) << why;
+            Db db(gpkg);
+            EXPECT_EQ(db.scalar("SELECT model_hash || '|' || revision_id FROM simulations WHERE "
+                                "status = 'completed'"),
+                      base.model_hash + "|" + base.revision_id);
+            EXPECT_EQ(db.scalar("SELECT count(*) FROM prov_revisions"), "1") << "no run-snapshot";
+        }
+    }
+}
+#endif
+
 // Run writers are refused before open, after start and for an unknown plugin, which leaves the
 // engine usable; a role the model already gives a writer keeps it, so the results are written
 // once; the next open forgets them.

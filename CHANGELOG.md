@@ -23,6 +23,13 @@ retroactive.
 
 ## [Unreleased]
 
+- **The `openswmm-gpu-omp` Python package ends with alpha 3.** It held the OpenMP compute plugin,
+  which measured slower than the engine's own OpenMP-threaded 2D solver at every mesh size tried
+  and which `BACKEND AUTO` never chose. `pip install openswmm` needs no replacement: a model with
+  `BACKEND OMP` or `FV_BACKEND OMP` runs on the CPU solver with a notice. Uninstall the old package
+  when upgrading, since it requires its own `openswmm` version. The engine archives keep the plugin,
+  and the Linux x86_64 and Windows wheels keep the CUDA one.
+
 - **GeoPackage results are smaller, and single precision by default.** A run's time series are
   stored as blocks of 128 objects by 64 report steps (schema 1.4.0) instead of one row per value,
   so a results file is close to the size of the `.out`. **They were doubles and are now single
@@ -241,19 +248,21 @@ retroactive.
 - **`[2D_AQUIFER_OPTIONS] SIGMA_LAYERS GRADED` and `MOVING` (`EQUAL` by default, #460).** Two new
   ways to share a SIGMA column between its layers. `GRADED` (20 layers, `TOP_LAYER` 1 cm) is thin at
   the ground and toward the water table; `MOVING` (8 layers) follows the wetting front and the water
-  table. On five one-column tests infiltration is within 1.3 % (`GRADED`) and 0.6 % (`MOVING`) of a
+  table. On five one-column tests infiltration is within 1.3 % (`GRADED`) and 1.5 % (`MOVING`) of a
   fine Richards solution, where eight equal layers are 26 % too low to 73 % too high. Changing a
   model to them can change its results a lot: on a 12 h storm on a 25,600-cell model, net
-  infiltration fell by 30 % with `MOVING`. While a fine soil drains fast, the water table can still
-  be off by up to 0.5 m (`GRADED`) or 0.9 m (`MOVING`) part of the way through. Neither supports
-  layered transport or ground heat. Results with `EQUAL` layers do not change by this.
+  infiltration fell by 30 % with `MOVING`. While a fine soil drains fast through a deep
+  loss, the water table can still be off by up to 0.5 m (`GRADED`) or 0.25 m (`MOVING`) part of the
+  way through. Neither supports layered transport or ground heat. Results with
+  `EQUAL` layers do not change by this.
 - **`[2D_AQUIFER_OPTIONS] GW_SOLVER IMPLICIT` (`CLOCK` by default, experimental, #460).** Advances all
   aquifer cells together over one shared step and solves the flow between them, and with node beds,
   implicitly. `GW_TOLERANCE` sets how closely it converges, and its longest step is 300 s unless
-  `GW_MAX_STEP` is given; at one-hour steps the net exchange with node beds came out reversed. On the
-  same model it used 1.6 times fewer processor cycles than the independent clock over 7.5 h and 1.86
-  times fewer over the 12 h storm. Layered soil needs `SIGMA_LAYERS MOVING`. It refuses aquifer
-  boundaries, groundwater sources, groundwater quality, ground heat and LID bed exchange.
+  `GW_MAX_STEP` is given; much longer steps can misstate the exchange with a node that fills and
+  empties within one step. On the same model it used 1.6 times fewer processor cycles than the
+  independent clock over 7.5 h and 1.7 times fewer over the 12 h storm. Layered soil needs
+  `SIGMA_LAYERS MOVING`. It refuses aquifer boundaries, groundwater sources, groundwater quality,
+  ground heat and LID bed exchange.
 - **Results change under `GW_CLOCK INDEPENDENT`: one tight or drained cell no longer paces the
   surface (#460).** A cell whose accuracy limit is close to the check margin keeps up to half that
   limit as its step instead of falling to its shortest one, and a water table within 1 cm of its bed

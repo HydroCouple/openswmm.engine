@@ -772,7 +772,10 @@ within three limits:
 - an accuracy limit: the time the cell's head takes to move by
   `GW_HEAD_TOLERANCE` (default 0.05) of \f$\max(h_g, 0.01\ \mathrm{m})\f$ at its
   current inflow or outflow, times `GW_BUDGET_FRACTION` (default 0.5), less
-  `GW_CHECK_MARGIN`.
+  `GW_CHECK_MARGIN`. A cell with a deep loss and `SIGMA_LAYERS` `GRADED` or
+  `MOVING` also uses the speed its table had over its last update: soil that has
+  just begun to drain gives far less water per metre than soil at rest, so its
+  table falls much faster than the flow alone suggests.
 
 `GW_CHECK_MARGIN` is how long a cell may wait for a check after a deadline
 that accuracy set. `AUTO`, the default, is the surface's `MAX_TIMESTEP`. With
@@ -922,6 +925,13 @@ run in parallel. The passes repeat until every column's intake from the
 saturated zone and its lateral inflow agree within `GW_TOLERANCE`. What remains
 is carried into the next step, so the water balance closes to round-off
 whatever the tolerance.
+
+Node beds exchange with their nodes at every routing step, not once per
+\f$\Delta t\f$: the flow uses the node's head at that moment and a table predicted
+from the exchange so far, and is limited by what the node can supply. Where the
+solved table changes the exchange, the difference is passed to the node during
+the next step. A node that fills and empties well within one step is therefore
+the case in which a long `GW_MAX_STEP` loses accuracy.
 
 The surface books infiltration during the step against an estimate of what the
 column can take, in which a wetting front fills the layers in turn. What the

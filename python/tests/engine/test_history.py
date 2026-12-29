@@ -1272,6 +1272,80 @@ class TestRunWriters(HistoryCase):
         self.assertFalse(history.status().dirty)
         self.assertTrue(os.path.getsize(os.path.join(d, "project.out")) > 0)
 
+    def test_a_run_keeps_its_series_in_hdf5(self):
+        from openswmm.engine import Solver
+        path = self.project()
+        results = os.path.splitext(path)[0] + ".results"
+        shutil.rmtree(results, ignore_errors=True)  # an earlier run of this test
+        d = artifact_dir(self)
+        geopackage = "org.hydrocouple.openswmm.plugins.geopackage"
+        hdf5 = "org.hydrocouple.openswmm.plugins.hdf5"
+        for writer in (geopackage, hdf5):
+            s = Solver(path, os.path.join(d, "project.rpt"), os.path.join(d, "project.out"),
+                       plugin_lib=geopackage)
+            s.open()
+            s.set_run_writers(writer, geopackage, path)
+            s.initialize()
+            s.start()
+            for _ in s.steps():
+                pass
+            s.end()
+            s.report()
+            s.close()
+        files = os.listdir(results)
+        self.assertEqual(len(files), 1)
+        gpkg, _ = self.open(path)
+        in_hdf5 = files[0][:-len(".h5")]
+        in_project, = [run for run in gpkg.simulation_ids() if run != in_hdf5]
+        for run in (in_project, in_hdf5):
+            self.assertGreater(len(gpkg.result_times(run)), 0)
+        self.assertEqual(list(gpkg.result_times(in_project)), list(gpkg.result_times(in_hdf5)))
+        self.assertIsNone(gpkg.run_surface_file(in_hdf5))  # the model has no mesh
+        nodes = gpkg.result_objects(in_project, "NODE")
+        self.assertEqual(gpkg.result_objects(in_hdf5, "NODE"), nodes)
+        last = len(gpkg.result_times(in_hdf5)) - 1
+        self.assertEqual(list(gpkg.read_result_step(in_project, "NODE", "depth", last)),
+                         list(gpkg.read_result_step(in_hdf5, "NODE", "depth", last)))
+        size = os.path.getsize(os.path.join(results, files[0]))
+        report = self.open(path)[1].export_project_check()
+        self.assertEqual((report.result_file_bytes, report.newest_result_file_bytes), (size, size))
+        with_files = os.path.join(d, "with_files")
+        without = os.path.join(d, "without_files")
+        for folder, kept in ((with_files, True), (without, False)):
+            shutil.rmtree(folder, ignore_errors=True)
+            os.makedirs(folder)
+            copy = os.path.join(folder, "copy.gpkg")
+            self.open(path)[1].export_project(copy, result_files=kept)
+            self.assertEqual(os.path.exists(os.path.join(folder, "copy.results")), kept)
+            self.assertIn(in_hdf5, self.open(copy)[0].simulation_ids())
+
+    def test_a_plain_run_writes_an_hdf5_file(self):
+        from openswmm.engine import Solver
+        d = artifact_dir(self)
+        model = os.path.join(d, "model.inp")
+        with open(model, "w") as f:
+            f.write("[OPTIONS]\nFLOW_UNITS CMS\nSTART_DATE 01/01/2026\nEND_DATE 01/02/2026\n"
+                    "REPORT_STEP 01:00:00\n\n[JUNCTIONS]\nJ1 0 5\n\n[OUTFALLS]\nO1 0 FREE\n\n"
+                    "[CONDUITS]\nC1 J1 O1 100 0.013 0 0\n\n[XSECTIONS]\nC1 CIRCULAR 1 0 0 0\n\n"
+                    "[INFLOWS]\nJ1 FLOW \"\" FLOW 1 1 0.2\n\n[REPORT]\nNODES ALL\nLINKS ALL\n")
+        results = os.path.join(d, "results.h5")
+        s = Solver(model, os.path.join(d, "model.rpt"), os.path.join(d, "model.out"))
+        s.open()
+        s.set_run_writers("org.hydrocouple.openswmm.plugins.hdf5", None, results)
+        s.initialize()
+        s.start()
+        for _ in s.steps():
+            pass
+        s.end()
+        s.report()
+        s.close()
+        gpkg, _ = self.open(results)
+        run, = gpkg.simulation_ids()
+        self.assertEqual(len(gpkg.result_times(run)), 24)
+        self.assertEqual([o[0] if isinstance(o, tuple) else o
+                          for o in gpkg.result_objects(run, "NODE")][:1], ["J1"])
+        self.assertGreater(max(gpkg.read_result_step(run, "NODE", "depth", 23)), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

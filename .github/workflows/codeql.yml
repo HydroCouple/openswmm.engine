@@ -5,14 +5,16 @@ permissions:
 
 on:
   push:
-    branches: [main, swmm6_rel]              # drop develop — covered by PR
+    branches: [main]
     paths: ['src/**', 'include/**', 'python/**', 'CMakeLists.txt', 'vcpkg.json']
   pull_request:
     branches: [main]
     paths: ['src/**', 'include/**', 'python/**', 'CMakeLists.txt', 'vcpkg.json']
   schedule: [{ cron: "0 6 * * 1" }]
   workflow_dispatch:
-    
+  # Deployment calls this for a pull request that carries the label full-ci.
+  workflow_call:
+
 env:
   VCPKG_ROOT: ${{ github.workspace }}/vcpkg
   VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"

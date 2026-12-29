@@ -135,7 +135,10 @@ template <class F> int guarded(SWMM_Gpkg g, F&& call) {
         return SWMM_SCN_ERR;
     }
     try {
-        return call(h->db.get());
+        const int code = call(h->db.get());
+        if (h->project)
+            h->project->store();
+        return code;
     } catch (const scn::HistoryError& e) {
         h->error_msg = e.what();
         return codeOf(e.code());
@@ -1502,8 +1505,17 @@ SWMM_ENGINE_API int swmm_scn_export_project_summary(SWMM_ScnExportReport report,
     if (!report || !out)
         return SWMM_SCN_ERR_INVALID;
     const scn::ExportReport& r = static_cast<ExportList*>(report)->report;
-    *out = {r.scenarios,     r.milestones, r.revisions,       r.runs, r.newest_runs, r.model_bytes,
-            r.history_bytes, r.run_bytes,  r.newest_run_bytes};
+    *out = {r.scenarios,
+            r.milestones,
+            r.revisions,
+            r.runs,
+            r.newest_runs,
+            r.model_bytes,
+            r.history_bytes,
+            r.run_bytes,
+            r.newest_run_bytes,
+            r.result_file_bytes,
+            r.newest_result_file_bytes};
     return SWMM_SCN_OK;
 }
 
@@ -1534,7 +1546,21 @@ SWMM_ENGINE_API int swmm_scn_export_project(SWMM_Gpkg g, const char* path,
         scn::ExportOptions o;
         o.history = !opt || opt->without_history == 0;
         o.runs = static_cast<scn::ExportRuns>(runs);
-        scn::exportProject(db, path, o);
+        o.result_files = !opt || opt->without_result_files == 0;
+        if (!std::string(path).ends_with(".h5")) {
+            scn::exportProject(db, path, o);
+            return SWMM_SCN_OK;
+        }
+        // Export the working file of the new project, then write the project from it.
+        const std::string working = std::string(path) + gpkg::kWorkingSuffix;
+        scn::exportProject(db, working, o);
+        const std::unique_ptr<const std::string, void (*)(const std::string*)> made(
+            &working, [](const std::string* file) {
+                std::error_code ec;
+                for (const char* suffix : {"", "-wal", "-shm"})
+                    std::filesystem::remove(io::utf8_path(*file + suffix), ec);
+            });
+        gpkg::writeHdf5Project(working, path);
         return SWMM_SCN_OK;
     });
 }
@@ -1591,7 +1617,10 @@ SWMM_ENGINE_API int swmm_scn_export_inp(SWMM_Gpkg g, const char* ref, const char
     if (!inp_path || !*inp_path)
         return SWMM_SCN_ERR_INVALID;
     return guarded(g, [&](sqlite3* db) {
-        scn::exportInp(db, text(ref), inp_path);
+        if (std::string(inp_path).ends_with(".h5"))
+            scn::exportModel(db, text(ref), inp_path);
+        else
+            scn::exportInp(db, text(ref), inp_path);
         return SWMM_SCN_OK;
     });
 }

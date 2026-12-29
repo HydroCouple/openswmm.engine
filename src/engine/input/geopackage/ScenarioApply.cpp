@@ -2647,7 +2647,9 @@ ApplyReport applyPatchToInp(const std::string& inp_in, std::string_view text,
     return report;
 }
 
-void exportInp(sqlite3* db, const std::string& ref, const std::string& inp_path) {
+/// Write a revision's model, or the working copy's, with the writer of a plugin; NULL for .inp.
+static void writeRevision(sqlite3* db, const std::string& ref, const std::string& path,
+                          const char* plugin) {
     // The reference first: one that names nothing writes nothing.
     std::string partition = kWorkingCopy;
     if (!ref.empty()) {
@@ -2664,14 +2666,24 @@ void exportInp(sqlite3* db, const std::string& ref, const std::string& inp_path)
     // The model's input files are restored into a folder of the export's own, not the working
     // copy's <project>.resources: the written .inp takes copies beside itself, and the folder goes
     // when the export is done.
-    const UnpackFolder unpack(inp_path, ".unpack");
+    const UnpackFolder unpack(path, ".unpack");
     EngineHandle h;
+    if (plugin)
+        swmm_engine_set_lenient_open(h.e, 1);
     int rc = openPartition(h, file, partition, unpack);
     if (rc != SWMM_OK)
         throw HistoryError(Error::Invalid, "the model cannot be read: " + h.why(rc));
-    rc = swmm_model_write(h.e, inp_path.c_str());
+    rc = swmm_model_write_with_plugin(h.e, path.c_str(), plugin);
     if (rc != SWMM_OK)
         throw HistoryError(Error::Invalid, "the model cannot be written: " + h.why(rc));
+}
+
+void exportInp(sqlite3* db, const std::string& ref, const std::string& inp_path) {
+    writeRevision(db, ref, inp_path, nullptr);
+}
+
+void exportModel(sqlite3* db, const std::string& ref, const std::string& path) {
+    writeRevision(db, ref, path, "org.hydrocouple.openswmm.plugins.hdf5");
 }
 
 void recordAppliedPatch(sqlite3* db, const PatchHeader& h, const std::string& revision_id,

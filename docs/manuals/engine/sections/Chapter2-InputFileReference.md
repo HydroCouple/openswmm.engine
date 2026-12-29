@@ -295,6 +295,15 @@ NODES                ALL / NONE / &lt;list of node names&gt;
 LINKS                ALL / NONE / &lt;list of link names&gt;
 SERIES RDII         ALL / NONE / &lt;list of node names&gt;
 SERIES LANDUSES    ALL / NONE / &lt;list of subcatchment names&gt;
+SERIES INFLOWS      ALL / NONE / &lt;list of node names&gt;
+SERIES NODEBALANCE ALL / NONE / &lt;list of node names&gt;
+SERIES STORAGE      ALL / NONE / &lt;list of storage node names&gt;
+SERIES SETTINGS     ALL / NONE / &lt;list of link names&gt;
+SERIES REGIME       ALL / NONE / &lt;list of conduit names&gt;
+SERIES LINKLOSSES  ALL / NONE / &lt;list of conduit names&gt;
+SERIES LID          ALL / NONE / &lt;list of subcatchment names&gt;
+SERIES INLETS       ALL / NONE / &lt;list of conduit or node names&gt;
+SERIES SURFACE      ALL / NONE / &lt;list of subcatchment names&gt;
 
 Remarks:
 Setting DISABLED to YES disables all reporting (except for error and warning messages) regardless of what other reporting options are chosen.  The default is NO.
@@ -309,6 +318,17 @@ NODES gives a list of nodes whose results are to be reported. The default is NON
 LINKS gives a list of links whose results are to be reported. The default is NONE.
 The SUBCATCHMENTS, NODES, LINKS and SERIES lines can be repeated multiple times.
 SERIES (OpenSWMM extension) adds optional time series to the binary output file and to results stored in a GeoPackage. Without the line neither file changes. RDII gives the RDII inflow of every reported node and, for the nodes named, the part from each unit hydrograph group and its short-, medium- and long-term responses. LANDUSES gives each reported subcatchment's pollutant buildup and washoff loads and, for the subcatchments named, the buildup and washoff of each land use in [COVERAGES]. Washoff is what leaves the land surface, before any LID unit; the load a subcatchment receives with rainfall and run-on is reported apart (ponded_load), as no land use gives it. Values are those of the latest routing step (RDII) or runoff step (LANDUSES) at each report time, and are not averaged by AVERAGES. A named object must also be a reported one. A family the model has no data for, or that IGNORE_RDII, IGNORE_QUALITY or a used runoff interface file turns off, adds nothing. EPA SWMM 5 stops at the line with ERROR 205, and a file written for it omits the line. Earlier programs read an output file with these series as before and do not see them.
+The other SERIES families give values the engine works out at every step, for the objects named. A flow is in the flow units of the model, and a value is that of the latest routing step for a node, link or inlet and of the latest runoff step for a subcatchment or LID unit, except as noted.
+- INFLOWS: the parts of a node's lateral inflow from runoff, groundwater, external inflows, dry weather flow, a routing interface file, LID drains and the 2D surface (inflow_runoff, inflow_groundwater, inflow_external, inflow_dry_weather, inflow_interface, inflow_lid_drain, inflow_2d). They are taken at the report time as the lateral inflow is, so that with the RDII inflow, any inflow set by a program and what street inlets move they make up the lateral inflow.
+- NODEBALANCE: the outflow of a node, which includes its losses, and the losses (evaporation and exfiltration).
+- STORAGE: the evaporation and exfiltration of a storage node, and its residence time in hours where treatment or a reaction uses it.
+- SETTINGS: the setting and target setting of pumps, orifices, weirs, outlets and the conduits a control rule can close.
+- REGIME: the Froude number of a conduit and its flow class: 0 dry, 1 upstream end dry, 2 downstream end dry, 3 subcritical, 4 supercritical, 5 upstream critical, 6 downstream critical. Only DYNWAVE and FV routing compute them; under the others it adds nothing.
+- LINKLOSSES: the evaporation and seepage of a conduit, for all its barrels.
+- LID: for each LID unit, named by its control and its number in the subcatchment (RG#1), the water depth on its surface, in its pavement and in its storage layer, the moisture of its soil, its surface outflow, drain flow, evaporation and infiltration.
+- INLETS: the approach, captured and bypassed flow of a street inlet and its backflow.
+- SURFACE: the depth of water ponded on the part of a subcatchment without LID units, and its run-on.
+A family adds nothing to a model without its objects. INFLOWS to INLETS need flow routing, and LID and SURFACE add nothing when a runoff interface file is used.
 A key that begins with one of these keys is that key (`NODESZ` is NODES), and any other key is ERROR 205, as in SWMM 5. The SWMM 5.0 line `LID Name Subcatch Fname` is such a key: EPA SWMM 5.2 and this engine refuse it, and a LID unit's report file is named in [LID_USAGE]. A name in the lists that is not an object of the model is WARNING 109 and is ignored, where SWMM 5 stops with ERROR 209.
 ### Section: [FILES] {#engine_manual_sect_FILES}
 

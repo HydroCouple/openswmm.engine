@@ -237,7 +237,7 @@ from ._massbalance import MassBalance
 from ._statistics import Statistics
 from ._output_reader import OutputReader, ReportSeries
 from ._output2d import Output2DReader
-from ._results import Results, ResultField, SeriesField, SurfaceField, SurfaceResults, ResultMesh
+from ._results import Results, ResultField, SeriesField, PartCollection, SurfaceField, SurfaceResults, ResultMesh
 from ._capabilities import capabilities
 
 # =============================================================================
@@ -387,7 +387,7 @@ __all__ = [
     "Aquifers", "Snowpacks",
     # --- Simulation state & I/O ---
     "HotStart", "RestartSettings", "inspect_restart_file", "probe_restart_file", "MassBalance", "Statistics", "OutputReader", "ReportSeries", "Output2DReader",
-    "Results", "ResultField", "SeriesField", "SurfaceField", "SurfaceResults", "ResultMesh",
+    "Results", "ResultField", "SeriesField", "PartCollection", "SurfaceField", "SurfaceResults", "ResultMesh",
     "capabilities",
     # --- Hydrology, water quality, and time-varying inputs ---
     "Pollutants", "Quality", "Tables", "Patterns", "Inflows", "Controls", "Forcing",

@@ -10,15 +10,23 @@
  */
 
 #include "ResultBlocks.hpp"
+#include "GeoPackageSchema.hpp"
+#include "core/FileIO.hpp"
 #include "core/ResultSeries.hpp"
+#include "core/RunResultsFile.hpp"
+#include "core/UnitConversion.hpp"
 
 #include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <iterator>
 #include <limits>
+#include <memory>
 #include <optional>
+#include <set>
 #include <utility>
 
 namespace openswmm::gpkg {
@@ -121,6 +129,26 @@ std::string firstRowObject(sqlite3* db, const std::string& run, const std::strin
                : std::string();
 }
 
+/// The name of a variable; empty for one the catalog does not have.
+std::string variableName(sqlite3* db, int variable) {
+    auto s = prepare(db, "SELECT name FROM variables WHERE variable_id = ?1");
+    bind_int(s.get(), 1, variable);
+    return sqlite3_step(s.get()) == SQLITE_ROW ? column_text(s.get(), 0) : std::string();
+}
+
+/// A run's HDF5 results; null for a run that keeps its series in the project.
+std::unique_ptr<RunResultsSource> resultsOf(sqlite3* db, const std::string& run) {
+    const std::string path = resultsFileOf(db, run);
+    if (path.empty())
+        return nullptr;
+#ifdef OPENSWMM_HAS_HDF5_MODEL
+    return openRunResults(path);
+#else
+    throw GpkgError("the results of " + run + " are in " + path +
+                    ", which this build cannot read: it has no HDF5");
+#endif
+}
+
 int readRows(sqlite3* db, const std::string& run, const std::string& type,
              const std::string& object, int variable, double* times, double* values, int capacity) {
     auto s = prepare(db, "SELECT elapsed_time, value FROM result_timeseries "
@@ -182,50 +210,6 @@ void ResultWriter::objects(const std::string& type, const std::vector<std::strin
     groups_[type].indexes = std::move(indexes);
 }
 
-void ResultWriter::beginStep(double time) {
-    times_.push_back(time);
-}
-
-double* ResultWriter::rowsFor(Group& group, int variable) {
-    const std::size_t n = group.indexes.size(), before = (times_.size() - 1) * n;
-    auto& kept = group.variables[variable];
-    // Steps that did not have the variable hold no value.
-    kept.resize(before, kNone);
-    kept.resize(before + n);
-    return kept.data() + before;
-}
-
-void ResultWriter::putRows(const std::string& type, int variable, const std::vector<double>& values,
-                           std::size_t stride, std::size_t offset) {
-    const auto group = groups_.find(type);
-    if (variable < 0 || group == groups_.end())
-        return;
-    const std::size_t n = group->second.indexes.size();
-    if ((n - 1) * stride + offset >= values.size())
-        return;
-    double* out = rowsFor(group->second, variable);
-    const double* in = values.data() + offset;
-    for (std::size_t i = 0; i < n; ++i)
-        out[i] = in[i * stride];
-}
-
-void ResultWriter::put(const std::string& type, int variable, const std::vector<double>& values,
-                       std::size_t stride, std::size_t offset) {
-    const auto group = groups_.find(type);
-    if (variable < 0 || group == groups_.end())
-        return;
-    const auto& indexes = group->second.indexes;
-    // The indexes rise, so the last is the largest.
-    if (indexes.back() * stride + offset >= values.size())
-        return;
-    const std::size_t n = indexes.size();
-    double* out = rowsFor(group->second, variable);
-    const std::size_t* index = indexes.data();
-    const double* in = values.data() + offset;
-    for (std::size_t i = 0; i < n; ++i)
-        out[i] = in[index[i] * stride];
-}
-
 bool ResultWriter::due() const {
     return times_.size() >= kBlockSteps ||
            (times_.size() > steps_kept_ && Clock::now() - written_at_ >= wait_);
@@ -280,11 +264,8 @@ void ResultWriter::write() {
     steps_kept_ = times_.size();
     if (times_.size() >= kBlockSteps) {
         first_step_ += times_.size();
-        times_.clear();
         steps_kept_ = 0;
-        for (auto& [type, group] : groups_)
-            for (auto& [variable, kept] : group.variables)
-                kept.clear();
+        clearSteps();
     }
     written_at_ = Clock::now();
     wait_ = std::max(kShortestWait, kWaitPerWrite * (written_at_ - start));
@@ -318,6 +299,104 @@ void registerSeriesVariables(sqlite3* db, const ResultSeries& series) {
             }
 }
 
+std::string resultsFileOf(sqlite3* db, const std::string& simulation_id) {
+    // A file no engine with HDF5 results has written to lacks the columns.
+    sqlite3_stmt* raw = nullptr;
+    if (sqlite3_prepare_v2(db,
+                           "SELECT results_path FROM simulations WHERE simulation_id = ?1 AND "
+                           "results_store = 'hdf5'",
+                           -1, &raw, nullptr) != SQLITE_OK)
+        return {};
+    const StmtPtr s(raw);
+    bind_text(s.get(), 1, simulation_id);
+    if (sqlite3_step(s.get()) != SQLITE_ROW)
+        return {};
+    // A database in memory stands for a results file without a project (openResultsFile()).
+    const std::string project = sqlite3_db_filename(db, "main");
+    if (project.empty())
+        return column_text(s.get(), 0);
+    // The project may come from someone else, and prune deletes this file.
+    const auto path = io::utf8_path(column_text(s.get(), 0));
+    if (path.has_root_path() || std::distance(path.begin(), path.end()) != 2 ||
+        path.parent_path().extension() != ".results" || path.extension() != ".h5")
+        throw GpkgError("run " + simulation_id +
+                        " names a results file outside its project's "
+                        "results folder: " +
+                        io::path_utf8(path));
+    return io::path_utf8(io::utf8_path(project).parent_path() / path);
+}
+
+DbPtr openResultsFile(const std::string& path) {
+#ifdef OPENSWMM_HAS_HDF5_MODEL
+    const auto results = openRunResults(path);
+    DbPtr db = open_database(":memory:");
+    create_schema(db.get());
+    populate_default_variables(db.get());
+    const std::string run = results->attribute("run_id");
+    auto s = prepare(db.get(), "INSERT INTO simulations (simulation_id, name, status, "
+                               "engine_version, results_store, results_path, created_at) "
+                               "VALUES (?1, ?1, ?2, ?3, 'hdf5', ?4, ?5)");
+    bind_text(s.get(), 1, run);
+    bind_text(s.get(), 2, results->attribute("status"));
+    bind_text(s.get(), 3, results->attribute("engine_version"));
+    bind_text(s.get(), 4, path);
+    bind_text(s.get(), 5, results->attribute("created_at"));
+    checked_model_step(db.get(), s.get());
+    std::string flow;
+    for (int code = 0; code <= 5; ++code)
+        if (results->attribute("flow_units") == ucf::flowUnitsName(code))
+            flow = std::to_string(code);
+    s = prepare(db.get(), "INSERT INTO options (simulation_id, key, value) VALUES (?1, ?2, ?3)");
+    for (const auto& [key, value] :
+         {std::pair<const char*, std::string>{"START_DATE", results->attribute("start_date")},
+          {"END_DATE", results->attribute("end_date")},
+          {"REPORT_STEP", results->attribute("report_step")},
+          {"FLOW_UNITS", flow}}) {
+        if (value.empty())
+            continue;
+        sqlite3_reset(s.get());
+        bind_text(s.get(), 1, run);
+        bind_text(s.get(), 2, key);
+        bind_text(s.get(), 3, value);
+        checked_model_step(db.get(), s.get());
+    }
+    // The run's species and optional series are not in the default catalog.
+    s = prepare(db.get(), "INSERT OR IGNORE INTO variables (name, object_type, category, units, "
+                          "units_us) VALUES (?1, ?2, ?3, ?4, ?4)");
+    for (const char* type : {"NODE", "LINK", "SUBCATCH", "SYSTEM", "RDII", "COVERAGE"})
+        for (const auto& v : results->variables(type)) {
+            sqlite3_reset(s.get());
+            bind_text(s.get(), 1, v.name);
+            bind_text(s.get(), 2, type);
+            bind_text(s.get(), 3, v.category);
+            bind_text(s.get(), 4, v.units);
+            checked_model_step(db.get(), s.get());
+        }
+    return db;
+#else
+    throw GpkgError("this build cannot read " + path + ": it has no HDF5");
+#endif
+}
+
+std::vector<std::string> runFilesOf(sqlite3* db, const std::string& simulation_id) {
+    std::vector<std::string> files;
+    if (const std::string file = resultsFileOf(db, simulation_id); !file.empty())
+        for (const std::string& each : {file, surfaceFileFor(file)})
+            if (std::error_code ec; std::filesystem::exists(io::utf8_path(each), ec))
+                files.push_back(each);
+    return files;
+}
+
+long long runFilesBytes(sqlite3* db, const std::string& simulation_id) {
+    long long bytes = 0;
+    for (const std::string& file : runFilesOf(db, simulation_id)) {
+        std::error_code ec;
+        if (const auto size = std::filesystem::file_size(io::utf8_path(file), ec); !ec)
+            bytes += static_cast<long long>(size);
+    }
+    return bytes;
+}
+
 void deleteResults(sqlite3* db, const std::string& simulation_id) {
     // The other tables follow result_runs by their foreign keys.
     for (const char* table : {"result_runs", "result_timeseries"}) {
@@ -333,6 +412,12 @@ void deleteResults(sqlite3* db, const std::string& simulation_id) {
 
 std::vector<ResultObject> resultObjects(sqlite3* db, const std::string& run,
                                         const std::string& type) {
+    if (const auto file = resultsOf(db, run)) {
+        std::vector<ResultObject> held;
+        for (const auto& [id, part] : file->objects(type))
+            held.push_back({id, part});
+        return held;
+    }
     std::vector<ResultObject> out;
     if (const auto layout = layoutOf(db, run)) {
         auto s = prepare(db, "SELECT object_id, sub_id FROM result_objects WHERE run_key = ?1 AND "
@@ -351,6 +436,21 @@ std::vector<ResultObject> resultObjects(sqlite3* db, const std::string& run,
 
 std::vector<ResultVariable> resultVariables(sqlite3* db, const std::string& run,
                                             const std::string& type) {
+    if (const auto file = resultsOf(db, run)) {
+        std::set<std::string> names;
+        for (const auto& v : file->variables(type))
+            names.insert(v.name);
+        auto all = prepare(db, "SELECT variable_id, name, category, units, units_us FROM "
+                               "variables WHERE object_type = ?1 ORDER BY variable_id");
+        bind_text(all.get(), 1, type);
+        std::vector<ResultVariable> held;
+        while (sqlite3_step(all.get()) == SQLITE_ROW)
+            if (names.count(column_text(all.get(), 1)))
+                held.push_back({column_int(all.get(), 0), column_text(all.get(), 1),
+                                column_text(all.get(), 2), column_text(all.get(), 3),
+                                column_text(all.get(), 4)});
+        return held;
+    }
     const auto layout = layoutOf(db, run);
     const std::string object = layout ? std::string() : firstRowObject(db, run, type);
     auto s = prepare(db, "SELECT variable_id, name, category, units, units_us FROM variables "
@@ -367,6 +467,8 @@ std::vector<ResultVariable> resultVariables(sqlite3* db, const std::string& run,
 }
 
 std::vector<double> resultTimes(sqlite3* db, const std::string& run) {
+    if (const auto file = resultsOf(db, run))
+        return file->times();
     if (const auto layout = layoutOf(db, run))
         return stepsOf(db, *layout, -1);
     // Every series has the run's dates; the system has one whatever the model reports.
@@ -381,6 +483,9 @@ std::vector<double> resultTimes(sqlite3* db, const std::string& run) {
 
 int seriesLength(sqlite3* db, const std::string& run, const std::string& type,
                  const std::string& object, int variable, const std::string& sub_id) {
+    if (const auto file = resultsOf(db, run))
+        return static_cast<int>(
+            file->series(type, object, sub_id, variableName(db, variable)).size());
     if (const auto layout = layoutOf(db, run)) {
         if (positionOf(db, *layout, type, object, sub_id) < 0 ||
             !hasBlocks(db, *layout, type, variable))
@@ -403,6 +508,13 @@ int seriesLength(sqlite3* db, const std::string& run, const std::string& type,
 int readSeries(sqlite3* db, const std::string& run, const std::string& type,
                const std::string& object, int variable, double* times, double* values, int capacity,
                const std::string& sub_id) {
+    if (const auto file = resultsOf(db, run)) {
+        const auto series = file->series(type, object, sub_id, variableName(db, variable));
+        const auto n = std::min<std::size_t>(series.size(), static_cast<std::size_t>(capacity));
+        std::copy_n(file->times().begin(), n, times);
+        std::copy_n(series.begin(), n, values);
+        return static_cast<int>(n);
+    }
     const auto layout = layoutOf(db, run);
     if (!layout)
         return sub_id.empty() ? readRows(db, run, type, object, variable, times, values, capacity)
@@ -437,6 +549,8 @@ int readSeries(sqlite3* db, const std::string& run, const std::string& type,
 
 std::vector<double> readStep(sqlite3* db, const std::string& run, const std::string& type,
                              int variable, int step) {
+    if (const auto file = resultsOf(db, run))
+        return file->step(type, variableName(db, variable), step);
     std::vector<double> out;
     if (step < 0)
         return out;

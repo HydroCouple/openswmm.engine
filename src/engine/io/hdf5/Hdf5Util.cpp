@@ -157,6 +157,11 @@ Handle open_file_readonly(const std::string& path) {
     return Handle(H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT), Handle::Kind::File);
 }
 
+// Contract: openswmm::h5io::open_file.
+Handle open_file(const std::string& path) {
+    return Handle(H5Fopen(path.c_str(), H5F_ACC_RDWR, H5P_DEFAULT), Handle::Kind::File);
+}
+
 // Contract: openswmm::h5io::column_units.
 std::string column_units(hid_t group, const std::string& column) {
     if (H5Lexists(group, column.c_str(), H5P_DEFAULT) <= 0)
@@ -495,6 +500,11 @@ bool read_column(hid_t group, const std::string& name, std::vector<std::string>&
     Handle space(H5Dget_space(ds.get()), Handle::Kind::Space);
     H5Dvlen_reclaim(type.get(), space.get(), H5P_DEFAULT, raw.data());
     return true;
+}
+
+// Contract: openswmm::h5io::same_major.
+bool same_major(const std::string& a, const std::string& b) {
+    return a.substr(0, a.find('.')) == b.substr(0, b.find('.'));
 }
 
 // Contract: openswmm::h5io::column_length.

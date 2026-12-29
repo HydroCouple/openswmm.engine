@@ -110,6 +110,11 @@ if(OPENSWMM_BUILD_2D)
     target_compile_definitions(openswmm_geopackage PRIVATE OPENSWMM_HAS_2D=1)
 endif()
 
+# A run's time series may be in an HDF5 file; the engine has the code that reads and writes it.
+if(OPENSWMM_WITH_HDF5)
+    target_compile_definitions(openswmm_geopackage PRIVATE OPENSWMM_HAS_HDF5_MODEL=1)
+endif()
+
 # Install
 install(
     TARGETS openswmm_geopackage

@@ -609,6 +609,18 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     if (!options_.mesh_units_si && !options_.mesh_scaled_to_si && mesh_to_si != 1.0) {
         const double f = mesh_to_si;
         const double f2 = f * f;
+        const double inv = options_.len_2d_to_1d; // what the GeoPackage writer converts back with
+        authored_values_.vx.keep(mesh_.vx, f, inv);
+        authored_values_.vy.keep(mesh_.vy, f, inv);
+        authored_values_.vz.keep(mesh_.vz, f, inv);
+        authored_values_.vert_coupling_area.keep(mesh_.vert_coupling_area, f2, inv * inv);
+        authored_values_.tri_coupling_area.keep(mesh_.tri_coupling_area, f2, inv * inv);
+        std::vector<double> row_areas;
+        for (const auto& r : mesh_.tri_couplings)
+            row_areas.push_back(r.area);
+        authored_values_.tri_couplings_area.keep(row_areas, f2, inv * inv);
+        authored_values_.tri_init_depth.keep(mesh_.tri_init_depth, f, inv);
+        authored_values_.tri_init_hgl.keep(mesh_.tri_init_hgl, f, inv);
         for (auto& v : mesh_.vx)
             v *= f;
         for (auto& v : mesh_.vy)
@@ -950,6 +962,7 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     // flood spreads onto the broader mesh (cells beyond the stencil), which
     // stays single-counted.
     ctx.coupled_node.assign(static_cast<std::size_t>(ctx.n_nodes()), std::uint8_t{0});
+    const std::vector<double> ponded_before = ctx.nodes.ponded_area;
     {
         const auto n = static_cast<std::size_t>(ctx.n_nodes());
         ctx.coupled_lid_sealed.assign(n, SimulationContext::kLidOpen);
@@ -1063,6 +1076,9 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
         }
         ctx.nodes.ponded_area[ni] += foot_m2 * area_2d_to_1d;
     }
+    authored_values_.ponded_area.resize(ponded_before.size());
+    for (std::size_t i = 0; i < ponded_before.size(); ++i)
+        authored_values_.ponded_area[i].note(ponded_before[i], ctx.nodes.ponded_area[i]);
 
     // Above-rim pond of the coupled junctions (plan §4.2). FOOTPRINT with no
     // rim band is the legacy step onto ponded_area: nothing is published and
@@ -5845,7 +5861,11 @@ void SurfaceRouter2D::attachSolver(SimulationContext& ctx) {
         if (auto* m = dynamic_cast<ExplicitInertialSolver*>(solver_.get()))
             m->adoptEdges(std::move(amr_spare_edges_));
     }
+    const double authored_cfl = options_.cfl_number;
+    const int authored_tiers = options_.lts_tiers;
     solver_->initialize(mesh_, state_, options_);
+    authored_values_.cfl_number.note(authored_cfl, options_.cfl_number);
+    authored_values_.lts_tiers.note(authored_tiers, options_.lts_tiers);
     // Outfall transfers land in these cells between advances; every backend
     // keeps them active on tier zero. The GPU backend used to miss the pins,
     // which put Bellinge's outfall and drain flows percent apart from the CPU.
