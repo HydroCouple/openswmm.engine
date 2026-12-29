@@ -1,0 +1,48 @@
+[TITLE]
+Surcharged transverse weir crown transition (r = 0.97, issue #248 Part 1.1)
+
+[OPTIONS]
+FLOW_UNITS           CFS
+FLOW_ROUTING         DYNWAVE
+LINK_OFFSETS         DEPTH
+START_DATE           01/01/2026
+START_TIME           00:00:00
+END_DATE             01/01/2026
+END_TIME             00:30:00
+REPORT_START_DATE    01/01/2026
+REPORT_START_TIME    00:00:00
+ROUTING_STEP         5
+REPORT_STEP          00:01:00
+WET_STEP             00:05:00
+DRY_STEP             00:05:00
+VARIABLE_STEP        0
+MAX_TRIALS           50
+HEAD_TOLERANCE       1e-8
+THREADS              1
+
+[STORAGE]
+;;Name  Elev  MaxDepth  InitDepth  Shape       CurveParams
+J1      0.0   10.0      1.95       FUNCTIONAL  0  0  10000  0  0
+
+[OUTFALLS]
+;;Name  Elev  Type   StageData  Gated
+O1      0.0   FIXED  1.94       NO
+
+[WEIRS]
+;;Name  From  To  Type        Offset  Cd    Gated  EndCon  Cd2  Surcharge
+L1      J1    O1  TRANSVERSE  0.0     3.33  NO     0       0    YES
+
+[XSECTIONS]
+;;Link  Shape      G1   G2   G3  G4
+L1      RECT_OPEN  2.0  4.0  0   0
+
+[INFLOWS]
+;;Node  Constituent  Timeseries  Type  Mfactor  Sfactor  Baseline
+J1      FLOW         ""          FLOW  1.0      1.0      32.0
+
+[REPORT]
+INPUT      NO
+CONTINUITY YES
+FLOWSTATS  YES
+NODES      ALL
+LINKS      ALL
