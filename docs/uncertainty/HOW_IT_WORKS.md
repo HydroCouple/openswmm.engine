@@ -639,7 +639,7 @@ operator's calibration constants are no longer settings either.
 **Front arrival time is carried by the conduit lag (2026-12-10).** A filling front arriving a few minutes early
 or late is a shift along the time axis, which an amplitude band cannot represent. In the current 1D law the lag
 in each free-surface conduit moves a member's front later or earlier when its roughness is higher. A member with
-the nominal roughness has zero lag offset, so the median still tracks the deterministic run. Once the network
+the nominal roughness has zero lag offset, so the band stays anchored on the deterministic run. (The `q50` column is the middle member of the ensemble, not the deterministic head; see USER_GUIDE.md, known limitation 7.) Once the network
 settles, the lag adds no width. **Scope**: 1D only. The 2D surface has no timing term; that remains open work.
 
 ---

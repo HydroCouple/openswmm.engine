@@ -1387,8 +1387,8 @@ xarray as a supplementary group.
 1. **Linear ROM operator can go stale between basis rebuilds.** The Galerkin ROM linearises the
    diffusion-wave operator (the eigenbasis `P` and its per-mode conductances) at the moment of
    the last basis build; it does *not* re-linearise every step. Under the deviation formulation
-   this no longer causes the median to diverge — the median always equals the live deterministic
-   solution regardless of basis age (§4.6) — but the *spread* (the Manning- and
+   this no longer causes the band to drift away from the run — the band stays anchored on the live
+   deterministic solution regardless of basis age (§4.6; for the `q50` column itself see item 7) — but the *spread* (the Manning- and
    forcing-sensitivity magnitude) is computed against that possibly-stale operator, so it can be
    under- or over-estimated if the true diffusive structure (wet-cell coverage, effective
    conductance) has moved significantly since the last rebuild. Periodic operator refreshes
@@ -1458,6 +1458,15 @@ xarray as a supplementary group.
    `DeviationForm.MedianTracksDeterministic` / `DeviationForm2D.MedianTracksDeterministic`).
    This replaces the earlier, weaker "differs slightly due to linearisation" characterisation
    from the pre-reform total-head formulation.
+   The `q50` column is **not** the deterministic head. It is the middle member of the sorted
+   ensemble (the 26th of 50 with the default `MEMBERS`), and no member carries exactly zero
+   deviation. On the 1D network, where wetter and drier members have separate rain fields, the
+   middle member usually sits above the deterministic head: on Bellinge by about 2.6 % of the band
+   width (median, where the band is at least 1 cm wide), with single reports up to several
+   centimetres on a rising limb. The row is also written at the end of the routing step that
+   crosses the report time, while the binary output interpolates to the exact report time; that
+   adds at most a few millimetres. Read the deterministic head from the binary output file, not
+   from `q50`. (VALIDATION.md, "The q50 column is the middle member, not the deterministic head".)
 
 8. **WQ uncertainty is per-report-interval, not cumulative.** The water-quality uncertainty
    layer (§5.7) computes concentration bounds attributable to decay-rate uncertainty `k` over

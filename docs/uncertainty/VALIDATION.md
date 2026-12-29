@@ -4445,3 +4445,17 @@ The limitations recorded earlier are unchanged by this merge: the pump station b
 - A build with 2D switched off.
 - Slow tests other than the Bellinge lock.
 - Whether [2D_ROM] and [UNCERTAINTY] survive upstream's GeoPackage save-in-place and scenario paths.
+
+### The q50 column is the middle member, not the deterministic head (2026-12-28)
+
+Measured on the Bellinge run of the previous subsection (1D heads, `<rpt>.uncertainty.csv` against the binary output): the difference between `q50` and the deterministic head has a median of 0.17 mm, but only 63 % of samples are within 1 mm and the largest is 8.6 cm (6 nodes, 42 reports; rising limb 06:11–06:51 and the pumped wet well G80F13P).
+
+Cause, from the source and the existing outputs (no rerun):
+
+- `q50` is the member at index `round(0.5·(M−1))` of the sorted ensemble, the 26th of 50. The strata midpoints give no member with zero deviation, and the rain deviation uses separate fields for wetter and drier members. 94 % of the samples that differ by more than 1 mm have `q50` above the deterministic head. Where the band is at least 1 cm wide, (q50 − deterministic) / (q95 − q05) has a median of +0.026, and the same value where a clock offset cannot act. Rebuilding the member coefficients from the code and fitting the roughness and the two rain deviations per node and report reproduces 98.9 % of the mismatched samples to within 1 mm. That fit has three unknowns for three numbers: it shows the mechanism is sufficient, not that it is the only one.
+- Clock: a csv row holds the head at the end of the routing step that crosses the report time; the binary output interpolates linearly to the report time. The two differ by 0.2–7.3 s. Estimated effect: median 0.01 mm, 99th percentile 2.6 mm, maximum 8.8 mm.
+- Excluded: a different anchor head, the invert clamp, pinned nodes.
+
+Not explained: at 07:51 the whole band at G62F116, G60R290 and G60K311 lies 0.1–0.9 m above the deterministic head of the binary output, and the bands at G72R560 and G72R570 lie on one side of it.
+
+No reported score is affected: the scorers use `q05` and `q95` only, and shifting the band by the clock estimate changes coverage by at most 0.002 against the 10 `mc_v6` members. The file format is unchanged; the user guide (known limitation 7) now says to read the deterministic head from the binary output.
