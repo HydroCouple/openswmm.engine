@@ -30,7 +30,8 @@ The committed Python version never carries `.devN` or `.postN`. CI adds those wh
 The tag must equal the version in `CMakeLists.txt`; otherwise the run stops before building anything.
 
 The run builds:
-- the engine archives for four platforms;
+- the engine archives for four platforms, with the HydroCouple components in `lib/hydrocouple/components`;
+- a HydroCouple component archive for each of those platforms, run on a machine that never built the engine, and the manifest that lists them for the HydroCouple Registry;
 - the wheels for Python 3.10 to 3.13 on five platforms;
 - the companion wheels and the sdist.
 

@@ -109,7 +109,7 @@ retroactive.
   `openswmm_write_component_manifest` gained `CAPABILITIES`, `COMPATIBILITY`, `INPUTS`, `OUTPUTS`,
   `DIRECTORY` and `INSTALL_DESTINATION` for this; the six plugin manifests are unchanged.
   `test_engine_hydrocouple_component_manifest` fails when the manifest and the built library
-  differ. The manifest names no downloadable files yet.
+  differ. This copy names no downloadable files; the one a release carries does (see below).
 - **The HydroCouple components build and pass their tests on Windows.** In a
   multi-configuration build (the Windows presets) the model component's workflow file and the
   engine component's manifest are also copied beside the libraries, in `components/<config>`.

@@ -49,6 +49,5 @@ FARPROC WINAPI locateEngine(unsigned notification, PDelayLoadInfo info) {
 extern "C" const PfnDliHook __pfnDliNotifyHook2 = locateEngine;
 
 BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID) {
-    return reason != DLL_PROCESS_ATTACH ||
-           SUCCEEDED(__HrLoadAllImportsForDll(OPENSWMM_ENGINE_DLL));
+    return reason != DLL_PROCESS_ATTACH || SUCCEEDED(__HrLoadAllImportsForDll(OPENSWMM_ENGINE_DLL));
 }

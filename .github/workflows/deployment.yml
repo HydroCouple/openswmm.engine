@@ -562,7 +562,8 @@ jobs:
     needs: build
     # Also when another platform's build did not finish: each archive is checked by itself. A
     # platform with no archive fails at the download, and the release needs every one to pass.
-    if: ${{ !cancelled() }}
+    # Not when `build` was skipped: a Python-only release has no archives.
+    if: ${{ !cancelled() && needs.build.result != 'skipped' }}
     permissions:
       contents: read
     strategy:
