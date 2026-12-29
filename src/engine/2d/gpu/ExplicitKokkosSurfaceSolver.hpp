@@ -508,10 +508,10 @@ private:
     unsigned long long ph_substeps_ = 0, ph_retries_ = 0;
     double ph_start_bound_ = 0.0; ///< step bound of the evaluation at the start of the step
     bool ph_start_valid_ = false; ///< d_ph_rx_, d_ph_ry_ still hold that evaluation
-    bool muscl_ = false;         ///< second order with the MUSCL reconstruction enabled
-    bool front_rebuild_ = false; ///< widened halo and breach-triggered rebuild
-    bool front_breach_ = false;  ///< a wetting front reached the halo's outer ring
-    double h_on_front_ = 0.0;    ///< activation depth the breach test uses, m
+    bool muscl_ = false;          ///< second order with the MUSCL reconstruction enabled
+    bool front_rebuild_ = false;  ///< widened halo and breach-triggered rebuild
+    bool front_breach_ = false;   ///< a wetting front reached the halo's outer ring
+    double h_on_front_ = 0.0;     ///< activation depth the breach test uses, m
     /// LTS_WINDOW_ALIGN YES (SolverOptions2D::lts_window_align): a window that holds no macro
     /// cycle at dt0_ runs ONE tiered cycle of 2^j substeps in place of the global tail steps, and
     /// syncAndRebuild assigns the tiers against that cycle's base (== serial marcher, X3-P3/P4).
