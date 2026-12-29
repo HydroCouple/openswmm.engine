@@ -86,7 +86,7 @@ SWMM_ENGINE_API int swmm_split_material_checkpoint_restore_at(SWMM_Engine networ
 /* Snapshots are immutable independent binary values, valid after engine close.
  * Import copies 1..MAX_BYTES caller bytes and validates outer framing, native
  * magic/version/endian/word size and checksum. Full model/numerical/output-prefix
- * compatibility is checked only during restore. JSON/schema10 is not a checkpoint.
+ * compatibility is checked only during restore. JSON/schema11 is not a checkpoint.
  * Snapshots may seed multiple separately fresh pairs; saved IDs grant no authority.
  * Bytes are same-platform native archives, with no cross-platform portability.
  * Success assigns a new owned snapshot, without freeing any previous *snapshot.
@@ -105,7 +105,7 @@ SWMM_ENGINE_API void swmm_split_material_checkpoint_destroy(SWMM_MaterialCheckpo
  * exceptions => NOMEM; other unexpected exceptions => INTERNAL. */
 SWMM_ENGINE_API const char* swmm_split_material_checkpoint_last_error(void);
 
-/* Separate schema10 codec. Boundary frames retain native geometry, conductance,
+/* Separate schema11 codec. Boundary frames retain native geometry, conductance,
  * ADVANCE, settled REPORT (8) and FINISH. Codecs are side-effect-free and assign
  * output handles only on success. Copy validates and canonicalizes a complete
  * boundary/offer/proof/ack value; it does not redeem a native capsule.

@@ -109,6 +109,58 @@ retroactive.
   The manifests carry no compatibility key and no downloadable files: these plugins are part of
   the engine library. The GeoPackage and HDF5 plugins now report `https://hydrocouple.org` as
   their address; the pages they named before do not exist.
+- **The HydroCouple components are named and versioned for publication
+  (`OPENSWMM_WITH_HYDROCOUPLE`, off by default).** The FVQual adapter's component id is now
+  `org.hydrocouple.openswmm.model` (was `openswmm.model`), and its workflow file is
+  `org.hydrocouple.openswmm.model.workflow.json`; a composition that names the old id must be
+  changed. The material packet is `openswmm.node-surface-water/11`: its balance block had grown by
+  six fields under version 10, so a packet of version 10 is now refused by its version. Both
+  components report `https://hydrocouple.org` as their address and describe themselves for a
+  catalogue reader. The interfaces are built at HydroCouple `v2.0.0-beta.1` (d9a1f484).
+- **The build writes a component manifest for the engine's HydroCouple component.** With
+  `OPENSWMM_WITH_HYDROCOUPLE` on, `org.hydrocouple.openswmm.engine.hydrocouple-component.json` is
+  written beside the component library (`components/` in the build folder,
+  `lib/hydrocouple/components` in an install). Its part is of kind `model-component` and names the
+  roles a configuration may ask for (`complete_model`, `network_only`, `split_network`,
+  `integrated2d`), what it exchanges, and what it was built against: the HydroCouple loader
+  revision and interface version from the library's stamp, and the engine's `engineApi`.
+  `openswmm_write_component_manifest` gained `CAPABILITIES`, `COMPATIBILITY`, `INPUTS`, `OUTPUTS`,
+  `DIRECTORY` and `INSTALL_DESTINATION` for this; the six plugin manifests are unchanged.
+  `test_engine_hydrocouple_component_manifest` fails when the manifest and the built library
+  differ. This copy names no downloadable files; the one a release carries does (see below).
+- **The HydroCouple components build and pass their tests on Windows.** In a
+  multi-configuration build (the Windows presets) the model component's workflow file and the
+  engine component's manifest are also copied beside the libraries, in `components/<config>`.
+  The Windows job of `hydrocouple_components.yml` builds the HDF5 tools through the vcpkg feature
+  `hdf5-tools`, runs all 166 tests labelled `hydrocouple`, and fails when one fails. The test
+  fixes behind it: test fixtures in the folder the loader reads, model edits that do not depend
+  on line endings, one engine per process in `test_engine_component` (on MSVC the test's static
+  engine and the component's shared engine each had a lock on HDF5), and the recovery test's
+  program built beside the engine library.
+- **Installed HydroCouple components find the engine library.** The two components install to
+  `lib/hydrocouple/components`. On Linux and macOS their run path looked beside them and in
+  `lib/hydrocouple/lib`, and on Windows nothing leads from there to the engine DLL in `bin`, so
+  a host that does not itself link the engine could not load an installed component. On Linux
+  and macOS the run path now reaches the engine library's folder. On Windows the components
+  delay-load the engine and find it from their own location (`WindowsEngineLocation.cpp`): an
+  engine the host has already loaded is used, otherwise the one beside the component or in the
+  prefix's `bin`, and a component whose engine cannot be found still fails to load. The new test
+  `test_engine_component_installed` installs the build, moves the installed tree, and runs
+  `examples/hydrocouple/split-water` from the moved tree with a host that does not link the
+  engine and with an empty environment.
+- **Releases carry the HydroCouple components.** The engine archives are built with
+  `OPENSWMM_WITH_HYDROCOUPLE=ON` and hold `lib/hydrocouple/components`. Each platform also gets
+  `openswmm-engine-hydrocouple-component-<version>-<os>-<arch>.zip` (build target
+  `hydrocouple_component_archive`): one flat folder with the two components, the engine library
+  and the libraries it needs, the component's manifest as `hydrocouple-component.json`,
+  `engine-abi.json` and the licence, for a host that has no engine of its own and for the
+  HydroCouple Registry. `deployment.yml` unpacks each archive on a machine that never built the
+  engine and runs `split-water` from it, then writes
+  `org.hydrocouple.openswmm.engine.hydrocouple-component.json` with each archive's address,
+  SHA-256, size and toolchain; the release waits for both. `NOTICE` holds the MIT license text
+  of the two libraries compiled into the components (the HydroCouple interfaces and JSON for
+  Modern C++), and the engine archives now carry `LICENSE` and `NOTICE` in `share/openswmm`.
+  The Python wheels are unchanged.
 - **The 2D surface can be driven by wind (`[2D_OPTIONS] WIND_STRESS YES`).** A 10 m wind, read
   from two `[TIMESERIES]` (speed in `WIND_SPEED_UNITS`; the bearing it blows from, interpolated on
   the shorter arc), adds the surface stress ρa·Cd·|W|·W/ρw to the FULL_SWE cell momentum (and the

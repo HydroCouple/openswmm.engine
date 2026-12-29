@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-// openswmm.model reservoir coupling: optional face_id per target and crs, and the workflow
-// manifest Composer reads beside the plugin.
+// org.hydrocouple.openswmm.model reservoir coupling: optional face_id per target and crs, and the
+// workflow manifest Composer reads beside the plugin.
 
 /**
  * @file      test_model_component_mapping.cpp
- * @brief     Tests for the openswmm.model outfall mapping contract (face_id, crs, manifest).
+ * @brief     Tests for the org.hydrocouple.openswmm.model outfall mapping contract (face_id, crs,
+ *            manifest).
  *
  * The engine has no mesh: it checks that face_id and crs are nonempty strings and carries
  * face_id on every exchange row next to column; the receiver resolves it.
@@ -171,13 +172,13 @@ TEST(ModelComponentMapping, ExchangeRowsCarryTheTargetFaceId) {
 }
 
 TEST(ModelComponentMapping, WorkflowManifestShipsBesideThePlugin) {
-    const auto path =
-        fs::path(MODEL_COMPONENT_LIBRARY).parent_path() / "openswmm.model.workflow.json";
+    const auto path = fs::path(MODEL_COMPONENT_LIBRARY).parent_path() /
+                      "org.hydrocouple.openswmm.model.workflow.json";
     std::ifstream file(path);
     ASSERT_TRUE(file) << path;
     const auto manifest = Json::parse(file);
     EXPECT_EQ(manifest.at("schema"), "composer.workflow/1.0");
-    EXPECT_EQ(manifest.at("component"), "openswmm.model");
+    EXPECT_EQ(manifest.at("component"), "org.hydrocouple.openswmm.model");
     const auto& outfalls = manifest.at("sections").at("outfalls");
     EXPECT_EQ(outfalls.at("payload"), "outfalls");
     EXPECT_EQ(outfalls.at("binding"),
@@ -188,6 +189,8 @@ TEST(ModelComponentMapping, WorkflowManifestShipsBesideThePlugin) {
     Library library(MODEL_COMPONENT_LIBRARY);
     auto component = library.create();
     ASSERT_NE(component, nullptr);
+    EXPECT_EQ(component->componentInfo()->id(), "org.hydrocouple.openswmm.model");
+    EXPECT_EQ(component->componentInfo()->url(), "https://hydrocouple.org");
     std::set<std::string> ids;
     for (auto* item : component->arguments())
         ids.insert(item->id());

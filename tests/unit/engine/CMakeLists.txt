@@ -35,7 +35,17 @@ endif()
 # listed together: each executable links the whole engine, so fewer executables
 # means a shorter build.
 function(add_gtest_unit TEST_NAME)
-    add_executable(${TEST_NAME} ${ARGN})
+    # SHARED_ENGINE: link the engine's shared library on MSVC too. It is for a test that
+    # runs an engine of its own beside a component it loads. The component links the shared
+    # library, and a second, static copy of the engine in the test has its own lock on HDF5,
+    # so the writers of the two engines enter the one HDF5 library together.
+    cmake_parse_arguments(PARSE_ARGV 1 _test "SHARED_ENGINE" "" "")
+    add_executable(${TEST_NAME} ${_test_UNPARSED_ARGUMENTS})
+    if(MSVC AND NOT _test_SHARED_ENGINE)
+        set(_test_engine openswmm_engine_internal)
+    else()
+        set(_test_engine openswmm_engine)
+    endif()
 
     target_link_libraries(${TEST_NAME}
         PRIVATE
@@ -44,7 +54,7 @@ function(add_gtest_unit TEST_NAME)
             GTest::gmock
             # On MSVC, link against the internal static library so tests can
             # call non-exported C++ symbols without per-test source tracking.
-            $<IF:$<BOOL:${MSVC}>,openswmm_engine_internal,openswmm_engine>
+            ${_test_engine}
             openswmm_legacy_engine
     )
 
@@ -85,6 +95,13 @@ function(add_gtest_unit TEST_NAME)
         LABELS "unit"
         ENVIRONMENT "OPENSWMM_2D_BACKEND=cpu")
 endfunction()
+
+# Tests that exist only in a build with OPENSWMM_WITH_HYDROCOUPLE=ON, or that the option
+# compiles differently, are collected here. The end of this file gives them the label
+# `hydrocouple`, so `ctest -L hydrocouple` runs exactly them (CTest adds the fixtures they
+# require). They are labelled last because set_tests_properties(... LABELS ...) replaces
+# a test's labels.
+set(OPENSWMM_HYDROCOUPLE_TESTS "")
 
 # ---- Unit test targets ----
 add_gtest_unit(test_engine_abi test_engine_abi.cpp)
@@ -731,6 +748,8 @@ if(OPENSWMM_BUILD_2D)
         target_compile_definitions(test_engine_material_pair PRIVATE MATERIAL_PACKET_TESTS)
         target_link_libraries(test_engine_material_pair PRIVATE nlohmann_json::nlohmann_json)
         add_test(NAME test_engine_material_split_guards COMMAND test_engine_material_split_c --guards)
+        list(APPEND OPENSWMM_HYDROCOUPLE_TESTS test_engine_material_pair
+            test_engine_material_split_guards test_engine_material_checkpoint_guards)
     else()
         target_compile_definitions(test_engine_material_split_c PRIVATE MATERIAL_SPLIT_OFF)
         add_test(NAME test_engine_material_split_guards COMMAND test_engine_material_split_c --off)
@@ -752,6 +771,7 @@ if(OPENSWMM_BUILD_2D)
         PEER_FUNDING_EVIDENCE="${PROJECT_SOURCE_DIR}/tests/verification/component_peer_funding_2026-11-07/native")
     if(OPENSWMM_WITH_HYDROCOUPLE)
         target_compile_definitions(test_engine_peer_passive_storage_exchange PRIVATE PEER_RECOVERY_PACKET_TESTS)
+        list(APPEND OPENSWMM_HYDROCOUPLE_TESTS test_engine_peer_passive_storage_exchange)
     endif()
     add_gtest_unit(test_engine_coupled_water_checkpoint test_coupled_water_checkpoint.cpp)
     add_gtest_unit(test_engine_changing_volume_storage_exchange test_changing_volume_storage_exchange.cpp)
@@ -776,6 +796,7 @@ if(OPENSWMM_BUILD_2D)
                     --output ${PROJECT_SOURCE_DIR}/tests/verification/component_pair_recovery_c_2026-11-08/ctest
                     ${_material_checkpoint_options})
             set_tests_properties(test_engine_material_checkpoint_c PROPERTIES LABELS unit TIMEOUT 600)
+            list(APPEND OPENSWMM_HYDROCOUPLE_TESTS test_engine_material_checkpoint_c)
         endif()
         if(OPENSWMM_WITH_HYDROCOUPLE)
             add_test(NAME test_engine_material_split_packets
@@ -783,6 +804,7 @@ if(OPENSWMM_BUILD_2D)
                     --caller $<TARGET_FILE:test_engine_material_split_c>
                     --output ${PROJECT_SOURCE_DIR}/tests/verification/component_material_packet_2026-11-07/c-split)
             set_tests_properties(test_engine_material_split_packets PROPERTIES LABELS unit TIMEOUT 180)
+            list(APPEND OPENSWMM_HYDROCOUPLE_TESTS test_engine_material_split_packets)
         endif()
         add_test(NAME test_engine_public_passive_accounting
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/verify_public_passive.py
@@ -978,6 +1000,10 @@ if(OPENSWMM_BUILD_2D AND OPENSWMM_2D_HDF5_OUTPUT)
     target_compile_definitions(test_engine_split PRIVATE SPLIT_EVIDENCE="${_split_evidence}")
     find_program(OPENSWMM_SPLIT_H5DIFF NAMES h5diff)
     set_tests_properties(test_engine_split PROPERTIES FIXTURES_SETUP engine_split)
+    if(OPENSWMM_WITH_HYDROCOUPLE)
+        # Its JSON packet case is skipped without the option.
+        list(APPEND OPENSWMM_HYDROCOUPLE_TESTS test_engine_split)
+    endif()
     if(OPENSWMM_SPLIT_H5DIFF)
         set(_split_json_cases)
         if(OPENSWMM_WITH_HYDROCOUPLE)
@@ -1000,6 +1026,9 @@ if(OPENSWMM_BUILD_2D AND OPENSWMM_2D_HDF5_OUTPUT)
                 COMMAND "${OPENSWMM_SPLIT_H5DIFF}" "${_split_evidence}/${_case}/native.h5"
                         "${_split_evidence}/${_case}/surface.h5")
             set_tests_properties(test_engine_split_${_case}_hdf5 PROPERTIES FIXTURES_REQUIRED engine_split LABELS "unit")
+        endforeach()
+        foreach(_case IN LISTS _split_json_cases)
+            list(APPEND OPENSWMM_HYDROCOUPLE_TESTS test_engine_split_${_case}_hdf5)
         endforeach()
     endif()
 
@@ -2323,6 +2352,8 @@ endif()
 # from HydroCouple's headers. SMOKE_*_DIR are exported by
 # tests/components/smoke, which tests/CMakeLists.txt adds before unit/.
 if(OPENSWMM_WITH_HYDROCOUPLE)
+    # Every test this block adds is HydroCouple-only; they are found by difference below.
+    get_property(_hydrocouple_tests_before DIRECTORY PROPERTY TESTS)
     add_gtest_unit(test_engine_process_component_loader test_process_component_loader.cpp)
     target_link_libraries(test_engine_process_component_loader PRIVATE HydroCouple::HydroCouple)
     target_compile_definitions(test_engine_process_component_loader PRIVATE
@@ -2332,7 +2363,7 @@ if(OPENSWMM_WITH_HYDROCOUPLE)
     # The libraries must exist on disk before the test scans for them.
     add_dependencies(test_engine_process_component_loader hc_smoke_components)
     find_package(nlohmann_json CONFIG REQUIRED)
-    add_gtest_unit(test_engine_component test_engine_component.cpp)
+    add_gtest_unit(test_engine_component SHARED_ENGINE test_engine_component.cpp)
     target_link_libraries(test_engine_component PRIVATE HydroCouple::HydroCouple nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
     target_compile_definitions(test_engine_component PRIVATE ENGINE_COMPONENT_LIBRARY="$<TARGET_FILE:openswmm_engine_component>")
     add_dependencies(test_engine_component openswmm_engine_component)
@@ -2343,6 +2374,13 @@ if(OPENSWMM_WITH_HYDROCOUPLE)
         MODEL_COMPONENT_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data"
         MODEL_COMPONENT_OUTPUT="${PROJECT_SOURCE_DIR}/tests/output/model_component_mapping")
     add_dependencies(test_engine_model_component_mapping openswmm_model_component)
+    # The manifest the build writes for the engine component matches the library it built.
+    add_gtest_unit(test_engine_hydrocouple_component_manifest test_hydrocouple_component_manifest.cpp)
+    target_link_libraries(test_engine_hydrocouple_component_manifest PRIVATE HydroCouple::HydroCouple nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
+    target_compile_definitions(test_engine_hydrocouple_component_manifest PRIVATE
+        ENGINE_COMPONENT_LIBRARY="$<TARGET_FILE:openswmm_engine_component>"
+        ENGINE_COMPONENT_MANIFEST="$<TARGET_FILE_DIR:openswmm_engine_component>/org.hydrocouple.openswmm.engine.hydrocouple-component.json")
+    add_dependencies(test_engine_hydrocouple_component_manifest openswmm_engine_component)
     if(OPENSWMM_BUILD_2D AND OPENSWMM_2D_HDF5_OUTPUT)
         add_gtest_unit(test_engine_material_components test_material_components.cpp)
         target_link_libraries(test_engine_material_components PRIVATE HydroCouple::HydroCouple nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
@@ -2356,12 +2394,38 @@ if(OPENSWMM_WITH_HYDROCOUPLE)
         target_compile_definitions(test_engine_material_group_recovery PRIVATE
             ENGINE_COMPONENT_LIBRARY="$<TARGET_FILE:openswmm_engine_component>")
         add_dependencies(test_engine_material_group_recovery openswmm_engine_component)
+        # Beside the other test programs, where the engine library and its dependencies are.
+        set_target_properties(test_engine_material_group_recovery PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY ${TEST_BIN_DIRECTORY})
+        openswmm_stage_test_runtime_deps(test_engine_material_group_recovery)
         if(Python3_Interpreter_FOUND)
             add_test(NAME test_engine_material_group_recovery
                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/verify_material_group_recovery.py
                     --caller $<TARGET_FILE:test_engine_material_group_recovery>
                     --output ${PROJECT_SOURCE_DIR}/tests/verification/component_group_recovery_2026-11-08/ctest)
             set_tests_properties(test_engine_material_group_recovery PROPERTIES LABELS unit TIMEOUT 600)
+        endif()
+        # An installed tree must still load its components after it is moved. The host does not
+        # link the engine, and it stays out of the test programs' folder: on Windows a copy of
+        # the engine library sits there and would be found before the installed one.
+        add_executable(test_engine_component_installed_host test_component_installed_host.cpp)
+        target_link_libraries(test_engine_component_installed_host PRIVATE HydroCouple::HydroCouple nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
+        if(Python3_Interpreter_FOUND)
+            if(WIN32)
+                set(_installed_engine "${CMAKE_INSTALL_BINDIR}/$<TARGET_FILE_NAME:openswmm_engine>")
+            else()
+                set(_installed_engine "${CMAKE_INSTALL_LIBDIR}/$<TARGET_SONAME_FILE_NAME:openswmm_engine>")
+            endif()
+            add_test(NAME test_engine_component_installed
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/verify_component_installed.py
+                    --cmake ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --config $<CONFIG>
+                    --host $<TARGET_FILE:test_engine_component_installed_host>
+                    --engine-component $<TARGET_FILE_NAME:openswmm_engine_component>
+                    --model-component $<TARGET_FILE_NAME:openswmm_model_component>
+                    --engine-library ${_installed_engine}
+                    --composition ${PROJECT_SOURCE_DIR}/examples/hydrocouple/split-water/composition.json
+                    --output ${PROJECT_SOURCE_DIR}/tests/output/component_installed)
+            set_tests_properties(test_engine_component_installed PROPERTIES LABELS unit TIMEOUT 600)
         endif()
         target_compile_definitions(test_engine_component PRIVATE OPENSWMM_COMPONENT_2D_RESULTS=1
             SPLIT_WITNESS="${_split_evidence}")
@@ -2480,6 +2544,9 @@ if(OPENSWMM_WITH_HYDROCOUPLE)
         endif()
         target_compile_definitions(test_engine_component PRIVATE ENGINE_RECEIVER_LIBRARY="${OPENSWMM_COMPONENT_RECEIVER_LIBRARY}")
     endif()
+    get_property(_hydrocouple_tests_after DIRECTORY PROPERTY TESTS)
+    list(REMOVE_ITEM _hydrocouple_tests_after ${_hydrocouple_tests_before})
+    list(APPEND OPENSWMM_HYDROCOUPLE_TESTS ${_hydrocouple_tests_after})
 endif()
 
 # ---- No two test sources may share a scratch-fixture name ----
@@ -2643,3 +2710,9 @@ target_compile_definitions(test_engine_conduit_losses PRIVATE
 add_gtest_unit(test_engine_junction_storage test_junction_storage.cpp)
 target_compile_definitions(test_engine_junction_storage PRIVATE
     ISSUE10_OUTPUT_DIR="${PROJECT_SOURCE_DIR}/tests/verification/junction_storage_issue10/runs")
+
+# ---- The `hydrocouple` label ----
+# See OPENSWMM_HYDROCOUPLE_TESTS near the top of this file.
+foreach(_test IN LISTS OPENSWMM_HYDROCOUPLE_TESTS)
+    set_property(TEST ${_test} APPEND PROPERTY LABELS hydrocouple)
+endforeach()

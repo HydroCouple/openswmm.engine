@@ -593,3 +593,19 @@ set(CPACK_PACKAGE_FILE_NAME
 set(CPACK_PACKAGE_VENDOR "https://hydrocouple.org")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "${PROJECT_DESCRIPTION}")
 include(CPack)
+
+# The HydroCouple components as an archive of their own, for a host that has no engine
+# (HydroCouple Composer) and for the HydroCouple Registry. It installs the build tree, so it is
+# not part of `all`: build everything first, then
+#   cmake --build <dir> --target hydrocouple_component_archive
+if(OPENSWMM_WITH_HYDROCOUPLE)
+    # NOTICE holds the license text of the libraries compiled into the components.
+    install(FILES LICENSE NOTICE DESTINATION ${CMAKE_INSTALL_DATADIR}/openswmm)
+    add_custom_target(hydrocouple_component_archive
+        COMMAND ${CMAKE_COMMAND}
+            -DBUILD_DIR=${CMAKE_BINARY_DIR} -DCONFIG=$<CONFIG>
+            -DARCHIVE=${CMAKE_BINARY_DIR}/hydrocouple-component/openswmm-engine-hydrocouple-component-${OPENSWMM_FULL_VERSION}-${_openswmm_package_os}-${_openswmm_package_arch}.zip
+            -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/PackageHydroCoupleComponent.cmake
+        VERBATIM)
+endif()

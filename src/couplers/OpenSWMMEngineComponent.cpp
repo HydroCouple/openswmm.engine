@@ -1541,7 +1541,7 @@ void OpenSWMMEngineComponent::discover(SWMM_Engine engine) {
     if (material_) {
         metadata_["execution_profile"] = "openswmm.passive-material-pair/10";
         metadata_["phase_port"] = materialPhasePort;
-        metadata_["phase_packet_schemas"] = {"openswmm.node-surface-water/10"};
+        metadata_["phase_packet_schemas"] = {"openswmm.node-surface-water/11"};
         metadata_["material_trust"] = "bound_trusted_in_process";
         metadata_["material_native_volume_units"] = "ft3";
         metadata_["material_native_amount_basis"] = "declared_concentration*ft3";
@@ -2295,7 +2295,7 @@ public:
      */
     OpenSWMMEngineInfo() : Identity("org.hydrocouple.openswmm.engine", "OpenSWMM engine") {
         setDescription(
-            "SDK-free native engine with configured metadata, CPU 1D, CPU surface-water and bounded MESH groundwater profiles, and typed 1D external-outfall exports. Independent split_network and integrated2d roles support the serial CPU node/surface water phase contract.");
+            "Runs an OpenSWMM model as a HydroCouple component on the CPU: the 1D drainage network, 2D surface water and mesh groundwater. One instance can run a whole model, or two instances can run the network and the surface as coupled components. Outfall discharge can be passed to other components. A coupled run cannot be checkpointed.");
     }
     /**
      * @brief Read declared component-factory libraryFilePath metadata.
@@ -2352,7 +2352,7 @@ public:
      * @note Copies may allocate; no component creation, file access, physical/clock or registry
      * mutation.
      */
-    std::string url() const override { return "https://hydrocouple.org/projects/openswmm"; }
+    std::string url() const override { return "https://hydrocouple.org"; }
     /**
      * @brief Read declared component-factory email metadata.
      * @return Empty string; no contact address declared here.
