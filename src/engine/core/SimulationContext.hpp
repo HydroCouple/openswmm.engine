@@ -2220,6 +2220,10 @@ struct SimulationContext {
         long solver_tier_cells[8] = {0};  ///< cumulative cells per LTS tier
         int solver_n_tiers = 0;           ///< populated tier count
 
+        // Eddy-viscosity mixing (TURBULENCE_MODEL); -1 = the run does not mix.
+        long solver_mixing_substeps = -1; ///< accepted mixing sub-steps
+        long solver_mixing_retries = -1;  ///< mixing sub-steps halved and tried again
+
         // AMR DYNAMIC (plans/2D_AMR_COARSENING_REFRAME_PLAN_2026-12-19.md §6, A3'); -1 = AMR OFF.
         long amr_adapts = -1;         ///< adapts that changed the run mesh
         long amr_families_joined = 0; ///< families coarsened over the run

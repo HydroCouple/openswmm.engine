@@ -867,7 +867,8 @@ private:
     MomentumPhysics2D momentum_physics_;
     std::vector<int> wall_drag_slots_;
     double wall_drag_energy_ = 0; ///< Cumulative kinetic energy removed / rho (m5/s2).
-    void applyMomentumPhysics(double seconds);
+    /// `prepared`: the state is the one momentum_physics_.prepare() evaluated.
+    void applyMomentumPhysics(double seconds, bool prepared = false);
     double runMomentumStep(double limit, double time);
 
     /**
