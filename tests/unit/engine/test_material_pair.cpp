@@ -2163,9 +2163,10 @@ TEST(MaterialEnginePair, CPacketGeometryRefusesBeforePublishingTargetOrOutput) {
         << swmm_split_material_last_error();
     const auto original = nlohmann::json::parse(encoded);
     swmm_split_packet_free(encoded);
+    EXPECT_EQ(original.at("schema"), "openswmm.node-surface-water/11");
     const auto coupled = network.context().coupled_node;
     const auto area = network.context().nodes.ponded_area;
-    for (int mutation = 0; mutation < 8; ++mutation) {
+    for (int mutation = 0; mutation < 9; ++mutation) {
         auto j = original;
         auto& b = j["body"];
         if (mutation == 0)
@@ -2184,6 +2185,8 @@ TEST(MaterialEnginePair, CPacketGeometryRefusesBeforePublishingTargetOrOutput) {
             b["point_map"][0]["node"] = 1;
         if (mutation == 7)
             j["basis"]["units"] = 1;
+        if (mutation == 8) // the version whose balance block was six fields shorter
+            j["schema"] = "openswmm.node-surface-water/10";
         const auto bytes = j.dump();
         SWMM_SplitFrame out = reinterpret_cast<void*>(std::uintptr_t(1));
         EXPECT_EQ(swmm_split_material_packet_decode(&network, bytes.data(), bytes.size(), &out),

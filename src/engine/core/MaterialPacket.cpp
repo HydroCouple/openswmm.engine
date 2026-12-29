@@ -15,7 +15,7 @@ namespace {
 using J = nlohmann::json;
 using namespace openswmm;
 using Book = quality::PassiveStorageExchange;
-constexpr auto schema = "openswmm.node-surface-water/10";
+constexpr auto schema = "openswmm.node-surface-water/11";
 constexpr std::size_t maxBytes = SWMM_MATERIAL_PACKET_MAX_BYTES;
 void need(bool ok, const char* message) {
     if (!ok)

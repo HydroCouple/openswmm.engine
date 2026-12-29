@@ -53,8 +53,10 @@ set(OPENSWMM_HYDROCOUPLE_GIT_REPOSITORY
 # moving branch. Explicit developer overrides still take precedence.
 # 2026-11-13: HydroCouple 2.0.0-beta.1 (ABI 5) on dev. That commit must be
 # pushed to HydroCouple before this pin is fetched.
+# 2026-12-27: the commit that the tag v2.0.0-beta.1 names, so that a published
+# component is built against a tagged interface release.
 set(OPENSWMM_HYDROCOUPLE_GIT_TAG
-    "165f5474fba47cbb7e5da8ccefe120fbee39d52d"
+    "d9a1f484ade3085d57eae1aaf2f408e35d7876b8"
     CACHE STRING
     "Pinned HydroCouple commit (full SHA); explicit source/install overrides are supported")
 

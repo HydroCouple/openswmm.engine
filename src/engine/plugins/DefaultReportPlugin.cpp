@@ -1663,6 +1663,11 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
                                          static_cast<double>(total));
                 }
             }
+            // Eddy-viscosity mixing (populated only when TURBULENCE_MODEL is on).
+            if (mb2.solver_mixing_substeps >= 0) {
+                srow("Mixing Sub-Steps .........", mb2.solver_mixing_substeps);
+                srow("Mixing Retries ...........", mb2.solver_mixing_retries);
+            }
             // AMR DYNAMIC: how the run mesh moved (populated only for a dynamic run).
             if (mb2.amr_adapts >= 0) {
                 srow("AMR Adapts ...............", mb2.amr_adapts);
@@ -2724,8 +2729,14 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
     // outfall coupled to the 2D surface, how long the surface set its stage
     // (engaged) and drowned its outlet crown (submerged), the highest stage
     // it imposed, and the water that flowed back into the network through it.
+    // An outfall with no pipe only discharges onto the surface and never takes
+    // its tailwater from it, so its row is labelled to explain its zeros.
     if (const auto* router = ctx.twod_io.surface_router) {
         const auto& ex = router->outfallExchange();
+        std::vector<char> discharge_only(static_cast<std::size_t>(ctx.n_nodes()), 0);
+        for (const auto& cp : router->couplingPoints())
+            if (cp.discharge_only && cp.node_idx >= 0 && cp.node_idx < ctx.n_nodes())
+                discharge_only[static_cast<std::size_t>(cp.node_idx)] = 1;
         bool header = false;
         for (int j = 0; j < ctx.n_nodes(); ++j) {
             double engaged = 0, submerged = 0, max_stage = 0;
@@ -2763,6 +2774,8 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
             else
                 std::fprintf(f, "   %10s", "-");
             std::fprintf(f, "    %10.3f", reverse_ft3 * Vcf);
+            if (discharge_only[uj])
+                std::fprintf(f, "   discharge only");
         }
         if (header) {
             WRITE(f, "");

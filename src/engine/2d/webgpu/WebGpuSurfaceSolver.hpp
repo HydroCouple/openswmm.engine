@@ -260,7 +260,8 @@ private:
     std::uint32_t cycles_since_rebuild_ = 1000;
     double last_dt_ = 0.0;
     long last_steps_ = 0, substeps_run_ = 0, face_passes_ = 0;
-    std::array<long, kMaxTiers> tier_occupancy_{}; ///< cells per tier summed over the rebuilds
+    long mixing_substeps_ = -1, mixing_retries_ = -1; ///< RunStats; -1 = no turbulence model
+    std::array<long, kMaxTiers> tier_occupancy_{};    ///< cells per tier summed over the rebuilds
 
     /// Integer water audit (units of 2^-30 m3), checked at finalize under OPENSWMM_PERF: the
     /// published volume must equal initial + external edits + rain + net coupling + boundary in

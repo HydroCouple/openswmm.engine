@@ -113,6 +113,8 @@ constexpr double kShiftLayers = 1.0e-10;
 /// SIGMA_LAYERS GRADED and MOVING: largest table-settlement miss (m of water) taken as the column
 /// solver's own noise and booked into the table's storage; a larger one stops the run.
 constexpr double kSolverNoise = 1.0e-3;
+/// The same for equal layers, whose misses are rounding (about 1e-9 m at most in long runs).
+constexpr double kEqualLayerNoise = 1.0e-7;
 /// Availability share a single face may take of its donor cell per step —
 /// the surface solver's `exchange_beta` idiom, applied to Darcy.
 constexpr double kFaceShare = 0.5;
@@ -621,6 +623,11 @@ double SubsurfaceSolver::columnBound(int i, const soil::Params& p, double L, dou
     // a thin column fills, does not apply.
     if (options_.graded_layers)
         return std::max(options_.c_col, 1.0e-6) * 1.0e30;
+    // An implicit column needs the wave-speed interval for accuracy only, and layers that thin
+    // to nothing as the table nears the ground would take the step to zero with them.
+    constexpr double kBoundThickness = 0.2; // m
+    if (options_.capillary_diff && !(opts_ && opts_->rk2Stages()))
+        L = std::max(L, kBoundThickness);
     const auto compute = [&] {
         return sigma::columnDtLimit(p, &state_.theta_sigma[static_cast<std::size_t>(i)], m, n, L,
                                     Ldot, options_.c_col);
@@ -3950,10 +3957,10 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
                             side = -1;
                         }
                     }
-                    // SIGMA_LAYERS GRADED: the bracket has closed on a jump no larger than the
-                    // column solver's own noise. Keep the side that misses less and put its miss
-                    // into the table's storage, as keepShifted does.
-                    if (std::abs(residual) > tolerance && solvesIntake(i)) {
+                    // The bracket has closed on a jump no larger than the column solver's own
+                    // noise. Keep the side that misses less and put its miss into the table's
+                    // storage, as keepShifted does.
+                    if (std::abs(residual) > tolerance && implicit_column) {
                         const double here = hg1, other = residual < 0.0 ? hi : lo;
                         if (other != here) {
                             const double miss = evaluate(other);
@@ -3965,7 +3972,8 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
                             }
                         }
                         const double shifted = hg1 - residual / ts;
-                        if (std::abs(residual) < kSolverNoise && shifted > 0.0 && shifted < zs) {
+                        const double noise = solvesIntake(i) ? kSolverNoise : kEqualLayerNoise;
+                        if (std::abs(residual) < noise && shifted > 0.0 && shifted < zs) {
                             solved_height = hg1;
                             hg1 = shifted;
                             residual = 0.0;

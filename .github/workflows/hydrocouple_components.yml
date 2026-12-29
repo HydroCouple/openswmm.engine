@@ -1,0 +1,196 @@
+name: HydroCouple components
+
+# Builds the engine with OPENSWMM_WITH_HYDROCOUPLE=ON and runs the tests that exist only in,
+# or are compiled differently by, that build (CTest label `hydrocouple`). No other workflow
+# turns the option on, so without this one a change elsewhere in the engine can break
+# src/couplers and the split/material packet code unnoticed.
+#
+#   Linux              every pull request
+#   macOS and Windows  nightly, on request, on release tags, and on a pull request that
+#                      carries the label `hydrocouple`
+#
+# All three must pass.
+#
+# GitHub runs scheduled and workflow_dispatch workflows from the copy of this file on the
+# repository's default branch, so neither trigger fires until the file is there.
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    branches: [main, develop, swmm6_rel]
+    types: [opened, synchronize, reopened, labeled]
+  push:
+    tags: ["v*.*.*"]
+  schedule:
+    - cron: '30 5 * * *'
+  workflow_dispatch:
+
+# One run per branch or pull request: a newer commit cancels the older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+env:
+  VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+  VCPKG_EXE: ${{ github.workspace }}/vcpkg/vcpkg
+  VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
+  OMP_NUM_THREADS: 1
+
+jobs:
+  components:
+    name: "HydroCouple components (${{ matrix.alias }})"
+    strategy:
+      fail-fast: false
+      matrix:
+        # The matrix context is not available in a job-level `if`, so the platforms are chosen here.
+        include: >-
+          ${{ fromJSON(
+            (github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'hydrocouple'))
+            && '[{"alias":"Linux-x64","os":"ubuntu-latest","cmake_preset":"Linux-hydrocouple","vcpkg_triplet":"x64-linux","shell_ext":".sh","cmake_osx_arch":""}]'
+            || '[{"alias":"Linux-x64","os":"ubuntu-latest","cmake_preset":"Linux-hydrocouple","vcpkg_triplet":"x64-linux","shell_ext":".sh","cmake_osx_arch":""},{"alias":"macOS-arm64","os":"macos-latest","cmake_preset":"Darwin-hydrocouple","vcpkg_triplet":"arm64-osx","shell_ext":".sh","cmake_osx_arch":"arm64"},{"alias":"Windows-x64","os":"windows-latest","cmake_preset":"Windows-hydrocouple","vcpkg_triplet":"x64-windows","shell_ext":".bat","cmake_osx_arch":""}]'
+          ) }}
+
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Checkout vcpkg
+        uses: actions/checkout@v5
+        with:
+          repository: microsoft/vcpkg
+          ref: 2026.07.29
+          path: vcpkg
+          persist-credentials: false
+
+      # Most of the labelled tests compare HDF5 results with h5diff and h5dump, and CMake
+      # registers them only when h5diff is found. Homebrew's HDF5 is unlinked again so that its
+      # headers cannot come ahead of vcpkg's; its tools stay reachable through the opt folder.
+      # On Windows the preset's vcpkg feature `hdf5-tools` builds them, and vcpkg's toolchain
+      # puts their folder on CMake's program path.
+      - name: Install Ninja and the HDF5 tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build hdf5-tools
+
+      - name: Install OpenMP and the HDF5 tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install libomp hdf5
+          brew unlink hdf5
+          echo "$(brew --prefix hdf5)/bin" >> "$GITHUB_PATH"
+
+      - name: Bootstrap vcpkg (Windows)
+        if: runner.os == 'Windows'
+        working-directory: ${{ env.VCPKG_ROOT }}
+        run: |
+          # The tool download can fail transiently: retry the bootstrap.
+          $PSNativeCommandUseErrorActionPreference = $false
+          foreach ($attempt in 1..3) {
+            .\bootstrap-vcpkg${{ matrix.shell_ext }}
+            if ($LASTEXITCODE -eq 0 -and (Test-Path vcpkg.exe)) { break }
+            if ($attempt -eq 3) { exit 1 }
+            Write-Host "attempt $attempt of 3 failed: bootstrap-vcpkg"
+            Start-Sleep -Seconds 20
+          }
+          .\vcpkg.exe integrate install
+
+      - name: Bootstrap vcpkg (Unix)
+        if: runner.os != 'Windows'
+        working-directory: ${{ env.VCPKG_ROOT }}
+        run: |
+          # The tool download can fail transiently: retry the bootstrap.
+          for attempt in 1 2 3; do
+            ./bootstrap-vcpkg${{ matrix.shell_ext }} && [ -f vcpkg ] && break
+            [ "$attempt" = 3 ] && exit 1
+            echo "attempt $attempt of 3 failed: bootstrap-vcpkg" >&2
+            sleep 20
+          done
+          chmod +x vcpkg
+
+      - name: Export GitHub Actions cache variables
+        uses: actions/github-script@v8
+        with:
+          script: |
+            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+
+      - name: Cache vcpkg downloads (source tarballs)
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VCPKG_ROOT }}/downloads
+          key: vcpkg-downloads-${{ runner.os }}-${{ matrix.vcpkg_triplet }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-downloads-${{ runner.os }}-${{ matrix.vcpkg_triplet }}-
+            vcpkg-downloads-${{ runner.os }}-
+
+      - name: Set up MSVC environment (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Re-pin VCPKG_ROOT (Windows)
+        # vcvars64 exports VCPKG_ROOT pointing at Visual Studio's bundled vcpkg, which would
+        # override the pinned checkout in every later step.
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "VCPKG_ROOT=${{ github.workspace }}\vcpkg" >> $env:GITHUB_ENV
+
+      # The preset turns the option on and adds the `hydrocouple` vcpkg feature. The interface
+      # headers are fetched at the commit pinned in cmake/FetchHydroCouple.cmake.
+      - name: Configure
+        run: >
+          cmake
+          --preset=${{ matrix.cmake_preset }}
+          -B build-hydrocouple
+          -DOPENSWMM_BUILD_TESTS=OFF
+          -DCMAKE_OSX_ARCHITECTURES=${{ matrix.cmake_osx_arch }}
+
+      - name: Build
+        run: cmake --build build-hydrocouple --config Release
+
+      # CMake finds h5diff through vcpkg's toolchain. The material recovery test's Python driver
+      # looks for h5dump and h5diff on the path.
+      - name: Put the HDF5 tools on the path (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo "${{ github.workspace }}/build-hydrocouple/vcpkg_installed/${{ matrix.vcpkg_triplet }}/tools/hdf5" >> "$GITHUB_PATH"
+
+      # A missing h5diff, Python or component target removes tests without failing anything.
+      # 166 are labelled when all are present (2026-12-28).
+      - name: Count the labelled tests
+        shell: bash
+        run: |
+          count=$(ctest --test-dir build-hydrocouple -C Release -N -L hydrocouple -FA '.*' | sed -n 's/^Total Tests: //p')
+          echo "Tests labelled hydrocouple: $count"
+          echo "Tests labelled \`hydrocouple\` on ${{ matrix.alias }}: $count" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${count:-0}" -lt 160 ]; then
+            echo "::error::Only ${count:-0} tests carry the hydrocouple label; at least 160 are expected."
+            exit 1
+          fi
+
+      - name: HydroCouple tests
+        run: >-
+          ctest --test-dir build-hydrocouple -C Release -L hydrocouple
+          --parallel 2 --timeout 900 --output-on-failure
+          --output-junit "${{ github.workspace }}/build-hydrocouple/hydrocouple-tests.xml"
+
+      - name: Upload test diagnostics
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: hydrocouple-test-logs-${{ matrix.vcpkg_triplet }}
+          path: |
+            build-hydrocouple/Testing/Temporary/
+            build-hydrocouple/hydrocouple-tests.xml
+            build-hydrocouple/CMakeFiles/CMakeConfigureLog.yaml
+            tests/verification/component_group_recovery_2026-11-08/ctest/**/*.log
+            tests/verification/component_group_recovery_2026-11-08/ctest/**/*.json
+            tests/verification/component_group_recovery_2026-11-08/ctest/**/*.rpt
+            tests/output/component_installed/*.log
+          if-no-files-found: ignore

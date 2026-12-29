@@ -3,7 +3,7 @@
 The optional `openswmm_engine_component` module publishes component information
 ID `org.hydrocouple.openswmm.engine`. It uses HydroCouple interfaces and the
 public OpenSWMM C API; it does not link HydroCoupleSDK. The older
-`openswmm.model` module remains the separate FVQual compatibility adapter.
+`org.hydrocouple.openswmm.model` module remains the separate FVQual compatibility adapter.
 Build with `OPENSWMM_WITH_HYDROCOUPLE=ON`. Qualified execution includes CPU 1D
 and the bounded CPU spatial and managed transport profiles below. Independent network and surface roles also support the CPU node/surface water phase contract.
 Mesh groundwater node/conduit water exchange, classical NODE LIDs and the reviewed water-only joint Richards profile are available in bounded split profiles. Classical mesh, sealed and current bottoms and mixed classical/Richards columns retain native preparation and hydraulic ownership. Version 9 adds reviewed ordinary groundwater beds and conduit seepage, including layouts without a surface coupling port. Native complete-model restart retains their real queue ownership and conduit geometry; coordinated component-graph restart remains open.
@@ -355,7 +355,7 @@ catalogue describes authored configuration; it does not grant execution capabili
 | Inventory and diagnostics | `swmm_2d_get_species_ledger`, `swmm_gw2d_boundary_species`, native `.out` / HDF5 owners | Native diagnostics and wrapper result files exist for qualified profiles. Diagnostics never constitute a second physical storage or debit. |
 | Time | `swmm_engine_advance_to`, `swmm_coupling_advance_to`; native solver calendars | Qualified split roles retain native calendars and accepted-boundary phase traces, including reviewed sources and joint Richards. Broader unequal-step and reactive scheduling remain open. |
 | Recovery | `swmm_checkpoint_save`, `swmm_checkpoint_restore`; supported native session owner | Native profile-specific recovery exists. Wrapper/graph recovery is missing; `checkpointing` remains false. |
-| Native hosting | `swmm_component_library_count`, `swmm_component_search_path_add`; library discovery | Discovery is implemented. Library-backed `[PROCESS_COMPONENTS]` lifecycle, connections and scheduling remain missing. |
+| Native hosting | `swmm_component_library_count`, `swmm_component_search_path_add`; library discovery | Discovery is implemented, and a library-backed `[PROCESS_COMPONENTS]` row is hosted for the qualified `hydrocouple.interval-transfer/1` export profile; see `HYDROCOUPLE_HOSTING.md`. Other profiles, and a hosted graph inside the complete-engine wrapper, remain open. |
 
 The matching executable witnesses are `test_engine_component_metadata`,
 `test_engine_component`, `test_engine_process_component_loader`,
@@ -539,7 +539,7 @@ continuation. Its live runs with and without checkpoint attachment have identica
 clocks, water, material and transfer legs. A separate real marcher witness at
 concentration 0.3 preserves a conversion-roundoff difference in the authenticated
 archive. Full unequal-concentration signed delivery, broader layouts/RK2, output
-continuation, GUI exposure and component species/schema 10 remain unqualified.
+continuation, GUI exposure and component species/schema 11 remain unqualified.
 
 Two arithmetic-conditioned authored cases additionally demonstrate positive and
 negative native delivery at unequal concentrations, with checkpoint recovery both
@@ -805,7 +805,7 @@ both records and releases unused authority. Failed or missing confirmation keeps
 the grant, spend, applied journal and prepared seal unresolved; quality and
 checkpoints refuse outstanding work. Accepted-boundary archives retain their
 existing format and replay reconstructs these grants, including empty windows.
-This private integrated authority has no remote peer/session identity. Schema10
+This private integrated authority has no remote peer/session identity. Schema11
 still needs the actual split post-quality REPORT/final handoffs and a qualified
 peer funding protocol before any material grant can leave the native owner.
 
@@ -819,7 +819,7 @@ The mode is restricted to simple water without source, aquifer, mapped-outfall
 or node-LID owners. Schemas1-9 refuse all of its frames, including geometry;
 the public C configure call and component metadata keep their existing profile.
 This establishes scheduling only. Species transport, session-bound material
-authority and schema10 remain separate gates.
+authority and schema11 remain separate gates.
 
 The private `PeerPassiveStorageFunding`/`PeerPassiveStorageProducer` protocol
 qualifies one native two-way producer window with distinct network and surface
@@ -841,7 +841,7 @@ attachment must enforce that exclusion when the no-link material role, native
 quality hooks and successive REPORT/FINAL scheduling are added. This first
 qualification uses the existing manufactured closed wet-storage marcher fixture
 with zero-net water and both signs of material change. It does not enable full
-engine material split scheduling, a portable packet, schema10 or GUI activation.
+engine material split scheduling, a portable packet, schema11 or GUI activation.
 
 Receipt archive 7, live owner archive 8 and engine archive 3005 distinguish the
 new law. Bounded replay records every quality-step volume transition and every
@@ -976,7 +976,7 @@ arithmetic still refuses. Qualification and limitations are recorded under
 `tests/verification/component_material_pair_2026-11-07`.
 
 
-An experimental C material adapter and separate schema10 codec are described in
+An experimental C material adapter and separate schema11 codec are described in
 `SPLIT_MATERIAL_PACKET.md`. This adapter retains native authority in one explicitly
 bound trusted in-process pair and validates complete serialized offers before
 credit, proofs before preparation, and acknowledgements after commitment. The

@@ -716,6 +716,8 @@ is the kinematic column's stability bound and the capillary column's accuracy
 bound: the implicit column has no stability bound, so the diffusive time scale
 \f$\Delta z^2/2D\f$ that bounded the explicit capillary sweep it replaced no
 longer limits the step.
+The capillary column's bound takes \f$L\f$ as at least 0.2 m: its layers thin to
+nothing as the table nears the ground, and the step would go to zero with them.
 Closure A is a linear relaxation with rate \f$C = \partial q_0/\partial h_u\f$
 ((9-4); Gardner: \f$K_s/((\theta_s-\theta_r)\,L\,g(\alpha L))\f$, growing as
 \f$3K_s/((\theta_s-\theta_r)\alpha L^2)\f$ as the column thins), and each firing integrates it

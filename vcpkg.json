@@ -111,6 +111,18 @@
             "dependencies": [
                 "nlohmann-json"
             ]
+        },
+        "hdf5-tools": {
+            "description": "HDF5 command line tools (h5diff) for the tests that compare result files; for Windows, where no system package provides them",
+            "dependencies": [
+                {
+                    "name": "hdf5",
+                    "default-features": false,
+                    "features": [
+                        "tools"
+                    ]
+                }
+            ]
         }
     },
     "overrides": [

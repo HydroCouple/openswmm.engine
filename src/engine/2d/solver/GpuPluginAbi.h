@@ -122,7 +122,9 @@ extern "C" {
 /* v24: ISurfaceSolver adds refreshInfiltration (the infiltration kernels on the device), and
  * LedgerBindings and LedgerFold gain the rainfall share, so the vtable and both layouts change.
  * Rebuild surface plugins. */
-#define OPENSWMM_GPU_ABI_VERSION 24
+/* v25: ISurfaceSolver::RunStats adds the eddy-viscosity mixing sub-step and retry counts, so the
+ * struct run_stats() returns grows. Rebuild surface plugins. */
+#define OPENSWMM_GPU_ABI_VERSION 25
 
 /**
  * @name Surface solver capabilities (OpenSwmmGpuProbe::capabilities)

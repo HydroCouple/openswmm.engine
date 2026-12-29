@@ -1,6 +1,6 @@
 {
   "schema": "composer.workflow/1.0",
-  "component": "openswmm.model",
+  "component": "org.hydrocouple.openswmm.model",
   "title": "OpenSWMM network coupled into a reservoir",
   "stages": [
     {"id": "model", "title": "Model file",

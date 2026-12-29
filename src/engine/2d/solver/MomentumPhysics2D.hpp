@@ -31,6 +31,13 @@ public:
     static constexpr double kappa = 0.41;
     double last_limit = std::numeric_limits<double>::infinity();
     uint64_t substeps = 0, retries = 0;
+    /// Cells per partial sum of energy(). The plugin sums the same blocks on its device, so both
+    /// marchers accept or halve a sub-step on the same bits.
+    static constexpr int energy_block = 64;
+    /// Share of the wave step limit a step with momentum physics leaves free. The first half of
+    /// the mixing moves the limiting cell's speed by about 1e-9 to 1e-6 of itself; without the
+    /// room every such change repeated that half.
+    static constexpr double wave_headroom = 1e-5;
 
     /** Exact tangential quadratic decay on each selected exterior wall face.
      * Palindromic face composition is dissipative for arbitrary corners and
@@ -61,15 +68,24 @@ public:
      * at each stage; retry only momentum, before publishing it. Hydrodynamic
      * sources/receipts are never replayed. Subcycling obeys both stage bounds
      * and checks the discrete energy inequality. No viscosity clipping.
+     * `prepared` says that (qx, qy) and the water are those of the last prepare(), whose
+     * evaluation is then used instead of a second one.
      */
     void advance(const MeshData& m, const InertialEdges& edges, const std::vector<double>& h,
                  const std::vector<double>& eta, std::vector<double>& qx, std::vector<double>& qy,
                  double dry, double cs, double seconds, double background = 0,
-                 double depth_coefficient = 0);
+                 double depth_coefficient = 0, bool prepared = false);
+
+    /** Evaluate the state a following advance(prepared) starts from; returns its step bound. */
+    double prepare(const MeshData& m, const InertialEdges& edges, const std::vector<double>& h,
+                   const std::vector<double>& eta, const std::vector<double>& qx,
+                   const std::vector<double>& qy, double dry, double cs, double background,
+                   double depth_coefficient);
 
     /** Nearest-boundary-edge distance for every cell centroid (all exterior edges). */
     void computeWallDistance(const MeshData& m);
 
+    /** Kinetic energy per unit density, summed in cell order within blocks of energy_block. */
     static double energy(const MeshData& m, const std::vector<double>& h,
                          const std::vector<double>& qx, const std::vector<double>& qy, double dry);
 
@@ -82,6 +98,8 @@ private:
     std::vector<Stencil> stencils_;
     std::vector<uint8_t> connected_;
     std::vector<double> bound_x_, bound_y_, rx_, ry_, sx_, sy_, tx_, ty_;
+    double start_bound_ = 0;   ///< prepare()'s step bound
+    bool start_valid_ = false; ///< rx_, ry_ still hold prepare()'s evaluation
 };
 } // namespace openswmm::twoD
 #endif

@@ -481,6 +481,10 @@ public:
         /// rebuild's plan (a full cycle fit, or the aligned cycle needed more halvings than the
         /// rebuild assigned the tiers for). CPU marcher only.
         long align_cliffs = 0;
+        /// Eddy-viscosity mixing (TURBULENCE_MODEL): accepted sub-steps, those of repeated trial
+        /// halves included, and the halvings on the way to them. -1 = the run does not mix.
+        long mixing_substeps = -1;
+        long mixing_retries = -1;
     };
 
     /**

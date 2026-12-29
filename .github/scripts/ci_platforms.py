@@ -15,20 +15,22 @@ from __future__ import annotations
 import argparse
 import json
 
+# check_os: the runner that unpacks the HydroCouple component archive and runs it.
 BUILD = [
     # Not ubuntu-latest: from 26.04 its GCC targets x86-64-v3, so the archive would not run on
     # a processor without AVX2 and FMA, nor on a Linux with an older glibc.
     {"os": "ubuntu-24.04", "alias": "Linux-x64", "cmake_preset": "Linux",
      "cuda_preset": "Linux-cuda", "shell_ext": ".sh", "vcpkg_triplet": "x64-linux",
-     "cmake_osx_arch": "", "pull_request": True},
+     "cmake_osx_arch": "", "check_os": "ubuntu-24.04", "pull_request": True},
     # macos-26: the SDK the Metal toolchain is built and checked with (macos_metal.yml).
+    # The component archive is checked on an older macOS than the one that built it.
     {"os": "macos-26", "alias": "macOS-arm64", "cmake_preset": "Darwin", "shell_ext": ".sh",
-     "vcpkg_triplet": "arm64-osx", "cmake_osx_arch": "arm64"},
+     "vcpkg_triplet": "arm64-osx", "cmake_osx_arch": "arm64", "check_os": "macos-15"},
     {"os": "macos-15-intel", "alias": "macOS-x64", "cmake_preset": "Darwin", "shell_ext": ".sh",
-     "vcpkg_triplet": "x64-osx", "cmake_osx_arch": "x86_64"},
+     "vcpkg_triplet": "x64-osx", "cmake_osx_arch": "x86_64", "check_os": "macos-15-intel"},
     {"os": "windows-latest", "alias": "Windows-x64", "cmake_preset": "Windows",
      "cuda_preset": "Windows-cuda", "shell_ext": ".bat", "vcpkg_triplet": "x64-windows",
-     "cmake_osx_arch": "", "pull_request": True},
+     "cmake_osx_arch": "", "check_os": "windows-2025", "pull_request": True},
 ]
 
 # plugin: the GPU plugin the wheel carries, which the smoke test looks for.

@@ -327,6 +327,33 @@ std::string build_linkless_outfall_model(const std::string& routing, double o2_b
     return model;
 }
 
+/**
+ * @brief Find an outfall's row in a report's 2D Outfall Tailwater Summary.
+ *
+ * @param[in] rpt Report file written by swmm_engine_report.
+ * @param[in] node Outfall name as it leads the row.
+ * @return The row text, or an empty string when the report, the summary or the row is missing.
+ */
+std::string tailwater_summary_row(const fs::path& rpt, const std::string& node) {
+    std::ifstream in(rpt);
+    std::string line;
+    bool in_summary = false;
+    int rules = 0; // the title's underline, then the next section's first line
+    while (std::getline(in, line)) {
+        if (line.find("2D Outfall Tailwater Summary") != std::string::npos) {
+            in_summary = true;
+            continue;
+        }
+        if (!in_summary)
+            continue;
+        if (line.find("****") != std::string::npos && ++rules > 1)
+            break;
+        if (line.rfind("  " + node + " ", 0) == 0)
+            return line;
+    }
+    return {};
+}
+
 } // namespace
 
 class OutfallCoupling2DTest : public ::testing::Test {
@@ -445,6 +472,10 @@ TEST_F(OutfallCoupling2DTest, LinklessOutfallTakesNoTailwaterAndNeverWithdraws) 
         EXPECT_NEAR(r.outfall_in, r.routing_outflow_m3, 1e-6 * r.routing_outflow_m3);
         EXPECT_DOUBLE_EQ(r.outfall_out, 0.0);
         EXPECT_LT(std::abs(r.cont_2d), 0.05) << "2D continuity: " << r.cont_2d;
+        // Its zero tailwater hours are by design, and the report says so (owner, 2026-12-26).
+        const auto row = tailwater_summary_row(case_dir / "outfall_coupling.rpt", "O2");
+        ASSERT_FALSE(row.empty()) << "O2 missing from the 2D Outfall Tailwater Summary";
+        EXPECT_NE(row.find("discharge only"), std::string::npos) << row;
     }
 }
 
@@ -505,6 +536,10 @@ TEST_F(OutfallCoupling2DTest, OutfallDischargeReaches2DAndContinuityCloses) {
 
     ASSERT_TRUE(r.ok) << "coupled outfall run failed";
     ASSERT_EQ(r.n_tri, 2);
+    // A piped outfall takes its tailwater from the surface: no discharge-only label.
+    const auto row = tailwater_summary_row(dir_ / "outfall_coupling.rpt", "O1");
+    ASSERT_FALSE(row.empty()) << "O1 missing from the 2D Outfall Tailwater Summary";
+    EXPECT_EQ(row.find("discharge only"), std::string::npos) << row;
 
     // (1) The discharge wetted the 2D mesh. Pre-fix: ~0.
     EXPECT_GT(r.peak_depth, 0.1) << "outfall discharge did not reach the 2D mesh (peak depth "
@@ -1298,6 +1333,70 @@ TEST_F(OutfallCoupling2DTest, ReverseFlowClosesSurfaceLedgerWithBatchedSteps) {
                     swmm_get_routing_continuity_error(eng, &err_1d);
                     EXPECT_NEAR(err_1d, 0, 1e-10) << tag;
                 }
+                swmm_engine_report(eng);
+                swmm_engine_close(eng);
+                swmm_engine_destroy(eng);
+            }
+}
+
+// A flap gate on a mesh-coupled outfall keeps the surface water out of the pipe network: the
+// reverse-flow deck above (2 m of water on one cell, the outfall above an empty storage) with the
+// outfall gated must withdraw nothing from the mesh, deliver nothing to the 1D network, and still
+// close both ledgers. The coupling caches the raw 2D head for gated outfalls too; only the 1D
+// solver's flap-gate check stops the reverse flow, so this holds that check in place.
+TEST_F(OutfallCoupling2DTest, FlapGateHoldsHigh2DTailwaterOutOfThePipe) {
+    for (const std::string routing : {"DYNWAVE", "FV"})
+        for (int sync : {0, 6})
+            for (bool pressure : {false, true}) {
+                if (pressure && routing != "FV")
+                    continue;
+                const auto tag = "flapgate_" + routing + "_" + std::to_string(sync) +
+                                 (pressure ? "_pressure" : "");
+                const auto inp = dir_ / (tag + ".inp");
+                const auto rpt = dir_ / (tag + ".rpt");
+                std::ofstream f(inp);
+                f << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING " << routing
+                  << "\nFV_PRESSURIZED_IMPLICIT " << (pressure ? "YES" : "NO")
+                  << "\nSTART_DATE 01/01/2026\nSTART_TIME 00:00:00\n"
+                     "END_DATE 01/01/2026\nEND_TIME 00:01:00\nREPORT_STEP 00:00:10\n"
+                     "ROUTING_STEP 2\nVARIABLE_STEP 0\nTHREADS 1\n"
+                     "[STORAGE]\nJ -2 10 0 FUNCTIONAL 10 0 0\n"
+                     "[OUTFALLS]\nO 0 FREE YES\n"
+                     "[CONDUITS]\nC J O 5 0.013 0 0\n"
+                     "[XSECTIONS]\nC CIRCULAR 1 0 0 0 2\n"
+                     "[2D_OPTIONS]\nBACKEND CPU\nREPORT_2D NO\nMAX_TIMESTEP 1\nLTS_TIERS 4\n"
+                     "COUPLING_SYNC "
+                  << sync
+                  << "\n"
+                     "[2D_VERTICES]\n0 0 0\n1 0 0\n0 1 0\n-1 0 0\n0 -1 0\n"
+                     "[2D_TRIANGLES]\n0 1 2 .03 .2\n0 3 4 .03 2\n"
+                     "[2D_VERTEX_NODE_MAP]\n0 O .7 1\n";
+                f.close();
+                auto eng = swmm_engine_create();
+                ASSERT_EQ(swmm_engine_open(eng, inp.string().c_str(), rpt.string().c_str(), nullptr,
+                                           nullptr),
+                          SWMM_OK);
+                ASSERT_EQ(swmm_engine_initialize(eng), SWMM_OK);
+                ASSERT_EQ(swmm_engine_start(eng, 0), SWMM_OK);
+                double elapsed = 0;
+                do {
+                    ASSERT_EQ(swmm_engine_step(eng, &elapsed), SWMM_OK);
+                } while (elapsed > 0);
+                ASSERT_EQ(swmm_engine_end(eng), SWMM_OK);
+                double initial = 0, stored = 0, in = 0, out = 0, err = 0;
+                swmm_2d_get_mass_balance(eng, &initial, &stored, nullptr, nullptr, nullptr, &in,
+                                         &out, nullptr, nullptr, nullptr);
+                swmm_2d_get_continuity_error(eng, &err);
+                EXPECT_GT(initial, 1.) << tag;
+                EXPECT_NEAR(out, 0, 1e-12) << tag;
+                EXPECT_NEAR(in, 0, 1e-12) << tag;
+                EXPECT_NEAR(stored, initial, 1e-10) << tag;
+                EXPECT_NEAR(err, 0, 1e-10) << tag;
+                double received_1d = 0, emitted_1d = 0;
+                swmm_get_routing_total(eng, SWMM_ROUTING_EXTERNAL, &received_1d);
+                swmm_get_routing_total(eng, SWMM_ROUTING_OUTFLOW, &emitted_1d);
+                EXPECT_NEAR(received_1d, 0, 1e-12) << tag;
+                EXPECT_NEAR(emitted_1d, 0, 1e-12) << tag;
                 swmm_engine_report(eng);
                 swmm_engine_close(eng);
                 swmm_engine_destroy(eng);
