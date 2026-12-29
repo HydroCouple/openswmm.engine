@@ -356,8 +356,8 @@ private:
     DView d_hk_dh_, d_hk_du_, d_hk_dv_;
     // Optional momentum physics (Coriolis, turbulence, wall drag). Stress work arrays, the
     // least-squares stencil of each cell (five entries), the cells whose stencil must be
-    // borrowed from a neighbor, each cell's edges in ascending edge order, the wall-drag slots
-    // grouped by cell, and the state held for the boundary edges of one cell firing.
+    // borrowed from a neighbor, each cell's edges in ascending edge order, and the wall-drag
+    // slots grouped by cell.
     DView d_ph_rx_, d_ph_ry_, d_ph_sx_, d_ph_sy_, d_ph_tx_, d_ph_ty_, d_ph_x0_, d_ph_y0_;
     DView d_ph_oldx_, d_ph_oldy_, d_ph_visc_, d_ph_bx_, d_ph_by_, d_ph_energy_, d_ph_walld_;
     DView::HostMirror ph_energy_host_; ///< the blocks' energies on the host
@@ -365,7 +365,6 @@ private:
     IView d_ph_conn_, d_ph_stid_, d_ph_stn_, d_ph_single_, d_ph_sedge_;
     IView d_wd_slot_, d_wd_group_;
     DView d_wd_cw_, d_wd_removed_;
-    DView d_held_vol_, d_held_qx_, d_held_qy_;
     DView d_dw_slope_; ///< largest face |Δη|/Δx per cell (DIFFUSIVE_WAVE step bound)
 
     // ---- device state -----------------------------------------------------
@@ -425,6 +424,10 @@ private:
     IView d_bc_run_ptr_; ///< CSR over boundary entries: one run per boundary cell
     int n_bc_runs_ = 0;
     int bc_run_max_ = 0; ///< longest run (OPENSWMM_PERF report)
+    // FULL_SWE: the cell pass leaves the momentum of a cell with boundary edges to the boundary
+    // pass, which reads the state the cell's firing began with.
+    IView d_open_run_; ///< cell to its run of boundary entries, -1 without one
+    DView d_open_;     ///< per run: beginning eta, h, qx, qy, then gathered momentum x, y
 
     // Live junction exchange (windowless coupling).
     IView d_cp_cell_, d_cp_vertex_, d_cp_node_;

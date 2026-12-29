@@ -502,6 +502,7 @@ void ExplicitInertialSolver::initialize(MeshData& mesh, SurfaceStateData& state,
     }
     bc_accum_.assign(bc_cell_.size(), 0.0);
     bc_q_.assign(bc_cell_.size(), 0.0);
+    indexOpenCells();
 
     // S2: resolve [2D_BOUNDARY_QUALITY] rows onto THIS solver's boundary-edge
     // list. bc_conc is [bc_slot * ns + s]; a row naming an edge that is not a
@@ -2734,11 +2735,33 @@ void ExplicitInertialSolver::fireCellsImpl(const std::vector<int>& cells, double
         rk_transport_stage_ &&
         (!state_->rk2_rain_pending.empty() || boundary_stage || surfaceLatentCooling());
     std::vector<double> boundary_donor(boundary_stage ? state_->volume.size() : 0);
-    const bool physics_boundary = opts_->momentumPhysics() && !bc_cell_.empty();
-    const auto physics_volume = physics_boundary ? state_->volume : std::vector<double>{};
-    const auto boundary_qx = boundary_stage || physics_boundary ? qcx_ : std::vector<double>{},
-               boundary_qy = boundary_stage || physics_boundary ? qcy_ : std::vector<double>{};
     const double dry = opts_->dry_depth;
+    // FULL_SWE momentum update: M = A·q⃗ + Σ side bookings (fluxes and
+    // bed-slope corrections), then semi-implicit friction against the
+    // NEW depth. Sources (rain, coupling, infiltration, evaporation)
+    // move volume only, so the velocity adjusts with the depth. A cell
+    // that fell below the dry depth carries no momentum.
+    const auto land_momentum = [&](int i, double dmx, double dmy) {
+        const double A = mesh_->tri_area[i];
+        const double h_new = state_->depth[i];
+        if (h_new > dry) {
+            double qx = (A * qcx_[i] + dmx) / A;
+            double qy = (A * qcy_[i] + dmy) / A;
+            // WIND_STRESS: surface stress τ/ρw (m²/s²) is a momentum source per unit
+            // area, added before the semi-implicit friction so the bed balances it.
+            if (opts_->wind_stress) {
+                const double r = windRamp(h_new, dry, opts_->wind_min_depth) * dt_c;
+                qx += r * state_->wind_kx[i];
+                qy += r * state_->wind_ky[i];
+            }
+            swe::frictionUpdate(qx, qy, h_new, mesh_->mannings_n[i], dt_c);
+            qcx_[i] = qx;
+            qcy_[i] = qy;
+        } else {
+            qcx_[i] = 0.0;
+            qcy_[i] = 0.0;
+        }
+    };
 
     int front_breached = 0;
 #pragma omp parallel for schedule(static) num_threads(opts_->num_threads)                          \
@@ -2879,14 +2902,7 @@ void ExplicitInertialSolver::fireCellsImpl(const std::vector<int>& cells, double
             qcx_[i] = sx * inv_a;
             qcy_[i] = sy * inv_a;
         }
-        // FULL_SWE momentum update: M = A·q⃗ + Σ face bookings (fluxes and
-        // bed-slope corrections), then semi-implicit friction against the
-        // NEW depth. Sources (rain, coupling, infiltration, evaporation)
-        // move volume only, so the velocity adjusts with the depth. A cell
-        // that fell below the dry depth carries no momentum.
         if constexpr (swe) {
-            const double A = mesh_->tri_area[i];
-            const double h_new = state_->depth[i];
             if (wall_h0 > dry) {
                 static const bool muscl_off = std::getenv("OPENSWMM_2D_MUSCL_OFF") != nullptr;
                 const bool so = second_order_ && !muscl_off;
@@ -2936,23 +2952,13 @@ void ExplicitInertialSolver::fireCellsImpl(const std::vector<int>& cells, double
                     }
                 }
             }
-            if (h_new > dry) {
-                double qx = (A * qcx_[i] + dmx) / A;
-                double qy = (A * qcy_[i] + dmy) / A;
-                // WIND_STRESS: surface stress τ/ρw (m²/s²) is a momentum source per unit
-                // area, added before the semi-implicit friction so the bed balances it.
-                if (opts_->wind_stress) {
-                    const double r = windRamp(h_new, dry, opts_->wind_min_depth) * dt_c;
-                    qx += r * state_->wind_kx[i];
-                    qy += r * state_->wind_ky[i];
-                }
-                swe::frictionUpdate(qx, qy, h_new, mesh_->mannings_n[i], dt_c);
-                qcx_[i] = qx;
-                qcy_[i] = qy;
-            } else {
-                qcx_[i] = 0.0;
-                qcy_[i] = 0.0;
-            }
+            // A cell with an open side waits for that side's share: the boundary
+            // loop below evaluates it at this same beginning state, then lands
+            // the whole balance at once.
+            if (tier0 && tier_[i] == 0 && open_row_[i] >= 0)
+                open_cells_[open_row_[i]] = {i, wall_eta0, wall_h0, qcx_[i], qcy_[i], dmx, dmy};
+            else
+                land_momentum(i, dmx, dmy);
         }
     }
 
@@ -2972,24 +2978,22 @@ void ExplicitInertialSolver::fireCellsImpl(const std::vector<int>& cells, double
         const auto bt = static_cast<BoundaryType>(state_->boundary->edge_bc_type[idx]);
         const double L = mesh_->edge_length[idx];
         double f;
-        double f_requested_swe = 0.0;
+        OpenCell* open = nullptr;
+        double side_mx = 0.0, side_my = 0.0; // FULL_SWE momentum of this side (m⁴/s)
         if (mode_ == Momentum2D::FULL_SWE) {
             // Ghost-cell Riemann boundary: mass AND momentum, no clamp
             // beyond v ≥ 0 (the Riemann flux is bounded by the states).
-            swe_bc_dqx_ = swe_bc_dqy_ = 0.0;
-            std::array<double, 4> held{};
-            if (boundary_stage || physics_boundary) {
-                // The optional global mode uses the same beginning Euler
-                // state on interior and exterior faces. Sampling a boundary
-                // after the interior gather destroys a uniform rotating flow.
-                inertial::cellEtaDepth(*mesh_, *opts_, i,
-                                       physics_boundary ? physics_volume[i] : rk_stage_volume_[i],
-                                       held[0], held[1]);
-                held[2] = boundary_qx[i];
-                held[3] = boundary_qy[i];
-            }
-            f = boundaryFluxSwe(k, i, dt_c, boundary_stage || physics_boundary ? &held : nullptr);
-            f_requested_swe = f;
+            // Interior and exterior sides use the same beginning state: a
+            // side sampled after the interior gather sees water that the
+            // cell's other sides already set in motion, and still water
+            // then drives a current (issue #472).
+            open = &open_cells_[open_row_[i]];
+            const swe::BoundaryFlux r = boundaryFluxSwe(k, *open);
+            f = r.flow;
+            side_mx = r.fmx * L * dt_c;
+            side_my = r.fmy * L * dt_c;
+            open->dmx += side_mx;
+            open->dmy += side_my;
         } else if (mode_ == Momentum2D::DIFFUSIVE_WAVE) {
             // The diffusive-wave boundary law for every type (collapsed
             // Manning conductance against the prescribed stage).
@@ -3051,14 +3055,15 @@ void ExplicitInertialSolver::fireCellsImpl(const std::vector<int>& cells, double
             continue;
         }
         if (boundary_stage &&
-            (!std::isfinite(f) || !std::isfinite(qcx_[i]) || !std::isfinite(qcy_[i])))
+            (!std::isfinite(f) || !std::isfinite(open->dmx) || !std::isfinite(open->dmy)))
             throw std::runtime_error("Nonfinite RK2 surface boundary flux or momentum.");
         const double requested_volume = f * dt_c;
         // Clamp the exchange in VOLUME space and re-derive the booked flux
         // from the applied change, so booking matches application exactly
         // (no −1 ulp volume dust from the flux-space clamp).
         const double v_old = state_->volume[i];
-        double v_new = v_old + dt_c * f;
+        const double v_requested = v_old + dt_c * f;
+        double v_new = v_requested;
         if (bt == BoundaryType::SPECIFIED_STAGE && mode_ != Momentum2D::FULL_SWE) {
             // Equilibrium clamp, kept as the tiny-cell / overshoot backstop:
             // one substep moves the cell AT MOST to the prescribed stage. At
@@ -3080,15 +3085,15 @@ void ExplicitInertialSolver::fireCellsImpl(const std::vector<int>& cells, double
         if (v_new < 0.0)
             v_new = 0.0; // availability clamp (exact floor)
         f = (v_new - v_old) / dt_c;
-        // FULL_SWE booked its momentum inside boundaryFluxSwe against the
-        // REQUESTED mass; when the clamp above shrank that mass, take the
-        // same fraction of the momentum back (what the comment below has
-        // always promised, and what the interior positivity cap does).
-        if (mode_ == Momentum2D::FULL_SWE && f != f_requested_swe &&
-            (swe_bc_dqx_ != 0.0 || swe_bc_dqy_ != 0.0)) {
-            const double lam = (f_requested_swe != 0.0) ? f / f_requested_swe : 0.0;
-            qcx_[i] += swe_bc_dqx_ * (lam - 1.0);
-            qcy_[i] += swe_bc_dqy_ * (lam - 1.0);
+        // FULL_SWE booked its momentum against the REQUESTED mass; when the
+        // clamp above shrank that mass, take the same fraction of the momentum
+        // back (as the interior positivity cap does). Compare the volumes, not
+        // the re-derived flux: that one differs from the request by rounding
+        // alone, and a small exchange would then lose its pressure.
+        if (open && v_new != v_requested) {
+            const double lam = (v_new - v_old) / requested_volume;
+            open->dmx += side_mx * (lam - 1.0);
+            open->dmy += side_my * (lam - 1.0);
         }
         // Momentum matches applied mass (mirrors the interior positivity-cap
         // rescale of qn1) — the prescribed-flux types record theirs here too.
@@ -3177,6 +3182,10 @@ void ExplicitInertialSolver::fireCellsImpl(const std::vector<int>& cells, double
             qcy_[i] += fo * (myb - mesh_->tri_cy[i]) * inv_a;
         }
     }
+    if (kSwe && tier0)
+        for (const OpenCell& open : open_cells_)
+            if (tier_[open.cell] == 0 && cell_active_[open.cell])
+                land_momentum(open.cell, open.dmx, open.dmy);
 
     boundary_timer.stop();
     // Live junction exchange at tier-0 cadence (windowless coupling): the
@@ -4653,40 +4662,38 @@ void ExplicitInertialSolver::syncRk2ReactionReport(SimulationContext& ctx) {
 // SPECIFIED_FLOW / RATING_CURVE prescribe the per-metre discharge (outward
 // positive) with the interior depth, or the critical depth of that
 // discharge when the cell is dry (dry-bed inflow). The Riemann flux against
-// the ghost gives the mass flux (returned inflow-positive, m³/s) and the
-// momentum change, which is applied to the cell here (tier-0 cadence, after
+// the ghost gives the mass flux (inflow-positive, m³/s) and the momentum flux
+// per meter of edge. The caller adds both to the cell (tier-0 cadence, after
 // the parallel cell pass — the same slot the inertial law's Perot completion
 // uses).
-double ExplicitInertialSolver::boundaryFluxSwe(std::size_t k, int i, double dt_c,
-                                               const std::array<double, 4>* held) {
+swe::BoundaryFlux ExplicitInertialSolver::boundaryFluxSwe(std::size_t k,
+                                                          const OpenCell& open) const {
     const int idx = bc_slot_[k];
     const auto bt = static_cast<BoundaryType>(state_->boundary->edge_bc_type[idx]);
     const double L = mesh_->edge_length[idx];
     if (L <= 1.0e-12)
-        return 0.0;
+        return {};
     const double nx = mesh_->edge_nx[idx], ny = mesh_->edge_ny[idx]; // outward
-    const double eta_i = held ? (*held)[0] : state_->head[i],
-                 h_i = held ? (*held)[1] : state_->depth[i];
-    const double qx_i = held ? (*held)[2] : qcx_[i], qy_i = held ? (*held)[3] : qcy_[i];
     // The ghost state, the Riemann solve and the prescribed-mass rule are
     // swe::boundaryFlux (SweKernels.hpp), shared with the device marcher.
     const auto& bd = *state_->boundary;
-    const swe::BoundaryFlux r =
-        swe::boundaryFlux(static_cast<int>(bt), L, nx, ny, eta_i, h_i, qx_i, qy_i,
-                          mesh_->mannings_n[i], bd.edge_bed_slope[idx], bd.edge_bc_head[idx],
-                          bd.edge_bc_flow[idx], mesh_->edge_conveyance[idx], opts_->dry_depth);
-    if (!r.wet)
-        return r.flow;
-    const double A = mesh_->tri_area[i];
-    // Momentum booked now (the mass is applied by the caller with the v ≥ 0
-    // clamp; a clamp rescales the momentum in the same ratio there).
-    // Remembered so the caller can rescale it in the same ratio when its
-    // availability clamp shrinks the mass (the boundary loop is serial).
-    swe_bc_dqx_ = r.fmx * L * dt_c / A;
-    swe_bc_dqy_ = r.fmy * L * dt_c / A;
-    qcx_[i] += swe_bc_dqx_;
-    qcy_[i] += swe_bc_dqy_;
-    return r.flow;
+    return swe::boundaryFlux(static_cast<int>(bt), L, nx, ny, open.eta, open.h, open.qx, open.qy,
+                             mesh_->mannings_n[open.cell], bd.edge_bed_slope[idx],
+                             bd.edge_bc_head[idx], bd.edge_bc_flow[idx],
+                             mesh_->edge_conveyance[idx], opts_->dry_depth);
+}
+
+void ExplicitInertialSolver::indexOpenCells() {
+    open_row_.clear();
+    open_cells_.clear();
+    if (mode_ != Momentum2D::FULL_SWE)
+        return;
+    open_row_.assign(state_->volume.size(), -1);
+    for (const int i : bc_cell_)
+        if (open_row_[i] < 0) {
+            open_row_[i] = static_cast<int>(open_cells_.size());
+            open_cells_.push_back({i});
+        }
 }
 
 bool ExplicitInertialSolver::publishMomentumVelocity() {
@@ -5479,6 +5486,7 @@ void ExplicitInertialSolver::refreshBoundaries() {
     }
     bc_accum_.assign(bc_slot_.size(), 0.0);
     bc_q_.assign(bc_slot_.size(), 0.0);
+    indexOpenCells();
     auto& conc = state_->transport.bc_conc;
     conc.assign(bc_slot_.size() * ns, 0.0);
     for (int slot : bc_slot_)
@@ -5673,6 +5681,8 @@ void ExplicitInertialSolver::finalize() {
     bc_slot_.clear();
     bc_accum_.clear();
     bc_q_.clear();
+    open_row_.clear();
+    open_cells_.clear();
     telemetry_.clear();
     active_frac_min_ = 1.0e30;
     active_frac_max_ = -1.0e30;

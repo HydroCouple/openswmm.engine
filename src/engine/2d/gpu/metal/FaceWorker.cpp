@@ -161,6 +161,8 @@ class WindowServer {
         own_fmyR,
         own_bc_last_flow,
         own_bc_last_dt,
+        own_open_run,
+        own_open,
         own_drawn,
         own_spill_asked,
         own_spill_withheld,
@@ -309,6 +311,8 @@ class WindowServer {
         case own_bc_out:
         case own_bc_req:
             return sizes_.n_bc_slots;
+        case own_open:
+            return 6 * std::uint64_t{sizes_.n_bc_runs};
         case own_drawn:
         case own_spill_asked:
         case own_spill_withheld:
@@ -439,6 +443,8 @@ class WindowServer {
         w.fmyR = own(own_fmyR);
         w.bc_last_flow = own(own_bc_last_flow);
         w.bc_last_dt = own(own_bc_last_dt);
+        w.open_run = own<int>(own_open_run);
+        w.open = own(own_open);
         w.drawn = own(own_drawn);
         w.spill_asked = own(own_spill_asked);
         w.spill_withheld = own(own_spill_withheld);
@@ -704,6 +710,12 @@ public:
                 upload(r);
             }
             space_.fence();
+            if (h.op == WindowOp::init) {
+                int* open_run = own<int>(own_open_run);
+                std::fill_n(open_run, sizes_.n_cells, -1);
+                for (std::uint32_t r = 0; r < sizes_.n_bc_runs; ++r)
+                    open_run[in<int>("bc_cell")[in<int>("bc_run_ptr")[r]]] = static_cast<int>(r);
+            }
             std::uint32_t n_out = 0;
             if (h.op == WindowOp::window)
                 for (const WindowArraySpec& spec : kWindowArrays)

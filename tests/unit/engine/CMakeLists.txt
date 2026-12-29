@@ -1470,6 +1470,9 @@ if(OPENSWMM_BUILD_2D)
     # RECONSTRUCTION_ORDER 2 lake at rest on walled strips (#228): the wall faces take the
     # Barth-Jespersen bound.
     add_gtest_unit(test_engine_2d_lake_at_rest_order2 test_2d_lake_at_rest_order2.cpp)
+    # FULL_SWE open boundary edges (#472): still pools stay still and a staircase outlet passes a
+    # flow without recirculating, on the CPU marcher and the Kokkos OpenMP plugin.
+    add_gtest_unit(test_engine_2d_open_boundary_rest test_2d_open_boundary_rest.cpp)
     # ORDER2_TIME_SCHEME HANCOCK: the key, its writers, the capability bit and its refusals.
     add_gtest_unit(test_engine_2d_order2_hancock test_2d_order2_hancock.cpp)
     # The results-file test reads the scheme's root attribute back; without the 2D HDF5

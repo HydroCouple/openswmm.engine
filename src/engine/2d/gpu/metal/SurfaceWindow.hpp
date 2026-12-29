@@ -113,6 +113,10 @@ struct Window {
     // its cell's), and the boundary values that persist across windows.
     std::int64_t *dv, *evap_app, *infil_app, *coup_app, *bc_accum, *bc_in, *bc_out, *bc_req, *exch;
     float *bc_last_flow, *bc_last_dt, *drawn;
+    // A cell with boundary edges: its run (-1 without one), and per run the state its step began
+    // with (eta, h, qx, qy) and the momentum its sides booked (x, y).
+    int* open_run;
+    float* open;
     float *spill_asked, *spill_withheld; // #357: per node, m3 over the window
     WindowControl* c;
 };
@@ -521,8 +525,8 @@ inline void iterate(const Space& sp, const Window* wp) {
             w.vol[i] = b.volume;
             close(w, i);
             // Momentum: A q + the face bookings + the wall pressure at the beginning state, then
-            // semi-implicit friction against the new depth.
-            const float A = w.area[i], h_new = w.h[i];
+            // semi-implicit friction against the new depth. A cell with boundary edges leaves
+            // that landing to window_bc, which adds their share at the same beginning state.
             if (h0 > w.dry) {
                 for (int k = w.wptr[i]; k < w.wptr[i + 1]; ++k) {
                     const int slot = w.wslot[k];
@@ -540,17 +544,20 @@ inline void iterate(const Space& sp, const Window* wp) {
                     }
                 }
             }
-            if (h_new > w.dry) {
-                float qx = (A * w.qx[i] + dmx) / A;
-                float qy = (A * w.qy[i] + dmy) / A;
-                swe::frictionUpdate(qx, qy, h_new, w.mann[i], dt);
-                w.qx[i] = qx;
-                w.qy[i] = qy;
+            if (w.open_run[i] >= 0) {
+                float* o = w.open + 6 * w.open_run[i];
+                o[0] = eta0;
+                o[1] = h0;
+                o[2] = w.qx[i];
+                o[3] = w.qy[i];
+                o[4] = dmx;
+                o[5] = dmy;
             } else {
-                w.qx[i] = w.qy[i] = 0.0f;
+                swe::landMomentum(w.qx[i], w.qy[i], dmx, dmy, w.area[i], w.h[i], w.mann[i], dt,
+                                  w.dry);
             }
             // The wetting front reached the halo's outer ring: rebuild next cycle.
-            if (w.front && w.frontier[i] && h_new >= w.h_on)
+            if (w.front && w.frontier[i] && w.h[i] >= w.h_on)
                 Kokkos::atomic_max(&c.front_breach, 1);
         });
     cells(
@@ -560,42 +567,39 @@ inline void iterate(const Space& sp, const Window* wp) {
             if (!c.step)
                 return;
             const float dt = c.dt;
+            const int i = w.bc_cell[w.bc_run[run]];
+            if (!w.active[i])
+                return;
+            float* o = w.open + 6 * run;
             for (int kk = w.bc_run[run]; kk < w.bc_run[run + 1]; ++kk) {
-                const int i = w.bc_cell[kk];
-                if (!w.active[i])
-                    continue;
                 const int idx = w.bc_slot[kk];
                 const float L = w.slen[idx];
-                float f = 0.0f, dqx = 0.0f, dqy = 0.0f;
+                float f = 0.0f, side_mx = 0.0f, side_my = 0.0f;
                 if (L > 1.0e-12f) {
                     const auto r = swe::boundaryFlux<float>(
-                        w.bc_type[kk], L, w.snx[idx], w.sny[idx], w.eta[i], w.h[i], w.qx[i],
-                        w.qy[i], w.mann[i], w.bc_slope[kk], w.bc_head[kk], w.bc_flow[kk],
-                        w.bc_conv[kk], w.dry);
+                        w.bc_type[kk], L, w.snx[idx], w.sny[idx], o[0], o[1], o[2], o[3], w.mann[i],
+                        w.bc_slope[kk], w.bc_head[kk], w.bc_flow[kk], w.bc_conv[kk], w.dry);
                     f = r.flow;
-                    if (r.wet) {
-                        dqx = r.fmx * L * dt / w.area[i];
-                        dqy = r.fmy * L * dt / w.area[i];
-                        w.qx[i] += dqx;
-                        w.qy[i] += dqy;
-                    }
+                    side_mx = r.fmx * L * dt;
+                    side_my = r.fmy * L * dt;
+                    o[4] += side_mx;
+                    o[5] += side_my;
                 }
-                const float f_requested = f;
                 w.bc_last_dt[kk] = dt;
                 if (f == 0.0f)
                     continue;
-                w.bc_req[kk] += units(dt * f, w.area[i]);
+                const float requested = dt * f;
+                w.bc_req[kk] += units(requested, w.area[i]);
                 const float v_old = w.vol[i];
-                float v_new = v_old + dt * f;
-                if (v_new < 0.0f)
-                    v_new = 0.0f; // availability floor
+                float v_new = v_old + requested;
+                if (v_new < 0.0f) {
+                    v_new = 0.0f; // availability floor: the momentum shrinks with the mass
+                    const float lam = -v_old / requested;
+                    o[4] += side_mx * (lam - 1.0f);
+                    o[5] += side_my * (lam - 1.0f);
+                }
                 f = (v_new - v_old) / dt;
                 w.bc_last_flow[kk] = f;
-                if (f != f_requested && (dqx != 0.0f || dqy != 0.0f)) {
-                    const float lam = (f_requested != 0.0f) ? f / f_requested : 0.0f;
-                    w.qx[i] += dqx * (lam - 1.0f);
-                    w.qy[i] += dqy * (lam - 1.0f);
-                }
                 if (f != 0.0f) {
                     w.vol[i] = v_new;
                     w.bc_accum[kk] += units(dt * f, w.area[i]);
@@ -608,6 +612,8 @@ inline void iterate(const Space& sp, const Window* wp) {
                     close(w, i);
                 }
             }
+            swe::landMomentum(w.qx[i], w.qy[i], o[4], o[5], w.area[i], w.h[i], w.mann[i], dt,
+                              w.dry);
         });
     cells(
         sp, "window_exchange", wp->ngroups, KOKKOS_LAMBDA(int group) {

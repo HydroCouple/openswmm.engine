@@ -504,6 +504,38 @@ OPENSWMM_KERNEL_FN void frictionUpdate(Real& qx, Real& qy, std::type_identity_t<
 }
 
 /**
+ * @brief FULL_SWE momentum update of one cell: A·q⃗ plus the momentum its sides booked, then the
+ * semi-implicit friction against the new depth. A cell at or below the dry depth carries none.
+ *
+ * @param[in,out] qx X unit-width discharge, m2/s.
+ * @param[in,out] qy Y unit-width discharge, m2/s; distinct from qx.
+ * @param[in] dmx X momentum change booked by all sides over the update, m4/s.
+ * @param[in] dmy Y momentum change booked by all sides over the update, m4/s.
+ * @param[in] area Finite positive cell area, m2.
+ * @param[in] h Finite cell mean depth after the update's water, m.
+ * @param[in] n Finite nonnegative Manning roughness, s/m^(1/3).
+ * @param[in] dt Finite nonnegative update duration, s.
+ * @param[in] dry Finite positive wet/dry depth threshold, m.
+ * @note In-place pure host/device scalar update; no allocation or other model-state mutation.
+ */
+template <class Real>
+OPENSWMM_KERNEL_FN void landMomentum(Real& qx, Real& qy, std::type_identity_t<Real> dmx,
+                                     std::type_identity_t<Real> dmy,
+                                     std::type_identity_t<Real> area, std::type_identity_t<Real> h,
+                                     std::type_identity_t<Real> n, std::type_identity_t<Real> dt,
+                                     std::type_identity_t<Real> dry) noexcept {
+    if (h > dry) {
+        Real x = (area * qx + dmx) / area;
+        Real y = (area * qy + dmy) / area;
+        frictionUpdate(x, y, h, n, dt);
+        qx = x;
+        qy = y;
+    } else {
+        qx = qy = Real(0.0);
+    }
+}
+
+/**
  * @brief Critical depth for a per-metre discharge q: (q²/g)^{1/3} — the ghost depth of a
  * prescribed-flow boundary entering a dry cell.
  *

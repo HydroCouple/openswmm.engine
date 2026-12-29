@@ -410,7 +410,7 @@ The mixing operator is integrated with SSP-RK2 at fixed water storage inside sym
 
 Each step mixes for half its length before the hydrodynamic step and half after it. The first half changes velocities, so the wave limit is checked again on the mixed state. The step starts 10⁻⁵ below the wave limit, which leaves room for the usual change. If the mixed state still misses the limit, the step is reduced to the limit that state allows and the first half is repeated from the beginning state; only a second miss halves the step. The *2D Solver Statistics* block of the report counts the accepted mixing sub-steps, repeated halves included, and the retries (§9.9).
 
-The optional global mode includes all cells in the schedule and evaluates exterior Riemann states at the same beginning-of-stage time as interior states. This prevents boundary splitting from generating a nonuniform flow in the uniform inertial-oscillation test. The disabled path retains its prior numerical behavior.
+The optional global mode includes all cells in the schedule. As in every `FULL_SWE` run, exterior Riemann states are evaluated at the same beginning-of-stage time as interior states (§9.6). This prevents boundary splitting from generating a nonuniform flow in the uniform inertial-oscillation test.
 
 `REPORT_2D_VARIABLES TURBULENCE` adds `Mesh2_face_eddy_viscosity` (m²/s) and `Mesh2_face_strain_rate` (s⁻¹) when mixing is enabled. They are computed from the accepted reported state. Root attributes record the effective `f`, turbulence model, the Smagorinsky coefficient and filter or the mixing-length coefficient, and the background viscosity (`eddy_viscosity_background_m2ps`). Optional-process reported velocity comes from accepted cell momentum; edge fluxes continue to represent hydraulic transfers and boundary window means. No plugin snapshot or C ABI structure is enlarged by this output extension.
 
@@ -1732,7 +1732,7 @@ contributes a mirror-state Riemann flux (same depth, reversed normal
 velocity) that carries no mass but \f$\tfrac{1}{2} g h^{2}\f$ of normal
 momentum, booked at the cell's own cadence from a per-cell list of wall
 slots; without it a cell at rest beside a wall would accelerate away
-from it.
+from it. An open boundary edge adds its share to the same balance (§9.6).
 
 **Booking.** The per-edge conveyance factor of §9.3 scales the whole
 flux vector. The positivity share of (9-15), with \f$\beta/n_v\f$ per face,
@@ -2042,6 +2042,18 @@ problem: the ghost state per type is chosen in the outward-normal frame
 and (9-36)–(9-39) are evaluated against it, giving both a mass flux and
 a momentum change for the cell.
 
+An open edge is treated as one more side of its cell. It is evaluated at
+the state the cell's step began with, the state the interior faces and
+walls used, and its momentum joins the sum of (9-40) before friction
+acts. The hydrostatic pressures of all sides then cancel around a cell at
+rest, so still water stays still against a stage held at its own level,
+a zero prescribed flow or a zero-slope normal-flow edge, on a straight
+or a stepped boundary and on any bed. Up to 6.0.0-alpha.3 the open edges
+were evaluated after the cell had taken the momentum of its other sides
+and its friction. That order drove a spurious current along an open edge
+(about 1 m/s on a stepped one in 1.2 m of still water) and added an error
+in proportion to the step to every open-boundary flow.
+
 - `WALL` mirrors the normal velocity; the mass flux is zero and the
   pressure balance is closed (§9.5.10).
 - `NORMAL_FLOW` prescribes the Manning mass flux above, with the ghost
@@ -2086,8 +2098,8 @@ a momentum change for the cell.
 
 No equilibrium clamp is applied under this closure — the Riemann flux is
 bounded by the two states — and when the availability clamp below
-shrinks the requested mass, the momentum already booked is rescaled in
-the same ratio.
+shrinks the requested mass, the edge's momentum is rescaled in the same
+ratio.
 
 **Diffusive wave.** Every type is served by the collapsed-Manning
 conductance the local-inertial stage boundary retired: for

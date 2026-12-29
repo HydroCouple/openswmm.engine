@@ -23,6 +23,16 @@ retroactive.
 
 ## [Unreleased]
 
+- **Open edges of a 2D mesh keep still water still under `FULL_SWE`.** The cells along a
+  `SPECIFIED_STAGE`, `TS_STAGE`, `SPECIFIED_FLOW`, `TS_FLOW`, `NORMAL_FLOW` or `RATING_CURVE` edge
+  now balance the edge together with their other sides, at the state their step began with. Before,
+  a stage held at the water's own level drove a current: 0.2 m/s along a straight edge and 1 m/s
+  along a stepped one in 1.2 m of water, with large volumes flowing in and out. **Results of
+  `FULL_SWE` models with open edges change.** Volumes that circulated through stepped edges
+  disappear, and levels behind a changing stage no longer depend on the time step (1.2 m in one
+  tidal river test). The CPU, OpenMP, CUDA, HIP, Metal and browser solvers all change.
+  `LOCAL_INERTIAL` and `DIFFUSIVE_WAVE` are unchanged. (#472)
+
 - **Results change for submerged surcharging weirs crossing their crown and for flap-gated weirs
   that can surcharge (issue #248, Part 1.1; both refactored and legacy engines).** With `Surcharge
   YES` and tailwater between the weir crest and crown, the Villemonte-corrected weir equation below

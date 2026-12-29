@@ -876,18 +876,6 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
         face_g[off_bc_g + kBcNx * nbc + k] = static_cast<float>(mesh.edge_nx[slot]);
         face_g[off_bc_g + kBcNy * nbc + k] = static_cast<float>(mesh.edge_ny[slot]);
     }
-    // FULL_SWE: each cell's sum of n L over its boundary entries (the cell update books their
-    // share of its hydrostatic pressure, as the FP64 marchers' sum leaves it before their
-    // boundary pass).
-    if (swe_)
-        for (std::size_t k = 0; k < nbc; ++k) {
-            const auto i = static_cast<std::size_t>(bc_cell_[k]);
-            const auto slot = static_cast<std::size_t>(bc_slot_[k]);
-            cell_g[kSbcX * nc + i] +=
-                static_cast<float>(mesh.edge_nx[slot] * mesh.edge_length[slot]);
-            cell_g[kSbcY * nc + i] +=
-                static_cast<float>(mesh.edge_ny[slot] * mesh.edge_length[slot]);
-        }
     // FULL_SWE: each cell's exterior WALL edges, in ascending slot order (== the other marchers).
     std::vector<std::uint32_t> wall_ptr(1, 0);
     std::vector<float> wall_g;
@@ -1429,7 +1417,7 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
         b.idx = makeBuffer(d, idx.size() * 4, storage, "idx");
         // cellF: the cell fields, order-2 data and vertex bounds, the physics work arrays.
         const std::uint64_t ph_f =
-            physics_ ? 24 * std::uint64_t(nc) + 4 * std::uint64_t(ne) + (nc + 255) / 256 : 0;
+            physics_ ? 20 * std::uint64_t(nc) + 4 * std::uint64_t(ne) + (nc + 255) / 256 : 0;
         b.cell_f = makeBuffer(d, (std::uint64_t(params_.off_ph_f) + ph_f) * 4, rw, "cell_f");
         b.cell_u = makeBuffer(d, (std::uint64_t(params_.off_vt) + nv) * 4, rw, "cell_u");
         b.face_s = makeBuffer(d, face_s_bytes, rw, "face_s");

@@ -68,6 +68,9 @@ struct Table;
 namespace openswmm::runoff {
 class SourceWaterDriver;
 }
+namespace openswmm::twoD::swe {
+template <class Real> struct BoundaryFluxT;
+}
 namespace openswmm::twoD {
 struct Rk2CheckpointBinding;
 
@@ -785,10 +788,20 @@ private:
     /// x/y momentum the face booked for cL / cR, gathered and cleared by the
     /// cell exactly like the two logical water sides (same writer, same cadence).
     // Momentum packets share face_accum_ slots 2..5 in FULL_SWE.
-    /// Momentum the last boundaryFluxSwe() call booked into qcx_/qcy_, so its
-    /// caller can rescale it when the availability clamp shrinks the mass.
-    /// Scalar: the boundary loop is serial (perimeter-sized).
-    double swe_bc_dqx_ = 0.0, swe_bc_dqy_ = 0.0;
+    /// FULL_SWE: one firing of a cell that has a non-WALL boundary edge. The cell pass
+    /// stores the beginning state and the gathered momentum; the boundary loop adds the
+    /// open sides at that state and then lands the balance once.
+    struct OpenCell {
+        int cell;         ///< cell index
+        double eta = 0.0; ///< beginning free surface, m
+        double h = 0.0;   ///< beginning depth, m
+        double qx = 0.0;  ///< beginning x unit discharge, m²/s
+        double qy = 0.0;  ///< beginning y unit discharge, m²/s
+        double dmx = 0.0; ///< gathered x momentum change, m⁴/s
+        double dmy = 0.0; ///< gathered y momentum change, m⁴/s
+    };
+    std::vector<OpenCell> open_cells_; ///< per-firing scratch, one row per open cell
+    std::vector<int> open_row_;        ///< cell to open_cells_ row, -1 without an open side
     /// RECONSTRUCTION_ORDER 2 (FULL_SWE): limited reconstruction gradients of
     /// (eta, h, u, v) per cell, refreshed at every face pass, and the SSP-RK2
     /// stage buffers. Empty at order 1.
@@ -1056,31 +1069,29 @@ private:
     void bookFaceSpecies(int e, int a, int b, double dM, double hf, double dt_f,
                          bool global_step) noexcept;
     /**
-     * @brief FULL_SWE ghost-cell Riemann boundary flux for BC entry k on cell i: returns the
-     * inflow-positive volumetric flux (m³/s) and adds the momentum change (with the bed-slope
-     * correction) to the cell's q⃗.
+     * @brief FULL_SWE ghost-cell Riemann boundary flux for BC entry k at its cell's beginning
+     * state: the inflow-positive volumetric flux (m³/s) and the momentum flux per meter of edge
+     * (with the bed-slope correction).
      *
      * @param[in] k Valid compact boundary entry, mapping through bc_slot_ to an exterior mesh
      * slot.
-     * @param[in] i Its prepared cell index, matching bc_cell_[k], with positive SI area.
-     * @param[in] dt_c Finite positive accepted cell duration s used for requested momentum
-     * booking.
-     * @param[in] held Optional readable [eta m, depth m, qx m2/s, qy m2/s] beginning-state donor
-     * tuple; null uses current surface/prognostic momentum. Not retained or modified.
-     * @return Requested inflow-positive volumetric flux m3/s, before the caller's final
-     * donor/stage caps. Tiny/nonpositive edge length returns zero. Normal flow uses signed
+     * @param[in] open Beginning state of bc_cell_[k], stored by the cell pass of this firing.
+     * @return Requested flux, before the caller's final donor caps. Tiny/nonpositive edge length
+     * returns zero. Normal flow uses signed
      * Manning slope; prescribed flux is imposed directly (including dry-bed critical
      * reconstruction), while stage uses characteristic hydrostatic ghost data and cannot
      * constrain supercritical outflow.
-     * @note Immediately adds requested pressure-balanced momentum to qcx_/qcy_ and saves
-     * swe_bc_dqx_/dqy_ so caller can undo the rejected fraction. Does not book water/native
-     * receipts itself or clear those scratch increments on every early return; caller zeros them
-     * before each serial perimeter call. Requires FULL_SWE prepared geometry/arrays/forcing and
-     * finite physical parameters; no shape checks, allocation, canonical 1D mutation or local
-     * rollback. Caller serializes shared momentum scratch.
+     * @note Books nothing: the caller adds water and momentum and takes back the momentum of a
+     * rejected fraction. Requires FULL_SWE prepared geometry/forcing and finite physical
+     * parameters; no shape checks or allocation.
      */
-    double boundaryFluxSwe(std::size_t k, int i, double dt_c,
-                           const std::array<double, 4>* held = nullptr);
+    swe::BoundaryFluxT<double> boundaryFluxSwe(std::size_t k, const OpenCell& open) const;
+    /**
+     * @brief Rebuild open_cells_ and open_row_ from bc_cell_.
+     *
+     * @note Call after every change of bc_cell_. Leaves both empty unless FULL_SWE is selected.
+     */
+    void indexOpenCells();
     /**
      * @brief DIFFUSIVE_WAVE step bound helper: refresh dw_slope_ for the active cells.
      *

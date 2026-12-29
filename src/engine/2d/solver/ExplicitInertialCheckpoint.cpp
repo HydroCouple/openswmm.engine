@@ -551,8 +551,10 @@ void ExplicitInertialSolver::checkpointState(Archive& a, bool passive_joint) {
     if (!rk_reacted_.empty())
         a.fixed(rk_reacted_, rk_reacted_reported_);
     if ((common_stage_ && common_stage_->runtimeBoundariesEnabled()) ||
-        (rk2_ && gw_ && rk2HasSurfaceBoundary(state_->boundary)))
+        (rk2_ && gw_ && rk2HasSurfaceBoundary(state_->boundary))) {
         a(bc_cell_, bc_slot_, bc_q_, bc_accum_, wall_ptr_, wall_slot_);
+        indexOpenCells();
+    }
     if (joint) {
         a.fixed(exch_, node_drawn_);
         for (double v : exch_)

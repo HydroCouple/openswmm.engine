@@ -79,8 +79,6 @@ enum CellG : std::uint32_t {
     kQuadA2,
     kNv,
     kMann,
-    kSbcX,
-    kSbcY,
     kCellGClosureFields
 };
 /// f32 face geometry buffer: field f of face e is at f*ne + e. kOffL / kOffR: the reference bed
@@ -342,10 +340,6 @@ enum PhF : std::uint32_t {
     kPhTy,
     kPhVisc,
     kPhTerm,
-    kPhHeldH,
-    kPhHeldEta,
-    kPhHeldQx,
-    kPhHeldQy,
     kPhFields
 };
 /// FRONT_REBUILD: halo rings (== kFrontHaloRings of the other marchers) and the Jacobi rounds of
@@ -1535,18 +1529,20 @@ fn faces(@builtin(global_invocation_id) id: vec3<u32>) {
   setAccR(e, add64(accR(e), dM));
   if (P.ns > 0u) { spFace(e, dq * M3_PER_UNIT, hf, dt, kf, conv); }
 }
-// FULL_SWE momentum of a cell that just fired (fireCells): M = A q + the face bookings + the wall
-// pressure fluxes at the beginning state, then semi-implicit friction against the new depth.
-// Face and wall bookings leave out the cell's own hydrostatic pressure g/2 h0^2 (it sums to zero
-// around the cell); wherever the FP64 marchers' sum at this point does not close, the missing
-// part is added back: faces that were not marched (an inactive neighbor), the walls of a cell
-// too dry for them, and the boundary edges, which the FP64 marchers book after the cell update.
+// HANCOCK's half-step depth increment of cell i, zero under the other schemes.
+fn sweDh(i: u32) -> f32 { if (hancock()) { return cf(16u, i); } return 0.0; }
+// FULL_SWE momentum the faces and walls of a cell that just fired booked (fireCells), the wall
+// pressure fluxes at the beginning state. Face, wall and boundary-edge bookings leave out the
+// cell's own hydrostatic pressure g/2 h0^2 (it sums to zero around the cell); wherever the FP64
+// marchers' sum does not close, the missing part is added back: faces that were not marched (an
+// inactive neighbor) and the walls of a cell too dry for them.
 // HANCOCK: the omitted pressure is that of the predicted cell depth hc = h0 + dh (sweFace), so
-// the add-back and the wall ghost use hc; with zero increments every term is today's.
-fn sweMomentum(i: u32, h0: f32, mFaces: vec2<f32>, dt: f32) {
+// the add-back, the wall ghost and the boundary edges use hc; with zero increments every term is
+// today's.
+fn sweMomentum(i: u32, h0: f32, mFaces: vec2<f32>, dt: f32) -> vec2<f32> {
   var m = mFaces;
   let qx0 = cf(3u, i); let qy0 = cf(4u, i);
-  var d = 0.0; if (hancock()) { d = cf(16u, i); }
+  let d = sweDh(i);
   let hc = h0 + d;
   var open = vec2<f32>(0.0, 0.0); // sum of n_out L over the edges whose pressure is not booked
   for (var p = rowBegin(i); p < rowEnd(i); p = p + 1u) {
@@ -1584,11 +1580,12 @@ fn sweMomentum(i: u32, h0: f32, mFaces: vec2<f32>, dt: f32) {
       open = open + len * n;
     }
   }
-  // The boundary edges' share (kSbcX/Y: sum of n L over them) joins the cell's momentum now,
-  // as on the FP64 marchers, whose boundary pass then books its full pressure flux against the
-  // updated cell; the boundary's Riemann solve sees the same intermediate momentum.
-  if ((P.flags & FLAG_SWE) != 0u) { open = open + vec2<f32>(cg(19u, i), cg(20u, i)); }
-  m = m + 0.5 * P.g * hc * hc * dt * open;
+  return m + 0.5 * P.g * hc * hc * dt * open;
+}
+// Lands the momentum all sides booked: A q + m, then semi-implicit friction against the new depth
+// (swe::landMomentum).
+fn sweLand(i: u32, m: vec2<f32>, dt: f32) {
+  let qx0 = cf(3u, i); let qy0 = cf(4u, i);
   let h = cf(2u, i);
   if (h <= P.dry) { setCf(3u, i, 0.0); setCf(4u, i, 0.0); return; }
   let A = cg(0u, i);
@@ -1614,11 +1611,7 @@ fn cells(@builtin(global_invocation_id) id: vec3<u32>) {
     if ((S.y == 1u && k != 0u) || (S.y == 2u && k == 0u)) { return; }
     dt = C.dt0 * f32(1u << k);
   }
-  let h0 = cf(2u, i);
-  if ((P.flags & FLAG_PHYSICS) != 0u) {
-    // Momentum physics: boundary edges read the state held at the start of this firing.
-    setPhf(10u, i, h0); setPhf(11u, i, cf(1u, i)); setPhf(12u, i, cf(3u, i)); setPhf(13u, i, cf(4u, i));
-  }
+  let h0 = cf(2u, i); let eta0 = cf(1u, i);
   let pending = gatherPending(i);
   let landed = add64(vol64(i), pending);
   // Rows land with the water, then mix the accepted arrivals and pay the sinks (applySources).
@@ -1629,13 +1622,19 @@ fn cells(@builtin(global_invocation_id) id: vec3<u32>) {
   if ((P.flags & FLAG_FRONT) != 0u && cu(14u, i) != 0u && cf(2u, i) >= P.hOn) {
     atomicStore(&C.breach, 1u); // the wetting front reached the halo's outer ring
   }
-  if ((P.flags & FLAG_SWE) != 0u) { sweMomentum(i, h0, m, dt); } else { perotRefresh(i); }
+  let swe = (P.flags & FLAG_SWE) != 0u;
+  if (swe) { m = sweMomentum(i, h0, m, dt); } else { perotRefresh(i); }
   // The cell's boundary edges, after its own update: a boundary cell's pin word holds its run
   // r + 1. They read and write only this cell and their own edges, and no cells() thread reads
   // another cell's state, so none sees them early. Boundary cells stay on tier 0, so they fire
   // with every base substep (or tail step) and never in the S.y == 2 firing.
+  // FULL_SWE: they are evaluated at the beginning state h0, eta0 and the momentum not landed yet,
+  // the one the faces and walls used, and the whole balance lands at once.
   let pin = cu(10u, i);
-  if (pin != 0u && pin <= P.nruns) { boundaryRun(pin - 1u, select(C.dt0, C.dtTail, C.mode == 1u)); }
+  if (pin != 0u && pin <= P.nruns) {
+    m = m + boundaryRun(pin - 1u, select(C.dt0, C.dtTail, C.mode == 1u), h0, eta0);
+  }
+  if (swe) { sweLand(i, m, dt); }
 }
 // Signed comparisons of 64-bit integers (|a - b| < 2^63).
 fn lt64(a: vec2<u32>, b: vec2<u32>) -> bool { return isNeg64(add64(a, neg64(b))); }
@@ -1688,12 +1687,13 @@ fn depthFromInvariant(r: f32, q: f32, hInt: f32) -> f32 {
 }
 // FULL_SWE boundary edge (swe::boundaryFlux): a ghost state per type, the HLLC flux between the
 // interior and the ghost (no reconstruction: both stand on the cell's bed), mass prescribed for
-// NORMAL_FLOW, SPECIFIED_FLOW and RATING_CURVE. Returns (inflow m3/s, dqx, dqy), the momentum the
-// cell takes (m^2/s): the full flux -c F + the hydrostatic correction (zero here) as the FP64
-// marchers book it, the cell update having already taken the matching g/2 h0^2 share.
-fn sweBoundary(i: u32, k: u32, ty: u32, L: f32, nMan: f32, dt: f32) -> vec3<f32> {
-  var hi = cf(2u, i); var etai = cf(1u, i); var qi = vec2<f32>(cf(3u, i), cf(4u, i));
-  if ((P.flags & FLAG_PHYSICS) != 0u) { hi = phf(10u, i); etai = phf(11u, i); qi = vec2<f32>(phf(12u, i), phf(13u, i)); }
+// NORMAL_FLOW, SPECIFIED_FLOW and RATING_CURVE. hi, etai and the cell's q are the state its step
+// began with. flow is the inflow (m3/s); full the momentum the cell takes over dt (m4/s), -c F
+// + the hydrostatic correction (zero here), as the FP64 marchers book it; m the same without the
+// cell's own pressure, as sweMomentum books its sides. At rest m is exactly zero.
+struct OpenSide { flow: f32, m: vec2<f32>, full: vec2<f32> }
+fn sweBoundary(i: u32, k: u32, ty: u32, L: f32, nMan: f32, dt: f32, hi: f32, etai: f32) -> OpenSide {
+  let qi = vec2<f32>(cf(3u, i), cf(4u, i));
   let zi = etai - hi; // the flat-equivalent bed, local
   let nrm = vec2<f32>(bcG(11u, k), bcG(12u, k));
   var un = 0.0; var ut = 0.0;
@@ -1742,16 +1742,19 @@ fn sweBoundary(i: u32, k: u32, ty: u32, L: f32, nMan: f32, dt: f32) -> vec3<f32>
   if (hg > P.dry && hg > 0.0) { Rside.un = ung; Rside.ut = utg; }
   var flow = 0.0;
   if (prescribed) { flow = -qOut * c * L; }
-  if (hi <= 0.0 && hg <= 0.0) { return vec3<f32>(flow, 0.0, 0.0); }
+  if (hi <= 0.0 && hg <= 0.0) { return OpenSide(flow, vec2<f32>(0.0, 0.0), vec2<f32>(0.0, 0.0)); }
   let F = hllc(Lside, Rside, hg - hi);
   if (!prescribed) { flow = -F.fh * c * L; }
-  let book = -c * (F.fnL * nrm + F.ft * vec2<f32>(-nrm.y, nrm.x)) - c * 0.5 * P.g * hi * hi * nrm;
-  let dq = book * (L * dt / cg(0u, i));
-  return vec3<f32>(flow, dq.x, dq.y);
+  let dev = -c * (F.fnL * nrm + F.ft * vec2<f32>(-nrm.y, nrm.x));
+  let hc = hi + sweDh(i);
+  return OpenSide(flow, (dev + 0.5 * P.g * (hc * hc - c * hi * hi) * nrm) * (L * dt),
+                  (dev - c * 0.5 * P.g * hi * hi * nrm) * (L * dt));
 }
 // Run r's boundary edges (one cell's), from cells() after that cell's update: dt0 with the tier-0
-// cells at every base substep, or dtTail at every tail step.
-fn boundaryRun(r: u32, dt: f32) {
+// cells at every base substep, or dtTail at every tail step. FULL_SWE reads the beginning state h0,
+// eta0 and returns the momentum the edges booked (m4/s, sweMomentum's convention).
+fn boundaryRun(r: u32, dt: f32, h0: f32, eta0: f32) -> vec2<f32> {
+  var m = vec2<f32>(0.0, 0.0);
   let runs = P.offBcIdx + P.nbc;
   let types = runs + P.nruns + 1u;
   for (var k = idx[runs + r]; k < idx[runs + r + 1u]; k = k + 1u) {
@@ -1764,12 +1767,12 @@ fn boundaryRun(r: u32, dt: f32) {
     setBcS(3u, k, dt);
     setBcS(2u, k, 0.0);
     let swe = (P.flags & FLAG_SWE) != 0u;
-    var dq = vec2<f32>(0.0, 0.0);      // FULL_SWE: momentum booked into the cell (m^2/s)
+    var full = vec2<f32>(0.0, 0.0);    // FULL_SWE: momentum booked for the requested mass (m4/s)
     if (swe) {
       if (L > 1.0e-12) {
-        let rb = sweBoundary(i, k, ty, L, n, dt);
-        f = rb.x; dq = vec2<f32>(rb.y, rb.z);
-        setCf(3u, i, cf(3u, i) + dq.x); setCf(4u, i, cf(4u, i) + dq.y);
+        let side = sweBoundary(i, k, ty, L, n, dt, h0, eta0);
+        f = side.flow; full = side.full;
+        m = m + side.m;
       }
     } else if (ty == 1u) {
       // NORMAL_FLOW, signed slope: positive drains the domain, negative feeds it.
@@ -1839,10 +1842,9 @@ fn boundaryRun(r: u32, dt: f32) {
     let dU = add64(v1, neg64(v0));
     let applied = toM3(dU);
     let fa = applied / dt;
-    if (swe && (dq.x != 0.0 || dq.y != 0.0) && !isZero64(add64(dU, neg64(dReq)))) {
+    if (swe && !isZero64(add64(dU, neg64(dReq)))) {
       // The clamp shrank the mass: take the same fraction of the booked momentum back.
-      var lam = 0.0; if (f != 0.0) { lam = fa / f; }
-      setCf(3u, i, cf(3u, i) + dq.x * (lam - 1.0)); setCf(4u, i, cf(4u, i) + dq.y * (lam - 1.0));
+      m = m + full * (fa / f - 1.0);
     }
     setBcS(2u, k, fa);
     var q = 0.0; if (L > 1.0e-12) { q = fa / L; }
@@ -1871,6 +1873,7 @@ fn boundaryRun(r: u32, dt: f32) {
     // Perot completion: the boundary edge's share the interior-only rebuild missed.
     if ((P.flags & FLAG_PEROT) != 0u && q != 0.0) { bcPerot(i, k, -fa); }
   }
+  return m;
 }
 // After a conveyance change rebuilt the Perot vectors from the interior faces: add each
 // boundary edge's held discharge back (== the Kokkos refresh_boundary_discharge pass).
@@ -2299,7 +2302,7 @@ fn gradients(@builtin(global_invocation_id) id: vec3<u32>) {
 // ORDER2_TIME_SCHEME HANCOCK (computeHancockPredictorSwe): an active cell's half-step
 // increments of depth and velocity from its limited gradients (fields 6-13): continuity
 // dh = -dt/2 (u h_x + v h_y + h (u_x + v_y)), the momentum from the velocity advection and the
-// surface slope, friction over dt/2 as sweMomentum applies it. Zero for a thin cell (its
+// surface slope, friction over dt/2 as sweLand applies it. Zero for a thin cell (its
 // gradients are zero too) or when the predicted depth is not above the dry depth. One tier.
 @compute @workgroup_size(WG)
 fn predictor(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -2331,9 +2334,9 @@ fn predictor(@builtin(global_invocation_id) id: vec3<u32>) {
 // physicsAdvance, reading one reduction back per decision. Parameters ride in Ctl.ph*.
 fn phf(f: u32, i: u32) -> f32 { return cellF[P.offPhF + f * P.nc + i]; }
 fn setPhf(f: u32, i: u32, v: f32) { cellF[P.offPhF + f * P.nc + i] = v; }
-fn stGxAt(i: u32, k: u32) -> u32 { return P.offPhF + 14u * P.nc + 5u * i + k; }
-fn stGyAt(i: u32, k: u32) -> u32 { return P.offPhF + 19u * P.nc + 5u * i + k; }
-fn stressAt(f: u32, e: u32) -> u32 { return P.offPhF + 24u * P.nc + f * P.ne + e; }
+fn stGxAt(i: u32, k: u32) -> u32 { return P.offPhF + 10u * P.nc + 5u * i + k; }
+fn stGyAt(i: u32, k: u32) -> u32 { return P.offPhF + 15u * P.nc + 5u * i + k; }
+fn stressAt(f: u32, e: u32) -> u32 { return P.offPhF + 20u * P.nc + f * P.ne + e; }
 fn stIdAt(i: u32, k: u32) -> u32 { return P.offPhU + 5u * i + k; }
 fn stNAt(i: u32) -> u32 { return P.offPhU + 5u * P.nc + i; }
 fn connAt(e: u32) -> u32 { return P.offPhU + 6u * P.nc + e; }
@@ -2667,14 +2670,14 @@ fn phEnergyPart(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_inv
     if (lid.x < stride) { phShared[lid.x] = phShared[lid.x] + phShared[lid.x + stride]; }
     workgroupBarrier();
   }
-  if (go && lid.x == 0u) { cellF[P.offPhF + 24u * P.nc + 4u * P.ne + wid.x] = phShared[0]; }
+  if (go && lid.x == 0u) { cellF[P.offPhF + 20u * P.nc + 4u * P.ne + wid.x] = phShared[0]; }
 }
 @compute @workgroup_size(1)
 fn phEnergySum() {
   if (!phGoEnergy()) { return; }
   var e = 0.0;
   let n = (P.nc + 255u) / 256u;
-  for (var k = 0u; k < n; k = k + 1u) { e = e + cellF[P.offPhF + 24u * P.nc + 4u * P.ne + k]; }
+  for (var k = 0u; k < n; k = k + 1u) { e = e + cellF[P.offPhF + 20u * P.nc + 4u * P.ne + k]; }
   C.phEnergy = e;
 }
 // The device's mixing decisions (the host's loop in physicsMarch before B2 step 2). phMixBegin

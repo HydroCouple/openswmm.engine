@@ -745,8 +745,7 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
         d_wd_removed_ = DView("wall_drag_removed", 2 * n_wall_drag_);
         const int ntp = physics_ ? nt : 0, nep = physics_ ? ne : 0;
         for (DView* v : {&d_ph_rx_, &d_ph_ry_, &d_ph_sx_, &d_ph_sy_, &d_ph_tx_, &d_ph_ty_,
-                         &d_ph_x0_, &d_ph_y0_, &d_ph_oldx_, &d_ph_oldy_, &d_ph_visc_, &d_held_vol_,
-                         &d_held_qx_, &d_held_qy_})
+                         &d_ph_x0_, &d_ph_y0_, &d_ph_oldx_, &d_ph_oldy_, &d_ph_visc_})
             *v = DView("physics_cell", ntp);
         for (DView* v : {&d_ph_etx_, &d_ph_ety_, &d_ph_ebx_, &d_ph_eby_})
             *v = DView("physics_face", nep);
@@ -988,6 +987,12 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
         for (int r = 0; r < n_bc_runs_; ++r)
             bc_run_max_ = std::max(bc_run_max_, run_ptr[r + 1] - run_ptr[r]);
         d_bc_run_ptr_ = devCopy("bc_run_ptr", run_ptr);
+        std::vector<int> open_run(swe_ && nbc > 0 ? nt : 0, -1);
+        if (!open_run.empty())
+            for (int r = 0; r < n_bc_runs_; ++r)
+                open_run[bc_cell_host_[run_ptr[r]]] = r;
+        d_open_run_ = devCopy("open_run", open_run);
+        d_open_ = DView("open_cell", open_run.empty() ? 0 : 6 * n_bc_runs_);
     }
     d_bc_type_ = IView("bc_type", nbc);
     d_bc_accum_ = DView("bc_accum", nbc);
@@ -3088,15 +3093,13 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
     const bool so = muscl_;
     const bool hk = so && !rk2_; // HANCOCK: the wall traces advance half a step too
     auto hk_dh = d_hk_dh_, hk_du = d_hk_du_, hk_dv = d_hk_dv_;
-    // Optional momentum physics: boundary edges read the state held at the start
-    // of this firing, the same beginning state the interior faces used.
-    const bool held = physics_ && !bc_cell_host_.empty();
-    auto held_vol = d_held_vol_, held_qx = d_held_qx_, held_qy = d_held_qy_;
-    if (held) {
-        Kokkos::deep_copy(held_vol, d_volume_);
-        Kokkos::deep_copy(held_qx, d_qcx_);
-        Kokkos::deep_copy(held_qy, d_qcy_);
-    }
+    // A cell with boundary edges waits for their share: the boundary pass below
+    // evaluates them at the beginning state stored here, the one the interior
+    // faces used, then lands the whole balance at once (== serial).
+    const bool has_open = swe_ && k == 0 && !bc_cell_host_.empty();
+    auto open_run = d_open_run_;
+    auto open_cell = d_open_;
+    auto tier = d_tier_;
     const int ncell = mesh_->n_triangles();
     auto gex = d_gex_, gey = d_gey_, gux = d_gux_, guy = d_guy_, gvx = d_gvx_, gvy = d_gvy_;
     auto slot_mx = d_slot_mx_, slot_my = d_slot_my_;
@@ -3176,8 +3179,6 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
                 // wall pressure fluxes at the beginning state, then
                 // semi-implicit friction against the NEW depth (== serial).
                 if (swe) {
-                    const double A = area(i);
-                    const double h_new = depth(i);
                     if (wall_h0 > dry) {
                         for (int w = wall_ptr(i); w < wall_ptr(i + 1); ++w) {
                             const int slot = wall_slot(w);
@@ -3225,18 +3226,20 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
                             }
                         }
                     }
-                    if (h_new > dry) {
-                        double qx = (A * qcx(i) + dmx) / A;
-                        double qy = (A * qcy(i) + dmy) / A;
-                        swe::frictionUpdate(qx, qy, h_new, manning(i), dt_c);
-                        qcx(i) = qx;
-                        qcy(i) = qy;
+                    const int run = has_open && tier(i) == 0 ? open_run(i) : -1;
+                    if (run >= 0) {
+                        open_cell(6 * run) = wall_eta0;
+                        open_cell(6 * run + 1) = wall_h0;
+                        open_cell(6 * run + 2) = qcx(i);
+                        open_cell(6 * run + 3) = qcy(i);
+                        open_cell(6 * run + 4) = dmx;
+                        open_cell(6 * run + 5) = dmy;
                     } else {
-                        qcx(i) = 0.0;
-                        qcy(i) = 0.0;
+                        swe::landMomentum(qcx(i), qcy(i), dmx, dmy, area(i), depth(i), manning(i),
+                                          dt_c, dry);
+                        if (sweOutOfRange(depth(i), head(i), qcx(i), qcy(i), dry))
+                            Kokkos::atomic_min(&ctrl(0), static_cast<double>(i));
                     }
-                    if (sweOutOfRange(h_new, head(i), qcx(i), qcy(i), dry))
-                        Kokkos::atomic_min(&ctrl(0), static_cast<double>(i));
                 }
                 // The wetting front reached the halo's outer ring: rebuild next cycle. Read by
                 // pollControl() with the range check, in place of a reduction per firing.
@@ -3260,7 +3263,6 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
         auto bc_head = d_bc_head_, bc_flow = d_bc_flow_;
         auto bc_q = d_bc_q_;
         auto active = d_active_;
-        auto tier = d_tier_;
         auto edge_len = d_edge_length_;
         auto mann = d_mannings_n_;
         auto vxv = d_vx_, vyv = d_vy_;
@@ -3287,32 +3289,24 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
                     const double L = edge_len(idx);
                     const double n = mann(i);
                     double f = 0.0;
-                    // FULL_SWE: the momentum this edge booked and the mass it
-                    // asked for, so a clamp can take the same fraction back.
-                    double swe_dqx = 0.0, swe_dqy = 0.0, f_requested_swe = 0.0;
+                    // FULL_SWE: the momentum this edge booked (m⁴/s), so a clamp
+                    // can take the rejected fraction back.
+                    double side_mx = 0.0, side_my = 0.0;
                     if (swe) {
                         // Ghost-cell Riemann boundary: mass AND momentum
                         // (swe::boundaryFlux, shared with the serial marcher).
                         if (L > 1.0e-12) {
-                            double eta_i = head(i), h_i = depth(i);
-                            double qx_i = qcx(i), qy_i = qcy(i);
-                            if (held) {
-                                cell.etaDepth(i, held_vol(i), eta_i, h_i);
-                                qx_i = held_qx(i);
-                                qy_i = held_qy(i);
-                            }
                             const swe::BoundaryFlux r = swe::boundaryFlux(
-                                ty, L, slot_nx(idx), slot_ny(idx), eta_i, h_i, qx_i, qy_i, n,
-                                bc_slope(kk), bc_head(kk), bc_flow(kk), bc_conv(kk), dry);
+                                ty, L, slot_nx(idx), slot_ny(idx), open_cell(6 * run),
+                                open_cell(6 * run + 1), open_cell(6 * run + 2),
+                                open_cell(6 * run + 3), n, bc_slope(kk), bc_head(kk), bc_flow(kk),
+                                bc_conv(kk), dry);
                             f = r.flow;
-                            if (r.wet) {
-                                swe_dqx = r.fmx * L * dt_c / area(i);
-                                swe_dqy = r.fmy * L * dt_c / area(i);
-                                qcx(i) += swe_dqx;
-                                qcy(i) += swe_dqy;
-                            }
+                            side_mx = r.fmx * L * dt_c;
+                            side_my = r.fmy * L * dt_c;
+                            open_cell(6 * run + 4) += side_mx;
+                            open_cell(6 * run + 5) += side_my;
                         }
-                        f_requested_swe = f;
                     } else if (ty == bt_wall) {
                         f = 0.0;
                     } else if (ty == bt_normal) {
@@ -3396,8 +3390,6 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
                     bc_last_dt(kk) = dt_c;
                     if (f == 0.0) {
                         bc_q(kk) = 0.0;
-                        if (swe && sweOutOfRange(depth(i), head(i), qcx(i), qcy(i), dry))
-                            Kokkos::atomic_min(&ctrl(0), static_cast<double>(i));
                         continue;
                     }
                     // Volume-space clamp; booked flux re-derived from the
@@ -3405,7 +3397,8 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
                     const double requested_volume = dt_c * f;
                     bc_requested(kk) += requested_volume;
                     const double v_old = vol(i);
-                    double v_new = v_old + dt_c * f;
+                    const double v_requested = v_old + dt_c * f;
+                    double v_new = v_requested;
                     if (ty == bt_stage && !swe) {
                         // Equilibrium clamp, kept as the tiny-cell /
                         // overshoot backstop: one substep moves the cell AT
@@ -3427,11 +3420,11 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
                     bc_last_flow(kk) = f;
                     // FULL_SWE booked its momentum against the REQUESTED mass;
                     // when the clamp shrank the mass, take the same fraction of
-                    // the momentum back (== serial).
-                    if (swe && f != f_requested_swe && (swe_dqx != 0.0 || swe_dqy != 0.0)) {
-                        const double lam = (f_requested_swe != 0.0) ? f / f_requested_swe : 0.0;
-                        qcx(i) += swe_dqx * (lam - 1.0);
-                        qcy(i) += swe_dqy * (lam - 1.0);
+                    // the momentum back (== serial: compare the volumes).
+                    if (swe && v_new != v_requested) {
+                        const double lam = (v_new - v_old) / requested_volume;
+                        open_cell(6 * run + 4) += side_mx * (lam - 1.0);
+                        open_cell(6 * run + 5) += side_my * (lam - 1.0);
                     }
                     // Momentum matches applied mass (== serial rescale).
                     bc_q(kk) = (L > 1.0e-12) ? f / L : 0.0;
@@ -3478,7 +3471,13 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
                         qcx(i) += fo * (mxb - cxv(i)) * inv_a;
                         qcy(i) += fo * (myb - cyv(i)) * inv_a;
                     }
-                    if (swe && sweOutOfRange(depth(i), head(i), qcx(i), qcy(i), dry))
+                }
+                const int i = bc_cell(run_ptr(run));
+                if (swe && tier(i) == 0 && active(i)) {
+                    swe::landMomentum(qcx(i), qcy(i), open_cell(6 * run + 4),
+                                      open_cell(6 * run + 5), area(i), depth(i), mann(i), dt_c,
+                                      dry);
+                    if (sweOutOfRange(depth(i), head(i), qcx(i), qcy(i), dry))
                         Kokkos::atomic_min(&ctrl(0), static_cast<double>(i));
                 }
             });
