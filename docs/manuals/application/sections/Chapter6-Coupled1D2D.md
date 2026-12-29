@@ -179,13 +179,16 @@ length; it survives regenerating the mesh. Rows that name cells (an index
 or a tag, with fractions summing to 1) put the water exactly where the
 downspouts are.
 
-Before this section the only route was an outfall per roof, coupled to a
-cell, with a dummy junction and conduit because an outfall with no link is
-ignored. That path delivers the same water: on a roof mapped to the same
-cell the outfall used, the volume handed to the mesh is identical to the
-last digit, and the final mesh storage agrees to 3e-16. What it saves is the
-one-dimensional node, link and coupling point per roof, which at hundreds of
-thousands of roofs is a large share of the run.
+The other route is an outfall per roof, coupled to a cell. An outfall that
+only subcatchments feed needs no link: its inflow discharges onto its cells,
+and the surface cannot drain into it (see
+@ref hydraulics_ref_ch9_two_dimensional "Hydraulics 9, §9.7.2"). Both routes
+deliver the same water: on a roof mapped to the same cell the outfall uses,
+the volume handed to the mesh is identical to the last digit. What the map
+saves is the one-dimensional node and coupling point per roof. Older decks
+also give each outfall a dummy junction and conduit, because an outfall with
+no link used to be ignored; at hundreds of thousands of roofs that
+one-dimensional work is a large share of the run.
 
 Pollutants washed off a mapped roof land on the same cells as its water,
 on the mesh's pollutant rows, so the mesh must carry them
