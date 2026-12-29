@@ -7,7 +7,7 @@
  *
  * @details Verifies that for a weir with Surcharge YES, linearly fading out the crown mismatch
  *          between the submerged weir equation and the equivalent orifice over a quarter of the
- *          opening height above hcrown, with the regime-independent Armco flap-gate loss:
+ *          opening height above hcrown, with the Armco flap-gate loss solved to convergence:
  *          - eliminates the submerged crown discharge drop (r = 0.97) and upward jump (r = 0.50),
  *            and the level sticking at the crown that they cause;
  *          - matches hand-calculated values inside the blend band, with end contractions;
@@ -17,6 +17,8 @@
  *            open, in forward and reverse flow;
  *          - stores the derivative of the blended law (EXPLICIT: dQ/dh1; SEMI_IMPLICIT:
  *            max(|dQ/dh1|, |dQ/dh2|)), verified against 5-point finite differences;
+ *          - passes flow through a drowned flap gate at every head difference, at the flow whose
+ *            own head loss reproduces it;
  *          - preserves parity between the legacy C solver and v6 EXPLICIT mode.
  */
 
@@ -39,7 +41,7 @@ namespace {
 
 const std::filesystem::path kOutDir = std::filesystem::path(SURCHARGED_WEIR_TEST_OUT_DIR);
 constexpr double kGravity = 32.2;
-constexpr double kMetresPerFoot = 0.3048;
+constexpr double kMetersPerFoot = 0.3048;
 constexpr double kCmsPerCfs = 0.02832; // the factor both engines report CMS flows with
 
 struct Trace {
@@ -108,7 +110,7 @@ Trace runTrace(const std::string& name, const std::string& text, bool legacy, co
         const auto u = static_cast<std::size_t>(ctx.node_names.find(up));
         const auto d = static_cast<std::size_t>(ctx.node_names.find(down));
         const bool si = text.find("FLOW_UNITS CMS") != std::string::npos;
-        const double len = si ? kMetresPerFoot : 1.0;
+        const double len = si ? kMetersPerFoot : 1.0;
         const double flow = si ? kCmsPerCfs : 1.0;
         do {
             EXPECT_EQ(engine.step(&elapsed), 0);
@@ -548,16 +550,75 @@ TEST(SurchargedWeirCrownTransition, DqdhMatchesCenteredFiniteDifferenceInBlendBa
     }
 }
 
-TEST(SurchargedWeirCrownTransition, FlapGateUsesRegimeIndependentArmcoLoss) {
-    // Free outfall: the head loss is (4/g) exp(-1.15 c/A) (q/A)^2 with A the open area, the
-    // same on both sides of the crown. Unpatched, discharge jumps about +1.6 % there.
+/// Armco (Nagler) flap-gate head loss: `depth` is the wetted depth of the gate opening, `area`
+/// the opening's area up to it.
+double armcoLoss(double q, double area, double depth) {
+    const double v = q / area;
+    return (4.0 / kGravity) * v * v * std::exp(-1.15 * v / std::sqrt(depth));
+}
+
+TEST(SurchargedWeirCrownTransition, DrownedFlapGateFlowReproducesItsOwnHeadLoss) {
+    // Both heads above the crown. The flow solves q = c sqrt(dh - loss(q)); one pass of the loss
+    // shuts these gates below a head difference of 2.5 to 3.5 % of the opening height. The expected flows were
+    // worked out apart from the engines, by bisection of that equation.
+    struct Case {
+        std::string type;
+        std::string xsect;
+        double cd, y_open, width, q_crown;
+        std::vector<double> dh, expected;
+    };
+    const std::vector<Case> cases = {
+        {"TRANSVERSE",
+         "RECT_OPEN 2.0 4.0 0 0",
+         3.33,
+         2.0,
+         4.0,
+         3.33 * 4.0 * std::pow(2.0, 1.5),
+         {0.01, 0.09, 0.3, 1.0, 2.0},
+         {2.10, 7.47, 16.87, 36.46, 52.95}},
+        {"SIDEFLOW",
+         "RECT_OPEN 5.0 10.0 0 0",
+         3.3,
+         5.0,
+         10.0,
+         3.3 * std::pow(10.0, 0.83) * std::pow(5.0, 1.67),
+         {0.01, 0.09, 0.3, 1.0, 5.0},
+         {12.21, 40.03, 81.99, 179.31, 459.44}},
+    };
+    for (const auto& c : cases) {
+        std::vector<WeirProbe> specs;
+        for (double dh : c.dh) {
+            WeirProbe s;
+            s.type = c.type;
+            s.xsect = c.xsect;
+            s.cd = c.cd;
+            s.flap = true;
+            s.h_down = c.y_open + 1.0;
+            s.h_up = s.h_down + dh;
+            specs.push_back(s);
+        }
+        const auto leg = runProbes("flap_drowned_" + c.type, "EXPLICIT", specs, true);
+        const auto eng = runProbes("flap_drowned_" + c.type, "EXPLICIT", specs, false);
+        expectParity(leg, eng);
+        const double coeff = c.q_crown / std::sqrt(c.y_open / 2.0);
+        for (std::size_t i = 0; i < specs.size(); ++i) {
+            const double q = eng[i].q;
+            const double loss = armcoLoss(q, c.width * c.y_open, c.y_open);
+            EXPECT_NEAR(q, coeff * std::sqrt(eng[i].h_up - eng[i].h_down - loss), 1e-6 * q)
+                << c.type << " dh=" << c.dh[i];
+            EXPECT_NEAR(q, c.expected[i], 0.006) << c.type << " dh=" << c.dh[i];
+        }
+    }
+}
+
+TEST(SurchargedWeirCrownTransition, FreeFlapGateFlowReproducesItsOwnHeadLoss) {
+    // Free outfall, either side of the crown: the gate depth and area are those of the flow below
+    // the crown and those of the opening above it, so the law is continuous there.
     const double Y = 2.0;
-    const double area = 4.0 * Y;
-    const double q_free_crown = 3.33 * 4.0 * std::pow(Y, 1.5);
-    const double c = q_free_crown / std::sqrt(Y / 2.0);
+    const double c = 3.33 * 4.0 * std::pow(Y, 1.5) / std::sqrt(Y / 2.0);
     const double eps = 1e-5;
     std::vector<WeirProbe> specs;
-    for (double h1 : {1.5, 2.0 - eps, 2.0 + eps, 3.0}) {
+    for (double h1 : {0.2, 1.5, Y - eps, Y + eps, 3.0}) {
         WeirProbe s;
         s.flap = true;
         s.h_up = h1;
@@ -567,25 +628,77 @@ TEST(SurchargedWeirCrownTransition, FlapGateUsesRegimeIndependentArmcoLoss) {
     back.reverse = true;
     specs.push_back(back);
 
-    const auto leg = runProbes("flap", "EXPLICIT", specs, true);
-    const auto eng = runProbes("flap", "EXPLICIT", specs, false);
+    const auto leg = runProbes("flap_free", "EXPLICIT", specs, true);
+    const auto eng = runProbes("flap_free", "EXPLICIT", specs, false);
     expectParity(leg, eng);
     EXPECT_EQ(eng.back().q, 0.0) << "flap gate passes reverse flow";
 
-    auto noFlap = [&](double h1) {
-        if (h1 < Y) {
-            return 3.33 * 4.0 * std::pow(h1, 1.5);
-        }
-        return c * std::sqrt(h1 - Y / 2.0);
-    };
     for (std::size_t i = 0; i + 1 < specs.size(); ++i) {
         const double h1 = eng[i].h_up;
-        const double veloc = noFlap(h1) / area;
-        const double loss = (4.0 / kGravity) * veloc * veloc * std::exp(-1.15 * c / area);
-        const double expected = noFlap(h1 - loss);
+        const double depth = std::min(h1, Y);
+        const double h = h1 - armcoLoss(eng[i].q, 4.0 * depth, depth);
+        const double expected = h < Y ? 3.33 * 4.0 * std::pow(h, 1.5) : c * std::sqrt(h - Y / 2.0);
         EXPECT_NEAR(eng[i].q, expected, 1e-7 * expected) << "probe " << i;
     }
-    EXPECT_LT(std::fabs(eng[2].q - eng[1].q) / eng[1].q, 1e-4) << "flap jump at the crown";
+    EXPECT_LT(std::fabs(eng[3].q - eng[2].q) / eng[2].q, 1e-4) << "flap jump at the crown";
+}
+
+TEST(SurchargedWeirCrownTransition, FlapGateNeverShutsWhileTheHeadsDiffer) {
+    for (const std::string continuity : {"EXPLICIT", "SEMI_IMPLICIT"}) {
+        std::vector<WeirProbe> specs;
+        std::vector<std::size_t> starts;
+        for (const auto& sh : shapes()) {
+            starts.push_back(specs.size());
+            for (double dh : {1e-4, 1e-3, 5e-3, 0.02, 0.05, 0.08, 0.1, 0.2, 0.5}) {
+                WeirProbe s = shapeProbe(sh, 1.6, 1.6, true);
+                s.h_up += dh;
+                specs.push_back(s);
+            }
+        }
+        starts.push_back(specs.size());
+        const auto eng = runProbes("flap_open_" + continuity, continuity, specs, false);
+        if (continuity == "EXPLICIT") {
+            expectParity(runProbes("flap_open_" + continuity, continuity, specs, true), eng);
+        }
+        for (std::size_t g = 0; g + 1 < starts.size(); ++g) {
+            EXPECT_GT(eng[starts[g]].q, 0.0) << shapes()[g].name << " " << continuity;
+            for (std::size_t i = starts[g] + 1; i < starts[g + 1]; ++i) {
+                EXPECT_GT(eng[i].q, eng[i - 1].q) << shapes()[g].name << " " << continuity
+                                                  << " dh=" << specs[i].h_up - specs[i].h_down;
+            }
+        }
+    }
+}
+
+TEST(SurchargedWeirCrownTransition, FlapGateDqdhIsTheSlopeOfTheConvergedLaw) {
+    // Drowned gates. At small head differences the loss rises with flow, and the law's slope at
+    // the reduced head is up to 2.7 times the true one, so the loss is differentiated with the
+    // flow. Past v = 2 sqrt(depth) / 1.15 the loss falls again and the law's slope is stored as it
+    // is, up to 7 % low.
+    const double step = 1e-4;
+    const std::vector<std::pair<double, double>> cases = {
+        {0.01, 1e-4}, {0.04, 1e-4}, {0.08, 1e-4}, {0.3, 0.08}, {0.5, 0.08}};
+    std::vector<WeirProbe> specs;
+    for (const auto& sh : shapes()) {
+        for (const auto& [x, tolerance] : cases) {
+            for (double d1 : {-2 * step, -step, 0.0, step, 2 * step}) {
+                WeirProbe s = shapeProbe(sh, 1.6, 1.6, true);
+                s.h_up += x * 2.0 * sh.setting + d1;
+                specs.push_back(s);
+            }
+        }
+    }
+    const auto res = runProbes("flap_fd", "EXPLICIT", specs, false);
+    std::size_t b = 0;
+    for (const auto& sh : shapes()) {
+        for (const auto& [x, tolerance] : cases) {
+            const auto* r = &res[b];
+            const double fd =
+                (8.0 * (r[3].q - r[1].q) - (r[4].q - r[0].q)) / (6.0 * (r[3].h_up - r[1].h_up));
+            EXPECT_NEAR(r[2].dqdh, fd, tolerance * fd) << sh.name << " dh/opening=" << x;
+            b += 5;
+        }
+    }
 }
 
 TEST(SurchargedWeirCrownTransition, ReverseFlow) {

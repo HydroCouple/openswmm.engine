@@ -1542,26 +1542,57 @@ void StructureSolver::computeWeirFlowK(SimulationContext& ctx, double* node_new_
             double dqdh = 0.0;
             q = evalWeirNoFlap(hgl1, dqdh);
 
-            // --- Regime-independent Armco flap-gate head loss ---
-            // Computed from the pre-loss flow and the equivalent orifice head
-            // (q / c_surcharge)^2, subtracted from the upstream head, and the
-            // flow regime re-selected from the reduced head.
+            // --- Armco flap-gate head loss (legacy weir_getGatedFlow) ---
+            // The flow whose own head loss, taken off the upstream head, gives that flow back:
+            // q = law(h1 - hLoss(q)). The gate size in the loss is the wetted depth of the
+            // opening, so the loss is the same on both sides of the crown. The root lies between
+            // zero and the flow without loss.
             if (flap && q > 0.0) {
-                // Full open area matching legacy xsect.c ((y*y)*slope for TRIANGULAR) without
+                const double y = std::min(hgl1, hcrown) - hcrest;
+                // Open area matching legacy xsect.c ((y*y)*slope for TRIANGULAR) without
                 // altering Surcharge NO's existing weirOpenArea() operation order.
                 const double area = [&]() -> double {
                     if (wt == 2) {
                         const double z = (1.0 - setting) * y_full;
-                        const double zy = std::min(z + y_open, y_full);
+                        const double zy = std::min(z + y, y_full);
                         return (zy * zy) * weirs_.slope[uk] - (z * z) * weirs_.slope[uk];
                     }
-                    return weirOpenArea(y_open);
+                    return weirOpenArea(y);
                 }();
-                if (area > FUDGE_W) {
-                    const double veloc = q / area;
-                    const double h_loss = (4.0 / constants::GRAVITY) * veloc * veloc *
-                                          std::exp(-1.15 * (c_surcharge / area));
-                    q = evalWeirNoFlap(hgl1 - h_loss, dqdh);
+                if (area > 1.0e-6) { // legacy TINY
+                    const double q0 = q;
+                    double q_lo = 0.0, q_hi = q0;
+                    double f_lo = -q0, f_hi = q0; // trial flow less the flow it leaves
+                    double x = 0.0, h_loss = 0.0;
+                    int side = 0;
+                    // False position, halving the value kept at a bound that does not move.
+                    for (int i = 0; i < 60; ++i) {
+                        x = 1.15 * (q / area) / std::sqrt(y);
+                        h_loss =
+                            (4.0 / constants::GRAVITY) * (q / area) * (q / area) * std::exp(-x);
+                        const double f = q - evalWeirNoFlap(hgl1 - h_loss, dqdh);
+                        if (std::fabs(f) <= 1.0e-10 * q0)
+                            break;
+                        if (f < 0.0) {
+                            q_lo = q;
+                            f_lo = f;
+                            if (side < 0)
+                                f_hi *= 0.5;
+                            side = -1;
+                        } else {
+                            q_hi = q;
+                            f_hi = f;
+                            if (side > 0)
+                                f_lo *= 0.5;
+                            side = 1;
+                        }
+                        q = q_hi - f_hi * (q_hi - q_lo) / (f_hi - f_lo);
+                    }
+                    // dqdh is that of the law at the reduced head; where the loss grows with
+                    // flow, only part of a rise in head reaches the law.
+                    const double dloss = h_loss * (2.0 - x) / q;
+                    if (dloss > 0.0)
+                        dqdh /= 1.0 + dqdh * dloss;
                 }
             }
             links.dqdh[uj] = dqdh;

@@ -916,14 +916,19 @@ of whether \f$H_{2}\f$ is below or above the crown).
 ### 6.3.6 Flap Gate Head Loss Adjustment
 
 When a weir has a flap gate it adds a small amount of head loss for flow
-through the gate. The same Armco formula used for orifices is used to
-compute this head loss for weirs:
+through the gate. The Armco formula of Section 6.2.4 is used to compute this
+head loss for weirs, with the size of the gate opening under the root:
 
-\f[\Delta H = \frac{4U^{2}}{g}\exp\left( - 1.15\frac{U}{\sqrt{H_{e}}} \right)\f]   
+\f[\Delta H = \frac{4U^{2}}{g}\exp\left( - 1.15\frac{U}{\sqrt{d}} \right)\f]   
 (6-31)
 
-where *∆H* is the head loss added by the flap gate (ft) and *U* is the
-velocity through the weir (ft/sec). To evaluate the velocity term in
+where *∆H* is the head loss added by the flap gate (ft), *U* is the
+velocity through the weir (ft/sec) and *d* is the wetted depth of the opening
+(ft): \f$H_{1}\f$ less the crest elevation for normal weir flow, and the full
+height of the opening \f$\omega Y_{full}\f$ once \f$H_{1}\f$ is above the crown.
+The formula comes from tests on circular gates, where *d* was the diameter of
+the outlet (Armco, 1978). Orifices use the effective head there instead
+(Section 6.2.4). To evaluate the velocity term in
 this equation one needs to know the effective area *A*<sub>e</sub> of flow over
 the weir. This area equals
 
@@ -941,25 +946,36 @@ triangular, or trapezoidal shape. Knowing *A*<sub>e</sub>, \f$U = \frac{Q}{A_{e}
 where the flow *Q* has been determined using the methods described in
 the previous sections.
 
-After the orifice's flow is first computed without this additional head
-loss, *∆H* is computed with Equation 6-31 and subtracted from *H*<sub>e</sub>.
-Then the flow is re-computed, this time using the adjusted value of
-effective head.
+For a weir that is not allowed to surcharge, the flow is first computed without
+this additional head loss, *∆H* is computed with Equation 6-31 and subtracted
+from *H*<sub>e</sub>. Then the flow is re-computed, this time using the adjusted
+value of effective head.
 
-A weir that is allowed to surcharge uses the one-pass regime-independent form of
-Section 6.2.4 instead, so that the loss is the same on both sides of the
-crown: *U* = *Q*<sub>0</sub>/*A*<sub>e</sub> with *A*<sub>e</sub> the full open area
-\f$A(Y_{full}) - A(y_{C})\f$ (where *Q*<sub>0</sub> is the ungated, submerged
-flow), the head in the exponent is the equivalent orifice head
-\f$H_{\text{eq}} = (Q_{0}/C_{O})^{2}\f$ (so that
-\f$U/\sqrt{H_{\text{eq}}} = C_{O}/A_{e}\f$), *∆H* is subtracted from the
-upstream head, and the weir or orifice regime is selected again from the
-reduced head. Flap-gated free-outfall flows of such a weir therefore differ from
-SWMM 5: for a transverse weir with *C*<sub>W</sub> = 3.33, 4 ft width, 2 ft
-opening and no end contractions they are about +4.7 % higher at very low active
-head to +3.7 % higher just below the crown, +2.2 % higher just above it, equal
-at a head of 1.5 opening heights (3 ft), and at most \-0.61 % lower beyond
-(removing the previous +1.48 % crown jump).
+For a weir that is allowed to surcharge, *∆H* is subtracted from the upstream
+head and the flow is the one that reproduces its own head loss:
+
+\f[Q = Q\left( H_{1} - \Delta H(Q),\; H_{2} \right)\f]
+
+where \f$Q(H_{1}, H_{2})\f$ is the flow without the gate, submergence and the
+fade-out of Section 6.3.5 included, with the weir or orifice regime selected
+from the reduced head. The solution lies between zero and the flow without the
+gate and is found by false position. Because *d* and *A*<sub>e</sub> are the same
+on both sides of the crown, the flow is continuous there.
+
+SWMM 5 made a single correction for these weirs too. With both heads above the
+crown that correction could exceed the whole head difference, and SWMM 5 then
+shut the gate. This happened below a head difference of about 3 % of the opening
+height: 0.13 ft for a side-flow weir 5 ft high and 10 ft wide with *C*<sub>W</sub>
+= 3.3. **A drowned flap gate now passes flow there**, 40 cfs at 0.09 ft in this
+example. The flow is 6 to 7 % above that of SWMM 5 at a head difference of 10 % of
+the opening height, and within 1.5 % of it from 15 % on. With a free outfall the
+two differ by at most 0.6 %.
+
+A drowned gate between two surcharged junctions with almost equal heads can carry
+an oscillating net flow under `NODE_CONTINUITY EXPLICIT`. The head difference is
+then no larger than `HEAD_TOLERANCE` (0.005 ft by default), and the gate lets only
+one direction through. A tighter tolerance with a shorter routing step, or
+`SEMI_IMPLICIT`, reduces this flow.
 
 ### 6.3.7 Dynamic Wave Considerations
 
@@ -993,9 +1009,10 @@ within the fade-out band of Section 6.3.5 the slope \f$\Delta Q / \Delta_{b}\f$
 is subtracted from that base orifice derivative, and under
 `NODE_CONTINUITY SEMI_IMPLICIT` the stored slope is
 \f$\max(|\partial Q/\partial H_{1}|,\, |\partial Q/\partial H_{2}|)\f$. For a
-flap-gated surcharging weir, the stored derivative is evaluated at the reduced
-head \f$H_{1} - \Delta H\f$ (matching Section 6.2.4 and omitting the head-loss
-chain-rule term). Under `NODE_CONTINUITY SEMI_IMPLICIT` the flow of a submerged
+flap-gated surcharging weir, the derivative \f$Q'\f$ of that law at the reduced
+head \f$H_{1} - \Delta H\f$ is divided by \f$1 + Q'\, d\Delta H/dQ\f$ where the
+head loss grows with the flow (\f$1.15\, U < 2\sqrt{d}\f$), since only part of a
+rise in head then reaches the law. Under `NODE_CONTINUITY SEMI_IMPLICIT` the flow of a submerged
 or surcharged weir at nearly equal heads and its derivative follow Section
 3.5 and Figure 3-11 of @ref hydraulics_ref_ch3_dynamic_wave "Chapter 3".
 
@@ -1030,10 +1047,10 @@ requires computing flow through the weir:
 5.  If the weir is not surcharged use Equation 6-26 to correct the flow
     for any tailwater submergence.
 
-6.  If the weir has a flap gate then use Equation 6-31 (or, for a weir
-    allowed to surcharge, the regime-independent form of Section 6.3.6
-    using the submerged pre-loss flow from steps 3–5) to adjust the head
-    and repeat the flow calculation.
+6.  If the weir has a flap gate then use Equation 6-31 to adjust the head
+    and repeat the flow calculation. For a weir allowed to surcharge, repeat
+    steps 3 to 5 with the reduced upstream head until the flow reproduces
+    its own head loss (Section 6.3.6).
 
 7.  If the weir has reverse flow then make the computed flow negative.
 

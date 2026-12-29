@@ -32,22 +32,30 @@ retroactive.
   `SEMI_IMPLICIT` on the reported SI deck; 1 after). The difference at the crown, evaluated with the
   weir type's own exponents and end contractions, is now faded out linearly over `0.25 · ω · Y_full`
   above the crown, as for side orifices (#244), with exact blended `dQ/dH` for ungated flow
-  (`max(|dQ/dH1|, |dQ/dH2|)` under `NODE_CONTINUITY SEMI_IMPLICIT`). The Armco flap-gate loss of such
-  a weir now takes #244's one-pass regime-independent form (equivalent orifice head, full open area,
-  with `dQ/dH` evaluated at the reduced head), which removes a free-outfall jump of about +1.48 % at
-  the crown. Flap-gated free-outfall flows of these weirs move relative to SWMM 5: for a transverse
-  weir with Cd 3.33, 4 ft width, 2 ft opening and no end contractions, about +4.7 % at low active
-  head to +3.7 % just below the crown, +2.2 % just above it, equal at 3 ft, and at most -0.61 % far
-  above it. Under `SEMI_IMPLICIT` the surcharged ramp width is `min(0.05 ft, ω · Y_full / 2)`, so
+  (`max(|dQ/dH1|, |dQ/dH2|)` under `NODE_CONTINUITY SEMI_IMPLICIT`).
+
+  The Armco flap-gate loss of such a weir keeps SWMM 5's gate size under the root (the wetted depth
+  of the opening: `h1 - hcrest` below the crown, the full opening above it) and SWMM 5's wetted area,
+  but the flow is now the one whose own loss gives it back, `q = law(h1 - loss(q))`, instead of a
+  single correction. **A drowned flap gate therefore passes flow where SWMM 5 shut it:** the single
+  correction returned zero flow below a head difference of about 3 % of the opening height (0.13 ft
+  for a 5 ft side-flow weir) and too little just above it. The converged flow is above SWMM 5's by
+  6 to 7 % at 10 % of the opening height and within 1.5 % from 15 % on. With a free outfall it is
+  within 0.6 %, and the +1.48 % jump at the crown is gone. `dQ/dH` is taken from the converged flow.
+  Such a gate between two surcharged junctions with almost equal heads can carry an oscillating net
+  flow under `NODE_CONTINUITY EXPLICIT`, because the head difference is then no larger than
+  `HEAD_TOLERANCE` (0.005 ft by default) and the gate lets only one direction through. A tighter
+  tolerance with a shorter routing step, or `SEMI_IMPLICIT`, reduces it.
+
+  Under `SEMI_IMPLICIT` the surcharged ramp width is `min(0.05 ft, ω · Y_full / 2)`, so
   weirs under 0.1 ft stay discharge-continuous above the 0.0001 ft dry cutoff (for openings under
   0.1 ft this also changes ungated `SEMI_IMPLICIT` flows wherever the head-difference ramp applies,
   `h2 >= h_mid` and `h1 - h2 < 0.05 ft`, including outside the blend band whether tailwater is below
   or above the crown). Ordinary-sized (`>= 0.1 ft`) free and crown-submerged flows without a flap
   gate, heads outside the band, and `Surcharge NO` weirs (with or without a flap gate) are
-  unchanged. A reversed
-  side-flow weir keeps the crown step between its two weir equations that it also has with a free
-  outfall. Tests: `SurchargedWeirCrownTransition.*` and parity corpus deck
-  `tests/parity/corpus/decks/surcharged_weir_crown_transition.inp`.
+  unchanged. A reversed side-flow weir keeps the crown step between its two weir equations that it
+  also has with a free outfall. Tests: `SurchargedWeirCrownTransition.*` and the parity corpus decks
+  `surcharged_weir_crown_transition.inp`, `flap_weir_drowned.inp` and `flap_weir_free.inp`.
 
 - **The `openswmm-gpu-omp` Python package ends with alpha 3.** It held the OpenMP compute plugin,
   which measured slower than the engine's own OpenMP-threaded 2D solver at every mesh size tried
@@ -1794,6 +1802,7 @@ retroactive.
   inverse (`generic_getAofS`) is discontinuous and non-monotone near full; and critical depth is
   solved only to `O(y_full/25)`. Nothing in `src/legacy/` or on any `LEGACY` code path changed.
   Contributed by @corinne-wf-home and @wiesnerfriedman (#157).
+
 - **Travel times and storage residence times no longer grow with the length of the run.** The
   flow tracer (`swmm_trace_prepare`, behind the GUI's Travel Time analysis) averaged each link's
   speed over the whole reporting span, so still periods after an event lowered the mean speed and

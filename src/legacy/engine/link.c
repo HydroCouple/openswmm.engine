@@ -143,6 +143,8 @@ static double weir_evalSubmergedFlow(int j, int k, double head, double dir, int 
                                      double H1, double h2, double hcrest);
 static double weir_getSurchargeableFlow(int j, int k, double h1, double h2, double hcrest,
                                         double hcrown, double dir);
+static double weir_getGatedFlow(int j, int k, double h1, double h2, double hcrest, double hcrown,
+                                double dir, double q0);
 static double weir_getOrificeFlow(int j, double head, double cOrif);
 static double weir_getdqdh(int k, double dir, double h, double q1, double q2);
 
@@ -2411,17 +2413,9 @@ double weir_getInflow(int j) {
         y = hcrown - hcrest;
         q = weir_getSurchargeableFlow(j, k, h1, h2, hcrest, hcrown, dir);
 
-        // --- apply regime-independent Armco flap-gate head loss to the upstream
-        //     head and re-select the flow regime from the reduced head
-        if (Link[j].hasFlapGate && q > 0.0) {
-            double area = weir_getOpenArea(j, y);
-            if (area > FUDGE) {
-                double veloc = q / area;
-                double hLoss =
-                    (4.0 / GRAVITY) * veloc * veloc * exp(-1.15 * (Weir[k].cSurcharge / area));
-                q = weir_getSurchargeableFlow(j, k, h1 - hLoss, h2, hcrest, hcrown, dir);
-            }
-        }
+        // --- reduce it for the head loss of a flap gate
+        if (Link[j].hasFlapGate && q > 0.0)
+            q = weir_getGatedFlow(j, k, h1, h2, hcrest, hcrown, dir, q);
         Link[j].newDepth = (h1 >= hcrown) ? y : MIN((h1 - hcrest), Link[j].xsect.yFull);
         return dir * q;
     }
@@ -2550,6 +2544,69 @@ double weir_getSurchargeableFlow(int j, int k, double h1, double h2, double hcre
             Link[j].dqdh = dqdh - deltaQ / blendSpan;
         }
     }
+    return q;
+}
+
+//=============================================================================
+
+/**
+ * @brief Computes flow through a flap-gated weir that can surcharge.
+ *
+ * Finds the flow whose own Armco head loss, taken off the upstream head, gives
+ * that flow back: q = law(h1 - hLoss(q)). The gate size in the loss is the
+ * wetted depth of the opening, so the loss is the same on both sides of the
+ * crown. The root lies between zero and the flow without loss.
+ *
+ * @param[in] j Link index.
+ * @param[in] k Weir index.
+ * @param[in] h1 Upstream head (ft).
+ * @param[in] h2 Downstream head (ft).
+ * @param[in] hcrest Crest elevation at the current setting (ft).
+ * @param[in] hcrown Crown elevation (ft).
+ * @param[in] dir Flow direction indicator.
+ * @param[in] q0 Flow without the head loss (cfs), greater than zero.
+ * @return Flow through the weir (cfs); also sets Link[j].dqdh.
+ */
+double weir_getGatedFlow(int j, int k, double h1, double h2, double hcrest, double hcrown,
+                         double dir, double q0) {
+    double y = MIN(h1, hcrown) - hcrest;  // wetted depth of gate opening (ft)
+    double area = weir_getOpenArea(j, y); // wetted area of gate opening (ft2)
+    double q = q0, qLo = 0.0, qHi = q0;   // trial flow and its bounds (cfs)
+    double fLo = -q0, fHi = q0, f;        // trial flow less the flow it leaves (cfs)
+    double x, hLoss, dLoss;
+    int i, side = 0;
+
+    if (area <= TINY)
+        return q0;
+
+    // --- false position, halving the value kept at a bound that does not move
+    for (i = 0; i < 60; i++) {
+        x = 1.15 * (q / area) / sqrt(y);
+        hLoss = (4.0 / GRAVITY) * (q / area) * (q / area) * exp(-x);
+        f = q - weir_getSurchargeableFlow(j, k, h1 - hLoss, h2, hcrest, hcrown, dir);
+        if (fabs(f) <= 1.0e-10 * q0)
+            break;
+        if (f < 0.0) {
+            qLo = q;
+            fLo = f;
+            if (side < 0)
+                fHi *= 0.5;
+            side = -1;
+        } else {
+            qHi = q;
+            fHi = f;
+            if (side > 0)
+                fLo *= 0.5;
+            side = 1;
+        }
+        q = qHi - fHi * (qHi - qLo) / (fHi - fLo);
+    }
+
+    // --- dqdh is that of the law at the reduced head; where the loss grows
+    //     with flow, only part of a rise in head reaches the law
+    dLoss = hLoss * (2.0 - x) / q;
+    if (dLoss > 0.0)
+        Link[j].dqdh /= 1.0 + Link[j].dqdh * dLoss;
     return q;
 }
 
