@@ -167,7 +167,7 @@ struct Sources {
             f << "S" << i << " RG J1 " << 1 / (43560 * .3048 * .3048) << " 0 1 0 0\n";
         f << "[SUBAREAS]\nS1 .01 .1 0 0 0 OUTLET\nS2 .01 .1 0 0 0 OUTLET\n[INFILTRATION]\nS1 3.5 .5 .26\nS2 3.5 .5 .26\n";
         if (lid)
-            f << "[LID_CONTROLS]\nL1 IT\nL1 SURFACE 3 1 .1 0 0\nL1 STORAGE 12 .4 360 0\n[LID_USAGE]\nS1 L1 2 "
+            f << "[LID_CONTROLS]\nL1 IT\nL1 SURFACE 3 0 .1 0 0\nL1 STORAGE 12 .4 360 0\n[LID_USAGE]\nS1 L1 2 "
               << .25 / (.3048 * .3048) << " 1 50 0 0\n";
         f.close();
         ASSERT_EQ(swmm_engine_open(handle, path.string().c_str(),

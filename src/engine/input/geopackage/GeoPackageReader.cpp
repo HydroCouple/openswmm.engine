@@ -25,6 +25,7 @@
 #include "GpkgUtils.hpp"
 #include "GpkgGeometry.hpp"
 
+#include "core/ContainerFolder.hpp"
 #include "core/NodeCoupling2D.hpp"
 #include "core/ErrorCodes.hpp"
 #include "core/SimulationContext.hpp"
@@ -40,12 +41,12 @@
 #include "data/HydrologyData.hpp"
 
 // 2D model definition (plain define-free data structs; reached at runtime
-// through ctx.twod_io — null in non-2D engine builds).
+// through ctx.twod_io — a non-2D engine build attaches only the options).
 #include "2d/data/MeshData.hpp"
 #include "2d/data/SolverOptions2D.hpp"
 #include "2d/data/BoundaryData.hpp"
 #include "2d/data/PendingRows2D.hpp"
-#include "2d/data/Report2DVars.hpp"
+#include "input/handlers/Options2DHandler.hpp"
 
 #include "core/DateTime.hpp"
 
@@ -167,11 +168,8 @@ static DividerType parse_divider_type(const std::string& s) {
  *
  * No error is recorded for an unknown token. DUMMY is not a recognized branch and therefore also
  * falls back to CIRCULAR.
- *
- * @param[in] s Borrowed uppercase schema token; no case folding or whitespace trimming.
- * @return Recognized internal enum, otherwise CIRCULAR.
  */
-static XsectShape parse_xsect_shape(const std::string& s) {
+XsectShape parse_xsect_shape(const std::string& s) {
     if (s == "CIRCULAR")
         return XsectShape::CIRCULAR;
     if (s == "FILLED_CIRCULAR")
@@ -222,6 +220,10 @@ static XsectShape parse_xsect_shape(const std::string& s) {
         return XsectShape::VERT_ELLIPSE;
     if (s == "ARCH")
         return XsectShape::ARCH;
+    if (s == "POLYGON")
+        return XsectShape::POLYGON;
+    if (s == "DUMMY")
+        return XsectShape::DUMMY;
     return XsectShape::CIRCULAR;
 }
 
@@ -294,224 +296,47 @@ static void ensure_subcatch_capacity(SimulationContext& ctx, int idx) {
 // Read sections
 // ============================================================================
 
-// Apply one "2D_*" option key from the options table to SolverOptions2D.
-// Keys/values mirror write_options_2d in GeoPackageWriter.cpp and use the
-// same value tokens as the [2D_OPTIONS] inp parser (parse2DOptionsLine) —
-// implemented locally because that parser TU only exists in 2D builds.
-// Silently ignored when the engine has no 2D module (ctx.twod_io.options
-// is null) or for unknown future keys.
+// Apply one "2D_*" row of the options table through the [2D_OPTIONS] parser (#318), the one
+// reader of those keys in every engine build. Keys are "2D_" + the [2D_OPTIONS] token and values
+// are the tokens write_options_2d stores. Silently ignored when no 2D options storage is attached
+// (a detached context) or for keys this engine does not know (a newer file).
 /**
- * @brief Apply one recognized persisted 2D option to attached solver configuration.
+ * @brief Apply one persisted 2D option row to the attached solver options.
  *
- * Copies option values and output path without opening a mesh/output file. Retired CVODE/ARKODE
- * keys throw runtime_error. Enum tokens use their branch-specific defaults; no complete
- * numerical/range validation occurs here. Earlier options remain changed on failure.
+ * 2D_MESH_UNITS_SI is a GeoPackage-only key. 2D_MESH_FILE_SOURCE is provenance only and is NOT
+ * restored into SolverOptions2D::mesh_file, otherwise SWMMEngine::open would attempt a second
+ * external-file mesh load on top of the gpkg mesh. An empty value, INFIL_DEFAULT_METHOD NONE and
+ * INFIL_DESTINATION LOST are the writer's spellings of an unset option and leave it unset (NONE
+ * set explicitly would drop the '*' infiltration row). A retired CVODE/ARKODE key warns and is
+ * ignored, as on .inp load. Earlier options remain changed on failure.
  *
- * @param[in,out] ctx Borrowed context; absent twod_io.options makes every key a no-op.
- * @param[in] key Exact uppercase 2D option key; unknown keys and mesh-file provenance are ignored.
- * @param[in] val Borrowed text; numeric options use std::stoi/stod prefix parsing and can throw.
+ * @param[in,out] ctx Borrowed context; absent twod_io.options makes every key a no-op. Parser
+ *     warnings are appended to ctx.warnings.
+ * @param[in] key Option table key: "2D_" and the [2D_OPTIONS] token.
+ * @param[in] val Option table value, one token (a results path may hold spaces).
+ * @throws GpkgError naming the key when the parser refuses the value.
  */
-static void apply_option_2d(SimulationContext& ctx, const std::string& key,
-                            const std::string& val) {
+static void read_option_2d(SimulationContext& ctx, const std::string& key, const std::string& val) {
     auto* o = ctx.twod_io.options;
     if (!o)
         return;
-
-    if (key == "2D_MAX_TIMESTEP")
-        o->max_timestep = std::stod(val);
-    else if (key == "2D_DRY_DEPTH")
-        o->dry_depth = std::stod(val);
-    else if (key == "2D_LIMITER_EPSILON")
-        o->limiter_epsilon = std::stod(val);
-    else if (key == "2D_COUPLING_CD")
-        o->coupling_cd = std::stod(val);
-    else if (key == "2D_COUPLING_SYNC")
-        o->coupling_sync = std::stod(val);
-    else if (key == "2D_MIN_TIMESTEP" || key == "2D_REL_TOLERANCE" || key == "2D_ABS_TOLERANCE" ||
-             key == "2D_MAX_KRYLOV_DIM" || key == "2D_COUPLING_INTERVAL" ||
-             key == "2D_COUPLING_WINDOW" || key == "2D_ACTIVE_SET" || key == "2D_ACTIVE_SET_HALO" ||
-             key == "2D_MAX_CVODE_STEPS" || key == "2D_LINEAR_SOLVER" ||
-             key == "2D_PRECONDITIONER") {
-        // Retired with the CVODE/ARKODE stack (D2, 2026-07-29): same hard-
-        // error policy as the .inp parser — a package authored for the
-        // implicit solvers must not silently run different physics.
-        throw std::runtime_error("GeoPackage option '" + key +
-                                 "' was retired with the "
-                                 "CVODE/ARKODE 2D solvers; re-save the package (the explicit "
-                                 "local-inertial marcher is the only 2D integrator).");
-    } else if (key == "2D_RAINFALL_MODE") {
-        if (val == "NATURAL_NEIGHBOUR")
-            o->rainfall_mode = twoD::RainfallMode::NATURAL_NEIGHBOUR;
-        else if (val == "NEAREST_NEIGHBOUR" || val == "NEAREST_NEIGHBOR")
-            o->rainfall_mode = twoD::RainfallMode::NEAREST_NEIGHBOUR;
-        else if (val == "SYSTEM")
-            o->rainfall_mode = twoD::RainfallMode::SYSTEM;
-        else if (val == "NONE")
-            o->rainfall_mode = twoD::RainfallMode::NONE;
-    } else if (key == "2D_FLUX_DH_EPS")
-        o->flux_dh_eps = std::stod(val);
-    else if (key == "2D_CELL_CLOSURE")
-        o->cell_closure = (val == "VFR") ? twoD::CellClosure2D::VFR : twoD::CellClosure2D::FLAT;
-    else if (key == "2D_FACE_RECONSTRUCTION")
-        o->face_reconstruction =
-            (val == "VFR_FACE") ? twoD::FaceDepth2D::VFR_FACE : twoD::FaceDepth2D::MEAN;
-    else if (key == "2D_VFR_MIN_WET_FRAC")
-        o->vfr_min_wet_frac = std::stod(val);
-    else if (key == "2D_THETA")
-        o->theta = std::stod(val);
-    else if (key == "2D_CFL_NUMBER")
-        o->cfl_number = std::stod(val);
-    else if (key == "2D_H_MOVE")
-        o->h_move = std::stod(val);
-    else if (key == "2D_LTS_TIERS")
-        o->lts_tiers = std::stoi(val);
-    else if (key == "2D_FROUDE_MAX")
-        o->froude_max = std::stod(val);
-    else if (key == "2D_ADVECTION")
-        o->advection = (val == "YES");
-    else if (key == "2D_COUPLING_AREA")
-        o->coupling_area_auto = (val == "AUTO");
-    else if (key == "2D_COUPLING_IN_FLOODING")
-        o->coupling_in_flooding = (val == "YES");
-    else if (key == "2D_COUPLING_LAW")
-        o->coupling_law = (val == "WEIR_ORIFICE") ? twoD::CouplingLaw2D::WEIR_ORIFICE
-                                                  : twoD::CouplingLaw2D::ORIFICE;
-    else if (key == "2D_COUPLING_HEAD")
-        o->coupling_head = (val == "VERTEX")             ? twoD::CouplingHead2D::VERTEX
-                           : (val == "STENCIL_WET_MEAN") ? twoD::CouplingHead2D::STENCIL_WET_MEAN
-                                                         : twoD::CouplingHead2D::CELL;
-    else if (key == "2D_COUPLING_POND_MODE")
-        o->coupling_pond_mode = (val == "CHAMBER")    ? twoD::CouplingPondMode2D::CHAMBER
-                                : (val == "TRACKING") ? twoD::CouplingPondMode2D::TRACKING
-                                                      : twoD::CouplingPondMode2D::FOOTPRINT;
-    else if (key == "2D_COUPLING_POND_RELAX")
-        o->coupling_pond_relax = std::stod(val);
-    else if (key == "2D_COUPLING_RIM_BAND")
-        o->coupling_rim_band = std::stod(val);
-    else if (key == "2D_COUPLING_EQUALIZE")
-        o->coupling_equalize = (val == "YES") ? 1 : 0;
-    else if (key == "2D_COUPLING_BLOWOUT_DURATION")
-        o->coupling_blowout_duration = std::stod(val);
-    else if (key == "2D_COUPLING_COEFFS") {
-        double preset = 0.0;
-        if (nodecoupling2d::parseValue(NodeCoupling2DKey::COEFFS, val, preset).empty())
-            o->coupling_coeffs = static_cast<int>(preset);
-    } else if (key == "2D_MOMENTUM_EQUATION")
-        o->momentum = (val == "FULL_SWE")         ? twoD::Momentum2D::FULL_SWE
-                      : (val == "DIFFUSIVE_WAVE") ? twoD::Momentum2D::DIFFUSIVE_WAVE
-                                                  : twoD::Momentum2D::LOCAL_INERTIAL;
-    else if (key == "2D_CORIOLIS") {
-        if (val == "OFF")
-            o->coriolis = twoD::Coriolis2D::OFF;
-        else if (val == "LATITUDE")
-            o->coriolis = twoD::Coriolis2D::LATITUDE;
-        else if (val == "CONSTANT_F")
-            o->coriolis = twoD::Coriolis2D::CONSTANT_F;
-        else
-            throw std::runtime_error("Invalid 2D_CORIOLIS value");
-    } else if (key == "2D_TURBULENCE_MODEL") {
-        if (val == "NONE")
-            o->turbulence = twoD::Turbulence2D::NONE;
-        else if (val == "SMAGORINSKY")
-            o->turbulence = twoD::Turbulence2D::SMAGORINSKY;
-        else if (val == "MIXING_LENGTH")
-            o->turbulence = twoD::Turbulence2D::MIXING_LENGTH;
-        else
-            throw std::runtime_error("Invalid 2D_TURBULENCE_MODEL value");
-    } else if (key == "2D_CORIOLIS_LATITUDE" || key == "2D_CORIOLIS_F" ||
-               key == "2D_SMAGORINSKY_CS" || key == "2D_EDDY_VISCOSITY_BACKGROUND" ||
-               key == "2D_MIXING_LENGTH_COEFFICIENT") {
-        std::size_t used = 0;
-        const double x = std::stod(val, &used);
-        if (!std::isfinite(x) || used != val.size())
-            throw std::runtime_error("Invalid " + key);
-        if (key == "2D_CORIOLIS_LATITUDE") {
-            if (std::abs(x) > 90)
-                throw std::runtime_error("Invalid 2D_CORIOLIS_LATITUDE");
-            o->coriolis_latitude = x;
-            o->coriolis_latitude_set = true;
-        } else if (key == "2D_CORIOLIS_F") {
-            o->coriolis_f = x;
-            o->coriolis_f_set = true;
-        } else if (key == "2D_SMAGORINSKY_CS") {
-            if (x < 0)
-                throw std::runtime_error("Invalid 2D_SMAGORINSKY_CS");
-            o->smagorinsky_cs = x;
-        } else if (key == "2D_EDDY_VISCOSITY_BACKGROUND") {
-            if (x < 0)
-                throw std::runtime_error("Invalid 2D_EDDY_VISCOSITY_BACKGROUND");
-            o->eddy_viscosity_background = x;
-        } else {
-            if (x < 0)
-                throw std::runtime_error("Invalid 2D_MIXING_LENGTH_COEFFICIENT");
-            o->mixing_length_coefficient = x;
-        }
-    } else if (key == "2D_RECONSTRUCTION_ORDER") {
-        if (val != "1" && val != "2")
-            throw std::runtime_error("Invalid 2D_RECONSTRUCTION_ORDER");
-        o->reconstruction_order = val == "2" ? 2 : 1;
-    } else if (key == "2D_ORDER2_TIME_SCHEME") {
-        if (val != "RK2" && val != "HANCOCK")
-            throw std::runtime_error("Invalid 2D_ORDER2_TIME_SCHEME");
-        o->order2_time_scheme = val == "HANCOCK" ? 1 : 0;
-    } else if (key == "2D_BACKEND")
-        o->backend = (val == "CPU")      ? twoD::Backend2D::CPU
-                     : (val == "OMP")    ? twoD::Backend2D::OMP
-                     : (val == "CUDA")   ? twoD::Backend2D::CUDA
-                     : (val == "HIP")    ? twoD::Backend2D::HIP
-                     : (val == "SYCL")   ? twoD::Backend2D::SYCL
-                     : (val == "METAL")  ? twoD::Backend2D::METAL
-                     : (val == "WEBGPU") ? twoD::Backend2D::WEBGPU
-                                         : twoD::Backend2D::AUTO;
-    else if (key == "2D_REPORT_2D")
-        o->report_2d = (val == "YES");
-    else if (key == "2D_OUTPUT_PRECISION")
-        o->output_precision = (val == "FLOAT64") ? twoD::OutputPrecision2D::FLOAT64
-                                                 : twoD::OutputPrecision2D::FLOAT32;
-    else if (key == "2D_OUTPUT_COMPRESSION")
-        o->output_compression = std::stoi(val);
-    else if (key == "2D_REPORT_2D_VARIABLES") {
-        unsigned mask = 0;
-        if (twoD::report2d::parseMask(val, mask).empty())
-            o->report_2d_vars = mask;
-    } else if (key == "2D_REPORT_2D_SPECIES")
-        o->report_2d_species = twoD::report2d::parseSpecies(val);
-    else if (key == "2D_REPORT_2D_STEP")
-        o->report_2d_step = std::stod(val);
-    // E2 process enables.
-    else if (key == "2D_INFILTRATION")
-        o->infiltration = (val == "AUTO") ? -1 : (val == "YES" ? 1 : 0);
-    else if (key == "2D_INFIL_DEFAULT_METHOD")
-        o->infil_default_method = (val == "NONE" || val.empty()) ? std::string() : val;
-    else if (key == "2D_INFIL_DESTINATION")
-        o->infil_destination = (val == "LOST" || val.empty()) ? std::string() : val;
-    else if (key == "2D_EVAPORATION")
-        o->evaporation = (val == "NO") ? 0 : (val == "CLIMATE" ? 2 : 1);
-    else if (key == "2D_TRANSPORT_POLLUTANTS")
-        o->transport_pollutants = (val != "NO");
-    else if (key == "2D_TRANSPORT_MSX")
-        o->transport_msx = (val != "NO");
-    else if (key == "2D_TRANSPORT_AGE")
-        o->transport_age = (val != "NO");
-    else if (key == "2D_TRANSPORT_TEMPERATURE")
-        o->transport_temperature = (val != "NO");
-    // U5 — groundwater page keys.
-    // AUTO / absent both mean "unset"; older files spelled ON|OFF.
-    else if (key == "2D_GROUNDWATER")
-        o->groundwater = (val == "AUTO" || val.empty())
-                             ? int8_t{-1}
-                             : ((val == "ON" || val == "YES") ? int8_t{1} : int8_t{0});
-    else if (key == "2D_GW_ET")
-        o->gw_et = val;
-    // HDF5 results path — restoring it lets SWMMEngine::open re-create the
-    // Default2DOutputPlugin (2D results always stream to HDF5, never gpkg).
-    else if (key == "2D_OUTPUT_FILE")
-        o->output_file = val;
-    else if (key == "2D_MESH_UNITS_SI")
+    const std::string k = key.substr(3);
+    if (k == "MESH_UNITS_SI") {
         o->mesh_units_si = (val == "YES");
-    // 2D_MESH_FILE_SOURCE is provenance only — intentionally NOT restored
-    // into SolverOptions2D::mesh_file, otherwise SWMMEngine::open would
-    // attempt a second external-file mesh load on top of the gpkg mesh.
+        return;
+    }
+    if (k == "MESH_FILE_SOURCE") {
+        o->mesh_file_source = val; // kept for the next save, never loaded
+        return;
+    }
+    if (val.empty() || (k == "INFIL_DEFAULT_METHOD" && val == "NONE") ||
+        (k == "INFIL_DESTINATION" && val == "LOST"))
+        return;
+    if (!twoD::is2DOptionKey(k) && !twoD::is2DRetiredOptionKey(k))
+        return; // keys of a newer engine
+    const std::string error = twoD::parse2DOptionsLine({k, val}, *o, &ctx.warnings);
+    if (!error.empty())
+        throw GpkgError("GeoPackage option " + key + ": " + error);
 }
 
 /**
@@ -519,7 +344,7 @@ static void apply_option_2d(SimulationContext& ctx, const std::string& key,
  *
  * Applies enum ordinals, YES flags, OADate dates, timestep seconds and comma-delimited report
  * lists. Numeric conversions can throw; unknown ordinary keys are ignored or routed through
- * apply_option_2d. No solver initialization or full option validation. Preparation/allocation can
+ * read_option_2d. No solver initialization or full option validation. Preparation/allocation can
  * throw. SQLite step errors generally end the row loop without a distinct status; no local
  * rollback.
  *
@@ -634,6 +459,10 @@ static void read_options(sqlite3* db, SimulationContext& ctx, const std::string&
             ctx.options.lat_flow_tol = std::stod(val);
         else if (key == "THREADS")
             ctx.options.num_threads = std::stoi(val);
+        else if (key == "RECORD_MODULATED_CONTROLS")
+            ctx.options.record_modulated_controls = (val == "YES");
+        else if (key == "MODULATED_CONTROL_TOLERANCE")
+            ctx.options.modulated_control_tolerance = std::stod(val);
         else if (key == "DRY_DAYS")
             ctx.options.dry_days = std::stod(val);
         else if (key == "IGNORE_RDII")
@@ -654,7 +483,14 @@ static void read_options(sqlite3* db, SimulationContext& ctx, const std::string&
             ctx.options.rpt_averages = (val == "YES");
         else if (key == "RPT_LINK_STEPS")
             ctx.options.rpt_link_steps = (val == "YES");
-        else if (key == "RPT_SUBCATCHMENTS") {
+        else if (key.rfind("RPT_SERIES_", 0) == 0) {
+            auto& names = ctx.options.rpt_series[key.substr(11)];
+            std::string token;
+            std::istringstream ss(val == "ALL" ? std::string() : val);
+            while (std::getline(ss, token, ','))
+                if (!token.empty())
+                    names.push_back(token);
+        } else if (key == "RPT_SUBCATCHMENTS") {
             if (val == "NONE")
                 ctx.options.rpt_subcatchments = 0;
             else if (val == "ALL")
@@ -709,7 +545,7 @@ static void read_options(sqlite3* db, SimulationContext& ctx, const std::string&
         else if (key == "MAP_Y2")
             ctx.spatial.map_y2 = std::stod(val);
         else if (key.rfind("2D_", 0) == 0)
-            apply_option_2d(ctx, key, val);
+            read_option_2d(ctx, key, val);
         else if (key.rfind("FV_", 0) == 0)
             fv_lines.push_back(key + " " + val);
     }
@@ -954,6 +790,38 @@ static void resolve_outfall_route_to(sqlite3* db, SimulationContext& ctx,
  *     registries and serializes access.
  * @param[in] sim_id Borrowed simulation catalogue key used to filter rows; not normalized.
  */
+/**
+ * @brief Read each storage node's footprint from the storage_polygons table.
+ *
+ * A file written before the table existed has none. Rows naming no node are skipped.
+ *
+ * @param[in] db Borrowed readable SQLite connection.
+ * @param[in,out] ctx Context whose nodes are already read.
+ * @param[in] sim_id Simulation whose rows are read.
+ */
+static void read_storage_polygons(sqlite3* db, SimulationContext& ctx, const std::string& sim_id) {
+    if (!table_exists(db, "storage_polygons"))
+        return;
+    auto stmt = prepare(
+        db, "SELECT node_id, geom FROM storage_polygons WHERE simulation_id = ? ORDER BY fid");
+    bind_text(stmt.get(), 1, sim_id);
+    auto& sx = ctx.spatial.storage_polygon_x;
+    auto& sy = ctx.spatial.storage_polygon_y;
+    while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+        const int n = ctx.node_names.find(column_text(stmt.get(), 0));
+        if (n < 0 || column_is_null(stmt.get(), 1))
+            continue;
+        const auto u = static_cast<std::size_t>(n);
+        if (sx.size() <= u) {
+            sx.resize(u + 1);
+            sy.resize(u + 1);
+        }
+        auto mp = decode_multipolygon(column_blob(stmt.get(), 1));
+        sx[u] = std::move(mp.xs);
+        sy[u] = std::move(mp.ys);
+    }
+}
+
 static void read_links(sqlite3* db, SimulationContext& ctx, const std::string& sim_id) {
     // Phase 7: slim base row; subtype config comes from the child tables below.
     auto stmt =
@@ -982,6 +850,10 @@ static void read_links(sqlite3* db, SimulationContext& ctx, const std::string& s
         std::string to_name = column_text(stmt.get(), 4);
         int n1 = ctx.node_names.find(from_name);
         int n2 = ctx.node_names.find(to_name);
+        // An end node the model does not hold is ERROR 209, as the .inp reader gives it.
+        for (const auto& [n, node] : {std::pair{n1, &from_name}, std::pair{n2, &to_name}})
+            if (n < 0)
+                ctx.errors.push_back(format_error(ERR_NAME, *node));
         ctx.links.node1[idx] = n1;
         ctx.links.node2[idx] = n2;
 
@@ -1074,14 +946,15 @@ static void read_links(sqlite3* db, SimulationContext& ctx, const std::string& s
                     : g3;                    // geom3 (length only for these)
             ctx.links.xsect_r_bot[idx] = g4; // geom4 (dimensionless / not convert-scaled)
         }
-        // xsect named reference (IRREGULAR/STREET/CUSTOM): transect/street/
-        // shape-curve NAME kept in pump_curve_name (resolve_cross_references
-        // re-resolves it); other shapes resolve to a [CURVES] index.
+        // xsect named reference (IRREGULAR/STREET/CUSTOM/POLYGON): transect/street/
+        // shape-curve/XPOLYGON curve NAME kept in pump_curve_name
+        // (resolve_cross_references re-resolves it); other shapes resolve to a
+        // [CURVES] index.
         if (!column_is_null(stmt.get(), 15)) {
             std::string ref_name = column_text(stmt.get(), 15);
             const XsectShape rshp = ctx.links.xsect_shape[idx];
             if (rshp == XsectShape::IRREGULAR || rshp == XsectShape::STREET_XSECT ||
-                rshp == XsectShape::CUSTOM) {
+                rshp == XsectShape::CUSTOM || rshp == XsectShape::POLYGON) {
                 ctx.links.pump_curve_name[idx] = ref_name;
                 ctx.links.xsect_curve[idx] = -1;
             } else {
@@ -1136,6 +1009,9 @@ static void read_links(sqlite3* db, SimulationContext& ctx, const std::string& s
                 ctx.links.pump_curve_name[idx] = column_text(ps.get(), 1);
             const auto u = (size_t)pr;
             PD.init_state[u] = (column_double(ps.get(), 2) > 0.5) ? uint8_t{1} : uint8_t{0};
+            // The run starts from the settings, as the [PUMPS] handler leaves them.
+            ctx.links.setting[idx] = PD.init_state[u];
+            ctx.links.target_setting[idx] = PD.init_state[u];
             PD.startup[u] = column_double(ps.get(), 3);
             PD.shutoff[u] = column_double(ps.get(), 4);
         }
@@ -1392,6 +1268,31 @@ static void read_rain_gages(sqlite3* db, SimulationContext& ctx, const std::stri
     }
 }
 
+// An older file keeps the table of a TIDAL or TIMESERIES outfall as its position in the model's
+// list, not its name. This reader lists curves before time series, so with both kinds the position
+// may be another table's now, and the file does not say which it was.
+static void warn_of_stage_tables_by_position(SimulationContext& ctx) {
+    int series = 0;
+    for (int t = 0; t < ctx.n_tables(); ++t)
+        series += ctx.tables[t].type == TableType::TIMESERIES;
+    if (series == 0 || series == ctx.n_tables())
+        return;
+    const auto& O = ctx.node_subtypes.outfalls;
+    for (int i = 0; i < ctx.n_nodes(); ++i) {
+        const int r = ctx.node_subtypes.outfall_row(i);
+        if (r < 0)
+            continue;
+        const auto ur = static_cast<std::size_t>(r);
+        const int table = static_cast<int>(O.param[ur]);
+        if ((O.bc_type[ur] == OutfallType::TIDAL || O.bc_type[ur] == OutfallType::TIMESERIES) &&
+            O.param_name[ur].empty() && table >= 0 && table < ctx.n_tables())
+            ctx.warnings.push_back(
+                "WARNING: outfall " + ctx.node_names.name_of(i) + " now takes its stage from " +
+                ctx.tables[table].id +
+                ". The file was saved by a version that could mix up this table: check it.");
+    }
+}
+
 /**
  * @brief Append persisted curve points grouped by ID in fid order.
  *
@@ -1408,8 +1309,12 @@ static void read_rain_gages(sqlite3* db, SimulationContext& ctx, const std::stri
  * @param[in] sim_id Borrowed simulation catalogue key used to filter rows; not normalized.
  */
 static void read_curves(sqlite3* db, SimulationContext& ctx, const std::string& sim_id) {
-    auto stmt = prepare(db, "SELECT curve_id, curve_type, x_value, y_value "
-                            "FROM curves WHERE simulation_id = ? ORDER BY fid");
+    // Files written before XPOLYGON curves have no bulge column: every segment
+    // of theirs is straight.
+    const bool has_bulge = column_exists(db, "curves", "bulge");
+    auto stmt = prepare(db, std::string("SELECT curve_id, curve_type, x_value, y_value, ") +
+                                (has_bulge ? "bulge" : "0") +
+                                " FROM curves WHERE simulation_id = ? ORDER BY fid");
     bind_text(stmt.get(), 1, sim_id);
 
     std::string prev_name;
@@ -1430,6 +1335,8 @@ static void read_curves(sqlite3* db, SimulationContext& ctx, const std::string& 
         double y = column_double(stmt.get(), 3);
         ctx.tables[idx].x.push_back(x);
         ctx.tables[idx].y.push_back(y);
+        if (ctx.tables[idx].type == TableType::CURVE_XPOLYGON)
+            ctx.tables[idx].bulge.push_back(column_double(stmt.get(), 4));
     }
 }
 
@@ -2065,6 +1972,19 @@ static void read_climate_settings(sqlite3* db, SimulationContext& ctx, const std
         if (sqlite3_step(s3.get()) == SQLITE_ROW)
             ctx.options.temp_units = column_int(s3.get(), 0);
     }
+
+    // Until 2026-12-08 the writer stored an unset latitude as 0, this engine's default then;
+    // SWMM 5's is 40 (SimulationOptions::kDefaultSnowLat). Such a row has no snow_lat_revision,
+    // and its 0 reads as unset. A latitude of exactly 0 set in such a file reads as 40 too.
+    bool revised = false;
+    if (column_exists(db, "climate_settings", "snow_lat_revision")) {
+        auto s4 = prepare(db, "SELECT snow_lat_revision FROM climate_settings "
+                              "WHERE simulation_id = ?");
+        bind_text(s4.get(), 1, sim_id);
+        revised = sqlite3_step(s4.get()) == SQLITE_ROW && !column_is_null(s4.get(), 0);
+    }
+    if (!revised && ctx.options.snow_lat == 0.0)
+        ctx.options.snow_lat = SimulationOptions::kDefaultSnowLat;
 }
 
 /**
@@ -2087,7 +2007,7 @@ static void read_snowpacks(sqlite3* db, SimulationContext& ctx, const std::strin
         return;
     auto stmt = prepare(db, "SELECT snowpack_id, surface_type, p1, p2, p3, p4, p5, p6, p7, "
                             "removal_subcatch FROM snowpacks WHERE simulation_id = ? "
-                            "ORDER BY snowpack_id, surface_type");
+                            "ORDER BY fid"); // the writer's order: each pack's rows together
     bind_text(stmt.get(), 1, sim_id);
 
     while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
@@ -2229,7 +2149,7 @@ static void read_lid_controls(sqlite3* db, SimulationContext& ctx, const std::st
         return;
     auto stmt = prepare(db, "SELECT lid_id, layer_type, p1, p2, p3, p4, p5, p6, p7 "
                             "FROM lid_controls WHERE simulation_id = ? "
-                            "ORDER BY lid_id, fid");
+                            "ORDER BY fid"); // the writer's order: each control's rows together
     bind_text(stmt.get(), 1, sim_id);
 
     while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
@@ -2863,7 +2783,7 @@ static void read_node_coupling_2d(sqlite3* db, SimulationContext& ctx, const std
     nodecoupling2d::readSection(ctx, lines);
     for (auto i = deferred_before; i < ctx.deferred_section_rows.size(); ++i)
         ctx.errors.push_back("node_2d_coupling names an unknown node: " +
-                             ctx.deferred_section_rows[i].second);
+                             ctx.deferred_section_rows[i].line);
     ctx.deferred_section_rows.resize(deferred_before);
 }
 
@@ -3145,6 +3065,28 @@ static void read_mesh_2d(sqlite3* db, SimulationContext& ctx, const std::string&
         }
     }
 
+    // ---- refinement tree (AMR A2') ------------------------------------------
+    // Rows in file order; attached and checked against the cells at initialize. The table
+    // is the whole tree, so the rows replace whatever an earlier read left.
+    if (table_exists(db, "mesh_2d_refinement")) {
+        mesh.refine_base.clear();
+        mesh.refine_split.clear();
+        auto stmt = prepare(db, "SELECT kind, node, v1, v2, v3 FROM mesh_2d_refinement "
+                                "WHERE simulation_id = ? ORDER BY row_idx");
+        bind_text(stmt.get(), 1, sim_id);
+        while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+            const std::string kind = column_text(stmt.get(), 0);
+            if (kind == "BASE")
+                mesh.refine_base.insert(mesh.refine_base.end(),
+                                        {column_int(stmt.get(), 2), column_int(stmt.get(), 3),
+                                         column_int(stmt.get(), 4)});
+            else if (kind == "SPLIT")
+                mesh.refine_split.insert(mesh.refine_split.end(),
+                                         {column_int(stmt.get(), 1), column_int(stmt.get(), 2),
+                                          column_int(stmt.get(), 3), column_int(stmt.get(), 4)});
+        }
+    }
+
     // ---- coupling maps -------------------------------------------------------
     // Restored as NAMES (indices stay -1): SurfaceRouter2D::initialize()
     // resolves them against ctx.node_names with the same unknown-node fatal
@@ -3250,7 +3192,7 @@ static void read_mesh_2d(sqlite3* db, SimulationContext& ctx, const std::string&
 // ============================================================================
 
 int read_model(sqlite3* db, SimulationContext& ctx, const std::string& simulation_id,
-               const std::string& scratch_dir) {
+               const std::string& scratch_dir, const std::string& resources_dir) {
     try {
         // Hard schema-version gate (no backward compatibility). The relational
         // node schema carries storages/outfalls/dividers child tables; a
@@ -3284,6 +3226,7 @@ int read_model(sqlite3* db, SimulationContext& ctx, const std::string& simulatio
         ctx.gpkg_units_internal = true;
         read_options(db, ctx, simulation_id);
         read_nodes(db, ctx, simulation_id);
+        read_storage_polygons(db, ctx, simulation_id);
         if (column_exists(db, "nodes", "storage_area")) {
             auto areas =
                 prepare(db, "SELECT node_id, storage_area FROM nodes WHERE simulation_id = ?");
@@ -3393,6 +3336,7 @@ int read_model(sqlite3* db, SimulationContext& ctx, const std::string& simulatio
         // files from the Part D tables instead (Slice IO-8), skipped when no
         // scratch_dir was provided (callers that only need model definition).
         const int supplement = read_model_supplement(db, ctx, simulation_id);
+        warn_of_stage_tables_by_position(ctx);
         // Before version 2 the writer stored pump startup/shutoff depths in internal feet,
         // which the engine converts again when it resolves the model: give them back as
         // authored.
@@ -3411,11 +3355,19 @@ int read_model(sqlite3* db, SimulationContext& ctx, const std::string& simulatio
                 auto folder =
                     openswmm::io::utf8_path(source && *source ? source : ctx.inp_file_path);
                 folder += ".resources";
-                external_inputs::restore(ctx, read_external_inputs(db, simulation_id),
-                                         folder / "inputs");
+                if (!resources_dir.empty())
+                    folder = openswmm::io::utf8_path(resources_dir);
+                const auto inputs = read_external_inputs(db, simulation_id);
+                if (!inputs.files.empty())
+                    folder = container_folder::unpackInto(ctx, folder);
+                external_inputs::restore(ctx, inputs, folder / "inputs");
             }
-        } else
-            read_external_content(db, ctx, simulation_id, scratch_dir);
+        } else if (!scratch_dir.empty())
+            read_external_content(
+                db, ctx, simulation_id,
+                openswmm::io::path_utf8(
+                    container_folder::unpackInto(ctx, openswmm::io::utf8_path(scratch_dir)),
+                    /*generic=*/true));
         return 0;
     } catch (const std::exception& error) {
         ctx.errors.push_back(error.what());
@@ -3426,7 +3378,7 @@ int read_model(sqlite3* db, SimulationContext& ctx, const std::string& simulatio
 int read_from_file(const std::string& path, SimulationContext& ctx,
                    const std::string& simulation_id) {
     try {
-        auto db = open_database(path, SQLITE_OPEN_READONLY);
+        auto db = open_for_reading(path);
         // Slice IO-8: scratch dir lives next to the .gpkg.
         const std::string scratch = scratchDirFor(path);
         return read_model(db.get(), ctx, simulation_id, scratch);

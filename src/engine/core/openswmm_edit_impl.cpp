@@ -759,7 +759,7 @@ SWMM_ENGINE_API int swmm_table_delete(SWMM_Engine engine, int idx, SWMM_ImpactRe
     CHECK_INDEX(idx >= 0 && idx < ctx.n_tables());
     auto res = openswmm::edit::delete_table(ctx, idx);
     cascade_to_c(res, cascade_out);
-    return SWMM_OK;
+    return res.refused ? SWMM_ERR_DEPENDENCY : SWMM_OK;
 }
 
 SWMM_ENGINE_API int swmm_transect_delete(SWMM_Engine engine, int idx,

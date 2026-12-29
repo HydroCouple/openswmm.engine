@@ -327,8 +327,9 @@ std::string SWMMEngine::startCheckpointSession(int output, const std::string& so
             struct ResetOptIn {
                 bool& flag;
                 ~ResetOptIn() { flag = false; }
-            } reset{r.checkpoint_owned_initialization_};
+            } reset{r.checkpoint_owned_initialization_}, session{checkpoint_session_initializing_};
             r.checkpoint_owned_initialization_ = !owners.empty();
+            checkpoint_session_initializing_ = true;
             initialized = initialize();
         }
 #else

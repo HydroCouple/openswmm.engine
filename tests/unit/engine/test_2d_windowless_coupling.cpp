@@ -44,6 +44,7 @@
 
 #include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_2d.h>
+#include <openswmm/engine/openswmm_checkpoint.h>
 #include <openswmm/engine/openswmm_nodes.h>
 #include <openswmm/engine/openswmm_forcing.h>
 
@@ -53,6 +54,7 @@
 #include "2d/data/SurfaceStateData.hpp"
 #include "2d/mesh/MeshBuilder.hpp"
 #include "data/NodeData.hpp"
+#include "platform_test_support.hpp"
 
 namespace fs = std::filesystem;
 using namespace openswmm::twoD;
@@ -79,12 +81,13 @@ namespace {
  *     rim) from J1 to outfall O2.
  * @param[in] equalize Raw COUPLING_EQUALIZE token; null leaves the option unset (DEFAULT).
  * @param[in] outfall Raw O1 type tokens, e.g. "FIXED 1.05" to back J1 up past its rim.
+ * @param[in] continuity Raw NODE_CONTINUITY token; null leaves the option unset (EXPLICIT).
  * @return Owned forty-minute CMS deck with 100 m2 pan, four LTS tiers and J1 vertex map.
  */
 std::string build_model(double area_token, bool auto_area, double sur_depth = 0.0,
                         const std::string& coupling_cd = "0.7", const char* row_tail = nullptr,
                         bool weir = false, const char* equalize = nullptr,
-                        const char* outfall = "FREE") {
+                        const char* outfall = "FREE", const char* continuity = nullptr) {
     std::ostringstream m;
     m << "[OPTIONS]\n"
          "FLOW_UNITS           CMS\n"
@@ -96,8 +99,10 @@ std::string build_model(double area_token, bool auto_area, double sur_depth = 0.
          "REPORT_STEP          00:01:00\n"
          "ROUTING_STEP         6\n"
          "VARIABLE_STEP        0.85\n"
-         "ALLOW_PONDING        NO\n"
-         "\n"
+         "ALLOW_PONDING        NO\n";
+    if (continuity)
+        m << "NODE_CONTINUITY      " << continuity << "\n";
+    m << "\n"
          "[JUNCTIONS]\n"
          "J1      0.0   1.0       0          "
       << sur_depth
@@ -181,13 +186,14 @@ struct RunResult {
  * @param[in] weir True adds build_model's transverse weir at J1.
  * @param[in] equalize Raw COUPLING_EQUALIZE token, or null for DEFAULT.
  * @param[in] outfall Raw O1 type tokens passed to build_model.
+ * @param[in] continuity Raw NODE_CONTINUITY token passed to build_model, or null.
  * @return Owned receipt volumes m3, dimensionless continuity and report text; ok=false on
  *     setup/inactive/node/start refusal.
  */
 RunResult run(const fs::path& dir, const std::string& tag, double area_token, bool auto_area,
               double sur_depth = 0.0, const std::string& coupling_cd = "0.7",
               const char* row_tail = nullptr, bool weir = false, const char* equalize = nullptr,
-              const char* outfall = "FREE") {
+              const char* outfall = "FREE", const char* continuity = nullptr) {
     RunResult r;
     const fs::path inp = dir / (tag + ".inp");
     const fs::path rpt = dir / (tag + ".rpt");
@@ -195,7 +201,7 @@ RunResult run(const fs::path& dir, const std::string& tag, double area_token, bo
     {
         std::ofstream f(inp);
         f << build_model(area_token, auto_area, sur_depth, coupling_cd, row_tail, weir, equalize,
-                         outfall);
+                         outfall, continuity);
     }
 
     SWMM_Engine eng = swmm_engine_create();
@@ -262,6 +268,174 @@ RunResult run(const fs::path& dir, const std::string& tag, double area_token, bo
         ss << f.rdbuf();
         r.rpt_text = ss.str();
     }
+    r.ok = true;
+    return r;
+}
+
+/**
+ * @brief Build the held-pond fixture: a manhole below its rim on a pipe that can carry its drain.
+ *
+ * J1 is 2 m deep under a 160,000 m2 pan that starts 0.3 m deep, so the pond holds its level for
+ * the half-hour run. A 0.6 m pipe leads to a free outfall; the 2 m2 orifice can pass several
+ * times what the pipe carries. No file writing, validation or run.
+ *
+ * @param[in] equalize Raw COUPLING_EQUALIZE token; null leaves the option unset (DEFAULT).
+ * @param[in] pulse True adds a two-minute 3 m3/s inflow at J1 from 0:05, which fills it to its
+ *     rim.
+ * @param[in] continuity Raw NODE_CONTINUITY token.
+ * @param[in] aquifer True puts a slow mesh aquifer under the pan, which a managed checkpoint
+ *     session requires of a deck with a mesh; it takes 0.2 mm from the pond in the half hour.
+ * @param[in] options_2d Raw extra [2D_OPTIONS] rows, each ending in a newline; null adds none.
+ * @return Owned thirty-minute CMS deck.
+ */
+std::string build_held_pond_model(const char* equalize, bool pulse, const char* continuity,
+                                  bool aquifer = false, const char* options_2d = nullptr) {
+    std::ostringstream m;
+    m << "[OPTIONS]\n"
+         "FLOW_UNITS           CMS\n"
+         "FLOW_ROUTING         DYNWAVE\n"
+         "START_DATE           01/01/2026\n"
+         "START_TIME           00:00:00\n"
+         "END_DATE             01/01/2026\n"
+         "END_TIME             00:30:00\n"
+         "REPORT_STEP          00:00:30\n"
+         "ROUTING_STEP         6\n"
+         "VARIABLE_STEP        0.85\n"
+         "ALLOW_PONDING        NO\n"
+         "NODE_CONTINUITY      "
+      << continuity
+      << "\n\n"
+         "[JUNCTIONS]\n"
+         "J1      0.0   2.0       0          0         0\n"
+         "\n"
+         "[OUTFALLS]\n"
+         "O1     -0.5    FREE  NO\n"
+         "\n"
+         "[CONDUITS]\n"
+         "C1      J1    O1  50.0    0.013      0         0          0\n"
+         "\n"
+         "[XSECTIONS]\n"
+         "C1      CIRCULAR  0.6    0      0      0      1\n"
+         "\n";
+    if (pulse)
+        m << "[INFLOWS]\n"
+             "J1      FLOW   PULSE   FLOW   1.0   1.0\n"
+             "\n"
+             "[TIMESERIES]\n"
+             "PULSE   0:00     0\n"
+             "PULSE   0:05     0\n"
+             "PULSE   0:05:01  3\n"
+             "PULSE   0:07     3\n"
+             "PULSE   0:07:01  0\n"
+             "PULSE   1:00     0\n"
+             "\n";
+    m << "[2D_OPTIONS]\n"
+         "INTEGRATOR       EXPLICIT\n"
+         "LTS_TIERS        4\n"
+         "MAX_TIMESTEP     30\n"
+         "DRY_DEPTH        0.002\n"
+         "COUPLING_CD      0.7\n"
+         "REPORT_2D        NO\n";
+    if (equalize)
+        m << "COUPLING_EQUALIZE " << equalize << "\n";
+    if (aquifer)
+        m << "GROUNDWATER      YES\n";
+    if (options_2d)
+        m << options_2d;
+    m << "\n"
+         "[2D_VERTICES]\n"
+         "  0.0     0.0   2.0\n"
+         "400.0     0.0   2.0\n"
+         "400.0   400.0   2.0\n"
+         "  0.0   400.0   2.0\n"
+         "\n"
+         "[2D_TRIANGLES]\n"
+         "0     1   2   0.03   0.3   SOIL\n"
+         "0     2   3   0.03   0.3   SOIL\n"
+         "\n"
+         "[2D_VERTEX_NODE_MAP]\n"
+         "0         J1    0.7  2.0\n";
+    if (aquifer)
+        // SI: Ks mm/h, column thickness m, porosity, residual content, Gardner alpha 1/m.
+        m << "\n"
+             "[2D_AQUIFER_OPTIONS]\n"
+             "MODE MESH\nSOIL_CHAR GARDNER\nCLOSURE CLOSED_FORM\nNODE_ENROLMENT ROWS\n"
+             "GW_ET NONE\nGW_CLOCK SHARED\nGW_BASE_STEP .125\nGW_MAX_STEP 8\nLINK_SEEPAGE NONE\n"
+             "\n"
+             "[2D_AQUIFER]\n"
+             "TAG SOIL  0.36  8  .45  .1  2  HG0 2\n";
+    return m.str();
+}
+
+struct HeldPondResult {
+    bool ok = false;
+    double depth = 0.0;  ///< J1 depth (m), time average over the last five minutes
+    double inflow = 0.0; ///< J1 lateral inflow (m3/s), same average
+    double pond = 0.0;   ///< pan depth (m) at the end
+    std::string backend; ///< 2D backend the run used
+};
+
+/**
+ * @brief Run the held-pond fixture and average J1's state over the last five minutes.
+ *
+ * Owns/destroys the engine. Writes tag.inp/.rpt/.out into dir for review.
+ *
+ * @param[in] dir Existing writable artifact directory.
+ * @param[in] tag Safe basename for the overwritten files.
+ * @param[in] equalize Raw COUPLING_EQUALIZE token, or null for DEFAULT.
+ * @param[in] pulse True adds build_held_pond_model's inflow pulse at J1.
+ * @param[in] continuity Raw NODE_CONTINUITY token.
+ * @param[in] options_2d Raw extra [2D_OPTIONS] rows passed to build_held_pond_model, or null.
+ * @return Owned averages and backend name; ok=false on setup/inactive/node/start refusal.
+ */
+HeldPondResult run_held_pond(const fs::path& dir, const std::string& tag, const char* equalize,
+                             bool pulse, const char* continuity, const char* options_2d = nullptr) {
+    HeldPondResult r;
+    const fs::path inp = dir / (tag + ".inp");
+    const fs::path rpt = dir / (tag + ".rpt");
+    const fs::path out = dir / (tag + ".out");
+    {
+        std::ofstream f(inp);
+        f << build_held_pond_model(equalize, pulse, continuity, false, options_2d);
+    }
+
+    SWMM_Engine eng = swmm_engine_create();
+    int active = 0;
+    if (swmm_engine_open(eng, inp.string().c_str(), rpt.string().c_str(), out.string().c_str(),
+                         nullptr) != SWMM_OK ||
+        swmm_engine_initialize(eng) != SWMM_OK || swmm_2d_is_active(eng, &active) != SWMM_OK ||
+        !active || swmm_node_index(eng, "J1") < 0 || swmm_engine_start(eng, 1) != SWMM_OK) {
+        swmm_engine_close(eng);
+        swmm_engine_destroy(eng);
+        return r;
+    }
+    const int j1 = swmm_node_index(eng, "J1");
+    SWMM_2DRunStats stats{};
+    if (swmm_2d_get_run_stats(eng, &stats) == SWMM_OK)
+        r.backend = stats.backend;
+
+    constexpr double AVERAGE_FROM_S = 1500.0;
+    double elapsed = 0.0, prev = 0.0, averaged_s = 0.0;
+    while (swmm_engine_step(eng, &elapsed) == SWMM_OK && elapsed > 0.0) {
+        const double dt_s = (elapsed - prev) * 86400.0;
+        prev = elapsed;
+        double depth = 0.0, lat = 0.0;
+        if (elapsed * 86400.0 > AVERAGE_FROM_S && swmm_node_get_depth(eng, j1, &depth) == SWMM_OK &&
+            swmm_node_get_lateral_inflow(eng, j1, &lat) == SWMM_OK) {
+            r.depth += depth * dt_s;
+            r.inflow += lat * dt_s;
+            averaged_s += dt_s;
+        }
+    }
+    swmm_2d_get_depth(eng, 0, &r.pond);
+    swmm_engine_end(eng);
+    swmm_engine_report(eng);
+    swmm_engine_close(eng);
+    swmm_engine_destroy(eng);
+    if (!(averaged_s > 0.0))
+        return r;
+    r.depth /= averaged_s;
+    r.inflow /= averaged_s;
     r.ok = true;
     return r;
 }
@@ -371,6 +545,148 @@ TEST_F(WindowlessCoupling2DTest, EqualizeByDefaultStopsRimJunctionChurn) {
         << dflt.reversals << " of " << dflt.steps << " steps reversed J1's exchange";
     EXPECT_NEAR(dflt.given_2d_net, 55.0, 0.01 * 55.0) << "pan did not settle at the outfall stage";
     EXPECT_NEAR(dflt.received_1d, dflt.given_2d_net, 5.0e-4 * dflt.given_2d_net);
+}
+
+// The same junction under the SEMI_IMPLICIT node update, which sizes the cap through its own
+// branch of the update.
+TEST_F(WindowlessCoupling2DTest, EqualizeByDefaultStopsRimJunctionChurnSemiImplicit) {
+    RunResult off = run(dir_, "equalize_off_si", 2.0, false, 0.0, "0.7", nullptr, false, "NO",
+                        "FIXED 1.05", "SEMI_IMPLICIT");
+    RunResult dflt = run(dir_, "equalize_default_si", 2.0, false, 0.0, "0.7", nullptr, false,
+                         nullptr, "FIXED 1.05", "SEMI_IMPLICIT");
+    ASSERT_TRUE(off.ok && dflt.ok);
+    EXPECT_GT(off.reversals, off.steps / 4) << "fixture no longer churns without the cap";
+    EXPECT_LT(dflt.reversals, dflt.steps / 20)
+        << dflt.reversals << " of " << dflt.steps << " steps reversed J1's exchange";
+    EXPECT_NEAR(dflt.given_2d_net, 55.0, 0.01 * 55.0) << "pan did not settle at the outfall stage";
+    EXPECT_NEAR(dflt.received_1d, dflt.given_2d_net, 5.0e-4 * dflt.given_2d_net);
+}
+
+// Below its rim the cap sizes a junction as a closed MIN_SURFAREA tank, so under a held pond it
+// admits a fraction of what the pipe below can carry and the manhole stays low. Once an inflow
+// pulse fills the manhole to its rim the pond area takes over, the cap no longer binds and the
+// manhole stays full. The same deck must not end in two states that differ only in that pulse.
+TEST_F(WindowlessCoupling2DTest, EqualizeGivesOneStateBelowRim) {
+    constexpr double RIM_M = 2.0;
+    constexpr double SAME_STATE_M = 0.10;
+    for (const char* continuity : {"EXPLICIT", "SEMI_IMPLICIT"}) {
+        SCOPED_TRACE(continuity);
+        const std::string tag = std::string("held_pond_") + continuity;
+        HeldPondResult off = run_held_pond(dir_, tag + "_off", "NO", false, continuity);
+        HeldPondResult off_pulse = run_held_pond(dir_, tag + "_off_pulse", "NO", true, continuity);
+        HeldPondResult dflt = run_held_pond(dir_, tag + "_default", nullptr, false, continuity);
+        HeldPondResult dflt_pulse =
+            run_held_pond(dir_, tag + "_default_pulse", nullptr, true, continuity);
+        ASSERT_TRUE(off.ok && off_pulse.ok && dflt.ok && dflt_pulse.ok);
+        for (const HeldPondResult* r : {&off, &off_pulse, &dflt, &dflt_pulse})
+            // A full J1 takes about 0.06 m of the pan into its own above-rim storage.
+            ASSERT_GT(r->pond, 0.20) << "fixture no longer holds its pond";
+        ASSERT_NEAR(off.depth, off_pulse.depth, SAME_STATE_M)
+            << "fixture has two states without the cap";
+        ASSERT_GT(dflt_pulse.depth, RIM_M) << "the pulse no longer leaves J1 full";
+        EXPECT_NEAR(dflt.depth, dflt_pulse.depth, SAME_STATE_M)
+            << "J1 ends at " << dflt.depth << " m taking " << dflt.inflow
+            << " m3/s when started empty, and at " << dflt_pulse.depth << " m taking "
+            << dflt_pulse.inflow << " m3/s after the pulse (cap off: " << off.depth << " m, "
+            << off.inflow << " m3/s)";
+    }
+}
+
+// Every backend caps with the one area the router publishes, so the Kokkos marcher must take a
+// manhole below its rim to the state the CPU marcher takes it to. Skipped where the OpenMP plugin
+// is not built or not found (set OPENSWMM_GPU_PLUGIN_PATH to the plugin directory).
+TEST_F(WindowlessCoupling2DTest, KokkosResponseCapMatchesCpu) {
+    constexpr double RIM_M = 2.0;
+    // The plugin serves only local inertial, no longer the default.
+    const char* const options = "MOMENTUM_EQUATION LOCAL_INERTIAL\n";
+    for (const char* continuity : {"EXPLICIT", "SEMI_IMPLICIT"}) {
+        SCOPED_TRACE(continuity);
+        const std::string tag = std::string("held_pond_backend_") + continuity;
+        plattest::setEnvVar("OPENSWMM_2D_BACKEND", "cpu");
+        const HeldPondResult cpu =
+            run_held_pond(dir_, tag + "_cpu", nullptr, false, continuity, options);
+        const HeldPondResult off =
+            run_held_pond(dir_, tag + "_cpu_off", "NO", false, continuity, options);
+        plattest::setEnvVar("OPENSWMM_2D_BACKEND", "omp");
+        const HeldPondResult omp =
+            run_held_pond(dir_, tag + "_omp", nullptr, false, continuity, options);
+        plattest::setEnvVar("OPENSWMM_2D_BACKEND", "cpu");
+        ASSERT_TRUE(cpu.ok && off.ok && omp.ok);
+        if (omp.backend.rfind("omp", 0) != 0)
+            GTEST_SKIP() << "omp plugin not loaded (backend: " << omp.backend << ")";
+        ASSERT_NEAR(cpu.depth, off.depth, 0.10) << "fixture: the cap starves J1 on the CPU";
+        ASSERT_GT(cpu.depth, 0.75 * RIM_M) << "fixture: J1 no longer fills from the held pond";
+        EXPECT_NEAR(omp.depth, cpu.depth, 1e-9);
+        EXPECT_NEAR(omp.inflow, cpu.inflow, 1e-9 * std::fabs(cpu.inflow));
+        EXPECT_NEAR(omp.pond, cpu.pond, 1e-9);
+    }
+}
+
+// The cap's area comes from the junction's response at the last routing step. A surface batch
+// that is still pending at a checkpoint and fires before another routing step, as it does when
+// the run ends there, is sized by the response the checkpoint carried: the resumed run must give
+// the manhole exactly what the run that wrote the checkpoint gives it.
+TEST_F(WindowlessCoupling2DTest, EqualizeResponseSurvivesCheckpoint) {
+    for (const char* continuity : {"EXPLICIT", "SEMI_IMPLICIT"}) {
+        SCOPED_TRACE(continuity);
+        const std::string tag = std::string("held_pond_resume_") + continuity;
+        // A 30 s coupling batch, and a steady inflow so the pipe carries water (and J1 has a
+        // response) before the first batch fires.
+        std::string deck = build_held_pond_model(nullptr, false, continuity, true);
+        const auto at = deck.find("[2D_OPTIONS]\n");
+        ASSERT_NE(at, std::string::npos);
+        deck.insert(at + 13, "COUPLING_SYNC    30\n");
+        deck.insert(at, "[INFLOWS]\nJ1      FLOW   \"\"   FLOW   1.0   1.0   0.2\n\n");
+        const auto session = [&](const std::string& name) {
+            const fs::path inp = dir_ / (name + ".inp"), rpt = dir_ / (name + ".rpt");
+            std::ofstream(inp) << deck;
+            fs::remove(rpt); // a managed session wants a fresh report destination
+            SWMM_Engine eng = swmm_engine_create();
+            SWMM_CheckpointSessionOptions options{};
+            options.struct_size = sizeof options;
+            options.schema_version = 1;
+            options.output = SWMM_CHECKPOINT_OUTPUT_NONE;
+            EXPECT_EQ(
+                swmm_engine_open(eng, inp.string().c_str(), rpt.string().c_str(), nullptr, nullptr),
+                SWMM_OK);
+            EXPECT_EQ(swmm_checkpoint_start_session(eng, &options), SWMM_OK)
+                << swmm_checkpoint_last_error_msg();
+            return eng;
+        };
+        SWMM_Engine whole = session(tag + "_whole"), resumed = session(tag + "_resumed");
+        const int j1 = swmm_node_index(whole, "J1");
+        ASSERT_GE(j1, 0);
+
+        // Three 6 s routing steps: 18 s of the first batch are pending and nothing has drained.
+        double elapsed = 0.0, depth = 0.0, spilled = 0.0, drained = -1.0;
+        for (int k = 0; k < 3; ++k)
+            ASSERT_EQ(swmm_engine_step(whole, &elapsed), SWMM_OK);
+        ASSERT_EQ(swmm_node_get_depth(whole, j1, &depth), SWMM_OK);
+        ASSERT_GT(depth, 0.0) << "the inflow has not wetted J1";
+        swmm_2d_get_mass_balance(whole, nullptr, nullptr, nullptr, &spilled, &drained, nullptr,
+                                 nullptr, nullptr, nullptr, nullptr);
+        ASSERT_EQ(drained, 0.0) << "a batch fired before the checkpoint";
+        const fs::path chk = dir_ / (tag + ".chk");
+        fs::remove(chk);
+        ASSERT_EQ(swmm_checkpoint_save(whole, chk.string().c_str()), SWMM_OK)
+            << swmm_checkpoint_last_error_msg();
+        ASSERT_EQ(swmm_checkpoint_restore(resumed, chk.string().c_str()), SWMM_OK)
+            << swmm_checkpoint_last_error_msg();
+
+        double drained_whole = 0.0, drained_resumed = 0.0;
+        swmm_engine_end(whole);
+        swmm_engine_end(resumed);
+        swmm_2d_get_mass_balance(whole, nullptr, nullptr, nullptr, &spilled, &drained_whole,
+                                 nullptr, nullptr, nullptr, nullptr, nullptr);
+        swmm_2d_get_mass_balance(resumed, nullptr, nullptr, nullptr, &spilled, &drained_resumed,
+                                 nullptr, nullptr, nullptr, nullptr, nullptr);
+        EXPECT_GT(drained_whole, 0.0) << "ending the run did not fire the pending batch";
+        EXPECT_EQ(drained_resumed, drained_whole);
+        for (SWMM_Engine eng : {whole, resumed}) {
+            swmm_engine_close(eng);
+            swmm_engine_destroy(eng);
+        }
+    }
 }
 
 // A map row without a CD token takes [2D_OPTIONS] COUPLING_CD: it must run

@@ -1643,7 +1643,8 @@ namespace {
 // FULL_SWE at RECONSTRUCTION_ORDER 2 under the exact-slice law. A two-stage step journals one
 // half leg per stage and point. The delivery spans two routing steps, so every slice is an
 // exact half whatever the leg amounts are (the four-slice decks above need authored amounts).
-// `hancock` selects ORDER2_TIME_SCHEME HANCOCK, which is single-stage and journals as order 1.
+// At order 2 the deck names its scheme: `hancock` selects ORDER2_TIME_SCHEME HANCOCK (the engine's
+// default), which is single-stage and journals as order 1; otherwise the two-stage RK2.
 std::string staged(bool positive, int order, int threads, bool connected, bool hancock = false) {
     // Eight groups keep four threads past the engine's small-mesh thread gate. Second order
     // journals two legs per point and step, so the decks stay small enough for the
@@ -1654,7 +1655,9 @@ std::string staged(bool positive, int order, int threads, bool connected, bool h
     if (at == std::string::npos)
         throw std::runtime_error("Missing momentum option.");
     input.insert(at + key.size(), "RECONSTRUCTION_ORDER " + std::to_string(order) + "\n" +
-                                      (hancock ? "ORDER2_TIME_SCHEME HANCOCK\n" : ""));
+                                      (order != 2 ? ""
+                                       : hancock  ? "ORDER2_TIME_SCHEME HANCOCK\n"
+                                                  : "ORDER2_TIME_SCHEME RK2\n"));
     return input;
 }
 void startStaged(SWMMEngine& e, const std::string& tag, const std::string& input) {
@@ -1676,7 +1679,8 @@ void stagedRun(bool positive, int order = 2, int threads = 1, bool connected = f
     ASSERT_NO_FATAL_FAILURE(startStaged(source, tag, input));
     ASSERT_NO_FATAL_FAILURE(start(ordinary, tag + "-ordinary", input, false, false));
     ASSERT_EQ(source.surfaceRouter2D().options().reconstruction_order, order);
-    ASSERT_EQ(source.surfaceRouter2D().options().order2_time_scheme, hancock ? 1 : 0);
+    if (order == 2)
+        ASSERT_EQ(source.surfaceRouter2D().options().order2_time_scheme, hancock ? 1 : 0);
     ASSERT_EQ(source.surfaceRouter2D().options().num_threads, threads);
     const double initial = source.context().nodes.volume[0] * source.context().nodes.conc[0];
     std::vector<std::unique_ptr<SWMMEngine>> restored;

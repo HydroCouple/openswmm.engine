@@ -122,8 +122,9 @@ void consumeLidDrainRunon(SimulationContext& ctx, int receiver) noexcept;
 /// initState).
 void activateForRain(SimulationContext& ctx) noexcept;
 
-/// Bind LID REMOVALS entries kept by name (called by resolve).
-void resolveLidRemovals(SimulationContext& ctx, std::vector<std::string>& warnings);
+/// Bind LID REMOVALS entries kept by name (called by resolve); a name that is neither a
+/// pollutant nor a species is ERROR 209 at its row, reported by resolve_cross_references.
+void resolveLidRemovals(SimulationContext& ctx);
 
 /// Species @p m left on the land at the end (user mass), the
 /// `qual_final_buildup` row of the pollutants.

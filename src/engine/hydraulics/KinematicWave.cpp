@@ -33,6 +33,7 @@
  */
 
 #include "KinematicWave.hpp"
+#include "Link.hpp"
 #include "XSectBatch.hpp"
 #include "Link.hpp"
 #include "../core/SimulationContext.hpp"
@@ -108,7 +109,7 @@ static double storageConduitOutflow(SimulationContext& ctx, int i, int j) {
 }
 
 double getLinkInflow(SimulationContext& ctx, hydstruct::StructureSolver* structures, int j,
-                     double dt) {
+                     double dt, double pending) {
     auto& links = ctx.links;
     auto& nodes = ctx.nodes;
     const auto uj = static_cast<std::size_t>(j);
@@ -157,7 +158,9 @@ double getLinkInflow(SimulationContext& ctx, hydstruct::StructureSolver* structu
     // else: a non-conduit draining a non-storage node carries no flow under
     // KW/SF (legacy `else q = 0.0`) — there is no head to drive it.
 
-    return node::getMaxOutflow(nodes, n1, q, dt);
+    // Issue #271: the node's outflow holds its losses and the links routed before this one, so
+    // outlets sharing a node draw on it first come, first served.
+    return node::getMaxOutflow(nodes, n1, q, nodes.outflow[un1] + pending, dt);
 }
 
 void updateStorageState(SimulationContext& ctx, hydstruct::StructureSolver* structures,
@@ -185,7 +188,7 @@ void updateStorageState(SimulationContext& ctx, hydstruct::StructureSolver* stru
             const int m = order[k];
             if (ctx.links.node1[static_cast<std::size_t>(m)] != i)
                 break;
-            outflow += getLinkInflow(ctx, structures, m, dt);
+            outflow += getLinkInflow(ctx, structures, m, dt, outflow);
         }
         return outflow;
     };
@@ -291,7 +294,11 @@ int KWSolver::solveConduit(int idx, const XSectParams& xs, double q_full, double
     // Normalised inlet area
     double a_in_norm;
     if (q_in_norm >= 1.0) {
+        // Issue #273: the conduit takes in no more than full flow (the excess stays at its
+        // upstream node), so continuity is solved with the inflow it books, not the uncapped
+        // one. PARITY kinwave.c kinwave_execute.
         a_in_norm = 1.0;
+        q_in_norm = 1.0;
     } else if (q_in_norm <= 0.0) {
         a_in_norm = 0.0;
     } else {
@@ -409,15 +416,13 @@ int KWSolver::solveConduit(int idx, const XSectParams& xs, double q_full, double
     a_out_[ui] = a * a_full;
     q_out_[ui] = q_out_norm * q_full;
 
-    // Legacy post-solve inflow cap (kinwave.c: `if (qin > 1.0) qin = 1.0`) —
-    // the accepted inflow returned to the node never exceeds qFull. Legacy
-    // caps the NORMALISED inflow and then writes `Conduit[k].q1 = qin * Qfull`,
-    // so the value handed back to the node has been through a divide by Qfull
-    // and a multiply by it again — a round trip that is NOT the identity in
-    // IEEE-754. Keeping the raw dimensional inflow instead left the upstream
-    // node's outflow 1 ULP light (1710-2014-20year-r3's J1 at step 6).
-    if (q_in_norm > 1.0)
-        q_in_norm = 1.0;
+    // The accepted inflow returned to the node never exceeds qFull (capped
+    // before the solve, #273). Legacy writes `Conduit[k].q1 = qin * Qfull`
+    // from the NORMALISED inflow, so the value handed back to the node has
+    // been through a divide by Qfull and a multiply by it again — a round
+    // trip that is NOT the identity in IEEE-754. Keeping the raw dimensional
+    // inflow instead left the upstream node's outflow 1 ULP light
+    // (1710-2014-20year-r3's J1 at step 6).
     q_in_[ui] = q_in_norm * q_full;
 
     // Update state for next timestep
@@ -437,6 +442,10 @@ int KWSolver::solveConduit(int idx, const XSectParams& xs, double q_full, double
 static XSectParams buildXSP_KW(const SimulationContext& ctx, std::size_t uk) {
     const LinkData& links = ctx.links;
     XSectParams xs{};
+    // link::translateShape is the canonical LinkData-enum -> batch-enum
+    // translation (Link.cpp) — POLYGON=26 was appended to both enums at the
+    // same numeric value, breaking the flat +1 offset every earlier shape
+    // follows, so this delegates rather than re-deriving the mapping here.
     auto ls = links.xsect_shape[uk];
     xs.type = link::translateShape(ls);
     xs.y_full = links.xsect_y_full[uk];
@@ -466,6 +475,12 @@ static XSectParams buildXSP_KW(const SimulationContext& ctx, std::size_t uk) {
             xs.area_lut = &td.area_lut;
             xs.transect_tbl_size = transect::N_TRANSECT_TBL;
         }
+    }
+
+    {
+        const int ci = links.xsect_cheb_idx[uk];
+        if (ci >= 0 && static_cast<std::size_t>(ci) < ctx.cheb_sections.size())
+            xs.cheb = &ctx.cheb_sections[static_cast<std::size_t>(ci)];
     }
     return xs;
 }

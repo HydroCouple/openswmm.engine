@@ -75,6 +75,11 @@ struct Block {
     /// family, SubcatchData::sweep_now) and the land use's removal fraction.
     const std::vector<unsigned char>* sweep_now = nullptr;
     const std::vector<double>* sweep_removal = nullptr;
+    /// Optional parts of the load behind `conc`, concentration mass / s, for [REPORT] SERIES
+    /// LANDUSES: each land use's [(sc*nlu + lu)*n + s], and the rest, which came with rain and
+    /// run-on [sc*n + s]. The caller sizes both and zeroes them before step().
+    std::vector<double>* washoff_part = nullptr;
+    std::vector<double>* ponded_part = nullptr;
 
     /**
      * @brief Flatten a prepared subcatchment/landuse/species buildup coordinate.

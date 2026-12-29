@@ -11,7 +11,9 @@ import numpy as np
 
 # Skip all tests if GeoPackage not built
 try:
-    from openswmm.engine._geopackage import GeoPackage, register, is_registered
+    from openswmm.engine._geopackage import (
+        GeoPackage, GeoPackageError, register, is_registered,
+    )
 except ImportError:  # pragma: no cover - environment dependent
     raise unittest.SkipTest(
         "GeoPackage bindings not available (build with -DOPENSWMM_WITH_GEOPACKAGE=ON)"
@@ -196,6 +198,185 @@ class TestObservedData(GeoPackageCase):
 
 
 # ============================================================================
+# Run results
+# ============================================================================
+
+class TestRunResults(GeoPackageCase):
+    """A run's time series, against the binary output file of the same run."""
+
+    def run_model(self, edits=()):
+        """Run the provenance fixture with results in both files.
+
+        :returns: The GeoPackage's path, the binary file's path and the run ID.
+        """
+        from openswmm.engine import Solver
+
+        base = os.path.join(os.path.dirname(__file__), "..", "..", "..", "tests", "unit",
+                            "engine", "data", "provenance", "base.inp")
+        folder = artifact_dir(self)
+        gpkg = self.gpkg_path()
+        with open(base, encoding="utf-8") as f:
+            model = f.read()
+        model = model.replace(
+            "[OPTIONS]\n",
+            "[OPTIONS]\nIO_OUTPUT_WRITER org.hydrocouple.openswmm.plugins.geopackage\n"
+            "IO_OUTPUT_PATH test.gpkg\n", 1)
+        for old in edits:
+            self.assertIn(old, model)
+            model = model.replace(old, edits[old], 1)
+        inp, rpt, out = (os.path.join(folder, "model." + e) for e in ("inp", "rpt", "out"))
+        with open(inp, "w", encoding="utf-8") as f:
+            f.write(model)
+        with Solver(inp, rpt, out) as solver:
+            while solver.step().total_seconds() > 0:
+                pass
+            self.live = (solver.statistics.report_series(),
+                         solver.statistics.report_series_values())
+        with GeoPackage(gpkg) as g:
+            return gpkg, out, g.simulation_ids()[0]
+
+    def test_lists_objects_variables_and_facts(self):
+        gpkg, _, run = self.run_model()
+        with GeoPackage(gpkg) as g:
+            nodes = [o.object_id for o in g.result_objects(run, "NODE")]
+            self.assertIn("J1", nodes)
+            self.assertTrue(all(o.sub_id is None for o in g.result_objects(run, "NODE")))
+            variables = {v.name: v for v in g.result_variables(run, "NODE")}
+            self.assertEqual(variables["depth"].units_us, "ft")
+            self.assertIn("TSS", variables)
+            facts = g.run_facts(run)
+            self.assertEqual(facts.step_count, 96)
+            self.assertEqual(facts.report_step, 900.0)
+            self.assertEqual(facts.status, "completed")
+            self.assertEqual(facts.flow_units, 0)
+            with self.assertRaises(GeoPackageError):
+                g.run_facts("nope")
+
+    def test_values_are_the_binary_files(self):
+        from openswmm.engine import OutNodeVar, OutputReader
+
+        gpkg, out, run = self.run_model()
+        with GeoPackage(gpkg) as g, OutputReader(out) as reader:
+            times = g.result_times(run)
+            self.assertEqual(len(times), 96)
+            nodes = [o.object_id for o in g.result_objects(run, "NODE")]
+            table = np.array([g.read_result_step(run, "NODE", "depth", t) for t in range(96)])
+            self.assertEqual(table.shape, (96, len(nodes)))
+            self.assertGreater(table.max(), 0.0)
+            for i, name in enumerate(nodes):
+                series_times, series = g.read_result_ts(run, "NODE", name, "depth")
+                np.testing.assert_array_equal(series_times, times)
+                np.testing.assert_array_equal(series, table[:, i])
+                np.testing.assert_array_equal(
+                    np.asarray(reader.node_series(name, OutNodeVar.DEPTH), dtype=np.float32),
+                    table[:, i].astype(np.float32))
+            self.assertEqual(len(g.read_result_step(run, "NODE", "depth", 96)), 0)
+            self.assertEqual(len(g.result_times("nope")), 0)
+
+    def test_result_frame(self):
+        try:
+            import pandas  # noqa: F401
+        except ImportError:
+            self.skipTest("pandas is not installed")
+        gpkg, _, run = self.run_model()
+        with GeoPackage(gpkg) as g:
+            frame = g.result_frame(run, "LINK", "flow")
+            self.assertEqual(list(frame.columns),
+                             [o.object_id for o in g.result_objects(run, "LINK")])
+            self.assertEqual(frame.shape[0], 96)
+            self.assertEqual(str(frame.index[0]), "2020-01-01 00:15:00")
+            np.testing.assert_array_equal(
+                frame.iloc[40].to_numpy(), g.read_result_step(run, "LINK", "flow", 40))
+
+    def test_report_series(self):
+        """The optional series of [REPORT] SERIES agree in the engine and both files."""
+        from openswmm.engine import OutNodeVar, OutputReader
+
+        extra = {
+            "[REPORT]\n": "[REPORT]\nSERIES RDII ALL\nSERIES LANDUSES S1\n",
+            "DRY_DAYS             0": "DRY_DAYS             5",
+            "[COVERAGES]": "[BUILDUP]\nRES TSS POW 50 5 1 AREA\nCOM TSS POW 40 5 1 AREA\n\n"
+                           "[WASHOFF]\nRES TSS EXP 5 1.2 0 0\nCOM TSS EMC 60 0 0 0\n\n"
+                           "[HYDROGRAPHS]\nUH1 RG1\nUH1 ALL SHORT 0.05 0.5 2\n\n"
+                           "[RDII]\nJ1 UH1 10\n\n[COVERAGES]",
+        }
+        gpkg, out, run = self.run_model(extra)
+        listed, last = self.live
+        with GeoPackage(gpkg) as g, OutputReader(out) as reader:
+            series = reader.report_series()
+            self.assertEqual(series, [s for s in listed if s.object_type != "NODE"])
+            self.assertEqual(series[0], ("RDII", "J1", "UH1", "rdii_flow", "CFS"))
+            self.assertEqual({s.sub_id for s in series if s.object_type == "COVERAGE"},
+                             {"RES", "COM"})
+            table = np.array([reader.report_series_at(p) for p in range(96)])
+            for k, s in enumerate(series):
+                values = reader.report_series_values(k)
+                np.testing.assert_array_equal(values, table[:, k])
+                stored = g.read_result_ts(run, s.object_type, s.object_id, s.variable,
+                                          s.sub_id)[1]
+                np.testing.assert_array_equal(stored.astype(np.float32), values)
+            washoff = [reader.report_series_values(k).max() for k, s in enumerate(series)
+                       if s.object_type == "COVERAGE" and s.variable == "washoff:TSS"]
+            self.assertEqual(len(washoff), 2)
+            self.assertGreater(min(washoff), 0.0)
+            self.assertTrue(reader.has_node_variable(OutNodeVar.RDII_INFLOW))
+            np.testing.assert_array_equal(
+                reader.node_series("J1", OutNodeVar.RDII_INFLOW),
+                reader.report_series_values(0))
+            np.testing.assert_allclose(last[-len(series):], table[-1], rtol=1e-6)
+            with self.assertRaises(IndexError):
+                reader.report_series_values(len(series))
+            with self.assertRaises(IndexError):
+                reader.report_series_at(96)
+            self.assertEqual(len(g.read_result_ts(run, "COVERAGE", "S1", "washoff:TSS",
+                                                  "nope")[1]), 0)
+            try:
+                import pandas  # noqa: F401
+            except ImportError:
+                return
+            frame = g.result_frame(run, "COVERAGE", "washoff:TSS")
+            self.assertEqual(list(frame.columns), [("S1", "RES"), ("S1", "COM")])
+
+    def test_results_collections(self):
+        """Results reads the optional series by object and part; a plain file has none."""
+        from openswmm.engine import OutNodeVar, OutputReader, Results
+
+        extra = {
+            "[REPORT]\n": "[REPORT]\nSERIES RDII ALL\nSERIES REGIME C1\nSERIES INFLOWS J1\n",
+            "[COVERAGES]": "[HYDROGRAPHS]\nUH1 RG1\nUH1 ALL SHORT 0.05 0.5 2\n"
+                           "UH2 RG1\nUH2 ALL SHORT 0.1 1 2\n\n"
+                           "[RDII]\nJ1 UH1 10\nJ1 UH2 5\n\n[COVERAGES]",
+        }
+        gpkg, out, run = self.run_model(extra)
+        with OutputReader(out) as reader, Results.open(out) as results:
+            rdii = results.rdii
+            self.assertEqual(rdii.parts, (("J1", "UH1"), ("J1", "UH2")))
+            self.assertEqual(list(rdii), ["J1 UH1", "J1 UH2"])
+            flow = rdii.rdii_flow.read()
+            self.assertEqual(flow.shape, (96, 2))
+            np.testing.assert_array_equal(rdii["J1 UH2"].rdii_flow.read(), flow[:, 1])
+            np.testing.assert_allclose(
+                flow.sum(axis=1), reader.node_series("J1", OutNodeVar.RDII_INFLOW), rtol=1e-5)
+            self.assertGreater(flow.max(), 0.0)
+            self.assertIn("rdii_inflow", results.nodes.variables)
+            regime = results.series("LINK")
+            self.assertEqual(regime.parts, (("C1", None),))
+            self.assertGreater(regime["C1"].froude.read().max(), 0.0)
+            self.assertEqual(regime.froude.units, "-")
+            with GeoPackage(gpkg) as g:
+                np.testing.assert_array_equal(
+                    g.read_result_ts(run, "LINK", "C1", "froude")[1].astype(np.float32),
+                    regime["C1"].froude.read())
+            self.assertEqual(len(results.coverages), 0)
+        _, plain, _ = self.run_model()
+        with Results.open(plain) as results:
+            self.assertEqual(len(results.rdii), 0)
+            self.assertNotIn("rdii_inflow", results.nodes.variables)
+            for field in results.nodes.variables.values():
+                field.read(periods=0)
+
+
+# ============================================================================
 # Ad-hoc queries
 # ============================================================================
 
@@ -211,6 +392,13 @@ class TestAdHocQueries(GeoPackageCase):
         gpkg = self.gpkg_with_schema()
         v = gpkg.query_double("SELECT 3.14159")
         self.assertAlmostEqual(v, 3.14159, delta=1e-4)
+
+    def test_query_text(self):
+        gpkg = self.gpkg_with_schema()
+        self.assertEqual(gpkg.query_text("SELECT 'six; seven'"), "six; seven")
+        self.assertEqual(gpkg.query_text("SELECT NULL"), "")
+        with self.assertRaises(GeoPackageError):
+            gpkg.query_text("SELECT 1 WHERE 0")
 
 
 # ============================================================================

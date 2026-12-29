@@ -1,0 +1,6 @@
+[
+  {"kind": "landuse", "id": "HOUSING", "change": "renamed", "renamed_from": "RES"},
+  {"kind": "node", "id": "J1X", "change": "renamed", "renamed_from": "J1", "extent": [0, 0, 0, 0]},
+  {"kind": "section", "id": "GROUNDWATER", "change": "modified", "table": "model_supplement", "column": "text", "new": "@@ -1,3 +1,3 @@\n S1               AQ1              J2               12 0.001 1 0 0 0 0 0\n-S2               AQ2              J1               12 0.002 1 0 0 0 0 0\n+S2               AQ2              J1X              12 0.002 1 0 0 0 0 0\n \n"},
+  {"kind": "section", "id": "TAGS", "change": "modified", "table": "model_supplement", "column": "text", "new": "@@ -1,3 +1,3 @@\n-Node       J1               upstream\n+Node       J1X              upstream\n Link       C1               trunk\n \n"}
+]

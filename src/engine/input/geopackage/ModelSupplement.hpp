@@ -48,9 +48,10 @@ inline void write_model_supplement(sqlite3* db, const SimulationContext& ctx,
         if (sqlite3_step(property.get()) != SQLITE_DONE)
             throw GpkgError(sqlite3_errmsg(db));
     };
+    // An empty comment or snowpack name is the reader's default: it gets no row (#347).
     auto comments = [&](const char* scope, const auto& names, const auto& values) {
         for (int i = 0; i < names.size(); ++i)
-            if (static_cast<std::size_t>(i) < values.size())
+            if (static_cast<std::size_t>(i) < values.size() && !values[i].empty())
                 put(scope, names.name_of(i), "comment", values[i]);
     };
     put("model", "", "title_count", ctx.title_notes.size());
@@ -62,7 +63,8 @@ inline void write_model_supplement(sqlite3* db, const SimulationContext& ctx,
     comments("gage", ctx.gage_names, ctx.gages.comments);
     comments("pollutant", ctx.pollutant_names, ctx.pollutants.comments);
     for (int i = 0; i < ctx.n_tables(); ++i)
-        put("table", ctx.tables[i].id, "comment", ctx.tables[i].comment);
+        if (!ctx.tables[i].comment.empty())
+            put("table", ctx.tables[i].id, "comment", ctx.tables[i].comment);
     for (int i = 0; i < ctx.gage_names.size(); ++i) {
         const auto& id = ctx.gage_names.name_of(i);
         const auto u = static_cast<std::size_t>(i);
@@ -81,7 +83,8 @@ inline void write_model_supplement(sqlite3* db, const SimulationContext& ctx,
         std::string name = i < static_cast<int>(s.snowpack_name.size()) ? s.snowpack_name[i] : "";
         if (i < static_cast<int>(s.snowpack.size()) && s.snowpack[i] >= 0)
             name = ctx.snowpack_names.name_of(s.snowpack[i]);
-        put("subcatch", ctx.subcatch_names.name_of(i), "snowpack", name);
+        if (!name.empty())
+            put("subcatch", ctx.subcatch_names.name_of(i), "snowpack", name);
     }
     for (int i = 0; i < ctx.n_pollutants(); ++i)
         put("pollutant", ctx.pollutant_names.name_of(i), "mwt",
@@ -98,6 +101,18 @@ inline void write_model_supplement(sqlite3* db, const SimulationContext& ctx,
         put("weir", id, "road_width", w.road_width[row]);
         put("weir", id, "road_surface", int(w.road_surface[row]));
         put("weir", id, "cd_curve", w.cd_curve[row] >= 0 ? ctx.tables[w.cd_curve[row]].id : "");
+    }
+
+    for (int i = 0; i < ctx.n_nodes(); ++i) {
+        const int row = ctx.node_subtypes.outfall_row(i);
+        if (row < 0)
+            continue;
+        const auto& o = ctx.node_subtypes.outfalls;
+        const auto u = static_cast<std::size_t>(row);
+        const int table = static_cast<int>(o.param[u]);
+        if ((o.bc_type[u] == OutfallType::TIDAL || o.bc_type[u] == OutfallType::TIMESERIES) &&
+            table >= 0 && table < ctx.n_tables())
+            put("node", ctx.node_names.name_of(i), "stage_table", ctx.tables[table].id);
     }
 
     for (const auto& [id, text] : native_model::configurations(ctx))
@@ -163,14 +178,17 @@ inline void write_model_supplement(sqlite3* db, const SimulationContext& ctx,
                                               "2D_VERTICES",
                                               "2D_TRIANGLES",
                                               "2D_QUADS",
+                                              "2D_REFINEMENT",
                                               "2D_VERTEX_NODE_MAP",
                                               "2D_TRIANGLE_NODE_MAP",
                                               "2D_BOUNDARY_CONDITIONS",
                                               "2D_EDGE_CONVEYANCE",
                                               "2D_INITIAL_HGL"};
     const char* destination = sqlite3_db_filename(db, "main");
-    std::istringstream native(inp_writer::modelText(
-        ctx, destination && *destination ? destination : ctx.inp_file_path, true));
+    const std::string anchor = destination && *destination ? destination : ctx.inp_file_path;
+    // The text names an input file the container holds by the file's name alone.
+    const external_inputs::StoredModel stored(ctx, anchor);
+    std::istringstream native(inp_writer::modelText(stored.model(), anchor, true));
     std::string line, section, previous;
     std::ostringstream extra;
     while (std::getline(native, line)) {
@@ -261,10 +279,19 @@ inline int read_model_supplement(sqlite3* db, SimulationContext& ctx,
             // relational dates are authoritative for a partial section replay.
             if (section == "OPTIONS")
                 ctx.options.report_start = reportStart;
-        } else if (section == "2D_OPTIONS" && !ctx.twod_io.options)
+        } else if (section == "2D_OPTIONS" && !ctx.twod_io.options) {
+            // Every build parses [2D_OPTIONS] into attached storage (#318); a context with
+            // none has nowhere to keep it.
             ctx.warnings.push_back("[2D_OPTIONS] ignored: no 2D options storage is attached");
-        else
+        } else {
+#ifndef OPENSWMM_HAS_2D
+            // The 2D section handlers exist only with the 2D module (reviewed surface
+            // ownership, groundwater transport, surface quality): say so, not "unsupported".
+            if (section.starts_with("2D_"))
+                throw GpkgError("[" + section + "] requires a 2D-enabled engine.");
+#endif
             throw GpkgError("Unsupported saved model section: " + section);
+        }
         body.clear();
     };
     while (std::getline(input, line)) {
@@ -297,6 +324,16 @@ inline int read_model_supplement(sqlite3* db, SimulationContext& ctx,
             title[std::stoi(id)] = value;
         else if (scope == "component") {
             configs[id] = value;
+        } else if (scope == "node" && key == "stage_table") {
+            const int i = ctx.node_names.find(id);
+            const int r = i < 0 ? -1 : ctx.node_subtypes.outfall_row(i);
+            if (r < 0)
+                continue;
+            auto& o = ctx.node_subtypes.outfalls;
+            const auto u = static_cast<std::size_t>(r);
+            o.param_name[u] = value; // one that is not there is reported when names are resolved
+            o.param[u] = o.bc_type[u] == OutfallType::TIDAL ? ctx.find_curve(value)
+                                                            : ctx.find_timeseries(value);
         } else if (scope == "node")
             comment(ctx.nodes.comments, ctx.node_names.find(id), value);
         else if (scope == "link")

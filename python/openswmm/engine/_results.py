@@ -194,14 +194,11 @@ class SeriesField(ResultField):
             # Bulk snapshots are efficient when reading every object. Small
             # selections use native object histories and never load other IDs.
             if not scalar_field and objects is None:
-                method = getattr(reader, collection.kind + '_result')
                 for row, period in enumerate(time_indices):
-                    values[row] = method(period, self._code)
+                    values[row] = collection._result(period, self._code)
             else:
-                method = getattr(reader, collection.kind + '_series')
                 for col, index in enumerate(indices):
-                    args = (self._code,) if collection.kind == 'system' else (index, self._code)
-                    values[:, col] = method(*args, start=low, end=high)[take]
+                    values[:, col] = collection._series(index, self._code, low, high)[take]
         if scalar_field or scalar_object:
             values = values[:, 0]
         if scalar_time:
@@ -253,6 +250,8 @@ class ResultCollection(Mapping[str, _ResultObject]):
                 continue
             if kind == 'subcatchment' and not reader.has_subcatch_variable(member.value):
                 continue
+            if kind == 'node' and not reader.has_node_variable(member.value):
+                continue
             name = member.name.lower()
             fields[name] = SeriesField(self, name, member.value, _units(reader, kind, name))
         self.variables = MappingProxyType(fields)
@@ -260,6 +259,15 @@ class ResultCollection(Mapping[str, _ResultObject]):
             name: SeriesField(self, name, enum.POLLUT_BASE + i, units)
             for i, (name, units) in enumerate(zip(reader.pollutant_ids, reader.pollutant_units))
         }) if kind != 'system' else MappingProxyType({})
+
+    def _result(self, period: int, code: int) -> NDArray[Any]:
+        """Every object's value at one period."""
+        return cast('NDArray[Any]', getattr(self.reader, self.kind + '_result')(period, code))
+
+    def _series(self, index: int | None, code: int, start: int, end: int) -> NDArray[Any]:
+        """One object's history over an inclusive period range."""
+        args = (code,) if self.kind == 'system' else (index, code)
+        return cast('NDArray[Any]', getattr(self.reader, self.kind + '_series')(*args, start=start, end=end))
 
     def __len__(self) -> int:
         return len(self.ids)
@@ -283,6 +291,39 @@ class ResultCollection(Mapping[str, _ResultObject]):
 
     def __dir__(self) -> list[str]:
         return sorted(set(super().__dir__()) | set(self.variables))
+
+
+class PartCollection(ResultCollection):
+    """The optional series of one object type, such as RDII by unit hydrograph group.
+
+    An ID is the object's and its part's, as in ``'J1 UH2'``; ``parts`` holds the
+    two apart. A variable a part does not have reads as NaN.
+    """
+    def __init__(self, reader: OutputReader, object_type: str):
+        self.reader, self.kind = reader, object_type
+        columns = [(k, s) for k, s in enumerate(reader.report_series()) if s.object_type == object_type]
+        self.parts: tuple[tuple[str, str | None], ...] = tuple(
+            dict.fromkeys((s.object_id, s.sub_id) for _, s in columns))
+        self.ids = tuple(o if part is None else f'{o} {part}' for o, part in self.parts)
+        units = {s.variable: s.units for _, s in columns}
+        self._columns = np.full((len(units), len(self.parts)), -1, dtype=np.int64)
+        rows = {part: i for i, part in enumerate(self.parts)}
+        codes = {name: i for i, name in enumerate(units)}
+        for k, s in columns:
+            self._columns[codes[s.variable], rows[s.object_id, s.sub_id]] = k
+        self.variables = MappingProxyType(
+            {name: SeriesField(self, name, codes[name], units[name]) for name in units})
+        self.species = MappingProxyType({})
+
+    def _result(self, period: int, code: int) -> NDArray[Any]:
+        columns = self._columns[code]
+        return np.where(columns < 0, np.float32(np.nan), self.reader.report_series_at(period)[columns])
+
+    def _series(self, index: int | None, code: int, start: int, end: int) -> NDArray[Any]:
+        column = int(self._columns[code, cast(int, index)])
+        if column < 0:
+            return np.full(end - start + 1, np.nan, dtype=np.float32)
+        return self.reader.report_series_values(column, start=start, end=end)
 
 
 @dataclass(frozen=True)
@@ -491,7 +532,9 @@ class SurfaceResults:
               + np.rint((values - whole) * (scale * 1e6)).astype(np.int64))
         times = np.datetime64(match[2], 'us') + us.astype('timedelta64[us]')
         offset = times != times.astype('datetime64[s]')
-        return times - np.where(offset, np.timedelta64(1000, 'us'), np.timedelta64(0, 'us'))
+        period_times: NDArray[Any] = (
+            times - np.where(offset, np.timedelta64(1000, 'us'), np.timedelta64(0, 'us')))
+        return period_times
 
     @property
     def mesh(self) -> ResultMesh:
@@ -571,6 +614,26 @@ class Results:
     def open(cls, path: str | PathLike[str] | None = None, *,
              surface: str | PathLike[str] | None = None, live: bool = False) -> Results:
         return cls(path, surface=surface, live=live)
+
+    def series(self, object_type: str) -> PartCollection:
+        """The optional series of ``[REPORT] SERIES`` for one object type.
+
+        ``'RDII'``, ``'COVERAGE'``, ``'NODE'``, ``'LINK'``, ``'SUBCATCH'``, ``'LID'`` or
+        ``'INLET'``; empty for a run that asked for none, and until a live file's run ends.
+        """
+        if self.output is None:
+            raise ValueError('No 1D output was opened')
+        return PartCollection(self.output, object_type)
+
+    @property
+    def rdii(self) -> PartCollection:
+        """RDII inflow by node and unit hydrograph group, as in ``results.rdii['J1 UH2']``."""
+        return self.series('RDII')
+
+    @property
+    def coverages(self) -> PartCollection:
+        """Pollutant buildup and washoff by subcatchment and land use."""
+        return self.series('COVERAGE')
 
     @property
     def times(self) -> NDArray[Any]:

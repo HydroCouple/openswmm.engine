@@ -78,6 +78,7 @@ class ErrorCode(IntEnum):
     DEPENDENCY = 15
     CANCELLED = 16
     BUFSIZE = 17
+    GEOMETRY = 18
     INTERNAL = 99
 
 
@@ -186,6 +187,30 @@ class FlowUnits(IntEnum):
     CMS = 3
     LPS = 4
     MLD = 5
+
+
+class UnitsChangeMode(IntEnum):
+    """How ``ModelEditor.change_flow_units`` treats the stored numbers (``SWMM_UnitsChangeMode``).
+
+    @cvar KEEP_VALUES: Keep every stored number and re-read it in the new units.
+    @cvar CONVERT_VALUES: Restate every number in the new units.
+    """
+
+    KEEP_VALUES = 0
+    CONVERT_VALUES = 1
+
+
+class UnitsChangeDetailKind(IntEnum):
+    """Kind of a detail row of the last flow-units change (``SWMM_UnitsChangeDetailKind``).
+
+    @cvar SECTION: One [SECTION] with its changed-value count.
+    @cvar RULE: One control rule with a converted threshold.
+    @cvar REVIEW: One item left unchanged for the user to review.
+    """
+
+    SECTION = 0
+    RULE = 1
+    REVIEW = 2
 
 
 class RouteModel(IntEnum):
@@ -335,6 +360,7 @@ class XSectShape(IntEnum):
     @cvar FORCE_MAIN: Force main (pressurized).
     @cvar STREET_XSECT: Street cross-section.
     @cvar DUMMY: Dummy — no geometry.
+    @cvar POLYGON: Arc/line boundary from a ``[CURVES] XPOLYGON`` entry.
     """
 
     CIRCULAR = 0
@@ -363,6 +389,18 @@ class XSectShape(IntEnum):
     FORCE_MAIN = 23
     STREET_XSECT = 24
     DUMMY = 25
+    POLYGON = 26
+
+
+class GeomChangePolicy(IntEnum):
+    """How water already in a conduit is reconciled when its section changes.
+
+    @cvar CONSERVE_DEPTH: Material intrudes; surface stays, water leaves.
+    @cvar CONSERVE_VOLUME: Material is removed; water stays, surface moves.
+    """
+
+    CONSERVE_DEPTH = 0
+    CONSERVE_VOLUME = 1
 
 
 # =============================================================================
@@ -574,6 +612,8 @@ class OutNodeVar(IntEnum):
     @cvar TOTAL_INFLOW: Total inflow rate.
     @cvar OVERFLOW: Overflow / flooding rate.
     @cvar POLLUT_BASE: Base index for pollutant concentrations.
+    @cvar RDII_INFLOW: RDII inflow, in runs that asked for C{[REPORT] SERIES RDII}; see
+        L{OutputReader.has_node_variable}.
     """
 
     DEPTH = 0
@@ -583,6 +623,7 @@ class OutNodeVar(IntEnum):
     TOTAL_INFLOW = 4
     OVERFLOW = 5
     POLLUT_BASE = 6
+    RDII_INFLOW = 65536
 
 
 class OutLinkVar(IntEnum):
@@ -907,6 +948,7 @@ class RefType(IntEnum):
     INLET_DESIGN = 19
     LANDUSE = 20
     CONTROL_RULE = 21
+    RAINFALL_2D = 22
 
 
 class TableType(IntEnum):
@@ -924,6 +966,38 @@ class TableType(IntEnum):
     CURVE_PUMP3 = 9
     CURVE_PUMP4 = 10
     CURVE_PUMP5 = 11
+    CURVE_WEIR = 12
+    CURVE_XPOLYGON = 13
+
+
+class SeriesQuantity(IntEnum):
+    """What a time series' values are, from ``swmm_timeseries_get_quantity``."""
+
+    UNUSED = -2
+    MIXED = -1
+    NO_PROJECT_UNIT = 0
+    RAINFALL = 1
+    RAIN_DEPTH = 2
+    FLOW = 3
+    LENGTH = 4
+    EVAPORATION = 5
+    TEMPERATURE = 6
+    FLOW_PER_LENGTH = 7
+
+
+class BoundaryCode(IntEnum):
+    """Verdict of ``validate_boundary`` on a POLYGON boundary."""
+
+    OK = 0
+    TOO_FEW_POINTS = 1
+    SELF_INTERSECTING = 2
+    ZERO_AREA = 3
+    NON_FINITE = 4
+    PIECES_EXHAUSTED = 5
+    NOT_MONOTONE = 6
+    BULGE_TOO_LARGE = 7
+    MALFORMED_CURVE_ROW = 8
+    POOL_EXHAUSTED = 9
 
 
 class FilePathRole(IntEnum):
@@ -1527,3 +1601,48 @@ class SummaryObject(IntEnum):
     NODE = 0
     LINK = 1
     SUBCATCHMENT = 2
+
+
+class ParticleDispersion(IntEnum):
+    """Particle tracker dispersion model (native SWMM_PTRACK_DISPERSION_*)."""
+    CONSTANT = 0
+    ELDER = 1
+    EDDY_VISCOSITY = 2
+    FISCHER = 3
+
+
+class ParticleRelease(IntEnum):
+    """Particle release mode (native SWMM_PTRACK_RELEASE_*)."""
+    PULSE = 0
+    CONSTANT = 1
+
+
+class ParticleSourceKind(IntEnum):
+    """Particle release geometry (native SWMM_PTRACK_SOURCE_*)."""
+    POINT = 0
+    SEGMENT = 1
+    TRIANGLE = 2
+    CELL = 3
+    POLYGON = 4
+
+
+class ParticleState(IntEnum):
+    """Stored particle state (native SWMM_PTRACK_STATE_*)."""
+    PENDING = 0
+    ACTIVE = 1
+    STRANDED = 2
+    EXITED_BOUNDARY = 3
+    EXITED_1D = 4
+    EXPIRED = 5
+    UNPLACED = 6
+
+
+class ParticleBalanceTerm(IntEnum):
+    """Columns of the particle mass balance table (native SWMM_PTRACK_BALANCE_*)."""
+    RELEASED = 0
+    ACTIVE = 1
+    STRANDED = 2
+    EXITED_BOUNDARY = 3
+    EXITED_1D = 4
+    DECAYED = 5
+    EXPIRED = 6

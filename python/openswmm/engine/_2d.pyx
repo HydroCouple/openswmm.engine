@@ -37,7 +37,7 @@ from libc.stdlib cimport calloc, free
 from libc.string cimport memcpy
 
 from collections import namedtuple
-from collections.abc import MutableMapping
+from collections.abc import Mapping, MutableMapping
 
 from ._2d cimport *
 from ._enums import (SurfaceForcingMode, ForcingPersist, SurfaceBoundaryType,
@@ -46,12 +46,14 @@ from ._enums import (SurfaceForcingMode, ForcingPersist, SurfaceBoundaryType,
 
 from ._common cimport (_check, _read_engine_index_string, _TextBufs, _tb_open,
                        _tb_retry, _tb_str, _tb_close)
-from ._common cimport SWMM_Engine, SWMM_NodeCoupling2DParam, swmm_node_validate_2d_coupling, swmm_node_replace_2d_coupling, swmm_node_count
+from ._common cimport SWMM_Engine, swmm_gage_index, swmm_subcatch_index, SWMM_NodeCoupling2DParam, swmm_node_validate_2d_coupling, swmm_node_replace_2d_coupling, swmm_node_count
 from ._access import resolve_owner
 from ._exceptions import StaleObjectError, raise_for_code
 
 #: An authored [2D_INITIAL_QUALITY] row; scope 0 = '*', 1 = TAG, 2 = CELL (0-based).
 InitialQuality2D = namedtuple('InitialQuality2D', 'scope tag cell species conc')
+#: The cells around the mesh hole holding one outline; hole -1 = in no hole, -2 = no usable shape.
+HoleCells2D = namedtuple('HoleCells2D', 'hole perimeter cells fractions')
 #: An authored [2D_BOUNDARY_QUALITY] row: inflow concentration through a boundary edge.
 BoundaryQuality2D = namedtuple('BoundaryQuality2D', 'cell edge species conc')
 
@@ -81,11 +83,13 @@ cdef class Surface2D:
     cdef long long _generation
     cdef object _groundwater
     cdef object _infiltration
+    cdef object _rainfall_tags
 
     def __cinit__(self, owner):
         self._owner = resolve_owner(owner)
         self._generation = self._owner.generation
         self._infiltration = None
+        self._rainfall_tags = None
         self._groundwater = None
 
     @property
@@ -239,10 +243,23 @@ cdef class Surface2D:
         _check(rc)
         return np.asarray(values)[:n]
 
+    def get_node_spill_withheld_bulk(self):
+        """Per node, the 1D-to-2D spill volume the per-routing-step pond budget withheld so far, m³ (0 for a node that is not coupled). Returns an owned float64 array."""
+        cdef int n = swmm_node_count(<SWMM_Engine>self._h())
+        cdef double[::1] values = np.zeros(max(n, 1), dtype=np.float64)
+        cdef void* h = self._h()
+        cdef int rc
+        with self._owner._operation(<size_t>h):
+            with nogil:
+                rc = swmm_2d_get_node_spill_withheld_bulk(h, &values[0])
+        _check(rc)
+        return np.asarray(values)[:n]
+
     def rainfall_weights(self, int cell):
         """Return (method, gage indices, weights) as owned snapshots.
 
-        Method: 0 natural neighbour, 1 IDW, 2 nearest, -1 not applicable.
+        Method: 0 natural neighbour, 1 IDW, 2 nearest, 3 the cell's
+        C{[2D_RAINFALL]} row (weight = its factor), -1 not applicable.
         """
         cdef int method = -1
         cdef int count = 0
@@ -969,6 +986,154 @@ cdef class Surface2D:
         """
         _check(swmm_2d_clear_triangle_couplings(self._h()))
 
+    cdef int _subcatch(self, object subcatch) except -1:
+        """Index of a subcatchment given by index or ID."""
+        cdef bytes name
+        cdef int i
+        if not isinstance(subcatch, str):
+            return int(subcatch)
+        name = subcatch.encode("utf-8")
+        i = swmm_subcatch_index(self._h(), name)
+        if i < 0:
+            raise KeyError(subcatch)
+        return i
+
+    def set_subcatch_cells(self, subcatch, cells=None, fractions=None) -> None:
+        """Send a subcatchment's runoff straight to mesh cells, replacing its outlet.
+
+        Writes C{[2D_SUBCATCHMENT_CELL_MAP]} rows and the outlet C{*}. Built
+        for roofs: a building is a hole in the mesh and its roof drains to the
+        cells around the hole.
+
+        @param subcatch: Subcatchment index or ID.
+        @type subcatch: int | str
+        @param cells: Receiving cells, or C{None} for the automatic row: the
+            cells around the hole holding the subcatchment's polygon, shared
+            by edge length and found when the solver initializes.
+        @type cells: Sequence[int] | None
+        @param fractions: Share per cell, summing to 1; C{None} shares equally.
+        @type fractions: Sequence[float] | None
+        @raise EngineError: On a bad cell or fraction, or once initialized.
+        """
+        cdef void* eng = self._h()
+        cdef int index = self._subcatch(subcatch)
+        cdef np.ndarray[int, ndim=1, mode="c"] c
+        cdef np.ndarray[double, ndim=1, mode="c"] f
+        cdef const double* fp = NULL
+        if cells is None:
+            if fractions is not None:
+                raise ValueError("fractions need cells")
+            _check(swmm_2d_subcatch_cells_set(eng, index, 0, NULL, NULL))
+            return
+        c = np.ascontiguousarray(cells, dtype=np.intc)
+        if c.shape[0] == 0:
+            raise ValueError("cells is empty; pass None for the automatic row")
+        if fractions is not None:
+            f = np.ascontiguousarray(fractions, dtype=np.float64)
+            if f.shape[0] != c.shape[0]:
+                raise ValueError(f"{c.shape[0]} cells but {f.shape[0]} fractions")
+            fp = &f[0]
+        _check(swmm_2d_subcatch_cells_set(eng, index, <int>c.shape[0], &c[0], fp))
+
+    def clear_subcatch_cells(self, subcatch) -> None:
+        """Stop a subcatchment delivering to cells; it is left with no outlet.
+
+        @param subcatch: Subcatchment index or ID.
+        @type subcatch: int | str
+        """
+        _check(swmm_2d_subcatch_cells_clear(self._h(), self._subcatch(subcatch)))
+
+    def get_subcatch_cells(self, subcatch):
+        """How a subcatchment delivers to mesh cells.
+
+        @param subcatch: Subcatchment index or ID.
+        @type subcatch: int | str
+        @return: C{None} when it does not, C{[]} for the automatic row, else
+            C{(cell, fraction)} pairs in file order.
+        @rtype: list[tuple[int, float]] | None
+        """
+        cdef void* eng = self._h()
+        cdef int index = self._subcatch(subcatch)
+        cdef int n = 0
+        cdef np.ndarray[int, ndim=1, mode="c"] c
+        cdef np.ndarray[double, ndim=1, mode="c"] f
+        _check(swmm_2d_subcatch_cells_count(eng, index, &n))
+        if n < 0:
+            return None
+        if n == 0:
+            return []
+        c = np.empty(n, dtype=np.intc)
+        f = np.empty(n, dtype=np.float64)
+        _check(swmm_2d_subcatch_cells_get(eng, index, &c[0], &f[0], n))
+        return list(zip(c.tolist(), f.tolist()))
+
+    def subcatch_cell_rows(self) -> list:
+        """Every subcatchment's cell rows in one call, in file order.
+
+        @return: C{(subcatchment, cell, fraction)} per row; the cell is C{None}
+            for an automatic row and -2 for a tag that resolved to no cell.
+        @rtype: list[tuple[int, int | None, float]]
+        """
+        cdef void* eng = self._h()
+        cdef int n = 0
+        cdef np.ndarray[int, ndim=1, mode="c"] s
+        cdef np.ndarray[int, ndim=1, mode="c"] c
+        cdef np.ndarray[double, ndim=1, mode="c"] f
+        _check(swmm_2d_subcatch_cells_rows(eng, NULL, NULL, NULL, 0, &n))
+        if n == 0:
+            return []
+        s = np.empty(n, dtype=np.intc)
+        c = np.empty(n, dtype=np.intc)
+        f = np.empty(n, dtype=np.float64)
+        _check(swmm_2d_subcatch_cells_rows(eng, &s[0], &c[0], &f[0], n, &n))
+        return [(i, None if k == -1 else k, share)
+                for i, k, share in zip(s.tolist(), c.tolist(), f.tolist())]
+
+    @staticmethod
+    def hole_cells(x, y, cells, outlines):
+        """The cells an automatic row would give each outline, on any mesh.
+
+        Uses the run's own search and needs no model.
+
+        @param x: Vertex X.
+        @param y: Vertex Y.
+        @param cells: C{(n, 4)} vertex indices, -1 in the fourth column for a triangle.
+        @param outlines: One C{(m, 2)} array of coordinates per outline.
+        @return: One L{HoleCells2D} per outline.
+        @rtype: list[HoleCells2D]
+        """
+        cdef np.ndarray[double, ndim=1, mode="c"] vx = np.ascontiguousarray(x, dtype=np.float64)
+        cdef np.ndarray[double, ndim=1, mode="c"] vy = np.ascontiguousarray(y, dtype=np.float64)
+        cdef np.ndarray[int, ndim=2, mode="c"] cv = np.ascontiguousarray(cells, dtype=np.intc)
+        rings = [np.asarray(ring, dtype=np.float64).reshape(-1, 2) for ring in outlines]
+        if vx.shape[0] != vy.shape[0]:
+            raise ValueError("x and y differ in length")
+        if cv.shape[1] != 4:
+            raise ValueError("cells needs four columns")
+        if vx.shape[0] == 0 or cv.shape[0] == 0:
+            raise ValueError("the mesh is empty")
+        cdef int n = <int>len(rings)
+        cdef np.ndarray[int, ndim=1, mode="c"] ptr = np.concatenate(
+            ([0], np.cumsum([len(r) for r in rings], dtype=np.int64))).astype(np.intc)
+        # A trailing zero keeps every buffer non-empty.
+        xy = np.concatenate(rings + [np.zeros((1, 2))])
+        cdef np.ndarray[double, ndim=1, mode="c"] rx = xy[:, 0].copy()
+        cdef np.ndarray[double, ndim=1, mode="c"] ry = xy[:, 1].copy()
+        cdef np.ndarray[int, ndim=1, mode="c"] hole = np.empty(n + 1, dtype=np.intc)
+        cdef np.ndarray[double, ndim=1, mode="c"] perimeter = np.empty(n + 1, dtype=np.float64)
+        cdef np.ndarray[int, ndim=1, mode="c"] at = np.empty(n + 1, dtype=np.intc)
+        cdef np.ndarray[int, ndim=1, mode="c"] c
+        cdef np.ndarray[double, ndim=1, mode="c"] f
+        cdef int nv = <int>vx.shape[0], nc = <int>cv.shape[0]
+        _check(swmm_2d_hole_cells(nv, &vx[0], &vy[0], nc, &cv[0, 0], n, &ptr[0], &rx[0], &ry[0],
+                                  &hole[0], &perimeter[0], &at[0], NULL, NULL, 0))
+        c = np.empty(at[n] + 1, dtype=np.intc)
+        f = np.empty(at[n] + 1, dtype=np.float64)
+        _check(swmm_2d_hole_cells(nv, &vx[0], &vy[0], nc, &cv[0, 0], n, &ptr[0], &rx[0], &ry[0],
+                                  &hole[0], &perimeter[0], &at[0], &c[0], &f[0], at[n] + 1))
+        return [HoleCells2D(int(hole[r]), float(perimeter[r]), c[at[r]:at[r + 1]].copy(),
+                            f[at[r]:at[r + 1]].copy()) for r in range(n)]
+
     @property
     def triangle_coupling_rows(self) -> int:
         """Number of authored node->cell coupling rows.
@@ -1161,6 +1326,54 @@ cdef class Surface2D:
         _check(swmm_node_get_2d_lid_states_bulk(self._h(), &values[0], max(n, 1)))
         return np.asarray(values)[:n]
 
+
+    # ====================================================================
+    # [2D_REFINEMENT] — the refinement tree behind the triangles (AMR A2')
+    # ====================================================================
+
+    def refinement_rows(self):
+        """The mesh's C{[2D_REFINEMENT]} rows as two C{int32} arrays: C{base} of
+        shape C{(n_base, 3)} (the vertex ids of each base triangle) and C{split}
+        of shape C{(n_split, 4)} (node, M12, M23, M31). Both are empty when the
+        mesh carries no tree."""
+        cdef int nb = 0, ns = 0
+        cdef void* h = self._h()
+        _check(swmm_2d_refinement_count(h, &nb, &ns))
+        cdef np.ndarray[np.int32_t, ndim=2, mode="c"] base = np.zeros((nb, 3), dtype=np.int32)
+        cdef np.ndarray[np.int32_t, ndim=2, mode="c"] split = np.zeros((ns, 4), dtype=np.int32)
+        _check(swmm_2d_refinement_get(h, <int*>base.data, nb * 3, <int*>split.data, ns * 4))
+        return base, split
+
+    def set_refinement(self, base, split):
+        """Replace the C{[2D_REFINEMENT]} rows: C{base} is C{(n, 3)} vertex ids
+        per base triangle, C{split} is C{(m, 4)} rows of node, M12, M23, M31
+        (see L{RefinementForest.rows}). An empty C{base} clears the tree; the
+        rows are checked against the cells at initialize."""
+        cdef np.ndarray[np.int32_t, ndim=2, mode="c"] b = np.ascontiguousarray(
+            np.asarray(base, dtype=np.int32).reshape(-1, 3))
+        cdef np.ndarray[np.int32_t, ndim=2, mode="c"] s = np.ascontiguousarray(
+            np.asarray(split, dtype=np.int32).reshape(-1, 4))
+        _check(swmm_2d_refinement_set(self._h(), <const int*>b.data, <int>b.shape[0],
+                                      <const int*>s.data, <int>s.shape[0]))
+
+    def refinement_check(self):
+        """Attach the rows and compare their closure to the cells, as initialize
+        does. Returns C{(valid, why)}; C{why} is empty when valid and names the
+        first difference otherwise (also when the mesh carries no rows)."""
+        cdef int valid = 0
+        cdef void* h = self._h()
+        cdef _TextBufs t
+        _tb_open(&t, 1)
+        try:
+            while True:
+                _check(swmm_2d_refinement_check(h, &valid, t.p[0], t.size))
+                if not _tb_retry(&t):
+                    break
+            why = _tb_str(&t, 0)
+        finally:
+            _tb_close(&t)
+        return bool(valid), why
+
     # ====================================================================
     # State (depth/velocity) - per triangle bulk arrays
     # ====================================================================
@@ -1222,6 +1435,24 @@ cdef class Surface2D:
                 err = swmm_2d_get_velocities_bulk(eng, <double*>vx.data, <double*>vy.data)
         _check(err)
         return vx, vy
+
+    def get_wind_stress(self):
+        """Return the per-cell kinematic wind stress (kx, ky), m²/s².
+
+        The stress tau/rho_w after the drag law and before the depth ramp,
+        in the mesh x/y frame, from the last routed step. Zeros when
+        WIND_STRESS is off. Hydraulics Reference Chapter 9, section 9.2.5.
+        """
+        cdef int n = self.n_cells
+        cdef np.ndarray[double, ndim=1] kx = np.zeros(max(n, 1), dtype=np.float64)
+        cdef np.ndarray[double, ndim=1] ky = np.zeros(max(n, 1), dtype=np.float64)
+        cdef void* eng = self._h()
+        cdef int err
+        with self._owner._operation(<uintptr_t>eng):
+            with nogil:
+                err = swmm_2d_get_wind_stress_bulk(eng, <double*>kx.data, <double*>ky.data)
+        _check(err)
+        return kx[:n], ky[:n]
 
     def get_coupling_fluxes(self):
         """Return coupling fluxes for all triangles as a NumPy array. The
@@ -1695,6 +1926,117 @@ cdef class Surface2D:
         """
         _check(swmm_2d_force_rainfall_uniform(self._h(), value,
                                               int(mode), int(persist)))
+
+    def force_rainfall_bulk(self, values, cells=None, *,
+                            mode=SurfaceForcingMode.OVERRIDE,
+                            persist=ForcingPersist.RESET):
+        """Force rainfall on every triangle, or on a list of them, in one call.
+
+        The same as L{force_rainfall} on each cell in turn, but the solver
+        synchronizes once for the whole call, which matters on a GPU. For a
+        fixed gage per region use L{rainfall_tags} instead.
+
+        @param values: Rainfall rates (m/s): one per triangle, or one per
+            entry of C{cells}.
+        @type values: collections.abc.Sequence or np.ndarray
+        @param cells: Triangle indices, or C{None} for every triangle in
+            index order. Triangles not listed keep their forcing.
+        @type cells: collections.abc.Sequence or np.ndarray or None
+        @param mode: How the values are applied (C{OVERRIDE} or C{ADD}).
+        @type mode: L{SurfaceForcingMode}
+        @param persist: C{PERSIST} to hold until cleared; C{RESET} for a
+            single step.
+        @type persist: L{ForcingPersist}
+        @raise ValueError: If C{values} has the wrong length.
+        @raise EngineError: If the C API rejects the forcing; nothing has
+            changed then.
+        """
+        cdef np.ndarray[double, ndim=1] v = np.ascontiguousarray(
+            values, dtype=np.float64).reshape(-1)
+        cdef np.ndarray[np.int32_t, ndim=1] c
+        cdef const int* idx = NULL
+        cdef int n = <int>v.shape[0]
+        cdef int expected
+        if cells is None:
+            expected = self.n_triangles
+        else:
+            c = np.ascontiguousarray(cells, dtype=np.int32).reshape(-1)
+            expected = <int>c.shape[0]
+            idx = <const int*>c.data
+        if n != expected:
+            raise ValueError(
+                f"force_rainfall_bulk expects {expected} values, got {n}")
+        if n == 0:
+            return
+        cdef void* eng = self._h()
+        cdef const double* p = <const double*>v.data
+        cdef int m = int(mode)
+        cdef int hold = int(persist)
+        cdef int err
+        with self._owner._operation(<uintptr_t>eng):
+            with nogil:
+                err = swmm_2d_force_rainfall_bulk(eng, idx, p, n, m, hold)
+        _check(err)
+
+    def force_wind_bulk(self, u10, v10, cells=None, *,
+                        mode=SurfaceForcingMode.OVERRIDE,
+                        persist=ForcingPersist.RESET):
+        """Force the 10 m wind on every cell, or on a list of them, in one call.
+
+        The wind counterpart of L{force_rainfall_bulk}, for gridded, station
+        or storm-model wind. The drag law (WIND_DRAG) is applied per cell from
+        the resulting wind. Requires ``[2D_OPTIONS] WIND_STRESS YES``; its
+        series may be unset, and the wind is then calm wherever it is not
+        forced. Hydraulics Reference Chapter 9, section 9.2.5.
+
+        @param u10: Winds toward mesh +x (m/s): one per cell, or one per entry
+            of C{cells}.
+        @type u10: collections.abc.Sequence or np.ndarray
+        @param v10: Winds toward mesh +y (m/s), the same length.
+        @type v10: collections.abc.Sequence or np.ndarray
+        @param cells: Cell indices, or C{None} for every cell in index order.
+            Cells not listed keep their forcing.
+        @type cells: collections.abc.Sequence or np.ndarray or None
+        @param mode: C{OVERRIDE} replaces the series wind, C{ADD} adds to it
+            as a vector and C{NONE} returns to it.
+        @type mode: L{SurfaceForcingMode}
+        @param persist: C{PERSIST} to hold until cleared; C{RESET} for a
+            single step.
+        @type persist: L{ForcingPersist}
+        @raise ValueError: If C{u10} or C{v10} has the wrong length.
+        @raise EngineError: If the C API rejects the forcing; nothing has
+            changed then.
+        """
+        cdef np.ndarray[double, ndim=1] u = np.ascontiguousarray(
+            u10, dtype=np.float64).reshape(-1)
+        cdef np.ndarray[double, ndim=1] v = np.ascontiguousarray(
+            v10, dtype=np.float64).reshape(-1)
+        cdef np.ndarray[np.int32_t, ndim=1] c
+        cdef const int* idx = NULL
+        cdef int n = <int>u.shape[0]
+        cdef int expected
+        if cells is None:
+            expected = self.n_cells
+        else:
+            c = np.ascontiguousarray(cells, dtype=np.int32).reshape(-1)
+            expected = <int>c.shape[0]
+            idx = <const int*>c.data
+        if n != expected or v.shape[0] != expected:
+            raise ValueError(
+                f"force_wind_bulk expects {expected} values each, got {n} "
+                f"and {v.shape[0]}")
+        if n == 0:
+            return
+        cdef void* eng = self._h()
+        cdef const double* pu = <const double*>u.data
+        cdef const double* pv = <const double*>v.data
+        cdef int m = int(mode)
+        cdef int hold = int(persist)
+        cdef int err
+        with self._owner._operation(<uintptr_t>eng):
+            with nogil:
+                err = swmm_2d_force_wind_bulk(eng, idx, pu, pv, n, m, hold)
+        _check(err)
 
     def force_evap(self, int idx, double value, *,
                    mode=SurfaceForcingMode.OVERRIDE,
@@ -2321,6 +2663,125 @@ cdef class Surface2D:
             self._infiltration = Infiltration2DView(self._owner)
         return self._infiltration
 
+    @property
+    def rainfall_tags(self):
+        """``surface2d.rainfall_tags`` — region tag → L{Rainfall2DRow} mapping.
+
+        @return: The cached L{Rainfall2DTags} for this mesh.
+        @rtype: Rainfall2DTags
+        """
+        self._h()
+        if self._rainfall_tags is None:
+            self._rainfall_tags = Rainfall2DTags(self._owner)
+        return self._rainfall_tags
+
+
+# ========================================================================
+# Rainfall by region tag — [2D_RAINFALL]
+# ========================================================================
+
+Rainfall2DRow = namedtuple("Rainfall2DRow", "gage factor", defaults=(1.0,))
+Rainfall2DRow.__doc__ = """One C{[2D_RAINFALL]} row: a rain gage index and a factor on its rainfall."""
+
+
+class Rainfall2DTags(MutableMapping):
+    """``surface2d.rainfall_tags`` — region tag → L{Rainfall2DRow} mapping.
+
+    Mirrors C{[2D_RAINFALL]}: every cell carrying the tag takes the gage's
+    rainfall times the factor, and every other cell follows
+    C{[2D_OPTIONS] RAINFALL_MODE}.
+
+    .. code-block:: python
+
+        tags = solver.surface2d.rainfall_tags
+        tags["URBAN"] = Rainfall2DRow(gage=1, factor=0.8)
+        tags["PARK"] = {"gage": "RG2"}      # a gage ID works too; factor 1
+        del tags["PARK"]
+
+    Assignment is only accepted before the solver initializes, when the tags
+    are matched to the mesh; a tag on no cell is an error there.
+    """
+
+    def __init__(self, owner):
+        self._owner = resolve_owner(owner)
+        self._generation = self._owner.generation
+
+    def _address(self):
+        if self._generation != self._owner.generation:
+            raise StaleObjectError("Rainfall tags were invalidated")
+        return self._owner.handle
+
+    def __len__(self):
+        cdef void* eng = <void*><uintptr_t>self._address()
+        cdef int n = 0
+        _check(swmm_2d_rainfall_tags_count(eng, &n))
+        return n
+
+    def _tags(self):
+        """Return the tags in file order."""
+        cdef void* eng = <void*><uintptr_t>self._address()
+        cdef int n = 0
+        cdef _TextBufs t
+        cdef int i
+        _check(swmm_2d_rainfall_tags_count(eng, &n))
+        out = []
+        _tb_open(&t, 1)
+        try:
+            for i in range(n):
+                while True:
+                    _check(swmm_2d_rainfall_tags_get_tag(eng, i, t.p[0], t.size))
+                    if not _tb_retry(&t):
+                        break
+                out.append(_tb_str(&t, 0))
+        finally:
+            _tb_close(&t)
+        return out
+
+    def __iter__(self):
+        return iter(self._tags())
+
+    def __getitem__(self, key):
+        cdef void* eng = <void*><uintptr_t>self._address()
+        cdef int gage = -1
+        cdef double factor = 0.0
+        cdef int i
+        tags = self._tags()
+        for i in range(len(tags)):
+            if tags[i] != key:
+                continue
+            _check(swmm_2d_rainfall_tags_get(eng, i, &gage, &factor))
+            return Rainfall2DRow(gage, factor)
+        raise KeyError(key)
+
+    def __setitem__(self, key, value):
+        cdef void* eng = <void*><uintptr_t>self._address()
+        cdef bytes tag = str(key).encode("utf-8")
+        cdef bytes gage_id
+        cdef int gage
+        row = Rainfall2DRow(**value) if isinstance(value, Mapping) else Rainfall2DRow(*value)
+        if isinstance(row.gage, str):
+            gage_id = row.gage.encode("utf-8")
+            gage = swmm_gage_index(eng, gage_id)
+            if gage < 0:
+                raise KeyError(row.gage)
+        else:
+            gage = int(row.gage)
+        _check(swmm_2d_rainfall_tags_set(eng, tag, gage, float(row.factor)))
+
+    def __delitem__(self, key):
+        cdef void* eng = <void*><uintptr_t>self._address()
+        cdef bytes tag
+        if key not in self:
+            raise KeyError(key)
+        tag = str(key).encode("utf-8")
+        _check(swmm_2d_rainfall_tags_remove(eng, tag))
+
+    def __repr__(self):
+        try:
+            return f"<Rainfall2DTags {sorted(self)}>"
+        except Exception:
+            return "<Rainfall2DTags (unavailable)>"
+
 
 # ========================================================================
 # Per-cell infiltration (plan §5.5.6, track I step I6)
@@ -2809,10 +3270,183 @@ cdef class Infiltration2DView:
         except Exception:
             return "<Infiltration2DView (unavailable)>"
 
+
+
+ForestNode = namedtuple("ForestNode", "v1 v2 v3 level is_leaf")
+ForestClosure = namedtuple("ForestClosure", "x y z triangles node level green")
+
+
+cdef class RefinementForest:
+    """A red-green refinement forest over a base triangle mesh: the tool a
+    mesher builds a C{[2D_REFINEMENT]} tree with (AMR A2').
+
+    Build it from the base mesh, L{refine} the leaves the terrain asks for,
+    give the new midpoints their elevations with L{set_vertex_z}, then write
+    L{closure} as the model's C{[2D_VERTICES]}/C{[2D_TRIANGLES]} and L{rows}
+    (or L{section}) as its C{[2D_REFINEMENT]}. Standalone: no engine needed.
+    """
+
+    cdef void* _f
+
+    def __cinit__(self, x, y, z, triangles):
+        self._f = NULL
+        cdef np.ndarray[np.float64_t, ndim=1, mode="c"] ax = np.ascontiguousarray(x, dtype=np.float64)
+        cdef np.ndarray[np.float64_t, ndim=1, mode="c"] ay = np.ascontiguousarray(y, dtype=np.float64)
+        cdef np.ndarray[np.float64_t, ndim=1, mode="c"] az = np.ascontiguousarray(z, dtype=np.float64)
+        cdef np.ndarray[np.int32_t, ndim=2, mode="c"] tri = np.ascontiguousarray(
+            np.asarray(triangles, dtype=np.int32).reshape(-1, 3))
+        if ax.shape[0] != ay.shape[0] or ax.shape[0] != az.shape[0]:
+            raise ValueError("x, y and z must have one entry per vertex")
+        self._f = swmm_2d_forest_create(<int>ax.shape[0], <const double*>ax.data,
+                                        <const double*>ay.data, <const double*>az.data,
+                                        <int>tri.shape[0], <const int*>tri.data)
+        if self._f == NULL:
+            raise ValueError(swmm_2d_forest_last_error().decode("utf-8", "replace"))
+
+    def __dealloc__(self):
+        if self._f != NULL:
+            swmm_2d_forest_destroy(self._f)
+            self._f = NULL
+
+    cdef void* _h(self) except NULL:
+        if self._f == NULL:
+            raise StaleObjectError("RefinementForest is closed")
+        return self._f
+
+    def _counts(self):
+        cdef int nv = 0, nn = 0, nl = 0
+        _check(swmm_2d_forest_counts(self._h(), &nv, &nn, &nl))
+        return nv, nn, nl
+
+    @property
+    def vertex_count(self) -> int:
+        """Base vertices plus the midpoints made so far."""
+        return self._counts()[0]
+
+    @property
+    def node_count(self) -> int:
+        """Tree nodes: base triangles plus four per split."""
+        return self._counts()[1]
+
+    @property
+    def leaf_count(self) -> int:
+        """Red leaves (the cells before green closure)."""
+        return self._counts()[2]
+
+    def leaves(self):
+        """The red leaves' node ids in leaf order (base order, then depth first)."""
+        cdef int n = self._counts()[2]
+        cdef np.ndarray[np.int32_t, ndim=1, mode="c"] ids = np.zeros(max(n, 1), dtype=np.int32)
+        _check(swmm_2d_forest_leaves(self._h(), <int*>ids.data, max(n, 1)))
+        return ids[:n]
+
+    def node(self, int node):
+        """A node's three vertex ids, level (0 for a base triangle) and leaf flag."""
+        cdef int v1 = 0, v2 = 0, v3 = 0, level = 0, leaf = 0
+        _check(swmm_2d_forest_node(self._h(), node, &v1, &v2, &v3, &level, &leaf))
+        return ForestNode(v1, v2, v3, level, bool(leaf))
+
+    def refine(self, nodes) -> int:
+        """Split the listed leaves red, with the balance and closure splits that
+        follow; returns the number of red splits made. New midpoints start at
+        the mean elevation of their edge's ends."""
+        cdef np.ndarray[np.int32_t, ndim=1, mode="c"] ids = np.ascontiguousarray(
+            np.asarray(nodes, dtype=np.int32).reshape(-1))
+        cdef int made = 0
+        _check(swmm_2d_forest_refine(self._h(), <const int*>ids.data, <int>ids.shape[0], &made))
+        return made
+
+    def vertex(self, int vertex):
+        """C{(x, y, z)} of one vertex."""
+        cdef double x = 0.0, y = 0.0, z = 0.0
+        _check(swmm_2d_forest_vertex_get_xyz(self._h(), vertex, &x, &y, &z))
+        return x, y, z
+
+    def vertices(self):
+        """C{(x, y, z)} float64 arrays over every vertex, base vertices first."""
+        cdef int n = self._counts()[0]
+        cdef np.ndarray[np.float64_t, ndim=1, mode="c"] x = np.zeros(n, dtype=np.float64)
+        cdef np.ndarray[np.float64_t, ndim=1, mode="c"] y = np.zeros(n, dtype=np.float64)
+        cdef np.ndarray[np.float64_t, ndim=1, mode="c"] z = np.zeros(n, dtype=np.float64)
+        _check(swmm_2d_forest_vertices(self._h(), <double*>x.data, <double*>y.data,
+                                       <double*>z.data, n))
+        return x, y, z
+
+    def set_vertex_z(self, int vertex, double z):
+        """Set one vertex's elevation (a terrain sample at a new midpoint)."""
+        _check(swmm_2d_forest_set_vertex_z(self._h(), vertex, z))
+
+    def set_vertex_z_bulk(self, vertices, z):
+        """Set the elevations of several vertices at once."""
+        cdef np.ndarray[np.int32_t, ndim=1, mode="c"] ids = np.ascontiguousarray(
+            np.asarray(vertices, dtype=np.int32).reshape(-1))
+        cdef np.ndarray[np.float64_t, ndim=1, mode="c"] zs = np.ascontiguousarray(
+            np.asarray(z, dtype=np.float64).reshape(-1))
+        if ids.shape[0] != zs.shape[0]:
+            raise ValueError("vertices and z must have the same length")
+        _check(swmm_2d_forest_set_vertex_z_bulk(self._h(), <const int*>ids.data,
+                                                <const double*>zs.data, <int>ids.shape[0]))
+
+    def terrain_error(self, int node) -> float:
+        """The terrain a node hides: the largest distance from the plane through
+        its corners to a midpoint inside it. 0 for a node never split."""
+        cdef double e = 0.0
+        _check(swmm_2d_forest_terrain_error(self._h(), node, &e))
+        return e
+
+    def closure(self):
+        """The conforming closure (the mesh to write): C{x, y, z} per vertex and,
+        per cell, C{triangles} C{(n, 3)}, the tree C{node}, its C{level} and a
+        C{green} flag for the halves that close a hanging node."""
+        cdef int nv = 0, nc = 0
+        cdef void* f = self._h()
+        _check(swmm_2d_forest_closure_counts(f, &nv, &nc))
+        cdef np.ndarray[np.float64_t, ndim=1, mode="c"] x = np.zeros(nv, dtype=np.float64)
+        cdef np.ndarray[np.float64_t, ndim=1, mode="c"] y = np.zeros(nv, dtype=np.float64)
+        cdef np.ndarray[np.float64_t, ndim=1, mode="c"] z = np.zeros(nv, dtype=np.float64)
+        _check(swmm_2d_forest_closure_vertices(f, <double*>x.data, <double*>y.data,
+                                               <double*>z.data, nv))
+        cdef np.ndarray[np.int32_t, ndim=2, mode="c"] tri = np.zeros((nc, 3), dtype=np.int32)
+        cdef np.ndarray[np.int32_t, ndim=1, mode="c"] node = np.zeros(nc, dtype=np.int32)
+        cdef np.ndarray[np.int32_t, ndim=1, mode="c"] level = np.zeros(nc, dtype=np.int32)
+        cdef np.ndarray[np.int32_t, ndim=1, mode="c"] green = np.zeros(nc, dtype=np.int32)
+        _check(swmm_2d_forest_closure_cells(f, <int*>tri.data, <int*>node.data,
+                                            <int*>level.data, <int*>green.data, nc))
+        return ForestClosure(x, y, z, tri, node, level, green)
+
+    def rows(self):
+        """The C{[2D_REFINEMENT]} rows that re-create the tree, numbered as the
+        closure is: C{base} C{(n, 3)} and C{split} C{(m, 4)} int32 arrays, the
+        form L{Surface2D.set_refinement} takes."""
+        cdef int nb = 0, ns = 0
+        cdef void* f = self._h()
+        _check(swmm_2d_forest_rows_counts(f, &nb, &ns))
+        cdef np.ndarray[np.int32_t, ndim=2, mode="c"] base = np.zeros((nb, 3), dtype=np.int32)
+        cdef np.ndarray[np.int32_t, ndim=2, mode="c"] split = np.zeros((ns, 4), dtype=np.int32)
+        _check(swmm_2d_forest_rows(f, <int*>base.data, nb * 3, <int*>split.data, ns * 4))
+        return base, split
+
+    def section(self) -> str:
+        """The C{[2D_REFINEMENT]} section as text, ready to append to a .inp or .2dm."""
+        cdef int needed = 0
+        cdef void* f = self._h()
+        _check(swmm_2d_forest_section(f, NULL, 0, &needed))
+        cdef np.ndarray[np.uint8_t, ndim=1, mode="c"] buf = np.zeros(max(needed, 1), dtype=np.uint8)
+        _check(swmm_2d_forest_section(f, <char*>buf.data, max(needed, 1), NULL))
+        return (<const char*>buf.data).decode("utf-8", "replace")
+
+    def __repr__(self):
+        try:
+            nv, nn, nl = self._counts()
+            return f"<RefinementForest vertices={nv} nodes={nn} leaves={nl}>"
+        except Exception:
+            return "<RefinementForest (closed)>"
+
 cdef extern from "openswmm/engine/openswmm_2d.h":
     int swmm_2d_get_rainfall_bulk(void*, double*) noexcept nogil
     int swmm_2d_get_rain_volume_bulk(void*, double*) noexcept nogil
     int swmm_2d_get_coupling_volume_bulk(void*, double*) noexcept nogil
+    int swmm_2d_get_node_spill_withheld_bulk(void*, double*) noexcept nogil
     int swmm_2d_get_rainfall_weights(void*, int, int*, int*, double*, int, int*)
     int swmm_2d_output_variable_count()
     const char* swmm_2d_output_variable_name(int)

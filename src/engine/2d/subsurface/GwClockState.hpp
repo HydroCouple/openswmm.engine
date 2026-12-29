@@ -42,7 +42,21 @@ struct GwClockState {
     std::vector<int> cells, faces, dense;
     std::vector<double> link_out;      // gross paid bulk withdrawals awaiting their cell
     std::vector<double> receipt_limit; // next period from delivered directional rates
+    // The same from the saturated zone's budget alone, for the cells whose bed side selects
+    // its own rung (SubsurfaceSolver::clockBedSplit); receipt_limit then leaves that budget out.
+    std::vector<double> bed_limit;
+    std::vector<int> bed_ids; // those cells' clock ids, in order; derived
     std::vector<unsigned char> budget_active;
+    // ZONE_CLOCKS SPLIT: a SIGMA cell's column has a clock id of its own, after every cell's.
+    std::vector<int> columns, column_ids; // id - cells.size() to cell; cell to id, or -1
+    std::vector<double> column_limit;     // receipt_limit of the column's own budgets
+    std::vector<int> slot;                // scratch: a cell's row in the current event, or -1
+    std::uint64_t saturated_updates = 0, column_updates = 0; // of one zone alone
+    // 1 while the budget scan need not look at a cell again: its last look found no spent
+    // budget on amounts that were all final, and nothing that look read has changed since.
+    // Cleared by a booking, by a firing of the cell or of one of its faces, and wholesale by a
+    // restore or an edit. Not checkpointed: a restored clock looks at every cell once.
+    std::vector<unsigned char> scan_idle;
     std::vector<std::vector<GwDatedSlot>> receipts;
     std::size_t pending_slots = 0; // surface workers update disjoint rows concurrently
     std::array<std::uint64_t, 3> firings{}, subcycles{};

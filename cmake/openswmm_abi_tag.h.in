@@ -20,4 +20,33 @@
 #define OPENSWMM_ENGINE_ABI_TAG "@OPENSWMM_ENGINE_ABI_TAG@"
 /** @brief Public C header fingerprint, excluding private/generated implementation headers. */
 #define OPENSWMM_ENGINE_API_SHA256 "@OPENSWMM_ABI_API_SHA256@"
+
+/* Stable compatibility key, for a native component that is built once and shipped apart from the
+ * engine. Unlike the tag above it does not change with the compiler's patch version.
+ * swmm_engine_compatibility_key() returns it and engine-abi.json repeats it. The number after
+ * the slash is the key's scheme; a changed recipe uses a new one. */
+/** @brief API piece: the public headers, read without regard to line endings, and the optional
+ * modules that change the exported API. The same on every platform. */
+#define OPENSWMM_ENGINE_COMPATIBILITY_API "@OPENSWMM_ENGINE_COMPATIBILITY_API@"
+/* With the Microsoft C++ ABI the runtime library is part of the toolchain, and the configuration
+ * that is built chooses it, so the compiler names it here: /MD, /MDd, /MT or /MTd. */
+#if !defined(_MSC_VER)
+#define OPENSWMM_ENGINE_COMPATIBILITY_RUNTIME ""
+#elif defined(_DLL) && defined(_DEBUG)
+#define OPENSWMM_ENGINE_COMPATIBILITY_RUNTIME "-mdd"
+#elif defined(_DLL)
+#define OPENSWMM_ENGINE_COMPATIBILITY_RUNTIME "-md"
+#elif defined(_DEBUG)
+#define OPENSWMM_ENGINE_COMPATIBILITY_RUNTIME "-mtd"
+#else
+#define OPENSWMM_ENGINE_COMPATIBILITY_RUNTIME "-mt"
+#endif
+/** @brief Toolchain piece: platform, processor, pointer size, C++ ABI and C++ library of this
+ * build, with the C library on Linux and the runtime library on Windows. */
+#define OPENSWMM_ENGINE_COMPATIBILITY_TOOLCHAIN                                                    \
+    "@OPENSWMM_ENGINE_COMPATIBILITY_TOOLCHAIN_BASE@" OPENSWMM_ENGINE_COMPATIBILITY_RUNTIME
+/** @brief The key: the API piece, a colon, the toolchain piece. Neither piece is hashed into the
+ * other, so each can be compared on its own; the toolchain piece holds no colon. */
+#define OPENSWMM_ENGINE_COMPATIBILITY_KEY                                                          \
+    OPENSWMM_ENGINE_COMPATIBILITY_API ":" OPENSWMM_ENGINE_COMPATIBILITY_TOOLCHAIN
 #endif

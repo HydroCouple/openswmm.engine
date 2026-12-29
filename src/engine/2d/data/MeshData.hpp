@@ -126,6 +126,10 @@ struct MeshData {
     /// Integral-Porosity Shallow-Water literature (Sanders 2008;
     /// Bruwier et al. 2017).
     std::vector<double> edge_conveyance;
+    /// Change epoch of `edge_conveyance` (P4, WebGPU prep): every writer of the factors bumps it
+    /// after writing, so a device backend rescans the edges only when a factor could have moved
+    /// (OPENSWMM_2D_EPOCH_CHECK=1 rescans anyway and fails on a change under an unmoved epoch).
+    std::uint64_t edge_conveyance_epoch = 0;
 
     // Surface properties
     std::vector<double> mannings_n;     ///< Manning's roughness coefficient
@@ -206,6 +210,17 @@ struct MeshData {
         int cell = -1;             ///< Cell index (resolved at open, explicit rows)
     };
     std::vector<SubcatchCellRow> subcatch_cells;
+
+    /// [2D_REFINEMENT] (plans/2D_AMR_COARSENING_REFRAME_PLAN_2026-12-19.md): the
+    /// refinement tree whose closure is the authored triangles. A BASE row is the three
+    /// vertex ids of a base triangle; a SPLIT row is a node id and the vertex ids at its
+    /// three edge midpoints (M12, M23, M31), in the order the tree was built. Empty when
+    /// the mesh carries no tree. Read and written with the mesh; checked against the
+    /// triangles at initialize and ignored, with a warning, when they disagree.
+    std::vector<int> refine_base;  ///< 3 ints per BASE row
+    std::vector<int> refine_split; ///< 4 ints per SPLIT row: node, m12, m23, m31
+    /// True when [2D_REFINEMENT] rows are held.
+    bool has_refinement() const noexcept { return !refine_base.empty(); }
 
     // -----------------------------------------------------------------------
     // Capacity queries
@@ -479,6 +494,7 @@ struct MeshData {
         for (std::size_t c = old_n; c < n; ++c)
             cell_v[c * kMaxCellVerts + 3] = -1;
         edge_conveyance.resize(n4, 1.0); // §11A — default unrestricted, authored
+        ++edge_conveyance_epoch;
 
         mannings_n.resize(n, 0.035);
         tri_init_depth.resize(n, 0.0);
@@ -528,6 +544,7 @@ struct MeshData {
         grow_capacity(cell_nv, n);
         grow_capacity(cell_v, n4);
         grow_capacity(edge_conveyance, n4);
+        ++edge_conveyance_epoch;
         grow_capacity(mannings_n, n);
         grow_capacity(tri_init_depth, n);
         grow_capacity(tri_init_hgl, n);

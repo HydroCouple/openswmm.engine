@@ -7,6 +7,8 @@ assignees: ''
 
 ---
 
+<!-- Filing this for someone else? Add a line "Reported by: @their-handle" so the credit goes to them. -->
+
 **SWMM Version**
 Version for the SWMM model where the bug was discovered.
 

@@ -429,6 +429,52 @@ OPENSWMM_KERNEL_FN double bjLimiter(double w, double wf, double wmin, double wma
 }
 
 /**
+ * @brief Green-Gauss slope of a cell's bed from its vertex elevations (#388).
+ *
+ * Each edge contributes its midpoint elevation, which closes the boundary integral exactly for a
+ * bed that is linear along the edges: the slope of the plane through a triangle's three
+ * vertices, and the mean slope of a quad's bilinear surface.
+ *
+ * @param[in] x Vertex X positions in m, in the cell's vertex order, relative to any point of the
+ * cell (its centroid keeps the sums small).
+ * @param[in] y Vertex Y positions in m, relative to the same point.
+ * @param[in] z Vertex bed elevations in m, relative to any common datum (one of its vertices
+ * keeps the sums small).
+ * @param[in] n Number of vertices, 3 or 4, forming a simple polygon of nonzero area.
+ * @param[out] gx Bed slope dz/dx, dimensionless.
+ * @param[out] gy Bed slope dz/dy, dimensionless.
+ * @note The signed area makes the result independent of the vertex order's orientation. Pure
+ * host/device arithmetic: no allocation, exceptions or retained pointers.
+ */
+OPENSWMM_KERNEL_FN void cellBedSlope(const double* x, const double* y, const double* z, int n,
+                                     double& gx, double& gy) noexcept {
+    double sx = 0.0, sy = 0.0, a2 = 0.0;
+    for (int k = 0; k < n; ++k) {
+        const int l = (k + 1 == n) ? 0 : k + 1;
+        const double zs = z[k] + z[l];
+        sx += zs * (y[l] - y[k]);
+        sy -= zs * (x[l] - x[k]);
+        a2 += x[k] * y[l] - x[l] * y[k];
+    }
+    gx = sx / a2;
+    gy = sy / a2;
+}
+
+/**
+ * @brief ORDER2_TIME_SCHEME HANCOCK under LTS: the time lag of a side cell of tier `t` at a face
+ * of tier `k` (k <= t) firing at substep `s` of the macro cycle, as a multiple of the cell's own
+ * half step. The face integrates [s, s + 2^k) dt0 and its traces sit at the midpoint; the cell's
+ * state and increments date from the start of its interval, floor(s / 2^t) 2^t.
+ * @return Exactly 1 for a side of the face's own tier (the one-tier path); in (0, 2) for a
+ * coarser side, whose stored half-step increment is extrapolated linearly in time.
+ * @note Pure integer arithmetic in a double; t and k are at most 7. Host/device.
+ */
+OPENSWMM_KERNEL_FN double hancockLagFactor(int t, int k, int s) noexcept {
+    const int start = (s >> t) << t;
+    return static_cast<double>(2 * (s - start) + (1 << k)) / static_cast<double>(1 << t);
+}
+
+/**
  * @brief Semi-implicit Manning friction on a cell's unit discharge over Δt: q⃗ ← q⃗ / (1 +
  * g·Δt·n²·|q⃗| / h^{7/3}). Only shrinks |q⃗|; never reverses it.
  *

@@ -234,6 +234,7 @@ void validateMaterialSplitInput(const SimulationContext& ctx) {
     require(!ctx.options.ignore_routing && !ctx.options.ignore_2d &&
                 ctx.options.node_continuity == NodeContinuity::EXPLICIT &&
                 !ctx.options.skip_steady_state && !ctx.options.rpt_averages &&
+                ctx.options.rpt_series.empty() && ctx.run_series.empty() &&
                 ctx.plugin_specs.empty() && ctx.process_component_specs.empty() &&
                 !ctx.files.has_any(),
             "Private material role excludes other runtime owners");
@@ -747,6 +748,10 @@ int SWMMEngine::applySplitGeometry(SWMM_SplitFrame input) noexcept {
             ctx_.coupled_first_blowout.assign(nn, 0.0);
         }
         ctx_.coupled_node.swap(coupled);
+        ctx_.coupled_spill_asked.assign(nn, 0.0);
+        ctx_.coupled_spill_withheld.assign(nn, 0.0);
+        ctx_.coupled_spill_capped_steps.assign(nn, 0);
+        ctx_.coupled_spill_first_capped.assign(nn, 0.0);
         ctx_.coupled_pond_area.swap(area);
         ctx_.coupled_pond_band.swap(band);
         ctx_.nodes.ponded_area.swap(footprint);
@@ -1144,6 +1149,8 @@ int SWMMEngine::evaluateSplit(int phase, SWMM_SplitFrame input, SWMM_SplitFrame*
             ctx_.nodes.depth = request.nodes.depth;
             ctx_.nodes.volume = request.nodes.volume;
             ctx_.nodes.rpt_full_volume = request.nodes.rpt_full_volume;
+            ctx_.nodes.equalize_area = request.nodes.equalize_area;
+            ctx_.nodes.equalize_rate = request.nodes.equalize_rate;
             ctx_.nodes.coupling_queue = request.nodes.coupling_queue;
             ctx_.nodes.coupling_volume = request.nodes.coupling_volume;
             ctx_.coupling_delivery_remaining = request.remaining;

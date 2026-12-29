@@ -286,12 +286,15 @@ remains as a backstop rather than the guarantee. Measured on the SWASHES
 strips of §9.10 the closure runs at roughly two to three times the
 wall-clock of the default. Two further switches belong to it:
 `RECONSTRUCTION_ORDER 2` adds coupled MUSCL reconstruction of
-\f$(\eta,h,u,v)\f$: a weighted least-squares fit to the connected wet
-neighbors (surface and depth only at shorelines), with limited
-face depths, cell-centred shoreline velocity and SSP-RK2 time stepping
-in global-step mode (§9.5.6, §9.5.10). Overland transport rows keep
-second order in time: each stage carries them on its own mass fluxes,
-upwind in space, and the two-stage step averages them with the water.
+\f$(\eta,h,u,v)\f$: a weighted least-squares fit of the surface (and,
+away from shorelines, the velocity) to the connected wet neighbors, with
+the depth taken as the limited surface less the cell's bed slope,
+cell-centred shoreline velocity and, in global-step mode,
+MUSCL-Hancock time stepping by default or SSP-RK2 under
+`ORDER2_TIME_SCHEME RK2` (§9.5.6, §9.5.10). Under RK2, overland
+transport rows keep second order in time: each stage carries them on
+its own mass fluxes, upwind in space, and the two-stage step averages
+them with the water.
 `FRONT_REBUILD` (§9.5.7) is switched on
 automatically, because a Godunov front outruns the fixed rebuild cadence.
 The Kokkos plugin backends serve all three closures on triangle, quad
@@ -410,6 +413,128 @@ The optional global mode includes all cells in the schedule and evaluates exteri
 `REPORT_2D_VARIABLES TURBULENCE` adds `Mesh2_face_eddy_viscosity` (m²/s) and `Mesh2_face_strain_rate` (s⁻¹) when mixing is enabled. They are computed from the accepted reported state. Root attributes record the effective `f`, turbulence model, the Smagorinsky coefficient and filter or the mixing-length coefficient, and the background viscosity (`eddy_viscosity_background_m2ps`). Optional-process reported velocity comes from accepted cell momentum; edge fluxes continue to represent hydraulic transfers and boundary window means. No plugin snapshot or C ABI structure is enlarged by this output extension.
 
 A depth-averaged closure does not resolve vertical turbulence, nonhydrostatic pressure or three-dimensional obstacle wakes. Bed-generated mixing, dynamic Smagorinsky, scalar turbulent diffusivity and wall damping are separate future closures. Suggested coefficient sensitivity is 0.05, 0.10 and 0.20; mesh and timestep convergence remain necessary. Adding mixing does not automatically resolve the UK Test 6 gauge discrepancy.
+
+### 9.2.5 Surface wind stress {#hydraulics_ref_wind_stress}
+
+Wind over open water drags the surface along. In shallow bays, lakes and
+flooded floodplains the drag tilts the water surface (wind setup), drives
+circulation and carries whatever the water carries. `WIND_STRESS YES`
+adds that drag to the momentum equation of `FULL_SWE` (9-31) and of
+`LOCAL_INERTIAL` (9-2) as a surface stress divided by the water density:
+
+| | | | |
+|---|---|---|---|
+| \f[\frac{\partial \mathbf{q}}{\partial t} + \cdots = \cdots + r(h)\,\mathbf{k}, \qquad \mathbf{k} = \frac{\boldsymbol{\tau}_{s}}{\rho_{w}}\f] | Wind source | (9-46) | |
+
+where \f$\mathbf{k}\f$ (m²/s²) is the kinematic surface stress and
+\f$r(h)\f$ the depth ramp of (9-49). The stress follows the standard bulk
+formula on the 10 m wind vector \f$\mathbf{W}\f$:
+
+| | | | |
+|---|---|---|---|
+| \f[\boldsymbol{\tau}_{s} = \rho_{a}\,C_{d}(\lvert\mathbf{W}\rvert)\,\lvert\mathbf{W}\rvert\,\mathbf{W}\f] | Bulk stress | (9-47) | |
+
+with air density \f$\rho_a\f$ (`WIND_AIR_DENSITY`) and water density
+\f$\rho_w\f$ (`WIND_WATER_DENSITY`; the default 1025 kg/m³ is sea water,
+1000 suits fresh water). `WIND_DRAG CONSTANT` takes \f$C_d\f$ from
+`WIND_CD`. The default, `WIND_DRAG WU1982`, is the linear fit of Wu (1982)
+over measurements from breeze to hurricane, capped:
+
+| | | | |
+|---|---|---|---|
+| \f[C_{d} = \min\left[ (0.8 + 0.065\,\lvert\mathbf{W}\rvert)\times10^{-3},\ C_{d,\max} \right], \quad \lvert\mathbf{W}\rvert \text{ in m/s}\f] | Drag law | (9-48) | |
+
+Wu's fit grows without bound; \f$C_{d,\max}\f$ (`WIND_CD_MAX`, default
+\f$2.5\times10^{-3}\f$, reached at about 26 m/s) stops it. The cap is a
+judgement, not a law: dropsonde profiles in hurricanes show the drag
+coefficient levelling off and then falling above about 33 m/s (Powell et
+al., 2003), so in tropical-cyclone winds (9-48) with the cap still
+over-states the stress. Models of such winds should lower
+`WIND_CD_MAX` or use a drag law fitted to those data.
+
+**Depth ramp.** The source per unit volume is \f$\mathbf{k}/h\f$, which grows
+without bound as a film thins, and wind pushing a wetting front across
+dry ground is not what (9-47) describes. The source is therefore scaled by
+
+| | | | |
+|---|---|---|---|
+| \f[r(h) = \min\left[1,\ \max\left(0,\ \frac{h - h_{dry}}{h_{wind} - h_{dry}}\right)\right]\f] | Depth ramp | (9-49) | |
+
+with \f$h_{dry}\f$ = `DRY_DEPTH` (§9.5.9) and \f$h_{wind}\f$ =
+`WIND_MIN_DEPTH` (default 0.10 m). \f$h\f$ is the cell depth under
+`FULL_SWE` and the face flow depth \f$h_f\f$ (§9.5.2) under
+`LOCAL_INERTIAL`. The ramp is a numerical safeguard with no basis in the
+literature; it keeps thin films stable and changes nothing in water deeper
+than \f$h_{wind}\f$.
+
+**Direction and frame.** `WIND_DIRECTION_SERIES` gives the meteorological
+direction the wind blows **from**, in degrees clockwise from north
+(270 is a westerly, which pushes water east). The wind vector is
+
+| | | | |
+|---|---|---|---|
+| \f[\mathbf{W} = -\,U\,(\sin\theta,\ \cos\theta), \qquad U = f_{u}\,U_{series}\f] | Wind vector | (9-50) | |
+
+in the mesh's own \f$(x, y)\f$ frame, with \f$f_u\f$ the conversion of
+`WIND_SPEED_UNITS` to m/s. North is taken as mesh \f$+y\f$, that is grid
+north: for projected coordinates the angle between grid and true north
+(the grid convergence, under about 2° in most state plane zones) is
+ignored. Between two records the direction is interpolated on the shorter
+arc, so 350° to 10° passes through north, not south; a series written
+unwrapped (350° to 370°) gives the same result.
+
+**Timing.** Both series are read at the midpoint of each coupling step
+(§9.7.3), and the resulting \f$\mathbf{k}\f$ is held over the whole 2D
+advance, every local-time-stepping tier included (§9.5.6). Wind records
+are usually hourly and the coupling step is the 1D routing step, so the
+hold costs nothing measurable.
+
+**Uniform or per cell.** From the series, \f$\mathbf{k}\f$ is the same in
+every cell. A program can instead force a 10 m wind (m/s, toward mesh
+\f$+x\f$ and \f$+y\f$) on every cell, or on a list of cells, through
+`swmm_2d_force_wind_bulk`, which works like `swmm_2d_force_rainfall_bulk`:
+the forced wind replaces the series wind or is added to it as a vector,
+for one routing window or until it is cleared, and the drag law is applied
+cell by cell. Both series may be left unset; the wind is then calm wherever
+it is not forced. `AMR DYNAMIC` refuses the call, as it does every per-cell
+forcing. `swmm_2d_get_wind_stress_bulk` reads back the per-cell
+\f$\mathbf{k}\f$ before the ramp.
+
+**Where the source enters.** Under `FULL_SWE` the cell momentum update
+adds \f$r(h)\,\mathbf{k}_i\,\Delta t_c\f$ after the face fluxes and before
+the semi-implicit friction division, so the bed friction balances the
+stress in the same stable solve, and the MUSCL–Hancock predictor of
+§9.5.10 adds the same source over its half step. Under `LOCAL_INERTIAL`
+the source joins the face law (9-7) projected on the centroid chord, for
+the reason given in §9.5.3. `DIFFUSIVE_WAVE` carries no momentum and is
+refused with `WIND_STRESS YES`. Boundary edges keep their own laws and
+get no source; the cells beside them do. Only the CPU marcher implements
+the source, so the backend factory serves the CPU marcher whenever
+`WIND_STRESS` is on (§9.11.1).
+
+| Key | Values and units | Default |
+| --- | --- | --- |
+| `WIND_STRESS` | `YES`, `NO` | `NO` |
+| `WIND_SPEED_SERIES` | `[TIMESERIES]` name; 10 m wind speed in `WIND_SPEED_UNITS` | Unset; name both series or neither |
+| `WIND_DIRECTION_SERIES` | `[TIMESERIES]` name; FROM bearing, degrees clockwise from grid north | Unset; name both series or neither |
+| `WIND_SPEED_UNITS` | `MPS`, `KNOTS`, `MPH`, `FPS`, `KPH` | `MPS` |
+| `WIND_DRAG` | `WU1982`, `CONSTANT` | `WU1982` |
+| `WIND_CD` | Finite nonnegative dimensionless value; `CONSTANT` only | 0.0013 |
+| `WIND_CD_MAX` | Finite nonnegative dimensionless value; cap on `WU1982` | 0.0025 |
+| `WIND_MIN_DEPTH` | Finite nonnegative m; full stress from this depth | 0.10 |
+| `WIND_AIR_DENSITY` | Finite nonnegative kg/m³ | 1.225 |
+| `WIND_WATER_DENSITY` | Finite positive kg/m³ | 1025 |
+
+*Table 9-7 The `WIND_*` keys of `[2D_OPTIONS]`*
+
+A model without `WIND_STRESS` runs bit for bit as before. The keys are
+written by the input and GeoPackage writers only when the stress is on,
+are reached through the generic extended-option API, take no part in a
+units change (the speed series keeps its own units), and are part of the
+checkpoint options profile, so restoring a checkpoint under different
+wind settings is refused. Forced wind is saved in a checkpoint as forced
+rainfall is. The assumptions behind (9-46)–(9-50) are listed in §9.12; §9.10.3
+checks the balance against the exact closed-basin setup.
 
 ## 9.3 The computational mesh
 
@@ -1028,6 +1153,32 @@ head, after which the friction denominator decays \f$q\f$ geometrically and
 rest states are exact rather than merely small. §9.10 measures the
 result at \f$10^{-16}\f$ relative error on the SWASHES lake-at-rest cases.
 
+**A body force must balance the same way.** A uniform wind stress
+(§9.2.5) has a rest state too: a planar surface tilted so that
+\f$g\,h\,\nabla\eta = \mathbf{k}\f$. The face law sees the surface only
+through the chord slope (9-8), the head difference between the two
+centroids divided by \f$d_n\f$. The obvious face source, the stress
+component along the face normal \f$\mathbf{k}\cdot\hat{\mathbf{n}}\f$,
+does not match that difference on a triangle whose centroid chord is not
+parallel to its normal, so no planar surface can balance it on every face
+of an unstructured mesh. In a closed rectangular basin it left a
+cross-wind tilt of about 30 % of the setup and a standing circulation.
+`LOCAL_INERTIAL` therefore projects the stress on the centroid chord, with
+the same \f$d_n\f$ the slope uses:
+
+| | | | |
+|---|---|---|---|
+| \f[F_{f} = r(h_{f})\,\frac{\bar{\mathbf{k}}_{f}\cdot(\mathbf{x}_{R} - \mathbf{x}_{L})}{d_{n}}, \qquad \bar{\mathbf{k}}_{f} = \tfrac{1}{2}(\mathbf{k}_{L} + \mathbf{k}_{R})\f] | Face wind source | (9-51) | |
+
+entering (9-7) beside \f$-g\,h_f\,S\f$. For uniform \f$\mathbf{k}\f$ this
+is the discrete difference of the potential \f$-\mathbf{k}\cdot\mathbf{x}\f$
+over the same chord, so the surface
+\f$\eta = \mathbf{k}\cdot\mathbf{x}/(g\,h_f)\f$ cancels it face by face on
+any mesh, whatever the cells' shapes and the \f$d_n\f$ floor of (9-3). The
+claim holds for `LOCAL_INERTIAL` only. `FULL_SWE` adds the stress as a
+cell source beside a Godunov flux, and its first-order tilted rest state
+carries a small steady current (§9.10.3).
+
 ### 9.5.4 The cell update, conservation and positivity
 
 A face firing books the identical volume transfer into a per-side
@@ -1164,12 +1315,20 @@ under `DIFFUSIVE_WAVE`. Each is capped by `MAX_TIMESTEP`, and the tiers
 are built from whichever applies.
 
 **Global-step mode.** `RECONSTRUCTION_ORDER 2` under `FULL_SWE`
-(§9.5.10) integrates with a two-stage SSP-RK2 scheme over the global
-active lists, and a two-stage scheme cannot be tiered: `LTS_TIERS` is
+(§9.5.10) with the two-stage SSP-RK2 scheme (`ORDER2_TIME_SCHEME
+RK2`) integrates over the global active lists: `LTS_TIERS` is
 reduced to 1 with a notice and every active cell and face fires each
-substep at \f$\Delta t_0\f$. `LTS_TIERS 1` selects the same mode by hand for
-any closure; it is bit-identical to the tiered path on a mesh where
-tiering finds nothing to separate.
+substep at \f$\Delta t_0\f$. The default MUSCL-Hancock scheme is one
+stage and keeps the tiers on every marcher: a cell's half-step
+increments are fitted once per its own interval, over its own step,
+and a face beside a coarser cell scales that side's increment to the
+face's time lag (a side of the face's own tier reads the factor 1
+exactly, so one tier reproduces the global-step results bit for bit);
+the cells of a tier refit their gradients at the start of each of
+their intervals, and a frozen coarser neighbor keeps those of its own
+start. `LTS_TIERS 1` selects the
+global-step mode by hand for any closure; it is bit-identical to the
+tiered path on a mesh where tiering finds nothing to separate.
 
 **Front-cadence tiers.** Under `FRONT_REBUILD` (§9.5.7) the dry cells of
 the widened halo would otherwise be assigned the coarsest tier — a dry
@@ -1611,8 +1770,12 @@ the positivity argument is about the volume a cell's faces can remove in
 one step, not about the odd–even mode of the staggered operator.
 
 **Second order (`RECONSTRUCTION_ORDER 2`).** The CPU route reconstructs
-free-surface elevation and depth independently, as well as velocity where
-the wet stencil permits it. The bed used by this flux is the
+the free-surface elevation, and the velocity where the wet stencil
+permits it. The depth follows the limited surface: its gradient is the
+limited surface gradient less the cell's bed slope \f$\nabla z_i\f$, the
+Green–Gauss slope from the cell's vertex elevations. On a triangle that
+is the plane through its three vertices; on a quadrilateral it is the
+mean slope of its bilinear bed. The bed used by this flux is the
 cell-equivalent bed \f$z_i=\eta_i-h_i\f$. With VFR storage this is an
 algebraic equivalent of the stored mean depth, not a replacement for the
 geometric bed used by the volume–stage closure. At face midpoint
@@ -1620,15 +1783,19 @@ geometric bed used by the volume–stage closure. At face midpoint
 
 \f[
 \eta_{if}=\eta_i+\nabla\eta_i^{\ell}\cdot\mathbf{r}_{if},\qquad
-h_{if}=h_i+\nabla h_i^{\ell}\cdot\mathbf{r}_{if},\qquad
-z_{if}=\eta_{if}-h_{if}.
+h_{if}=h_i+(\nabla\eta_i^{\ell}-\nabla z_i)\cdot\mathbf{r}_{if},\qquad
+z_{if}=\eta_{if}-h_{if}=z_i+\nabla z_i\cdot\mathbf{r}_{if}.
 \f]
 
 The superscript \f$\ell\f$ denotes the limited gradient. Reconstructing
 only elevation over a constant cell bed gives the wrong face-depth
-variation on a slope. Reconstructing both quantities permits a smooth
-sloping bed and a smooth water surface while keeping the first-order
-limit when all gradients vanish.
+variation on a slope. Fitting and limiting the depth on its own, as the
+scheme did until #388, clipped its gradient at a smooth depth
+maximum, such as the middle of a sloshing basin, and gave each side of a
+face a different bed. Taking the depth from the limited surface and the
+bed slope gives, in a wet triangle, a face bed equal to the mean of the
+face's two vertex elevations, the same from both sides. A flat surface
+stays flat at every face whatever the bed, so the lake at rest holds.
 
 **Connected wet stencil.** A neighbour contributes only when it is
 active, its depth exceeds `DRY_DEPTH`, and both cell surfaces stand more
@@ -1638,11 +1805,11 @@ same connected water surface. Boundary faces have no neighbour in the
 interior-face incidence list. Cells with
 \f$h_i\le10\,\texttt{DRY_DEPTH}\f$ retain zero gradients.
 
-Each variable is fitted by inverse-distance-squared weighted least
-squares to the connected wet neighbors. In a wet interior all four
-variables are fitted. A rejected dry, inactive or sill-blocked neighbor
-makes the cell a shoreline cell, which fits only \f$\eta\f$ and
-\f$h\f$. For centroid offsets \f$\mathbf{d}_{ij}\f$,
+The surface and the velocity components are fitted by
+inverse-distance-squared weighted least squares to the connected wet
+neighbors. In a wet interior all three are fitted. A rejected dry,
+inactive or sill-blocked neighbor makes the cell a shoreline cell, which
+fits only \f$\eta\f$. For centroid offsets \f$\mathbf{d}_{ij}\f$,
 
 \f[
 M=\sum_j\frac{\mathbf{d}_{ij}\mathbf{d}_{ij}^{T}}
@@ -1663,14 +1830,16 @@ residual film; keeping the exporting cell's velocity avoids that failure
 observed in the distorted-mesh review.
 
 **Limiting and face-depth positivity.** Barth–Jespersen factors constrain
-each variable using connected wet neighbours and their face midpoints,
+the surface and the velocity components using connected wet neighbours and their face midpoints,
 and the midpoints of the cell's wall faces, where the reflecting wall
 flux reads the reconstructed state; all are bounded by the same
 neighbor extrema. Without the wall faces, a lake at rest on a walled
 strip, where every cell touches a wall, left rest from rounding level
-and reached 0.2 m within 200 s. At shoreline or physical-boundary cells, a further check includes every
-face midpoint, including faces omitted from the wet fit. For the already
-limited depth increment \f$\delta h_{if}\f$,
+and reached 0.2 m within 200 s. The depth is not limited on its own. A
+further check at every cell covers every face midpoint, including faces
+omitted from the wet fit, since thin water over a steep bed would
+otherwise reconstruct a negative depth at its downhill faces. For the
+depth increment \f$\delta h_{if}\f$,
 
 \f[
 \theta_i=\min\left(1,\min_{\delta h_{if}<-h_i}
@@ -1680,8 +1849,9 @@ limited depth increment \f$\delta h_{if}\f$,
 \f]
 
 An empty inner minimum imposes no additional reduction. Scaling both
-gradients together preserves their equality for a flat reconstructed
-bed. This is a slope restriction before the Riemann solve; simply
+gradients together keeps a flat surface flat, so the lake at rest holds;
+the face bed then lies the fraction \f$\theta_i\f$ of the way from
+\f$z_i\f$ to the cell's plane. This is a slope restriction before the Riemann solve; simply
 clipping an extrapolated negative depth would define a different
 polynomial. The hydrostatic cut and available-volume flux bound remain
 separate safeguards.
@@ -1719,9 +1889,14 @@ closure is refreshed after the averaged state is formed. Source and
 exchange ledgers must receive the same trapezoidal weighting as the
 state: boundary/coupling volumes, infiltration and node spill budgets
 must not count two complete time intervals. Friction is applied through
-the cell momentum update.
+the cell momentum update. A coupled 2D aquifer publishes its
+infiltration offer afresh at each stage, which keeps the coupling
+second order (the one-stage schemes take the held `INFIL_STEP` rate),
+and an aquifer-covered cell below `H_MOVE` stays source-only: its
+sources and cell update run every stage, its faces do not flow.
 
-Requested second order reduces `LTS_TIERS` to 1 with a notice. Active
+Requested RK2 second order reduces `LTS_TIERS` to 1 with a notice
+(HANCOCK keeps the tiers on every marcher, §9.5.6). Active
 surface transport keeps second order: each of the two stages carries the
 rows on its own first-order upwind mass fluxes, and the stage results are
 averaged with the water, so the rows are second order in time and upwind
@@ -2139,10 +2314,38 @@ For non-storage coupled junctions, `COUPLING_POND_MODE FOOTPRINT`, `CHAMBER`
 and `TRACKING` select the effective above-rim storage. The smoothed area
 transition lies above the rim. Storage nodes retain their storage curves.
 `COUPLING_EQUALIZE` bounds the 1D-side exchange over the interval for which
-its head is held, \f$|Q| \le |\Delta h| A_1/T\f$ with \f$A_1\f$ the node's
-pond area and \f$T\f$ the coupling window; the surface state evolves within
-that interval. It is not a proof that a frozen two-reservoir equilibrium is
-never crossed. Availability budgets still prevent spending donor water twice.
+its head is held, \f$|Q| \le |\Delta h| A_1/T\f$ with \f$T\f$ the coupling
+window; the surface state evolves within that interval. \f$A_1\f$ is the
+area over which the node's head answers an inflow held for the window, the
+largest of three:
+
+\f[
+A_1 = \max\left(A_{min},\; A_{pond},\; A_n + \theta\,T\,K\right),
+\qquad K = \max\Bigl(0,\; \sum_{links}\frac{\partial Q}{\partial h} -
+\frac{\partial Q_c}{\partial h}\Bigr)
+\f]
+
+\f$A_{min}\f$ is `MIN_SURFAREA`, \f$A_{pond}\f$ the node's pond area above
+its rim, and the third term the junction's own response as the dynamic wave
+solver last computed it: \f$A_n\f$ the surface area it gives the node,
+\f$K\f$ the flow its links carry away per unit of head (the exchange's own
+sensitivity \f$\partial Q_c/\partial h\f$ taken out), and \f$\theta\f$
+the solver's time weighting, 1/2 with a free surface and rising to 1 as the
+junction surcharges. The third term is zero on a storage node, under a routing
+method other than dynamic wave, and before the first routing step.
+
+Without the third term a manhole below its rim is sized as a closed tank of
+area \f$A_{min}\f$, although water entering it leaves through its pipes. The
+cap then admits a fraction of what the pipes carry, and stops binding once the
+manhole reaches its rim and \f$A_{pond}\f$ takes over, so a manhole under
+standing water had two stable conditions and a small disturbance chose
+between them. Engines before December 2026 behave that way: on a 7.5-hour
+Bellinge interval eight runs that differed only in report step and groundwater
+clock ended in three pipe states, up to 0.38 m apart in run-average depth at
+43 nodes; with the third term they agree within 0.05 m at every node.
+
+The cap is not a proof that a frozen two-reservoir equilibrium is never
+crossed. Availability budgets still prevent spending donor water twice.
 It is on by default for every junction coupling (before 2026-11-21 only for
 `WEIR_ORIFICE`). Without it a junction sitting at its rim under the orifice law
 drains and spills back in turn: on the Bellinge groundwater-quality storm
@@ -2151,7 +2354,10 @@ in 108 of 246 coupling windows, and the network exchanged 72 ML drained and
 246 ML spilled for a net of 174 ML spilled. With the cap it reverses in 7, the
 gross exchange falls to 55 and 233 ML, the net is 178 ML, and the surface
 depths differ by a relative L2 of 0.016 (two cells' maximum depth by more than
-5 cm).
+5 cm). Those figures predate the response term. With it the cap passes more:
+on the 7.5-hour interval the network exchanges 84 ML drained and 153 ML
+spilled, against 67 to 74 and 137 to 144 ML before and 118 to 121 and 185 to
+188 ML with the cap off.
 
 #### Node configuration, defaults and mesh registration {#hydraulics_node_coupling_configuration}
 
@@ -2369,6 +2575,17 @@ A ramp keyed on depth alone would read ≈ 1 at that resting film and pin
 the outfall at a tailwater it can never drain below — a deadlock in
 which the pipe cannot discharge and the cell cannot dry.
 
+An outfall with **no incident hydraulic link** — one that only subcatchments,
+`[INFLOWS]`, dry-weather flow, RDII, groundwater, LID drains or the API feed —
+couples one way. Its net inflow each routing step is delivered to its cells
+exactly as a pipe discharge is (by area, SPREAD receivers included, with the
+node's mixed concentration), but nothing is reserved for it
+(\f$d_o = 0\f$, so its withdrawal bound is zero), the surface stage is not
+cached as its tailwater, and a negative net inflow is not drawn from the
+mesh. The report carries one warning per such outfall naming the one-way
+coupling. Before 2026-12 these mappings were ignored, which lost the runoff
+of a subcatchment draining straight onto the mesh through an outfall.
+
 ### 9.7.3 Cadence
 
 By default the two domains **co-advance every routing step**: the 2D
@@ -2456,14 +2673,28 @@ under `FLAT`, and the cell head for centroid coupling.
 | | | | |
 |---|---|---|---|
 | \f[Q_{drain} \le \frac{\beta \max(V_{c}, 0)}{\Delta t_{0}}\f] | drain | (9-30a) | |
-| \f[\lvert Q_{spill} \rvert\,\Delta t_{0} \le V_{node}\,f_{v} - D_{node}\f] | spill | (9-30b) | |
+| \f[\lvert Q_{spill} \rvert\,\Delta t_{0} \le V_{pond}\,f_{v} - D_{node}\f] | spill | (9-30b) | |
 
-where \f$\beta = 0.8\f$, \f$V_c\f$ is the live coupling-cell volume, \f$f_v\f$ the
-ft³-to-m³ factor and \f$D_{node}\f$ the volume already drawn from that
-node during the current advance — the same stored water cannot spill
-twice within a routing step. The capped \f$Q\,\Delta t_0\f$ is applied
-directly to the coupling cell's volume (floored at zero) and
+where \f$\beta = 0.8\f$, \f$V_c\f$ is the live coupling-cell volume, \f$V_{pond}\f$ the
+pond the node holds above its rim as the router publishes it at the start
+of the routing step (its depth above the rim times the `COUPLING_POND_MODE`
+area; never the storage below the rim, which a spill at the rim cannot
+reach), \f$f_v\f$ the ft³-to-m³ factor and \f$D_{node}\f$ the volume already
+drawn from that node during the current advance — the same stored water
+cannot spill twice within a routing step. The capped \f$Q\,\Delta t_0\f$ is
+applied directly to the coupling cell's volume (floored at zero) and
 accumulated into the point's ledger \f$\int Q\,dt\f$.
+
+The shortfall — what (9-27)–(9-29) asked for and (9-30b) withheld — is
+summed per node over the run and printed as the **Coupled Node Spill Cap
+Summary** (the volumes asked and withheld, the share withheld, the routing
+steps where the budget bound and the first of them), with a `WARNING` when
+a node lost 5 % or more of what was asked; `swmm_2d_get_node_spill_withheld_bulk`
+returns the withheld volumes. A pond that empties within a step is withheld
+correctly. A node refilled within the step — held above its rim by a
+downstream stage or by its inflow — spills at most its pond per step, so
+its steady spill scales with `ROUTING_STEP` until the step is small enough
+for the law itself to bind (issue #357).
 
 **One routing step, in order:**
 
@@ -2531,9 +2762,8 @@ Implementation: the exchange law and its sensitivity are
 @ref openswmm::twoD::computeNodeCouplingQ and
 @ref openswmm::twoD::computeNodeCouplingDQdh1d
 (`src/engine/2d/coupling/NodeCoupling.cpp`, which also holds the
-file-local `orificePhi`, `effectiveArea`, `wetVertexEta`,
-`scatterCouplingFlux`, `budgetAvail`/`budgetDraw`/`budgetCredit`
-helpers); outfall accumulation and tailwater caching are
+file-local `orificePhi`, `effectiveArea`, `wetVertexEta` and
+`scatterCouplingFlux` helpers); outfall accumulation and tailwater caching are
 `OutfallExchange` and
 @ref openswmm::twoD::updateOutfallBoundaries; the in-marcher exchange
 loop is the tier-0 tail of
@@ -2662,7 +2892,11 @@ occupancy share of each local-time-stepping tier. Those last two are the
 diagnostic for the two performance mechanisms of §9.5.6 and §9.5.7: a
 mesh with 100 % active cells is telling you the active set is not
 helping, and a tier histogram concentrated in tier 0 is telling you the
-same about local time stepping.
+same about local time stepping. A run under `[2D_OPTIONS] AMR DYNAMIC`
+adds the adapts that changed the run mesh, the families joined and leaves
+split, the coarsening marks the tree's closure refused, and the fewest and
+most run cells; its substep counters sum over the marchers the adapts
+replaced.
 
 Per-cell results — depth, free-surface elevation, velocity, gradients,
 maximum-depth and maximum-velocity envelopes, cumulative volume and a
@@ -2961,6 +3195,92 @@ measurements are in `reviews/cpu_2d_2026_10_03/accuracy_phase9`,
 Full-engine review binaries use a consistent frozen supporting-engine
 build and do not qualify unrelated concurrent 1D changes.
 
+### 9.10.2 Convergence order with a moving shoreline
+
+On the planar and radial Thacker basins, `FULL_SWE` with
+`RECONSTRUCTION_ORDER 2` converges at about first order in the
+\f$L^1\f$ depth error, not second. Expect this whenever the waterline
+moves: shoreline cells keep their cell velocity and fit only the surface
+(§9.5.10), and the limiter clips at the front. The table gives the
+absolute \f$L^1\f$ depth error in m³, with the cell size halved from
+0.1 m to 0.0125 m, under the default HANCOCK time stepping. The decks are
+the SWASHES convergence decks of the benchmark repository.
+
+| Basin, time | `DRY_DEPTH`, `H_MOVE` | 0.1 m | 0.05 m | 0.025 m | 0.0125 m | Orders |
+|---|---|---:|---:|---:|---:|---|
+| Planar, 4 s | 1e-4 m | 7.16e-3 | 3.05e-3 | 1.62e-3 | 1.23e-3 | 1.23, 0.91, 0.40 |
+| Planar, 4 s | 1e-6 m | 7.17e-3 | 3.03e-3 | 1.36e-3 | 6.19e-4 | 1.24, 1.16, 1.13 |
+| Radial, 6 s | 1e-4 m | 1.96e-2 | 9.10e-3 | 4.08e-3 | 2.47e-3 | 1.11, 1.16, 0.73 |
+| Radial, 6 s | 1e-6 m | 1.92e-2 | 8.66e-3 | 3.63e-3 | 1.40e-3 | 1.14, 1.25, 1.37 |
+
+`DRY_DEPTH` sets a floor of its own. Water at or below it carries no
+momentum, which puts the basin out of phase by an amount that does not
+shrink with the mesh: about 3 ms on the planar basin at 1e-4 m. The error
+then stops falling on fine meshes, and the order between the two finest
+planar meshes drops to 0.4. At 1e-6 m the phase error shrinks with the
+mesh and the order stays between 1.1 and 1.4; 1e-8 m gives the same
+errors as 1e-6 m. A convergence study of these basins should therefore
+set `DRY_DEPTH` and `H_MOVE` to 1e-6 m or less. The default `DRY_DEPTH`
+of 1 mm (§9.5.9) has the same effect, more strongly.
+
+### 9.10.3 Wind setup in a closed basin
+
+The wind source of §9.2.5 is checked against the exact rest state of a
+closed, flat basin (benchmark
+`tests/benchmarks/manufactured/2d-wind-setup-closed-basin`, whose scripts
+write the deck and read the result). The basin is 10 km by 1 km, 2.00 m
+deep, meshed as 250 m squares split into 320 triangles, with walls on
+every side and a steady westerly of 10 or 20 m/s for three days. At rest
+the momentum equation reduces to \f$g\,H\,dH/dx = k\f$ with
+\f$H = h_0 + \eta\f$, so
+
+| | | | |
+|---|---|---|---|
+| \f[H^{2} = C + \frac{2\,k\,x}{g}\f] | Closed-basin setup | (9-52) | |
+
+with \f$C\f$ fixed by the volume (mean \f$\eta = 0\f$). Friction plays no
+part at rest. The setup reported is the head difference between the two
+end columns of cells, averaged over the last 12 h; their centroids sit at
+\f$x\f$ = 125 m and 9875 m, so the exact value is taken between those two
+points (0.0862 m and 0.5016 m), not wall to wall (0.0884 m and
+0.5147 m). The runs start on the exact profile, so the speed left at the
+end is the scheme's own imbalance rather than the 75-minute seiche that a
+start from rest rings up.
+
+| Closure | Order | Wind | Setup, model / exact | Max head error | Residual speed, max / mean |
+|---|---|---|---|---|---|
+| `FULL_SWE` | 1 | 10 m/s | 0.0862 / 0.0862 m | \f$4.9\times10^{-5}\f$ m | 1.9 / 1.9 mm/s |
+| `FULL_SWE` | 1 | 20 m/s | 0.5014 / 0.5016 m | \f$4.2\times10^{-4}\f$ m | 13 / 11 mm/s |
+| `FULL_SWE` | 2 | 10 m/s | 0.0861 / 0.0862 m | \f$4.6\times10^{-5}\f$ m | 1.7 / 0.06 mm/s |
+| `FULL_SWE` | 2 | 20 m/s | 0.5013 / 0.5016 m | \f$3.1\times10^{-4}\f$ m | 12 / 0.43 mm/s |
+| `LOCAL_INERTIAL` | 1 | 10 m/s | 0.0861 / 0.0862 m | \f$1.4\times10^{-5}\f$ m | 0.007 / 0.003 mm/s |
+| `LOCAL_INERTIAL` | 1 | 20 m/s | 0.5007 / 0.5016 m | \f$5.4\times10^{-4}\f$ m | 0.22 / 0.08 mm/s |
+
+*Table 9-8 Closed-basin wind setup against (9-52)*
+
+Every run matches the exact setup within 0.2 %, with no cross-wind tilt.
+The residual speeds differ by closure:
+
+- **`LOCAL_INERTIAL` is at rest**, as §9.5.3 predicts for the
+  chord-projected source.
+- **First-order `FULL_SWE` keeps a steady downwind current**, uniform over
+  the basin and carrying no net water. The first-order HLLC mass flux holds
+  a diffusion term proportional to the depth step between cells; on a
+  tilted surface it moves water upwind, and the steady state answers with
+  a downwind velocity that cancels it. Its size is about
+  \f$\tfrac{1}{2}\sqrt{g h_0}\,\Delta\eta/h_0\f$ for a head step
+  \f$\Delta\eta\f$ per cell, so it shrinks with the cell size. The heads
+  are unaffected.
+- **Second-order `FULL_SWE` removes most of it.** The remaining speed is
+  confined to the cells against the two end walls, where the
+  reconstruction falls back to first order.
+
+Started from rest instead, the setups and head errors agree with the
+table within 0.4 mm, but the first seiche of the basin (period
+\f$2L/\sqrt{g h_0}\f$ = 75 min) still swings ±2 to 4 mm/s at the centre
+after three days under `LOCAL_INERTIAL` and second-order `FULL_SWE`:
+Manning friction damps it only slowly at those speeds.
+
 ## 9.11 Options
 
 All keys live in `[2D_OPTIONS]`. This section is an index, not a
@@ -3008,7 +3328,7 @@ sections at @ref engine_manual_sect_2D_BOUNDARY_CONDITIONS,
 | `INFILTRATION` | @ref hydrology_ref_ch8_mesh_surface |
 | `INFIL_STEP` | @ref hydrology_ref_ch8_mesh_surface |
 | `INFIL_DEFAULT_METHOD` | @ref hydrology_ref_ch8_mesh_surface |
-| `INFIL_DESTINATION` | @ref hydrology_ref_ch8_mesh_surface; the `AQUIFER_2D` destination is @ref hydrology_ref_ch9_mesh_groundwater |
+| `INFIL_DESTINATION` | @ref hydrology_ref_ch8_mesh_surface; cells under a `[2D_AQUIFER]` take no destination, the aquifer computing their intake (@ref hydrology_ref_ch9_mesh_groundwater) |
 | `EVAPORATION` | §9.8 |
 | `TRANSPORT_POLLUTANTS` | @ref quality_ref_ch10_mesh_quality |
 | `TRANSPORT_MSX` | @ref quality_ref_ch10_mesh_quality |
@@ -3017,8 +3337,18 @@ sections at @ref engine_manual_sect_2D_BOUNDARY_CONDITIONS,
 | `GROUNDWATER` | @ref hydrology_ref_ch9_mesh_groundwater |
 | `GW_ET` | @ref hydrology_ref_ch9_mesh_groundwater |
 | `DISPERSION` | @ref quality_ref_ch10_mesh_quality |
+| `WIND_STRESS` | §9.2.5, Table 9-7 |
+| `WIND_SPEED_SERIES` | §9.2.5, (9-47), (9-50) |
+| `WIND_DIRECTION_SERIES` | §9.2.5, (9-50) |
+| `WIND_SPEED_UNITS` | §9.2.5, (9-50) |
+| `WIND_DRAG` | §9.2.5, (9-48) |
+| `WIND_CD` | §9.2.5 |
+| `WIND_CD_MAX` | §9.2.5, (9-48) |
+| `WIND_MIN_DEPTH` | §9.2.5, (9-49) |
+| `WIND_AIR_DENSITY` | §9.2.5, (9-47) |
+| `WIND_WATER_DENSITY` | §9.2.5, (9-46) |
 
-*Table 9-5 The forty-two live `[2D_OPTIONS]` keys and the theory each
+*Table 9-5 The fifty-two live `[2D_OPTIONS]` keys and the theory each
 selects*
 
 ### 9.11.1 The computational backend {#hydraulics_ref_ch9_backend}
@@ -3030,14 +3360,16 @@ outright (a plugin that is not installed, or reports no usable device,
 falls back to `CPU` with a notice — never a hard failure). `AUTO`, the
 default, prefers a device plugin when one is installed and the mesh is
 above the device floor (`OPENSWMM_2D_MIN_PARALLEL_CELLS_DEVICE`, default
-10 000 cells), then the OpenMP plugin above its own, much higher floor
-(`OPENSWMM_2D_MIN_PARALLEL_CELLS`, default 50 000), else `CPU`. The
-`OPENSWMM_2D_BACKEND` environment variable overrides the option when set
-(the same precedence `OPENSWMM_FV_BACKEND` has over `FV_BACKEND`). The
-OpenMP floor is deliberately high — on a 25 000-cell coupled model the
-OpenMP plugin measured an order of magnitude *slower* than the built-in
-marcher, because the plugin pays a launch cost on every substep while the
-built-in path is already threaded. Whether a discrete GPU pays off is
+10 000 cells), else `CPU`; it selects the OpenMP plugin only from the
+cell count `OPENSWMM_2D_MIN_PARALLEL_CELLS` names, which has no default.
+The `OPENSWMM_2D_BACKEND` environment variable overrides the option when
+set (the same precedence `OPENSWMM_FV_BACKEND` has over `FV_BACKEND`).
+`AUTO` leaves the OpenMP plugin alone because it has measured slower than
+the built-in marcher at every size tried — an order of magnitude on a
+25 000-cell coupled model, and 1.4–1.9× at 80 000, 320 000 and
+1 280 000 cells on synthetic first-order meshes at 8 threads — since the
+plugin pays a launch cost on every substep while the built-in path is
+already threaded; `BACKEND OMP` still loads it. Whether a discrete GPU pays off is
 likewise problem-dependent (§9.7.3: every routing step is a host↔device
 round trip, and the junction-exchange and boundary passes run serially),
 so a model that measures slower on `AUTO` should pin `BACKEND CPU`.
@@ -3140,7 +3472,7 @@ flowchart TD
     G4 -- no --> G5[CPU marcher with a fallback notice]
     G3 -- yes --> G6{At least 10000 cells and a CUDA, HIP or SYCL plugin with a device}
     G6 -- yes --> GP
-    G6 -- no --> G7{At least 50000 cells and the OpenMP plugin}
+    G6 -- no --> G7{OPENSWMM_2D_MIN_PARALLEL_CELLS set, at least that many cells and the OpenMP plugin}
     G7 -- yes --> GP
     G7 -- no --> G8[CPU marcher, notice gives the cell count and the device floor]
 </pre>
@@ -3153,7 +3485,7 @@ flowchart TD
 
 *Figure 9-12 How a run chooses the compute backend of the 1D finite-volume solver and of the 2D marcher, and where each falls back to the CPU (rendered diagram)*
 
-<!-- source: src/engine/2d/solver/SurfaceSolverFactory.cpp:475-580 (makeSurfaceSolver: environment over option, capability refusal before any plugin, named backends, AUTO floors 10000 and 50000); src/engine/2d/solver/SurfaceCapabilities.hpp:31-84; src/engine/2d/SurfaceRouter2D.cpp:1338-1371; src/engine/hydraulics/fv/NetworkSolverFactory.cpp:433-470 (makeNetworkSolver: AUTO stays on the CPU); src/engine/hydraulics/Routing.cpp:1562-1596 (scope check after the plugin loads, structure clamp); src/engine/hydraulics/fv/ExplicitFvSolver.cpp:363-384 (deviceSupports), 583-584 (LTS and compaction off), 588-618 (per-advance fallback) -->
+<!-- source: src/engine/2d/solver/SurfaceSolverFactory.cpp:475-580 (makeSurfaceSolver: environment over option, capability refusal before any plugin, named backends, AUTO device floor 10000, OpenMP floor only from OPENSWMM_2D_MIN_PARALLEL_CELLS); src/engine/2d/solver/SurfaceCapabilities.hpp:31-84; src/engine/2d/SurfaceRouter2D.cpp:1338-1371; src/engine/hydraulics/fv/NetworkSolverFactory.cpp:433-470 (makeNetworkSolver: AUTO stays on the CPU); src/engine/hydraulics/Routing.cpp:1562-1596 (scope check after the plugin loads, structure clamp); src/engine/hydraulics/fv/ExplicitFvSolver.cpp:363-384 (deviceSupports), 583-584 (LTS and compaction off), 588-618 (per-advance fallback) -->
 
 ### 9.11.2 Retired keys
 
@@ -3210,8 +3542,12 @@ behaviour it once configured is now described.
   inlet models of §7.6 on the 1D side.
 - **Geometry is planimetric.** Areas, lengths and normals are computed
   in plan (§9.3).
-- **The mesh is fixed.** There is no adaptive refinement; adaptivity is
-  in time (§9.5.6), never in space. Mesh quality is the modeller's
+- **The mesh is never refined beyond its authored cells.** Under the
+  default `AMR OFF` it is fixed and adaptivity is in time (§9.5.6).
+  `[2D_OPTIONS] AMR DYNAMIC` coarsens it toward the base triangles of its
+  `[2D_REFINEMENT]` tree where the water is flat and refines it back toward
+  the authored mesh at the wet/dry front, so the authored cells are the
+  finest the run uses (Engine Manual, Chapter 2). Mesh quality is the modeller's
   responsibility, and it is not a cosmetic one: cell size enters the
   stable step through (9-4), so a handful of tiny cells at a coupling
   point can set the substep for the entire mesh — and under
@@ -3229,9 +3565,13 @@ behaviour it once configured is now described.
 - **Frozen 1D heads within a batch.** With `COUPLING_SYNC` > 0 the 1D
   heads a 2D advance sees are held for the batch. The error grows with
   the span.
-- **Hot start files do not carry 2D state.** Neither the native nor EPA
-  SWMM5 hot start format stores mesh water, aquifer columns, bed or soil heat,
-  or queued surface–groundwater exchange. When coupled mesh/ground heat is
+- **Hot start files carry only part of the 2D state.** The EPA SWMM5
+  format stores none of it. The native format stores the surface water
+  (volumes, heads, depths, face fluxes, infiltration state and species
+  masses, per authored cell under `AMR DYNAMIC`) and the 2D aquifer with
+  its species; FULL_SWE momentum starts at rest (Engine Manual, Chapter 3,
+  Hot Start Files). Neither stores bed or soil heat or queued
+  surface–groundwater exchange. When coupled mesh/ground heat is
   active, the engine refuses hot start save and restore so a partial restart
   cannot silently discard that state.
 - **Coupled thermal continuation uses an engine checkpoint.** The available
@@ -3250,6 +3590,23 @@ behaviour it once configured is now described.
   a freshly initialized matching engine and attached mesh session. Direct
   hydraulic-component checkpoint files do not include thermal state.
 
+- **Wind stress is uniform, depth-averaged and simple** (§9.2.5). From
+  the `[2D_OPTIONS]` series one wind acts on the whole mesh: right for a
+  bay or lake under synoptic weather, wrong for a hurricane, whose wind
+  field varies over a few kilometres (a per-cell field can be supplied
+  through `swmm_2d_force_wind_bulk`). The series must be a 10 m,
+  neutral-stability, over-water wind; land and shoreline anemometers read
+  low over open water and must be adjusted before use, and no sheltering
+  or fetch limit is applied near shore. The stress accelerates the whole
+  column, so the faster surface layer and the return flow at depth, and
+  with them the surface drift of floating material, are not represented.
+  Waves are absent: no wave setup, no radiation stress, no extra drag of
+  young steep waves. The stress uses the absolute wind, not the wind
+  relative to the moving water, the usual choice when currents are much
+  slower than the wind. There is no atmospheric pressure gradient
+  (inverse barometer), which storm surge needs. Other drag laws, such as
+  Large and Pond (1981), are not offered; `WIND_DRAG CONSTANT` can stand
+  in at a single speed.
 <!-- source: docs/manuals/reference/hydraulics/sections/Chapter9-TwoDimensional.md:1443-1471 (retained text); src/engine/2d/solver/ExplicitInertialSolver.cpp:89-114; src/engine/2d/solver/SurfaceSolverFactory.cpp:286-301; src/engine/2d/input/SectionHandlers2D.cpp:311-346 -->
 
 ## 9.13 References for this chapter
@@ -3324,12 +3681,20 @@ accurate, finite volume-based, integrated hydrologic modeling (FIHM)
 framework for simulation of surface and subsurface flow." *Vadose Zone
 Journal*, 8(4), 873–890.
 
+Large, W. G., and Pond, S. (1981). "Open ocean momentum flux
+measurements in moderate to strong winds." *Journal of Physical
+Oceanography*, 11(3), 324–336.
+
 Liang, Q., and Marche, F. (2009). "Numerical resolution of
 well-balanced shallow water equations with complex source terms."
 *Advances in Water Resources*, 32(6), 873–884.
 
 Perot, B. (2000). "Conservation properties of unstructured staggered
 mesh schemes." *Journal of Computational Physics*, 159(1), 58–89.
+
+Powell, M. D., Vickery, P. J., and Reinhold, T. A. (2003). "Reduced
+drag coefficient for high wind speeds in tropical cyclones." *Nature*,
+422, 279–283.
 
 Sanders, B. F., Schubert, J. E., and Gallegos, H. A. (2008). "Integral
 formulation of shallow-water equations with anisotropic porosity for
@@ -3350,5 +3715,8 @@ Flows*. Wiley, Chichester.
 Watson, D. F. (1981). "Computing the n-dimensional Delaunay tessellation
 with application to Voronoi polytopes." *The Computer Journal*, 24(2),
 167–172.
+
+Wu, J. (1982). "Wind-stress coefficients over sea surface from breeze
+to hurricane." *Journal of Geophysical Research*, 87(C12), 9704–9706.
 
 <!-- source: docs/manuals/reference/hydraulics/sections/Chapter9-TwoDimensional.md:1473-1540 (retained entries); new entries cited from src/engine/2d/solver/SweKernels.hpp:17-47 (Audusse, Toro, Liang and Marche), src/engine/2d/solver/DiffusiveKernels.hpp:17-39 (Hunter), src/engine/2d/solver/ExplicitInertialSolver.cpp:1790-1795,1859-1861 (Barth–Jespersen, SSP-RK2), src/engine/2d/solver/InertialKernels.hpp:277-292 (Stelling and Duinmeijer) -->

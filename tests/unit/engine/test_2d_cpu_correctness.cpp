@@ -817,6 +817,7 @@ TEST(Cpu2DCorrectness, Rk2EvaporationLedgerMatchesItsAveragedState) {
     auto o = options();
     o.momentum = Momentum2D::FULL_SWE;
     o.reconstruction_order = 2;
+    o.order2_time_scheme = 0; // the RK2 ledger this test checks
     std::fill(s.evap_rate.begin(), s.evap_rate.end(), .01);
     double initial = sum(s.volume);
     ExplicitInertialSolver solver;
@@ -1196,43 +1197,57 @@ TEST(Cpu2DCorrectness, SpeciesBudgetsSurviveChangingRainCouplingAndEvaporation) 
             }
 }
 
+// Uniform depth and velocity on a planar bed, one face pass of dt. Under RK2 the face traces
+// are the stage-begin reconstruction, so the discharge is h (u . n). Under HANCOCK the traces
+// are advanced half a step: the depth stays uniform (its flux divergence is zero) and the
+// velocity has gained the bed-slope acceleration -g grad z over dt / 2.
+double expectedPlanarDischarge(int scheme, double dt, double nx, double ny) {
+    const double a = scheme == 0 ? 0 : .5 * dt * inertial::kGravity;
+    return .5 * ((.2 - a * .04) * nx + (-.1 - a * .03) * ny);
+}
+
 TEST(Cpu2DCorrectness, SecondOrderSlopeReconstructionCarriesPhysicalMassFlux) {
     using A = ExplicitInertialSolverTestAccess;
-    for (bool quad : {false, true})
-        for (int threads : {1, 4}) {
-            auto m = grid(8, quad);
-            for (int i = 0; i < m.n_vertices(); ++i)
-                m.vz[i] = .04 * m.vx[i] + .03 * m.vy[i];
-            buildMeshTopology(m);
-            auto s = state(m, .5);
-            auto o = options(threads, 1);
-            o.momentum = Momentum2D::FULL_SWE;
-            o.reconstruction_order = 2;
-            for (int i = 0; i < m.n_cells(); ++i) {
-                m.tri_init_u.set(i, .2);
-                m.tri_init_v.set(i, -.1);
-                m.mannings_n[i] = 0;
+    for (int scheme : {0, 1})
+        for (bool quad : {false, true})
+            for (int threads : {1, 4}) {
+                auto m = grid(8, quad);
+                for (int i = 0; i < m.n_vertices(); ++i)
+                    m.vz[i] = .04 * m.vx[i] + .03 * m.vy[i];
+                buildMeshTopology(m);
+                auto s = state(m, .5);
+                auto o = options(threads, 1);
+                o.momentum = Momentum2D::FULL_SWE;
+                o.reconstruction_order = 2;
+                o.order2_time_scheme = scheme;
+                for (int i = 0; i < m.n_cells(); ++i) {
+                    m.tri_init_u.set(i, .2);
+                    m.tri_init_v.set(i, -.1);
+                    m.mannings_n[i] = 0;
+                }
+                ExplicitInertialSolver solver;
+                solver.initialize(m, s, o);
+                A::rebuild(solver);
+                A::fireSwe(solver, 1e-4);
+                const auto& ed = A::edges(solver);
+                int checked = 0;
+                for (int e : A::faces(solver)) {
+                    const int a = ed.cL[e], b = ed.cR[e];
+                    auto interior = [&](int c) {
+                        return m.tri_cx[c] > 2 && m.tri_cx[c] < 6 && m.tri_cy[c] > 2 &&
+                               m.tri_cy[c] < 6;
+                    };
+                    if (!interior(a) || !interior(b))
+                        continue;
+                    // Both reconstructed states have h=.5 and the same velocity.
+                    // A smooth bed slope must not lower the advected water depth.
+                    EXPECT_NEAR(A::discharge(solver, e),
+                                expectedPlanarDischarge(scheme, 1e-4, ed.nx[e], ed.ny[e]), 1e-13)
+                        << "scheme " << scheme;
+                    ++checked;
+                }
+                EXPECT_GT(checked, 10);
             }
-            ExplicitInertialSolver solver;
-            solver.initialize(m, s, o);
-            A::rebuild(solver);
-            A::fireSwe(solver, 1e-4);
-            const auto& ed = A::edges(solver);
-            int checked = 0;
-            for (int e : A::faces(solver)) {
-                const int a = ed.cL[e], b = ed.cR[e];
-                auto interior = [&](int c) {
-                    return m.tri_cx[c] > 2 && m.tri_cx[c] < 6 && m.tri_cy[c] > 2 && m.tri_cy[c] < 6;
-                };
-                if (!interior(a) || !interior(b))
-                    continue;
-                // Both reconstructed states have h=.5 and the same velocity.
-                // A smooth bed slope must not lower the advected water depth.
-                EXPECT_NEAR(A::discharge(solver, e), .5 * (.2 * ed.nx[e] - .1 * ed.ny[e]), 1e-13);
-                ++checked;
-            }
-            EXPECT_GT(checked, 10);
-        }
 }
 
 TEST(Cpu2DCorrectness, SecondOrderPlanarThackerRetainsRotationPhase) {
@@ -1404,52 +1419,56 @@ TEST(Cpu2DCorrectness, ReconstructedBedPressureUsesTheCellToFaceDepthIntegral) {
 
 TEST(Cpu2DCorrectness, SecondOrderShorelineKeepsConnectedWetFaceAccuracy) {
     using A = ExplicitInertialSolverTestAccess;
-    for (bool quad : {false, true})
-        for (int threads : {1, 4}) {
-            auto m = grid(8, quad);
-            for (int i = 0; i < m.n_vertices(); ++i)
-                m.vz[i] = .04 * m.vx[i] + .03 * m.vy[i];
-            buildMeshTopology(m);
-            auto s = state(m, 0);
-            auto o = options(threads, 1);
-            o.momentum = Momentum2D::FULL_SWE;
-            o.reconstruction_order = 2;
-            for (int i = 0; i < m.n_cells(); ++i) {
-                s.volume[i] = m.tri_cx[i] < 4 ? .5 * m.tri_area[i] : 0;
-                m.tri_init_u.set(i, .2);
-                m.tri_init_v.set(i, -.1);
-                m.mannings_n[i] = 0;
-            }
-            ExplicitInertialSolver solver;
-            solver.initialize(m, s, o);
-            A::rebuild(solver);
-            A::fireSwe(solver, 1e-4);
-            const auto& ed = A::edges(solver);
-            int checked = 0;
-            auto shore = [&](int c) {
-                for (int p = ed.cell_ptr[c]; p < ed.cell_ptr[c + 1]; ++p) {
-                    const int e = ed.cell_edge[p], j = ed.cL[e] == c ? ed.cR[e] : ed.cL[e];
-                    if (s.depth[j] == 0)
-                        return true;
+    for (int scheme : {0, 1})
+        for (bool quad : {false, true})
+            for (int threads : {1, 4}) {
+                auto m = grid(8, quad);
+                for (int i = 0; i < m.n_vertices(); ++i)
+                    m.vz[i] = .04 * m.vx[i] + .03 * m.vy[i];
+                buildMeshTopology(m);
+                auto s = state(m, 0);
+                auto o = options(threads, 1);
+                o.momentum = Momentum2D::FULL_SWE;
+                o.reconstruction_order = 2;
+                o.order2_time_scheme = scheme;
+                for (int i = 0; i < m.n_cells(); ++i) {
+                    s.volume[i] = m.tri_cx[i] < 4 ? .5 * m.tri_area[i] : 0;
+                    m.tri_init_u.set(i, .2);
+                    m.tri_init_v.set(i, -.1);
+                    m.mannings_n[i] = 0;
                 }
-                return false;
-            };
-            auto interior = [&](int c) {
-                return m.tri_cx[c] > 1 && m.tri_cx[c] < 7 && m.tri_cy[c] > 1 && m.tri_cy[c] < 7;
-            };
-            for (int e : A::faces(solver)) {
-                const int a = ed.cL[e], b = ed.cR[e];
-                if (!interior(a) || !interior(b) || s.depth[a] == 0 || s.depth[b] == 0)
-                    continue;
-                if (!shore(a) && !shore(b))
-                    continue;
-                // The dry neighbor must not suppress a linear, fully wet face
-                // reconstruction when two independent wet directions remain.
-                EXPECT_NEAR(A::discharge(solver, e), .5 * (.2 * ed.nx[e] - .1 * ed.ny[e]), 1e-13);
-                ++checked;
+                ExplicitInertialSolver solver;
+                solver.initialize(m, s, o);
+                A::rebuild(solver);
+                A::fireSwe(solver, 1e-4);
+                const auto& ed = A::edges(solver);
+                int checked = 0;
+                auto shore = [&](int c) {
+                    for (int p = ed.cell_ptr[c]; p < ed.cell_ptr[c + 1]; ++p) {
+                        const int e = ed.cell_edge[p], j = ed.cL[e] == c ? ed.cR[e] : ed.cL[e];
+                        if (s.depth[j] == 0)
+                            return true;
+                    }
+                    return false;
+                };
+                auto interior = [&](int c) {
+                    return m.tri_cx[c] > 1 && m.tri_cx[c] < 7 && m.tri_cy[c] > 1 && m.tri_cy[c] < 7;
+                };
+                for (int e : A::faces(solver)) {
+                    const int a = ed.cL[e], b = ed.cR[e];
+                    if (!interior(a) || !interior(b) || s.depth[a] == 0 || s.depth[b] == 0)
+                        continue;
+                    if (!shore(a) && !shore(b))
+                        continue;
+                    // The dry neighbor must not suppress a linear, fully wet face
+                    // reconstruction when two independent wet directions remain.
+                    EXPECT_NEAR(A::discharge(solver, e),
+                                expectedPlanarDischarge(scheme, 1e-4, ed.nx[e], ed.ny[e]), 1e-13)
+                        << "scheme " << scheme;
+                    ++checked;
+                }
+                EXPECT_GT(checked, 3);
             }
-            EXPECT_GT(checked, 3);
-        }
 }
 
 // Shared fixture definitions are embedded verbatim in the normal unit source.

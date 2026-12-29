@@ -1,0 +1,42 @@
+[TITLE]
+Outfalls whose stage comes from a table; the series come before the curves.
+
+[OPTIONS]
+FLOW_UNITS           CMS
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+END_DATE             01/01/2020
+END_TIME             02:00:00
+REPORT_STEP          00:15:00
+ROUTING_STEP         0:00:30
+
+[JUNCTIONS]
+J1  10.0  5  0  0  0
+J2  10.0  5  0  0  0
+
+[OUTFALLS]
+O1  8.0  TIDAL       TIDE   YES
+O2  8.0  TIMESERIES  STAGE  NO
+
+[CONDUITS]
+C1  J1  O1  100  0.013  0  0  0  0
+C2  J2  O2  100  0.013  0  0  0  0
+
+[XSECTIONS]
+C1  CIRCULAR  1  0  0  0  1
+C2  CIRCULAR  1  0  0  0  1
+
+[INFLOWS]
+J1  FLOW  INFLOW  FLOW  1.0  1.0
+
+[TIMESERIES]
+INFLOW  0:00  0.0
+INFLOW  1:00  0.2
+STAGE   0:00  8.1
+STAGE   2:00  8.6
+
+[CURVES]
+TIDE  TIDAL  0   8.2
+TIDE         12  9.0
+TIDE         24  8.2

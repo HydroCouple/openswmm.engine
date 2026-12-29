@@ -23,8 +23,8 @@
  *      reopened deck resolves them, and the C API reads them through the
  *      surface-species index (n_pollutants + m); a [LOADINGS] X row is
  *      applied as initial buildup.
- *   f. UnknownConstituentWarnsAndRuns — a row naming neither a pollutant nor
- *      a species produces one warning and the run proceeds.
+ *   f. UnknownConstituentIsAnErrorAtItsRow — a row naming neither a pollutant
+ *      nor a species is legacy's ERROR 209 at that row, and the open fails.
  *   g. MsxOnlyDeckBuildsUpAndWashesOff — no [POLLUTANTS] at all.
  *
  * Artefacts: the decks/results this test writes land in the working
@@ -41,6 +41,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -484,21 +485,23 @@ TEST(MsxBuildupWashoff, RoundTripThroughWriterAndCApi) {
 }
 
 // ---------------------------------------------------------------------------
-// f. Unknown constituent: one warning, run proceeds; MSX store inactive.
+// f. Unknown constituent: neither a pollutant nor a species is legacy's
+//    ERROR 209 at its row (benchmarks #10); it was a warning and the run went
+//    on.
 // ---------------------------------------------------------------------------
-TEST(MsxBuildupWashoff, UnknownConstituentWarnsAndRuns) {
+TEST(MsxBuildupWashoff, UnknownConstituentIsAnErrorAtItsRow) {
     write("_bw_f.rxn", rxn_inert());
     DeckRun r =
         run("_bw_f", deck("", std::string(kPollut) + bw({"TSS", "NOPE"}), pc("_bw_f.rxn")), false);
-    ASSERT_TRUE(r.ok);
-    int hits = 0;
-    for (const auto& w : r.warnings)
-        if (w.find("NOPE") != std::string::npos &&
-            w.find("neither a pollutant") != std::string::npos)
-            ++hits;
-    EXPECT_EQ(hits, 2) << "one warning per row ([BUILDUP], [WASHOFF])";
-    EXPECT_FALSE(cpp(r.e).context().reactions.surface.active());
+    EXPECT_FALSE(r.ok);
     close(r);
+    std::ifstream in("_bw_f.rpt");
+    const std::string rpt{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    int hits = 0;
+    for (auto at = rpt.find("ERROR 209: undefined object NOPE"); at != std::string::npos;
+         at = rpt.find("ERROR 209: undefined object NOPE", at + 1))
+        ++hits;
+    EXPECT_EQ(hits, 2) << "one per row ([BUILDUP], [WASHOFF])\n" << rpt;
 }
 
 // ---------------------------------------------------------------------------
@@ -938,6 +941,42 @@ TEST(MsxSurfaceTwin, LidRemovalsRoundTripThroughTheWriter) {
     EXPECT_DOUBLE_EQ(ms.lid_rmvl[0], 0.40);
     swmm_engine_close(e2);
     swmm_engine_destroy(e2);
+}
+
+// A REMOVALS name that is neither a pollutant nor a reaction species is ERROR 209 at its row when
+// the model opens, as legacy's for a name that is no pollutant (benchmarks #10, owner 2026-12-13);
+// it warned and was ignored. A lenient open lists it and keeps the row.
+TEST(MsxSurfaceTwin, LidRemovalNamingNoSpeciesFailsTheOpen) {
+    TwinOpts o;
+    o.lid_controls = kFlowingBioRetention;
+    o.lid_extra = "BC2  REMOVALS  TSS  30  X  40  NOSPEC  20\n";
+    o.lid_usage = "S1  BC2  1  4000  50  100  100  0  *  J1\n";
+    write("_tw_rm_bad.rxn", rxn_inert());
+    const std::string deck = twinDeck(o) + "\n[PROCESS_COMPONENTS]\n" + pc("_tw_rm_bad.rxn") +
+                             "\n\n[REPORT]\nINPUT NO\n";
+    write("_tw_rm_bad.inp", deck);
+    const std::string row = "BC2  REMOVALS  TSS  30  X  40  NOSPEC  20";
+    const auto line =
+        std::count(deck.begin(), deck.begin() + static_cast<std::ptrdiff_t>(deck.find(row)), '\n') +
+        1;
+    for (const int lenient : {0, 1}) {
+        SWMM_Engine e = swmm_engine_create();
+        swmm_engine_set_lenient_open(e, lenient);
+        const int rc =
+            swmm_engine_open(e, "_tw_rm_bad.inp", "_tw_rm_bad.rpt", "_tw_rm_bad.out", nullptr);
+        EXPECT_EQ(rc == SWMM_OK, lenient == 1);
+        swmm_engine_close(e);
+        swmm_engine_destroy(e);
+        std::ifstream f("_tw_rm_bad.rpt");
+        std::stringstream ss;
+        ss << f.rdbuf();
+        const std::string rpt = ss.str();
+        EXPECT_NE(rpt.find("ERROR 209: undefined object NOSPEC. at line " + std::to_string(line) +
+                           " of [LID_CONTROLS] section:"),
+                  std::string::npos)
+            << rpt;
+        EXPECT_EQ(rpt.find("neither a pollutant nor a reaction species"), std::string::npos) << rpt;
+    }
 }
 
 // S3 parity: a pollutant's LID REMOVALS row read before [POLLUTANTS] (the

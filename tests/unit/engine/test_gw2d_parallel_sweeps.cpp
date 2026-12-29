@@ -19,6 +19,7 @@
 #include "2d/data/SurfaceStateData.hpp"
 #include "2d/data/SolverOptions2D.hpp"
 #include "core/CompletedSourceArchive.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -134,7 +135,7 @@ struct SweepRig {
     SubsurfaceConfig cfg;
     SubsurfaceSolver gw;
 
-    explicit SweepRig(int threads, GwClosure closure, bool mixed) {
+    explicit SweepRig(int threads, GwClosure closure, bool mixed, bool independent = false) {
         mesh = gridMesh(kNx, kNy, 1., 10., true);
         edges.build(mesh);
         surf.resize(mesh.n_triangles(), mesh.n_vertices());
@@ -144,6 +145,7 @@ struct SweepRig {
         cfg.options.closure = closure;
         cfg.options.force_closed_form = true;
         cfg.options.gw_et = "NONE";
+        cfg.options.independent_clock = independent;
         GwAquiferRow row;
         row.Ks = 1.e-3;
         row.zs = 4;
@@ -236,6 +238,76 @@ TEST(Gw2DParallelSweeps, CellSweepMatchesSerialAcrossClosuresAndSoils) {
             csv << "ledger," << s.led_recharge << "," << s.led_lateral << "," << s.led_node << ","
                 << s.led_dunne << "," << s.led_infil_in << "\n";
         }
+    }
+}
+
+TEST(Gw2DParallelSweeps, IndependentClockCellSweepMatchesSerial) {
+    for (int threads : {2, 4, 8}) {
+        SCOPED_TRACE("threads=" + std::to_string(threads));
+        SweepRig serial(1, GwClosure::SIGMA, true, true),
+            parallel(threads, GwClosure::SIGMA, true, true);
+        for (auto* rig : {&serial, &parallel})
+            rig->gw.prepareClock();
+        for (int step = 1; step <= 16; ++step) {
+            const double end = step * .5;
+            for (auto* rig : {&serial, &parallel}) {
+                auto& gw = rig->gw;
+                gw.setProducerEnd(end);
+                for (int i = 0; i < SweepRig::kCells; ++i) {
+                    if ((i + step) % 3 == 0)
+                        gw.acceptSurfaceInfiltration(i, 1e-5 * (1 + i % 7), true);
+                    if ((i + step) % 5 == 0)
+                        gw.bookLinkSeepage(i, i % 2 ? 1e-6 : -1e-6);
+                }
+                gw.advanceClock(end, rig->surf, false);
+            }
+            expectSameState(serial.gw.state(), parallel.gw.state(), serial.surf, parallel.surf);
+            const auto &a = *serial.gw.clockState(), &b = *parallel.gw.clockState();
+            EXPECT_EQ(a.firings, b.firings);
+            EXPECT_EQ(a.budget_firings, b.budget_firings);
+            EXPECT_EQ(a.excess_in, b.excess_in);
+            EXPECT_EQ(a.excess_out, b.excess_out);
+            EXPECT_EQ(a.budget_exceedance, b.budget_exceedance);
+            EXPECT_EQ(a.subcycles, b.subcycles);
+            EXPECT_EQ(a.elapsed, b.elapsed);
+            EXPECT_EQ(a.maximum, b.maximum);
+            EXPECT_EQ(a.max_return_depth, b.max_return_depth);
+            EXPECT_EQ(a.pending_slots, b.pending_slots);
+            EXPECT_EQ(checkpointBytes(serial.gw), checkpointBytes(parallel.gw)) << "step " << step;
+        }
+        EXPECT_GT(serial.gw.clockState()->firings[int(GwClosure::SIGMA)], 0u);
+        EXPECT_EQ(serial.gw.parallelCellSweeps(), 0);
+        EXPECT_EQ(serial.gw.parallelBudgetScans(), 0);
+        if (SubsurfaceSolver::parallelCellSweepAvailable()) {
+            EXPECT_GT(parallel.gw.parallelCellSweeps(), 0);
+            EXPECT_GT(parallel.gw.parallelBudgetScans(), 0);
+        }
+        saveBytes("clock_sweep_" + std::to_string(threads) + ".chk", checkpointBytes(parallel.gw));
+    }
+}
+
+TEST(Gw2DParallelSweeps, BookingPublishesTheRoomLeftAfterIt) {
+    for (bool independent : {false, true}) {
+        SCOPED_TRACE(independent ? "independent" : "shared");
+        SweepRig rig(1, GwClosure::SIGMA, true, independent);
+        auto& gw = rig.gw;
+        if (independent)
+            gw.prepareClock();
+        gw.fireGwFaces(0, 1.); // pending lateral inflow on both sides of the grid's faces
+        int limited = 0;
+        for (int round = 0; round < 3; ++round)
+            for (int i = 0; i < SweepRig::kCells; ++i) {
+                gw.setProducerEnd(1. + round);
+                if (i % 5 == 0)
+                    gw.bookLinkSeepage(i, 1e-6);
+                const double room = gw.infiltrationHeadroom(i);
+                const double requested = i % 4 ? 1e-5 : 1e3; // the large one fills the cell
+                const double taken = gw.acceptSurfaceInfiltration(i, requested, true);
+                EXPECT_EQ(taken, std::min(requested, room)) << i;
+                EXPECT_EQ(gw.state().infil_remaining[i], gw.infiltrationHeadroom(i)) << i;
+                limited += taken < requested;
+            }
+        EXPECT_GT(limited, 0);
     }
 }
 

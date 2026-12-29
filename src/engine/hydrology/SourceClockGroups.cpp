@@ -99,6 +99,9 @@ std::string SourceClockGroups::initialize(const SimulationContext& ctx,
             const int p = ctx.subcatches.snowpack[sc];
             if (p < 0 || p >= int(ctx.snowpacks.removal.size()) || ctx.snowpacks.removal[p][5] <= 0)
                 continue;
+            // A transfer with no subcatchment named moves no snow: there is no pair to join.
+            if (ctx.snowpacks.removal_subcatch[p].empty())
+                continue;
             const int dest = ctx.subcatch_names.find(ctx.snowpacks.removal_subcatch[p]);
             if (dest < 0 || dest >= n)
                 return "Unresolved snow plowing destination.";
@@ -307,7 +310,8 @@ std::string SourceClockGroups::stage(int group, double end, double completed_thr
             pet = p > 0 ? evap_values_[p - 1] : 0.0;
             f.end = next(evap_times_, t, f.end);
         }
-        pet = forcing_.effective_climate_evap(pet + adjust_evap_[m]);
+        // The adjusted rate is floored at zero as in the climate step (#292).
+        pet = forcing_.effective_climate_evap(std::max(0.0, pet + adjust_evap_[m]));
         for (int sc : g.subcatches) {
             double rain = 0.0;
             const int gi = source_gage_[sc];

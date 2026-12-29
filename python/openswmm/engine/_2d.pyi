@@ -60,6 +60,19 @@ class InitialQuality2D(NamedTuple):
     species: str
     conc: float
 
+class HoleCells2D(NamedTuple):
+    """The cells around the mesh hole holding one outline.
+
+    C{hole} is equal for outlines in one hole, -1 for an outline in no hole
+    and -2 for one with no usable shape; C{cells} is empty for both.
+    """
+
+    hole: int
+    perimeter: float
+    cells: npt.NDArray[np.intc]
+    fractions: npt.NDArray[np.float64]
+
+
 class BoundaryQuality2D(NamedTuple):
     cell: int
     edge: int
@@ -94,6 +107,7 @@ class Surface2D:
     def replace_surface_owners(self, rows: Sequence[int], expected_token: str) -> None: ...
     def get_rain_volume_bulk(self) -> np.ndarray: ...
     def get_coupling_volume_bulk(self) -> np.ndarray: ...
+    def get_node_spill_withheld_bulk(self) -> np.ndarray: ...
     def rainfall_weights(self, cell: int) -> tuple[int, np.ndarray, np.ndarray]: ...
     @staticmethod
     def output_variables() -> tuple[str, ...]: ...
@@ -455,6 +469,37 @@ class Surface2D:
         are untouched."""
         ...
 
+    def set_subcatch_cells(
+        self,
+        subcatch: int | str,
+        cells: Sequence[int] | npt.NDArray[np.intc] | None = None,
+        fractions: Sequence[float] | npt.NDArray[np.float64] | None = None,
+    ) -> None:
+        """Send a subcatchment's runoff straight to mesh cells, replacing its outlet."""
+        ...
+
+    def clear_subcatch_cells(self, subcatch: int | str) -> None:
+        """Stop a subcatchment delivering to cells; it is left with no outlet."""
+        ...
+
+    def get_subcatch_cells(self, subcatch: int | str) -> list[tuple[int, float]] | None:
+        """C{None} when it does not deliver to cells, C{[]} for the automatic row, else the rows."""
+        ...
+
+    def subcatch_cell_rows(self) -> list[tuple[int, int | None, float]]:
+        """Every subcatchment's cell rows in one call: C{(subcatchment, cell or None, fraction)}."""
+        ...
+
+    @staticmethod
+    def hole_cells(
+        x: npt.ArrayLike,
+        y: npt.ArrayLike,
+        cells: npt.ArrayLike,
+        outlines: Sequence[npt.ArrayLike],
+    ) -> list[HoleCells2D]:
+        """The cells an automatic row would give each outline, on any mesh."""
+        ...
+
     @property
     def triangle_coupling_rows(self) -> int:
         """Number of authored node->cell coupling rows."""
@@ -511,6 +556,20 @@ class Surface2D:
     # Every bulk getter in this section releases the GIL for the C call.
     # ====================================================================
 
+    def refinement_rows(self) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32]]:
+        """The mesh's [2D_REFINEMENT] rows: base (n_base, 3) vertex ids and split
+        (n_split, 4) rows of node, M12, M23, M31; both empty without a tree."""
+        ...
+
+    def set_refinement(self, base: npt.ArrayLike, split: npt.ArrayLike) -> None:
+        """Replace the [2D_REFINEMENT] rows; an empty base clears the tree."""
+        ...
+
+    def refinement_check(self) -> tuple[bool, str]:
+        """Attach the rows and compare their closure to the cells, as initialize
+        does: (valid, why), why empty when valid."""
+        ...
+
     def get_depths(self) -> npt.NDArray[np.float64]:
         """Return depths for all triangles as a NumPy array. GIL is
         released during the C call.
@@ -541,6 +600,13 @@ class Surface2D:
         reconstruction. Dry cells return zero; indeterminate wet cells retain
         paired NaNs. Refreshing does not advance hydraulics and releases the
         GIL. Requires an initialized surface; stale views are rejected.
+        """
+        ...
+
+    def get_wind_stress(self) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+        """Per-cell kinematic wind stress (kx, ky) in m²/s², mesh x/y frame,
+        after the drag law and before the depth ramp, from the last routed
+        step. Zeros when WIND_STRESS is off.
         """
         ...
 
@@ -845,6 +911,34 @@ class Surface2D:
             single step.
         @type persist: L{ForcingPersist}
         @raise EngineError: If the C API rejects the forcing.
+        """
+        ...
+
+    def force_rainfall_bulk(
+        self,
+        values: npt.ArrayLike,
+        cells: npt.ArrayLike | None = ...,
+        *,
+        mode: SurfaceForcingMode = ...,
+        persist: ForcingPersist = ...,
+    ) -> None:
+        """Force rainfall (m/s) on every triangle, or on the listed C{cells},
+        in one call. A refused call changes nothing.
+        """
+        ...
+
+    def force_wind_bulk(
+        self,
+        u10: npt.ArrayLike,
+        v10: npt.ArrayLike,
+        cells: npt.ArrayLike | None = ...,
+        *,
+        mode: SurfaceForcingMode = ...,
+        persist: ForcingPersist = ...,
+    ) -> None:
+        """Force the 10 m wind (m/s, toward mesh +x and +y) on every cell, or
+        on the listed C{cells}, in one call. Needs ``WIND_STRESS YES``. A
+        refused call changes nothing.
         """
         ...
 
@@ -1274,6 +1368,11 @@ class Surface2D:
     # ====================================================================
 
     @property
+    def rainfall_tags(self) -> Rainfall2DTags:
+        """``surface2d.rainfall_tags`` — region tag → L{Rainfall2DRow} mapping."""
+        ...
+
+    @property
     def infiltration(self) -> "Infiltration2DView":
         """``surface2d.infiltration`` — the per-cell infiltration sub-view.
 
@@ -1301,6 +1400,33 @@ class Infil2DCell(NamedTuple):
 
     row: Infil2DRow
     is_override: bool
+
+
+class Rainfall2DRow(NamedTuple):
+    """One C{[2D_RAINFALL]} row: a rain gage index and a factor on its rainfall."""
+
+    gage: int
+    factor: float = ...
+
+
+class Rainfall2DTags(MutableMapping[str, Rainfall2DRow]):
+    """``surface2d.rainfall_tags`` — region tag → L{Rainfall2DRow} mapping.
+
+    Mirrors C{[2D_RAINFALL]}. Cells without a row follow C{RAINFALL_MODE}.
+    """
+
+    def __init__(self, owner: Solver | ModelBuilder | int) -> None: ...
+    def __len__(self) -> int: ...
+    def __iter__(self) -> Iterator[str]: ...
+    def __getitem__(self, key: str) -> Rainfall2DRow: ...
+    def __setitem__(
+        self,
+        key: str,
+        value: Rainfall2DRow | tuple[int | str, float] | Mapping[str, Any],
+    ) -> None:
+        """Set the row of a tag. The gage is an index or a gage ID; a mapping may omit C{factor}."""
+        ...
+    def __delitem__(self, key: str) -> None: ...
 
 
 class Infil2DDefaults(MutableMapping[str, Infil2DRow]):
@@ -1375,4 +1501,73 @@ class Infiltration2DView:
     @property
     def total_volume(self) -> float:
         """Cumulative 2D infiltration loss (m³) — the C{infil_out} row."""
+        ...
+
+
+class ForestNode(NamedTuple):
+    v1: int
+    v2: int
+    v3: int
+    level: int
+    is_leaf: bool
+
+
+class ForestClosure(NamedTuple):
+    x: npt.NDArray[np.float64]
+    y: npt.NDArray[np.float64]
+    z: npt.NDArray[np.float64]
+    triangles: npt.NDArray[np.int32]
+    node: npt.NDArray[np.int32]
+    level: npt.NDArray[np.int32]
+    green: npt.NDArray[np.int32]
+
+
+class RefinementForest:
+    """A red-green refinement forest over a base triangle mesh: the tool a mesher
+    builds a [2D_REFINEMENT] tree with. Standalone; no engine needed."""
+
+    def __init__(self, x: npt.ArrayLike, y: npt.ArrayLike, z: npt.ArrayLike,
+                 triangles: npt.ArrayLike) -> None: ...
+
+    @property
+    def vertex_count(self) -> int: ...
+
+    @property
+    def node_count(self) -> int: ...
+
+    @property
+    def leaf_count(self) -> int: ...
+
+    def leaves(self) -> npt.NDArray[np.int32]:
+        """The red leaves' node ids in leaf order."""
+        ...
+
+    def node(self, node: int) -> ForestNode: ...
+
+    def refine(self, nodes: npt.ArrayLike) -> int:
+        """Split the listed leaves red, with balance and closure; the number of red splits."""
+        ...
+
+    def vertex(self, vertex: int) -> tuple[float, float, float]: ...
+
+    def vertices(self) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.float64]]: ...
+
+    def set_vertex_z(self, vertex: int, z: float) -> None: ...
+
+    def set_vertex_z_bulk(self, vertices: npt.ArrayLike, z: npt.ArrayLike) -> None: ...
+
+    def terrain_error(self, node: int) -> float:
+        """The terrain a node hides: largest midpoint distance to its corner plane."""
+        ...
+
+    def closure(self) -> ForestClosure:
+        """The conforming closure: the mesh to write."""
+        ...
+
+    def rows(self) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32]]:
+        """The [2D_REFINEMENT] rows, numbered as the closure is."""
+        ...
+
+    def section(self) -> str:
+        """The [2D_REFINEMENT] section text."""
         ...

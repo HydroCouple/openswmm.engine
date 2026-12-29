@@ -76,6 +76,10 @@ void GWSoA::resize(int n) {
 
     gw_flow.assign(un, 0.0);
     upper_evap.assign(un, 0.0);
+    step_upper_evap.assign(un, 0.0);
+    step_lower_evap.assign(un, 0.0);
+    step_deep_loss.assign(un, 0.0);
+    step_lateral.assign(un, 0.0);
     lower_evap.assign(un, 0.0);
     deep_loss.assign(un, 0.0);
     max_infil_vol.assign(un, 0.0);
@@ -271,6 +275,14 @@ static void getDxDt(GWContext& c, double /*t*/, const double* x, double* dxdt) {
     // dH/dt = (UpperPerc - DeepLoss - LowerEvap - GWFlow) / (φ - θ)
     double denom = c.porosity - theta_val;
     dxdt[1] = (denom > 0.0) ? (c.upper_perc - c.deep_loss - c.lower_evap - c.gw_flow) / denom : 0.0;
+
+    // Passive components (#274): the fluxes the step removes, integrated with
+    // the state so the ledger books what the integration used, not the rates
+    // at the end state.
+    dxdt[2] = c.upper_evap;
+    dxdt[3] = c.lower_evap;
+    dxdt[4] = c.deep_loss;
+    dxdt[5] = c.gw_flow;
 }
 
 // ============================================================================
@@ -388,12 +400,19 @@ void GWSolver::execute(SimulationContext& ctx, double dt, double max_evap, const
         c.max_gw_flow_neg = -std::min(gw_capacity_neg, node_flow);
 
         // --- Integrate ODEs via RKF45 ---
-        double x[2] = {theta_0, lower_d_0};
+        // x[2..5] accumulate upper evaporation, lower evaporation, deep loss and
+        // lateral flow (ft) as passive components: they never steer the step,
+        // so theta and the lower depth are what a 2-component system gives.
+        double x[6] = {theta_0, lower_d_0, 0.0, 0.0, 0.0, 0.0};
 
         // Legacy ignores ODE return code; match that behavior
         ode::integrateCallable(
-            x, 2, 0.0, dt, GWTOL, dt,
+            x, 6, 2, 0.0, dt, GWTOL, dt,
             [&c](double t, const double* y, double* dydx) { getDxDt(c, t, y, dydx); });
+        soa_.step_upper_evap[ui] = x[2];
+        soa_.step_lower_evap[ui] = x[3];
+        soa_.step_deep_loss[ui] = x[4];
+        soa_.step_lateral[ui] = x[5];
 
         // --- Bound state variables (matching legacy) ---
         x[0] = std::max(x[0], c.wilt_point);
@@ -457,11 +476,14 @@ void GWSolver::execute(SimulationContext& ctx, double dt, double max_evap, const
         double ft2sec = area * dt;
 
         mb.gw_infil += infil_rate[i] * ft2sec;
-        mb.gw_upper_evap += soa_.upper_evap[ui] * ft2sec;
-        mb.gw_lower_evap += soa_.lower_evap[ui] * ft2sec;
-        mb.gw_lower_perc += soa_.deep_loss[ui] * ft2sec;
-        // Trapezoidal averaging of GW flow (matching legacy)
-        mb.gw_lateral_flow += 0.5 * (soa_.old_flow[ui] + soa_.gw_flow[ui]) * ft2sec;
+        // The step's integrated fluxes (ft over the step), not the end-state
+        // rates: EPA SWMM 5.2.4 booked the latter and the trapezoid of the
+        // old and new lateral flow, which over a 1 h dry step left 6 % of the
+        // groundwater budget unaccounted for (#274).
+        mb.gw_upper_evap += soa_.step_upper_evap[ui] * area;
+        mb.gw_lower_evap += soa_.step_lower_evap[ui] * area;
+        mb.gw_lower_perc += soa_.step_deep_loss[ui] * area;
+        mb.gw_lateral_flow += soa_.step_lateral[ui] * area;
     }
 }
 

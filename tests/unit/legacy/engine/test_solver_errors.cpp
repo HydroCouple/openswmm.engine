@@ -31,6 +31,7 @@
 #include <cstring>
 #include <fstream>
 #include <sstream>
+#include <string>
 
 #include "openswmm_solver.h"
 
@@ -282,4 +283,86 @@ TEST(SolverTransectErrors, ZeroChannelManningIsError227) {
     std::remove(inpPath.c_str());
     std::remove(rptPath.c_str());
     std::remove(outPath.c_str());
+}
+
+// ---------------------------------------------------------------------------
+// Input check (#291, SWMM 5 Lean finding 12): a rooftop disconnection with a
+// surface roughness of 0 can neither drain nor overflow. lid_validate reports
+// ERROR 185 naming the LID; the fixtures are shared with the 6.0 sentinel test.
+// ---------------------------------------------------------------------------
+static bool reportHasLine(const char* rpt, const char* needle) {
+    std::ifstream in(rpt);
+    std::string line;
+    while (std::getline(in, line))
+        if (line.find(needle) != std::string::npos)
+            return true;
+    return false;
+}
+
+TEST(SolverLidInputErrors, RoofDisconnectionRoughnessZeroIs185) {
+    EXPECT_NE(swmm_run("../../../engine/data/sentinel_lid_roof_rough0.inp",
+                       "../../../engine/data/_sentinel_lid_roof_rough0_legacy.rpt",
+                       "../../../engine/data/_sentinel_lid_roof_rough0_legacy.out"),
+              0);
+    EXPECT_TRUE(reportHasLine("../../../engine/data/_sentinel_lid_roof_rough0_legacy.rpt",
+                              "ERROR 185: invalid parameter value for LID RD1"));
+}
+
+TEST(SolverLidInputErrors, RoofDisconnectionWithRoughnessDrains) {
+    EXPECT_EQ(swmm_run("../../../engine/data/sentinel_lid_roof_rough01.inp",
+                       "../../../engine/data/_sentinel_lid_roof_rough01_legacy.rpt",
+                       "../../../engine/data/_sentinel_lid_roof_rough01_legacy.out"),
+              0);
+}
+
+// ---------------------------------------------------------------------------
+// #293 (SWMM 5 Lean finding 27): a unit hydrograph with K < 0 puts its base
+// time before its peak and loses -K of the unit volume; it is refused as an
+// invalid time base. K = 0 keeps the volume and runs. Decks shared with the
+// 6.0 sentinel tests.
+// ---------------------------------------------------------------------------
+TEST(SolverRdiiInputErrors, UnitHydrographWithNegativeKIs151) {
+    EXPECT_NE(swmm_run("../../../engine/data/sentinel_rdii_k_negative.inp",
+                       "../../../engine/data/_sentinel_rdii_k_negative_legacy.rpt",
+                       "../../../engine/data/_sentinel_rdii_k_negative_legacy.out"),
+              0);
+    EXPECT_TRUE(reportHasLine("../../../engine/data/_sentinel_rdii_k_negative_legacy.rpt",
+                              "ERROR 151: a Unit Hydrograph in set UH1 has invalid time base"));
+}
+
+TEST(SolverRdiiInputErrors, UnitHydrographWithZeroKRuns) {
+    EXPECT_EQ(swmm_run("../../../engine/data/sentinel_rdii_k_zero.inp",
+                       "../../../engine/data/_sentinel_rdii_k_zero_legacy.rpt",
+                       "../../../engine/data/_sentinel_rdii_k_zero_legacy.out"),
+              0);
+}
+
+// ============================================================
+// An [OPTIONS] error in a deck whose [CONTROLS] has an EXPRESSION
+// ============================================================
+
+// The first input pass counts control expressions, and they are created only after it succeeds.
+// An [OPTIONS] error ends that pass, and swmm_close then walked the counted expressions through
+// an array that was never created (SIGSEGV in controls_delete), with nothing in the report.
+TEST(SolverInputErrors, OptionsErrorWithControlExpressionIsReported) {
+    const char* inp = "./_options_error_expression.inp";
+    const char* rpt = "./_options_error_expression.rpt";
+    {
+        std::ofstream f(inp);
+        f << "[OPTIONS]\nFLOW_UNITS  abc\n\n"
+          << "[JUNCTIONS]\nJ1  100  10\n\n"
+          << "[OUTFALLS]\nO1  90  FREE\n\n"
+          << "[CONDUITS]\nC1  J1  O1  100  0.013  0  0\n\n"
+          << "[XSECTIONS]\nC1  CIRCULAR  1  0  0  0\n\n"
+          << "[CONTROLS]\nVARIABLE V1 = NODE J1 DEPTH\nEXPRESSION E1 = V1 * 2\n"
+          << "RULE R1\nIF NODE J1 DEPTH > 1\nTHEN CONDUIT C1 STATUS = CLOSED\n";
+    }
+    EXPECT_NE(swmm_open(inp, rpt, "./_options_error_expression.out"), 0);
+    swmm_close();
+
+    std::ifstream in(rpt);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    EXPECT_NE(ss.str().find("ERROR 205: invalid keyword abc at line 2"), std::string::npos)
+        << ss.str();
 }

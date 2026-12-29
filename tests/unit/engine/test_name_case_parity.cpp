@@ -206,14 +206,13 @@ TEST(NameCaseParity, CApiAddersRejectCaseVariantDuplicates) {
 }
 
 // A genuinely unknown node in a [CONTROLS] premise must be reported by the
-// failing ID token, not by quoting the leading NODE keyword.
+// failing ID token, not by quoting the leading NODE keyword. The rules are
+// checked with the other input, as in legacy, so the open fails (E3.3,
+// benchmarks issue #7).
 TEST(NameCaseParity, ControlsParseErrorNamesTheFailingToken) {
     std::string rpt_text;
-    int init_rc = -1;
-    std::string init_msg;
-    const int rc = open_model("namecase_controls_badref.inp", "namecase_controls_badref.rpt",
-                              rpt_text, &init_rc, &init_msg);
-    EXPECT_EQ(rc, SWMM_OK);      // deck itself is valid
-    EXPECT_NE(init_rc, SWMM_OK); // rule compilation fails
-    EXPECT_TRUE(contains(init_msg, "'NoSuchNode' is not the name of a defined NODE")) << init_msg;
+    const int rc =
+        open_model("namecase_controls_badref.inp", "namecase_controls_badref.rpt", rpt_text);
+    EXPECT_NE(rc, SWMM_OK);
+    EXPECT_TRUE(contains(rpt_text, "ERROR 209: undefined object NoSuchNode.")) << rpt_text;
 }

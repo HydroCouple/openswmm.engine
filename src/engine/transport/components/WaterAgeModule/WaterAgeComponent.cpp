@@ -32,7 +32,10 @@
 #include <string>
 #include <vector>
 
+#include "../../../core/ErrorCodes.hpp"
 #include "../../../core/SimulationContext.hpp"
+#include "../../../input/InputParseUtils.hpp"
+#include "../../../plugins/ComponentRowErrors.hpp"
 #include "../../../plugins/ProcessComponentRegistry.hpp"
 
 namespace openswmm::transport {
@@ -77,20 +80,25 @@ std::string upper(std::string s) {
 }
 
 /**
- * @brief Parse a full numeric hours token with strtod.
- * @param[in] tok Null-terminated std::string numeric text, full nonempty consumption required.
- * @param[out] out Parsed numeric value even on false; no seconds conversion.
+ * @brief Parse a full numeric hours token; hexadecimal is refused, as on every other reader
+ * (input::parse_double_strict, benchmarks #10).
+ * @param[in] tok Numeric text, full nonempty consumption required.
+ * @param[out] out Parsed numeric value; unchanged when the token is not a number. No seconds
+ * conversion.
  * @return True for nonempty complete numeric parse. Does not reject NaN/inf, overflow or
- * negative hours and does not inspect errno; caller applies scope/semantic policy. No
- * allocation/state change.
+ * negative hours; caller applies scope/semantic policy. No allocation/state change.
  */
 bool parse_hours(const std::string& tok, double& out) {
     // D-NS1 (X6): negative hours are now legal — a negative source age is
     // age-volume EXTRACTION (warned at the call site). The parse rejects
     // only non-numbers.
-    char* end = nullptr;
-    out = std::strtod(tok.c_str(), &end);
-    return end != nullptr && *end == '\0' && end != tok.c_str();
+    return !tok.empty() && input::parse_double_strict(tok, out);
+}
+
+/// Legacy's error @p code naming @p tok in [WATER_AGE_SOURCES]: v6's words @p what after the tag
+/// (input::token_error; benchmarks #10 P9b slice d4).
+std::string tokErr(int code, const std::string& tok, const std::string& what) {
+    return input::token_error(code, tok, "[WATER_AGE_SOURCES] " + what);
 }
 
 /**
@@ -161,9 +169,10 @@ int source_of(const std::string& u) {
  * @param[in] config Component sections; only WATER_AGE_SOURCES accepted. Rows source GLOBAL
  * hours or source NODE name hours; NODE allowed for DWF/EXTERNAL_INFLOW only, duplicate
  * node/source refused.
- * @param[in,out] errors Appends semantic/syntax diagnostics, preserving prior entries.
+ * @param[in,out] errors Appends semantic/syntax diagnostics in file order, preserving prior
+ * entries: legacy's code where a token is at fault, the .age file and line in the text.
  * @note Added errors reset whole age config to defaults; prior caller errors alone do not block
- * success. Accepts negative hours with warning and strtod NaN/inf without finite check. GLOBAL
+ * success. Accepts negative hours with warning and NaN/inf without finite check. GLOBAL
  * duplicates last-win; SUBCATCH/EDGE_BC/TIMESERIES forms rejected. No physical state/clock
  * advance. Allocation can throw after partial config/warnings; exclusive model configuration,
  * not a runtime state reset.
@@ -174,38 +183,50 @@ void applyWaterAgeSections(SimulationContext& ctx,
     ctx.water_age_config = WaterAgeConfigData{}; // reopen hygiene
     const std::size_t errors_before = errors.size();
 
+    // Each row's error is placed at its row, legacy's code where a token is at fault; they are
+    // appended in file order before the check below (benchmarks #10 P9b slice d4).
+    components::RowErrors rows(config, nullptr);
+
     for (const auto& sec : config.sections) {
         if (sec.first != "WATER_AGE_SOURCES") {
-            errors.push_back("model.age: unknown section [" + sec.first +
+            rows.push_at({}, 0,
+                         "model.age: unknown section [" + sec.first +
                              "] (A1a recognizes: [WATER_AGE_SOURCES]).");
             continue;
         }
+        const auto si = static_cast<std::size_t>(&sec - config.sections.data());
+        rows.section(sec.first, si < config.lines.size() ? &config.lines[si] : nullptr);
         for (const auto& line : sec.second) {
+            rows.row(sec.second, line);
             const auto toks = tokenize(line);
             if (toks.size() < 3) {
-                errors.push_back("[WATER_AGE_SOURCES] expects '<source> <scope> [name] "
-                                 "<hours>': '" +
-                                 line + "'.");
+                rows.push(input::token_error(ERR_ITEMS, "",
+                                             "[WATER_AGE_SOURCES] expects <source> GLOBAL <hours> "
+                                             "or <source> NODE <name> <hours>"));
                 continue;
             }
             const int src = source_of(upper(toks[0]));
             if (src < 0) {
-                errors.push_back("[WATER_AGE_SOURCES] unknown source '" + toks[0] +
-                                 "' (RAINFALL, DWF, GW, RDII, EXTERNAL_INFLOW, IFACE, "
-                                 "INITIAL_STATE).");
+                rows.push(tokErr(ERR_KEYWORD, toks[0],
+                                 "source (RAINFALL|DWF|GW|RDII|EXTERNAL_INFLOW|IFACE|"
+                                 "INITIAL_STATE)"));
                 continue;
             }
             const std::string scope = upper(toks[1]);
 
             // Deferral surface — precise phase names, never silence.
             if (scope == "SUBCATCH") {
-                errors.push_back("[WATER_AGE_SOURCES] SUBCATCH scope arrives with plan "
-                                 "phase A3 (watershed age states).");
+                rows.push("[WATER_AGE_SOURCES] SUBCATCH scope arrives with plan "
+                          "phase A3 (watershed age states).");
                 continue;
             }
             if (scope == "EDGE_BC") {
-                errors.push_back("[WATER_AGE_SOURCES] EDGE_BC scope arrives with phase "
-                                 "T6 (2D transport).");
+                rows.push("[WATER_AGE_SOURCES] EDGE_BC scope arrives with phase "
+                          "T6 (2D transport).");
+                continue;
+            }
+            if (scope != "GLOBAL" && scope != "NODE") {
+                rows.push(tokErr(ERR_KEYWORD, toks[1], "scope (GLOBAL|NODE)"));
                 continue;
             }
             // The value token sits after the scope's optional name. Bind it
@@ -215,8 +236,26 @@ void applyWaterAgeSections(SimulationContext& ctx,
             const bool has_name = (scope == "NODE");
             const std::size_t vpos = has_name ? 3u : 2u;
             if (toks.size() <= vpos) {
-                errors.push_back("[WATER_AGE_SOURCES] malformed row: '" + line + "'.");
+                rows.push(input::token_error(ERR_ITEMS, "",
+                                             "[WATER_AGE_SOURCES] expects <source> NODE <name> "
+                                             "<hours>"));
                 continue;
+            }
+            // The node name before the value it carries (legacy reads a row's tokens in order).
+            int nd = -1;
+            if (has_name) {
+                if (src != static_cast<int>(WaterAgeSource::DWF) &&
+                    src != static_cast<int>(WaterAgeSource::EXTERNAL_INFLOW)) {
+                    rows.push("[WATER_AGE_SOURCES] NODE scope applies to DWF and "
+                              "EXTERNAL_INFLOW in A1a; '" +
+                              toks[0] + "' takes GLOBAL.");
+                    continue;
+                }
+                nd = ctx.node_names.find(toks[2]);
+                if (nd < 0) {
+                    rows.push(tokErr(ERR_NAME, toks[2], "node"));
+                    continue;
+                }
             }
             const std::string& vtok = toks[vpos];
             // TIMESERIES is checked BEFORE the exact-arity test because its
@@ -230,19 +269,19 @@ void applyWaterAgeSections(SimulationContext& ctx,
                 // Z1 (amendment D-Y4) FLIPPED this from a deferral to a
                 // redirect: time-varying ages ARE supported now, through
                 // the pathway that already speaks timeseries.
-                errors.push_back("[WATER_AGE_SOURCES] TIMESERIES ages are prescribed as "
-                                 "[INFLOWS] rows naming __WATER_AGE__ (amendment D-Y4 / "
-                                 "Z1) — this table takes constant hours.");
+                rows.push("[WATER_AGE_SOURCES] TIMESERIES ages are prescribed as "
+                          "[INFLOWS] rows naming __WATER_AGE__ (amendment D-Y4 / "
+                          "Z1) — this table takes constant hours.");
+                continue;
+            }
+            // The value before the row's extra tokens, as legacy reads them in order.
+            double hours = 0.0;
+            if (!parse_hours(vtok, hours)) {
+                rows.push(tokErr(ERR_NUMBER, vtok, toks[0] + " (hours)"));
                 continue;
             }
             if (toks.size() != vpos + 1) {
-                errors.push_back("[WATER_AGE_SOURCES] malformed row: '" + line + "'.");
-                continue;
-            }
-            double hours = 0.0;
-            if (!parse_hours(vtok, hours)) {
-                errors.push_back("[WATER_AGE_SOURCES] '" + toks[0] + "': '" + vtok +
-                                 "' is not an age in hours.");
+                rows.push("[WATER_AGE_SOURCES] malformed row: '" + line + "'.");
                 continue;
             }
             // D-NS1 (X6): a negative source age is age-volume EXTRACTION —
@@ -255,42 +294,28 @@ void applyWaterAgeSections(SimulationContext& ctx,
                                        "below zero (D-NS1).");
             const double seconds = hours * 3600.0;
 
-            if (scope == "GLOBAL") {
+            if (!has_name) {
                 ctx.water_age_config.global_age[src] = seconds;
-            } else if (scope == "NODE") {
-                if (src != static_cast<int>(WaterAgeSource::DWF) &&
-                    src != static_cast<int>(WaterAgeSource::EXTERNAL_INFLOW)) {
-                    errors.push_back("[WATER_AGE_SOURCES] NODE scope applies to DWF and "
-                                     "EXTERNAL_INFLOW in A1a; '" +
-                                     toks[0] + "' takes GLOBAL.");
-                    continue;
-                }
-                const int nd = ctx.node_names.find(toks[2]);
-                if (nd < 0) {
-                    errors.push_back("[WATER_AGE_SOURCES] unknown node '" + toks[2] + "'.");
-                    continue;
-                }
-                bool dup = false;
-                for (std::size_t i = 0; i < ctx.water_age_config.node_over_source.size(); ++i)
-                    if (ctx.water_age_config.node_over_source[i] == src &&
-                        ctx.water_age_config.node_over_node[i] == nd) {
-                        errors.push_back("[WATER_AGE_SOURCES] duplicate NODE row for '" + toks[0] +
-                                         "' at '" + toks[2] + "'.");
-                        dup = true;
-                        break;
-                    }
-                if (dup)
-                    continue;
-                ctx.water_age_config.node_over_source.push_back(src);
-                ctx.water_age_config.node_over_node.push_back(nd);
-                ctx.water_age_config.node_over_age.push_back(seconds);
-            } else {
-                errors.push_back("[WATER_AGE_SOURCES] unknown scope '" + toks[1] +
-                                 "' (GLOBAL or NODE in A1a).");
+                continue;
             }
+            bool dup = false;
+            for (std::size_t i = 0; i < ctx.water_age_config.node_over_source.size(); ++i)
+                if (ctx.water_age_config.node_over_source[i] == src &&
+                    ctx.water_age_config.node_over_node[i] == nd) {
+                    rows.push("[WATER_AGE_SOURCES] duplicate NODE row for '" + toks[0] + "' at '" +
+                              toks[2] + "'.");
+                    dup = true;
+                    break;
+                }
+            if (dup)
+                continue;
+            ctx.water_age_config.node_over_source.push_back(src);
+            ctx.water_age_config.node_over_node.push_back(nd);
+            ctx.water_age_config.node_over_age.push_back(seconds);
         }
     }
 
+    rows.flush(errors);
     if (errors.size() != errors_before) {
         ctx.water_age_config = WaterAgeConfigData{}; // never half-apply
         return;

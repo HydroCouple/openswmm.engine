@@ -42,8 +42,14 @@
 
 #include <openswmm/plugin_sdk/PluginDiscovery.hpp>
 
+#include <openswmm/engine/openswmm_engine.h>
+#include <openswmm/engine/openswmm_model.h>
+
+#include "core/SimulationContext.hpp"
 #include "plugins/PluginFactory.hpp"
 #include <algorithm>
+#include <cstdlib>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -168,5 +174,115 @@ TEST(PluginFactoryBuiltins, DynamicPluginsRequireMatchingAbiBeforeFactoryCall) {
     auto* info = factory.load_library(TEST_IO_ABI_2);
     ASSERT_NE(info, nullptr);
     EXPECT_EQ(info->id(), "test.current-plugin-abi");
+}
+
+// ---------------------------------------------------------------------------
+// Search path: a plugin outside the engine's own folders is found by its ID
+// ---------------------------------------------------------------------------
+
+namespace {
+
+const char* const kFakeId = "test.current-plugin-abi";
+
+/** @return The build folder that holds the three fake plugin libraries. */
+std::string fakePluginDir() {
+    return std::filesystem::path(TEST_IO_ABI_2).parent_path().string();
+}
+
+/** @brief Set OPENSWMM_PLUGIN_PATH for this process, or remove it when value is null. */
+void setPluginPathEnv(const char* value) {
+#if defined(_WIN32)
+    _putenv_s("OPENSWMM_PLUGIN_PATH", value ? value : "");
+#else
+    if (value)
+        setenv("OPENSWMM_PLUGIN_PATH", value, 1);
+    else
+        unsetenv("OPENSWMM_PLUGIN_PATH");
+#endif
+}
+
+} // namespace
+
+TEST(PluginFactorySearchPath, AnAddedDirectoryResolvesAPluginById) {
+    openswmm::PluginFactory::plugin_search_path_reset_for_testing();
+    setPluginPathEnv(nullptr);
+    const std::string dir = fakePluginDir();
+    // A [PLUGINS] row that names the plugin by its ID, as a model would.
+    openswmm::PluginSpec row;
+    row.path = kFakeId;
+    {
+        openswmm::PluginFactory before;
+        EXPECT_EQ(before.find_component(kFakeId), nullptr)
+            << "The fake plugin must not be reachable before its folder is on the search path.";
+        EXPECT_EQ(before.load_plugins({row}), 0);
+    }
+
+    EXPECT_EQ(swmm_plugin_search_path_add(nullptr), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_plugin_search_path_add(""), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_plugin_search_path_add((dir + "/no-such-folder").c_str()), SWMM_ERR_BADPARAM);
+    EXPECT_TRUE(openswmm::PluginFactory::plugin_search_path().empty());
+
+    ASSERT_EQ(swmm_plugin_search_path_add(dir.c_str()), SWMM_OK);
+    ASSERT_EQ(swmm_plugin_search_path_add(dir.c_str()), SWMM_OK);
+    EXPECT_EQ(openswmm::PluginFactory::plugin_search_path(), std::vector<std::string>{dir})
+        << "A directory added twice is searched once.";
+    {
+        // The folder also holds two libraries with a wrong ABI tag. They are refused
+        // without their factory being entered (it aborts), and the third is registered.
+        openswmm::PluginFactory after;
+        auto* info = after.find_component(kFakeId);
+        ASSERT_NE(info, nullptr);
+        EXPECT_EQ(info->id(), kFakeId);
+        EXPECT_EQ(after.find_component(std::string(kFakeId) + ":1"), info);
+        EXPECT_EQ(after.find_component(std::string(kFakeId) + ":2"), nullptr);
+        EXPECT_EQ(after.load_plugins({row}), 1);
+    }
+
+    openswmm::PluginFactory::plugin_search_path_reset_for_testing();
+    openswmm::PluginFactory gone;
+    EXPECT_EQ(gone.find_component(kFakeId), nullptr);
+}
+
+TEST(PluginFactorySearchPath, TheEnvironmentVariableIsSearched) {
+    openswmm::PluginFactory::plugin_search_path_reset_for_testing();
+#if defined(_WIN32)
+    const std::string sep = ";";
+#else
+    const std::string sep = ":";
+#endif
+    const std::string dir = fakePluginDir();
+    // An entry that does not exist and an empty entry are passed over.
+    const std::string list = dir + "/no-such-folder" + sep + sep + dir;
+    setPluginPathEnv(list.c_str());
+    EXPECT_EQ(openswmm::PluginFactory::plugin_search_path(),
+              (std::vector<std::string>{dir + "/no-such-folder", dir}));
+    {
+        openswmm::PluginFactory factory;
+        EXPECT_NE(factory.find_component(kFakeId), nullptr);
+    }
+    setPluginPathEnv(nullptr);
+    openswmm::PluginFactory factory;
+    EXPECT_EQ(factory.find_component(kFakeId), nullptr);
+}
+
+TEST(PluginFactorySearchPath, ABuiltInKeepsItsIdOverASearchedDirectory) {
+    // The fake folder holds a library that claims the built-in output plugin's ID under
+    // version 999. The search path is scanned last, so the built-in keeps the bare ID and
+    // the other is reached only by id:version.
+    const std::string id = "org.hydrocouple.openswmm.builtin.output";
+    openswmm::PluginFactory::plugin_search_path_reset_for_testing();
+    setPluginPathEnv(nullptr);
+    openswmm::PluginFactory plain;
+    auto* builtin = plain.find_component(id);
+    ASSERT_NE(builtin, nullptr);
+    EXPECT_EQ(plain.find_component(id + ":999"), nullptr);
+
+    ASSERT_EQ(swmm_plugin_search_path_add(fakePluginDir().c_str()), SWMM_OK);
+    openswmm::PluginFactory searched;
+    EXPECT_EQ(searched.find_component(id), builtin);
+    auto* other = searched.find_component(id + ":999");
+    ASSERT_NE(other, nullptr);
+    EXPECT_NE(other, builtin);
+    openswmm::PluginFactory::plugin_search_path_reset_for_testing();
 }
 #endif

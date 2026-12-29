@@ -232,9 +232,10 @@ class Transects:
             return False
 
     def remove(self, key) -> None:
-        """Remove a transect (by index or id), clearing reference sites.
+        """Remove a transect (by index or id) that no conduit uses.
 
         @param key: Integer index or string id.
+        @raise DependencyError: If an IRREGULAR conduit uses the transect.
         """
         cdef int idx = self._resolve(key)
         cdef SWMM_Engine h = <SWMM_Engine><size_t>self._solver.handle

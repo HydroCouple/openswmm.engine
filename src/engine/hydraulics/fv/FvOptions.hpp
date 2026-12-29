@@ -178,6 +178,26 @@ struct FvOptions {
     Limiter limiter = Limiter::MINMOD;
     ScalarScheme scalar_scheme = ScalarScheme::MUSCL;
     TimeIntegration time_integration = TimeIntegration::EULER;
+    bool time_integration_set = false; ///< the model names FV_TIME_INTEGRATION itself
+
+    /**
+     * @brief Set FV_ORDER and, unless the model names one, the integrator that goes with it.
+     *
+     * Forward Euler with a second-order reconstruction amplifies smooth waves wherever friction
+     * is too weak to damp them: a lake at rest drifted by 6 % of its depth. Second order
+     * therefore defaults to RK2, first order to Euler with local time stepping.
+     */
+    void setOrder(int n) {
+        order = n;
+        if (!time_integration_set)
+            time_integration = n >= 2 ? TimeIntegration::RK2 : TimeIntegration::EULER;
+    }
+
+    /// Set FV_TIME_INTEGRATION as named by the model; a later setOrder keeps it.
+    void setTimeIntegration(TimeIntegration t) {
+        time_integration = t;
+        time_integration_set = true;
+    }
 
     /// Pressurized wave speed (ft/s internal). Sets the Preissmann slot top
     /// width through T_slot = g·A_full/c², so it is a direct accuracy/cost dial:

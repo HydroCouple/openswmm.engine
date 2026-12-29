@@ -2,6 +2,7 @@
 #include "../hydraulics/Node.hpp"
 #include "../hydraulics/Link.hpp"
 #include "../hydraulics/XSectBatch.hpp"
+#include "../hydraulics/DynamicWave.hpp"
 #include "UnitConversion.hpp"
 // SPDX-License-Identifier: Apache-2.0
 //
@@ -1582,7 +1583,7 @@ void restoreAquiferBlock(const HotStartFile& hs, SimulationContext& ctx,
         !hs.gw_interface.empty()) {
         // V20: the surface of a model without an aquifer, at the aquifer layout's positions.
         const auto& rows = hs.gw_interface;
-        auto& surf = surface_router->state();
+        auto& surf = surface_router->hotstartState();
         const std::size_t nt = surf.volume.size();
         const bool sized =
             rows.size() >= 41 && rows[21].size() == nt && rows[22].size() == nt &&
@@ -1601,11 +1602,13 @@ void restoreAquiferBlock(const HotStartFile& hs, SimulationContext& ctx,
         surf.head = rows[22];
         surf.depth = rows[23];
         surf.infil_rate = rows[24];
+        ++surf.infil_epoch;
         surf.infil_applied = rows[25];
         surface_router->restoreInfiltration(rows[26], rows[27][0]);
         if (!rows[28].empty())
             surf.transport.cell_mass = rows[28];
         surf.evap_rate = rows[38];
+        ++surf.evap_epoch;
         surf.evap_loss_total = rows[39][0];
         if (!rows[40].empty())
             surf.edge_flux = rows[40];
@@ -1711,6 +1714,7 @@ void restoreAquiferBlock(const HotStartFile& hs, SimulationContext& ctx,
                     *et[k] = rows[base + k];
                 if (router) {
                     router->state().evap_rate = rows[base + 9];
+                    ++router->state().evap_epoch;
                     router->state().evap_loss_total = rows[base + 10][0];
                 }
             } else
@@ -2459,16 +2463,21 @@ int HotStartManager::apply(HotStartFile& hs, SimulationContext& ctx,
         ctx.links.flow[i] = rec.flow;
         ctx.links.depth[i] = rec.depth;
         ctx.links.volume[i] = rec.volume;
-        // set_link_state() leaves the volume NaN: a conduit stores area(depth) x routing length x
-        // barrels (initialization's rule); other links store none.
+        // set_link_state() leaves the volume NaN: a conduit stores initialization's volume,
+        // which under the dynamic wave is the mean of the end areas the first step reads from
+        // the restored node heads (dynwave::openingVolume, issues #256, #258) and otherwise
+        // area(depth) x routing length x barrels; other links store none.
         if (!std::isfinite(rec.volume)) {
             ctx.links.volume[i] = 0.0;
             const int cr =
                 ctx.links.type[i] == LinkType::CONDUIT ? ctx.link_subtypes.conduit_row(idx) : -1;
-            if (cr >= 0) {
+            if (cr >= 0 && ctx.options.routing_model == RoutingModel::DYNWAVE) {
+                ctx.links.volume[i] = dynwave::openingVolume(ctx, idx);
+            } else if (cr >= 0) {
                 const auto& conduits = ctx.link_subtypes.conduits;
                 const auto ucr = static_cast<std::size_t>(cr);
-                const XSectParams xs = link::buildXSectParams(ctx.links, i, &ctx.transect_tables);
+                const XSectParams xs =
+                    link::buildXSectParams(ctx.links, i, &ctx.transect_tables, &ctx.cheb_sections);
                 ctx.links.volume[i] = xsect::getAofY(xs, rec.depth) * conduits.true_length[ucr] *
                                       conduits.barrels[ucr];
             }

@@ -83,9 +83,15 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model)
 
 void SubsurfaceSolver::checkpointIndependentClock(detail::CompletedSourceArchive& a,
                                                   GwClock& clock) {
-    if (clock.cellCount() != std::size_t(std::count(covered_.begin(), covered_.end(), uint8_t{1})))
+    const std::vector<int> columns = clock_state_ ? clock_state_->columns : std::vector<int>{};
+    if (clock.cellCount() !=
+        std::size_t(std::count(covered_.begin(), covered_.end(), uint8_t{1})) + columns.size())
         throw std::runtime_error("Independent groundwater clock coverage differs from the kernel.");
     clock.checkpoint(a);
+    if (implicit_) { // the shared step keeps its own times
+        a.fixed(cell_completed_, column_completed_, state_.table_owed);
+        return;
+    }
     const bool kernel_saved_times = needsTransportRestart() || lid_receipts_enabled_;
     int id = 0;
     for (std::size_t i = 0; i < covered_.size(); ++i) {
@@ -99,6 +105,14 @@ void SubsurfaceSolver::checkpointIndependentClock(detail::CompletedSourceArchive
         else if (cell_completed_[i] != completed)
             throw std::runtime_error(
                 "Independent groundwater clock differs from the committed kernel time.");
+    }
+    // Checkpoint sessions update both zones together (zoneSplit), so nothing is owed between them.
+    for (int cell : columns) {
+        const double completed = clock.completed(id++);
+        if (completed != cell_completed_[cell] || state_.table_owed[cell] != 0.)
+            throw std::runtime_error("A groundwater column apart from its table cannot be "
+                                     "checkpointed.");
+        column_completed_[cell] = completed;
     }
 }
 /**
@@ -177,6 +191,20 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model,
         a(o.soil_char, o.closure, o.m_layers, o.capillary_diff, o.c_gw, o.c_col,
           o.force_closed_form, o.per_subcatch, o.dunne, o.gw_et, o.wilting_suction,
           o.wilting_suction_set, o.node_auto, o.link_seepage, o.authored);
+        if (o.graded_layers) { // absent for the EQUAL default, so older checkpoints restore
+            std::string profile = "graded sigma layers v3";
+            a(profile, o.top_layer);
+            a.fixed(s.sigma_growth);
+        }
+        if (o.implicit_solver) { // absent for CLOCK, so its checkpoints restore
+            std::string solver = "IMPLICIT v2";
+            double tolerance = o.tolerance, step = o.maxStep();
+            a(solver, tolerance, step);
+        }
+        if (o.moving_layers) {
+            std::string profile = "moving sigma layers v1";
+            a(profile);
+        }
         if (!o.face_cap_ratio) { // absent for the RATIO default, so older checkpoints restore
             std::string profile = "sequential face caps v1";
             a(profile);
@@ -215,9 +243,9 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model,
             }
         }
         if (independentClock()) {
-            std::string profile = "Independent groundwater model v6 actual thin-column storage";
+            std::string profile = "Independent groundwater model v7 check margin";
             a(profile, o.base_step, o.max_step, o.binds_surface_dt, o.budget_fraction,
-              o.head_tolerance);
+              o.head_tolerance, o.check_margin);
         }
         if (recharge_backend_.evaluate) {
             std::string operator_profile = "host OpenMP CLOSED_FORM recharge v1";
@@ -240,6 +268,14 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model,
             s.et_soil_cumulative, s.et_unused_cumulative, s.et_surface_last, s.et_potential_last,
             s.et_stress, s.et_refresh, s.qlink_last, s.dt_cell, s.tier, s.eacc_L, s.eacc_R,
             s.xacc_from_surface, s.xacc_to_surface, s.nacc, s.lacc);
+    if (options_.graded_layers) {
+        a.fixed(intake_rate_, intake_pond_, table_speed_);
+        if (options_.moving_layers)
+            a.fixed(s.sigma_edge, s.sigma_slope);
+        if (a.reading()) // rows are a cache of the column state just replaced
+            for (auto& row : intake_rows_)
+                row.time = std::numeric_limits<double>::quiet_NaN();
+    }
 
     a(s.led_recharge, s.led_lateral, s.led_deep, s.led_node, s.led_reject, s.led_dunne,
       s.led_caprise, s.led_et, s.led_infil_in, s.led_link, s.led_subcatch_in, s.led_init_storage,
@@ -750,7 +786,7 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model,
         auto& state = *clock_state_;
         checkpointIndependentClock(a, *state.schedule);
         a.fixed(state.link_out);
-        a.fixed(state.receipt_limit);
+        a.fixed(state.receipt_limit, state.bed_limit);
         if (!lid_receipts_enabled_)
             a.fixed(node_pending_up_, node_pending_down_);
         a(producer_end_, state.firings, state.subcycles, state.elapsed, state.maximum,
@@ -758,7 +794,9 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model,
           state.budget_exceedance, state.max_return_depth);
         if (a.reading()) {
             for (int cell : state.cells)
-                if (!(state.receipt_limit[cell] >= 0) || !std::isfinite(state.receipt_limit[cell]))
+                if (!(state.receipt_limit[cell] >= 0) ||
+                    !std::isfinite(state.receipt_limit[cell]) || !(state.bed_limit[cell] >= 0) ||
+                    !std::isfinite(state.bed_limit[cell]))
                     throw std::runtime_error("Invalid groundwater receipt-rate limit.");
             for (int k = 0; k < 3; ++k)
                 if (state.budget_firings[k] > state.firings[k] || !(state.excess_in[k] >= 0) ||
@@ -777,6 +815,21 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model,
                     state.schedule->period(rung) <= 0 ||
                     !state.rung_batches.emplace(rung, n).second)
                     throw std::runtime_error("Invalid independent clock histogram.");
+        }
+        if (implicit_) {
+            auto& i = *implicit_;
+            a(i.time, i.planned, i.step, i.binned, i.sampled, i.published, i.solves, i.passes,
+              i.iterations, i.halvings, i.largest_miss);
+            a.fixed(i.taken, i.table, i.given, i.open, i.along, i.contact, i.storage);
+            a.sequence(
+                intake_front_,
+                [&](auto& f) { a(f.time, f.head, f.until, f.base, f.slope, f.total, f.pond); },
+                true);
+            a.sequence(i.bins, [&](auto& bin) { a(bin.end, bin.booked, bin.depth); });
+            if (a.reading())
+                for (const auto& bin : i.bins)
+                    if (bin.booked.size() != i.taken.size() || bin.depth.size() != i.taken.size())
+                        throw std::runtime_error("Invalid implicit groundwater booking record.");
         }
         a.sequence(
             state.receipts,
@@ -799,6 +852,7 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model,
             },
             true);
         if (a.reading()) {
+            std::fill(state.scan_idle.begin(), state.scan_idle.end(), 0);
             state.pending_slots = 0;
             const std::array<const std::vector<double>*, static_cast<std::size_t>(GwSlot::count)>
                 fields{&s.xacc_from_surface,

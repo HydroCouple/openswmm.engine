@@ -92,10 +92,14 @@ class Default2DOutputPlugin;
 class EngineSourceResultHistory;
 class EngineSourceResultStream;
 }
+#else
+#include "../2d/data/SolverOptions2D.hpp"
 #endif
 
 #include <array>
+#include <atomic>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 
@@ -142,8 +146,28 @@ struct EngineCallbacks {
  *
  * @ingroup engine_core
  */
+/**
+ * @brief One row of the report of a flow-units change (swmm_model_units_change_detail).
+ */
+struct UnitsChangeDetail {
+    int kind = 0;        ///< SWMM_UnitsChangeDetailKind: 0 section, 1 rule, 2 review item
+    int count = 0;       ///< Values changed in the section; 0 otherwise
+    std::string subject; ///< Section tag, rule name or item name
+    std::string before;  ///< Rule text before / review item text
+    std::string after;   ///< Rule text after / review reason
+};
+
 class SWMMEngine {
 public:
+    /// Detail rows of the last flow-units change (read by swmm_model_units_change_detail).
+    std::vector<UnitsChangeDetail>& unitsChangeDetails() noexcept { return units_change_details_; }
+    const std::vector<UnitsChangeDetail>& unitsChangeDetails() const noexcept {
+        return units_change_details_;
+    }
+    /// Report and output paths given to open(), kept for a keep-mode reopen.
+    const std::string& reportPath() const noexcept { return rpt_path_; }
+    const std::string& outputPath() const noexcept { return out_path_; }
+
     /**
      * @brief Construct one independent CREATED engine and register process components once.
      *
@@ -208,6 +232,24 @@ public:
              bool skip_2d_mesh = false) noexcept;
 
     /**
+     * @brief Add result and report writers for this run only (swmm_engine_set_run_writers).
+     *
+     * A role the model already gives a writer (IO_OUTPUT_WRITER / IO_REPORT_WRITER), or an
+     * earlier call gave one, keeps it. Nothing is stored in the model's options.
+     *
+     * @param output_writer Plugin ID for the results; NULL or "" adds none.
+     * @param report_writer Plugin ID for the report; NULL or "" adds none.
+     * @param path Destination of both, relative to the input's folder; NULL or "" uses the
+     *             input's name with the writer's extension.
+     * @returns SWMM_OK, SWMM_ERR_LIFECYCLE outside OPENED / INITIALIZED, or SWMM_ERR_PLUGIN.
+     */
+    int setRunWriters(const char* output_writer, const char* report_writer,
+                      const char* path) noexcept;
+
+    /// Write a [REPORT] SERIES family for this run only (swmm_engine_set_run_series).
+    int setRunSeries(const char* family) noexcept;
+
+    /**
      * @brief Apply initial conditions and prepare the engine for stepping.
      *
      * @details Initializes state variables to initial depths and flows from
@@ -236,6 +278,13 @@ public:
      * @returns SWMM_OK or an error code.
      */
     int step(double* elapsed_time) noexcept;
+    /**
+     * @brief Ask the next step() to return SWMM_ERR_CANCELLED before advancing, and clear the request.
+     *
+     * Changes neither the lifecycle nor the error state. The one engine call another thread may make
+     * while the owning thread is inside step(); see swmm_engine_request_cancel().
+     */
+    void request_cancel() noexcept { cancel_requested_.store(true, std::memory_order_relaxed); }
     /// Private settled-output mode is native-only and unavailable to packet schemas 1-9.
     int configureSplit(int role, bool settled_reports = false) noexcept;
     /// Opt-in no-link passive-material pair.
@@ -698,6 +747,9 @@ public:
      *     lifecycle/readiness check.
      */
     const SimulationContext& context() const noexcept { return ctx_; }
+    /// The optional series' values now, in display units, as ResultSeries::tables lays them out.
+    /// @param f Weight of the latest routing step against the one before it, for the inflow parts.
+    std::vector<double> resultSeriesValues(double f = 1.0) const;
 
     /**
      * @brief Borrow this engine's LID solver.
@@ -973,6 +1025,11 @@ public:
      */
     void set_lenient_open(bool on) noexcept { lenient_open_ = on; }
 
+    /** @brief Access the hydraulic router (for C API delegation — Phase 7
+     *         run-time geometry change needs the FV mesh and solver). */
+    Router& router() noexcept { return router_; }
+    const Router& router() const noexcept { return router_; }
+
     /**
      * @brief Borrow this engine's surface-quality store.
      *
@@ -1156,10 +1213,18 @@ private:
      * keep them valid until engine destruction. No allocation or ownership transfer.
      */
     void wire2DModelIO() noexcept;
+#else
+    /// [2D_OPTIONS] storage without the 2D module (#318): the engine reads, keeps and re-saves the
+    /// block through ctx_.twod_io.options. It runs no 2D mesh.
+    twoD::SolverOptions2D options_2d_;
 #endif
 
     std::string rpt_path_; ///< Report file path
     std::string out_path_; ///< Binary output file path
+
+    /// Detail rows of the last changeFlowUnits() call (edit/UnitsChange.hpp); survive the keep
+    /// reopen so the caller can read them after the model came back.
+    std::vector<UnitsChangeDetail> units_change_details_;
 
     bool step_active_ = false, runtime_pipeline_ = false;
     std::unique_ptr<SplitExecution> split_;
@@ -1179,9 +1244,19 @@ private:
     bool checkpoint_enabled_ = false, checkpoint_ready_ = false;
     bool checkpoint_output_ = false;
     DefaultOutputPlugin* binary_output_plugin_ = nullptr; // owned by PluginFactory
+    /// Results [0] and report [1] have a selected plugin writer for this open.
+    bool selected_writer_[2] = {false, false};
+    std::string hdf5_run_project_; ///< The project of a run with HDF5 results; else empty.
+    /// Register plugin @p id as the results or report writer of this open, writing to @p target
+    /// (relative to @p inp_path's folder; empty: @p inp_path with the writer's extension). False
+    /// when the plugin is unknown, cannot write that role, or would overwrite a native input.
+    bool addSelectedWriter(bool report, const std::string& id, std::string target,
+                           const std::string& inp_path);
     std::string checkpoint_model_;
     std::string pending_hotstart_checkpoint_;
     std::string hotstart_checkpoint_error_;
+    /// #386: true while startCheckpointSession() initializes, so AMR DYNAMIC stands down.
+    bool checkpoint_session_initializing_ = false;
 
     // End-of-run saves that need the engine checkpoint are written once per run.
     bool end_checkpoint_saves_done_ = false;
@@ -1537,7 +1612,8 @@ private:
     bool has_runoff_ = false; ///< Prev step generated runoff (legacy HasRunoff)
     bool has_snow_ = false;   ///< Prev step had snow cover   (legacy HasSnow)
 
-    EngineCallbacks callbacks_; ///< Registered callback bundle
+    EngineCallbacks callbacks_;                 ///< Registered callback bundle
+    std::atomic<bool> cancel_requested_{false}; ///< Set by request_cancel()
     void tracePhase(int phase, double start, double duration) noexcept;
     std::unique_ptr<components::ProcessComponentHost> process_component_host_;
     int save_results_ = 0; ///< Whether to save binary results
@@ -1743,6 +1819,19 @@ private:
      */
     void stepSurfaceQuality(double dt_runoff) noexcept;
 
+    /// Set up the time series [REPORT] SERIES asks for (ctx_.result_series).
+    void prepareResultSeries();
+    /// The series of the families that read the engine's arrays.
+    void addArraySeries(const std::map<std::string, std::vector<std::string>>& asked);
+    /// Keep the parts of the lateral inflow just summed, or zeros when nothing is routed.
+    void keepInflowParts(bool routed);
+    /// The values of one table addArraySeries() made.
+    void arraySeriesValues(const SeriesTable& table, double f, double* out) const;
+    /// Take the RDII parts at this routing step and add them to their volumes and peaks.
+    void stepRdiiSeries(double routing_secs, double dt_routing);
+    /// The run's totals and peaks for the summary writers.
+    void finishResultSeries();
+
     /**
      * @brief Book surface constituent transfers using completed post-LID volumes.
      *
@@ -1830,6 +1919,17 @@ private:
      */
     void accumulateNodeRoutingTotals(double half_step) noexcept;
 
+    /**
+     * @brief Tell whether a node's overflow is a loss whatever its volume (#272).
+     *
+     * A dynamic wave junction an open channel joins keeps the water above the channel's crown as
+     * volume, so when it cannot pond its overflow leaves the system (legacy node_overflowIsLoss).
+     *
+     * @param[in] node Valid node index.
+     * @return True for an open-crown junction that cannot pond.
+     */
+    bool openCrownOverflowIsLoss(int node) const noexcept;
+
     /// True when the last stepRouting() skipped routing as steady state.
     bool last_step_steady_ = false;
 
@@ -1857,6 +1957,11 @@ private:
      * @param dt_routing  Routing timestep (seconds).
      */
     void updateRoutingMassBalance(double dt_routing) noexcept;
+
+    /// True when a node's overflow leaves the system, false when it stays as ponded water.
+    bool overflowIsLoss(int j) const;
+    /// Water each node loses for good through its rim this step, ft3/s (transport solvers).
+    std::vector<double> nodeFloodLoss() const;
 
     /**
      * @brief Compute final storage volumes for runoff and routing mass balance.

@@ -154,7 +154,10 @@ typedef enum SWMM_OutNodeVar {
     SWMM_OUT_NODE_LATERAL_INFLOW = 3, /**< Lateral inflow rate. */
     SWMM_OUT_NODE_TOTAL_INFLOW = 4,   /**< Total inflow rate. */
     SWMM_OUT_NODE_OVERFLOW = 5,       /**< Overflow rate. */
-    SWMM_OUT_NODE_POLLUT_BASE = 6     /**< First pollutant concentration slot. */
+    SWMM_OUT_NODE_POLLUT_BASE = 6,    /**< First pollutant concentration slot. */
+    /** RDII inflow, in files of a run that asked for [REPORT] SERIES RDII. A code, not a position:
+     *  see swmm_output_has_node_variable(). swmm_output_get_node_attribute() leaves it out. */
+    SWMM_OUT_NODE_RDII_INFLOW = 65536
 } SWMM_OutNodeVar;
 
 /**
@@ -655,6 +658,56 @@ SWMM_ENGINE_API int swmm_output_get_node_attribute(SWMM_Output handle, int node_
  */
 SWMM_ENGINE_API int swmm_output_get_link_attribute(SWMM_Output handle, int link_idx, int period,
                                                    float* values, int* count);
+
+/* =========================================================================
+ * Optional series of [REPORT] SERIES
+ * ========================================================================= */
+
+/** @brief Test whether the file holds a node variable.
+ * @param[in] handle Non-null live output-reader handle.
+ * @param[in] code SWMM_OutNodeVar code or pollutant slot.
+ * @return 1 or 0; -1 for a null handle. */
+SWMM_ENGINE_API int swmm_output_has_node_variable(SWMM_Output handle, int code);
+
+/** @brief One optional series. Strings belong to the reader, until it is refreshed or closed. */
+typedef struct SWMM_OutputColumn {
+    const char* object_type; /**< RDII, COVERAGE or SUBCATCH. */
+    const char* object_id;   /**< The node or subcatchment. */
+    const char* sub_id;   /**< Its unit hydrograph group or land use; NULL for the whole object. */
+    const char* variable; /**< For example rdii_flow or washoff:TSS. */
+    const char* units;    /**< Units of the values. */
+} SWMM_OutputColumn;
+
+/** @brief Number of optional series in the file.
+ *
+ * The file names them when the run ends, so a live reader has none until then.
+ * @param[in] handle Non-null live output-reader handle.
+ * @return The count, 0 for a run that asked for none; -1 for a null handle. */
+SWMM_ENGINE_API int swmm_output_column_count(SWMM_Output handle);
+
+/** @brief Read what one optional series holds.
+ * @param[in] handle Non-null live output-reader handle.
+ * @param[in] index 0 to count - 1.
+ * @param[out] out Filled on success.
+ * @return 0, or -1 for a null argument or an index out of range. */
+SWMM_ENGINE_API int swmm_output_get_column(SWMM_Output handle, int index, SWMM_OutputColumn* out);
+
+/** @brief Read one optional series over a range of periods, both ends included.
+ * @param[in] handle Non-null live output-reader handle; caller serializes access.
+ * @param[in] index 0 to count - 1.
+ * @param[in] start_period First period, from 0.
+ * @param[in] end_period Last period.
+ * @param[out] values Non-null, end_period - start_period + 1 floats.
+ * @return 0, or -1 for an invalid argument or a read failure. */
+SWMM_ENGINE_API int swmm_output_get_column_series(SWMM_Output handle, int index, int start_period,
+                                                  int end_period, float* values);
+
+/** @brief Read every optional series at one period.
+ * @param[in] handle Non-null live output-reader handle; caller serializes access.
+ * @param[in] period Period, from 0.
+ * @param[out] values Non-null, one float for each series.
+ * @return 0, or -1 for an invalid argument or a read failure. */
+SWMM_ENGINE_API int swmm_output_get_column_result(SWMM_Output handle, int period, float* values);
 
 /* =========================================================================
  * Simulation time retrieval

@@ -294,9 +294,10 @@ double getGrateInletCapture(const Design& d, Geom& g, double Q) {
     else
         Vo = getSplashOverVelocity(d.grate_type, Lg);
 
-    // --- frontal flow capture efficiency
+    // --- frontal flow capture efficiency, floored at 0: HEC-22 Eq(4-18) is
+    //     a fit that goes negative once V exceeds Vo by 11.1 ft/s (#287)
     if (V > Vo)
-        Rf = 1.0 - 0.09 * (V - Vo); // HEC-22 Eq(4-18)
+        Rf = std::max(0.0, 1.0 - 0.09 * (V - Vo));
 
     // --- side flow capture efficiency
     if (Eo < 1.0)
@@ -1133,7 +1134,8 @@ double InletSolver::captureFlow(SimulationContext& ctx, int ii, double dt, bool 
     const XSectParams* xsp = nullptr;
     if (up >= 0 && (d.type == static_cast<int>(InletType::DROP_GRATE) ||
                     d.type == static_cast<int>(InletType::DROP_CURB))) {
-        xs = link::buildXSectParams(links, static_cast<std::size_t>(up), &ctx.transect_tables);
+        xs = link::buildXSectParams(links, static_cast<std::size_t>(up), &ctx.transect_tables,
+                                    &ctx.cheb_sections);
         xsp = &xs;
     }
     Geom g = geomOf(ctx, ii, xsp);

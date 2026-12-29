@@ -31,13 +31,16 @@
 #include "../../../include/openswmm/engine/openswmm_links.h"
 #include "../input/PostParseResolver.hpp"
 #include "../hydraulics/Link.hpp"
-#include "../hydraulics/Street.hpp"
 #include "../hydraulics/Transect.hpp"
 #include "TypeHelpers.hpp"
 #include "StringCase.hpp"
+#include "../hydraulics/XSectBoundary.hpp"
+#include "../hydraulics/ChebSection.hpp"
+#include "../hydraulics/Routing.hpp"
 #include "Constants.hpp"
 
 #include <algorithm>
+#include <vector>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -219,6 +222,8 @@ SWMM_ENGINE_API int swmm_link_set_nodes(SWMM_Engine engine, int idx, int from_no
     CHECK_INDEX(idx >= 0 && idx < ctx.n_links());
     ctx.links.node1[static_cast<std::size_t>(idx)] = from_node_idx;
     ctx.links.node2[static_cast<std::size_t>(idx)] = to_node_idx;
+    ++ctx.link_ends_generation;
+    openswmm::input::refresh_conduit_slope(ctx, idx); // the drop is between the new ends (#354)
     return SWMM_OK;
 }
 
@@ -259,13 +264,14 @@ SWMM_ENGINE_API int swmm_link_set_length(SWMM_Engine engine, int idx, double len
     auto& ctx = to_engine(engine)->context();
     CHECK_GEOMETRY(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.n_links());
+    // Only a conduit has a length: any other link refuses it rather than drop the value.
+    const int cr = ctx.link_subtypes.conduit_row(idx);
+    if (cr < 0)
+        return SWMM_ERR_BADPARAM;
     // units: display LENGTH -> internal ft
-    {
-        const double L = to_internal(ctx, openswmm::ucf::LENGTH, length);
-        const int cr = ctx.link_subtypes.conduit_row(idx);
-        if (cr >= 0)
-            ctx.link_subtypes.conduits.length[static_cast<std::size_t>(cr)] = L;
-    }
+    ctx.link_subtypes.conduits.length[static_cast<std::size_t>(cr)] =
+        to_internal(ctx, openswmm::ucf::LENGTH, length);
+    openswmm::input::refresh_conduit_slope(ctx, idx); // the slope is over the length (#354)
     return SWMM_OK;
 }
 
@@ -274,11 +280,11 @@ SWMM_ENGINE_API int swmm_link_set_roughness(SWMM_Engine engine, int idx, double 
     auto& ctx = to_engine(engine)->context();
     CHECK_GEOMETRY(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.n_links());
-    {
-        const int cr = ctx.link_subtypes.conduit_row(idx);
-        if (cr >= 0)
-            ctx.link_subtypes.conduits.roughness[static_cast<std::size_t>(cr)] = n;
-    }
+    // Only a conduit has a roughness: any other link refuses it rather than drop the value.
+    const int cr = ctx.link_subtypes.conduit_row(idx);
+    if (cr < 0)
+        return SWMM_ERR_BADPARAM;
+    ctx.link_subtypes.conduits.roughness[static_cast<std::size_t>(cr)] = n;
     // Refresh the conduit's derived dynamic-wave coefficients so the edited
     // roughness actually changes the simulation (slope and section geometry
     // are unaffected by a roughness edit, so this recompute is exact).
@@ -321,6 +327,7 @@ SWMM_ENGINE_API int swmm_link_set_offset_up(SWMM_Engine engine, int idx, double 
         ctx.links.offset1[idx] = ctx.links.offset2[idx] = internal;
     } else
         ctx.links.offset1[idx] = internal + offsetBump(ctx, idx);
+    openswmm::input::refresh_conduit_slope(ctx, idx); // an offset moves the drop (#354)
     return SWMM_OK;
 }
 
@@ -333,6 +340,7 @@ SWMM_ENGINE_API int swmm_link_set_offset_dn(SWMM_Engine engine, int idx, double 
     if (ctx.link_subtypes.weir_row(idx) >= 0 || ctx.link_subtypes.outlet_row(idx) >= 0)
         return SWMM_ERR_BADPARAM;
     ctx.links.offset2[idx] = to_internal(ctx, openswmm::ucf::LENGTH, offset) + offsetBump(ctx, idx);
+    openswmm::input::refresh_conduit_slope(ctx, idx); // an offset moves the drop (#354)
     return SWMM_OK;
 }
 
@@ -699,7 +707,45 @@ SWMM_ENGINE_API int swmm_link_set_xsect(SWMM_Engine engine, int idx, int shape, 
     };
 
     auto xs = static_cast<openswmm::XsectShape>(shape);
+    // A CUSTOM section is drawn by a SHAPE curve, named by its table index in
+    // geom2, at the full depth in geom1: refuse anything else before the link
+    // changes.
+    if (xs == openswmm::XsectShape::CUSTOM) {
+        const int ci = std::isfinite(geom2) ? static_cast<int>(std::llround(geom2)) : -1;
+        if (ci < 0 || ci >= ctx.n_tables() ||
+            ctx.tables[ci].type != openswmm::TableType::CURVE_SHAPE ||
+            ctx.tables[ci].x.size() < 2 || !std::isfinite(geom1) || !(geom1 > 0.0))
+            return SWMM_ERR_BADPARAM;
+    }
+    // On an opened model, the link's section table when the link already draws
+    // a section of this shape from source `name` (CUSTOM: at full depth
+    // `y_full`, ft): setting it again rebuilds the source's tables in place
+    // instead of appending another (#319). Read before the branches below
+    // overwrite the link's reference.
+    const openswmm::XsectShape old_shape = ctx.links.xsect_shape[uidx];
+    const auto own_table = [&](const std::string& name, double y_full) -> int {
+        const int ti = ctx.links.xsect_curve[uidx];
+        if (ctx.state != openswmm::EngineState::OPENED || old_shape != xs ||
+            !openswmm::ieq(ctx.links.pump_curve_name[uidx], name) || ti < 0 ||
+            static_cast<std::size_t>(ti) >= ctx.transect_tables.size())
+            return -1;
+        if (xs == openswmm::XsectShape::CUSTOM &&
+            (ctx.links.xsect_y_full[uidx] != y_full ||
+             ctx.transect_tables[static_cast<std::size_t>(ti)].y_full != y_full))
+            return -1;
+        return ti;
+    };
     ctx.links.xsect_shape[uidx] = xs;
+
+    // A shape edit replaces the link's compiled section (a POLYGON's, or the
+    // circle EXACT compiled for it): the link leaves its slot, which is freed
+    // when no other link shares it. The POLYGON arm below compiles into a slot
+    // again; every other shape evaluates through its LEGACY tables from here.
+    {
+        const int old_cheb = ctx.links.xsect_cheb_idx[uidx];
+        ctx.links.xsect_cheb_idx[uidx] = -1;
+        openswmm::input::release_cheb_slot(ctx, old_cheb);
+    }
 
     // Retain the raw [XSECTIONS] Geom1–Geom4 (display units) for lossless
     // serialization — the derived fields set below (y_full/w_max/a_full/...)
@@ -721,26 +767,18 @@ SWMM_ENGINE_API int swmm_link_set_xsect(SWMM_Engine engine, int idx, int shape, 
         if (si < 0 || si >= ctx.streets.count())
             return SWMM_ERR_BADPARAM;
         const auto su = static_cast<std::size_t>(si);
+        const bool again = own_table(ctx.streets.names[su], 0.0) >= 0;
         ctx.links.pump_curve_name[uidx] = ctx.streets.names[su];
-
-        const int us = openswmm::ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
-        const double inv_len =
-            openswmm::ucf::Ucf_inv[openswmm::ucf::LENGTH][static_cast<std::size_t>(us)];
-        openswmm::street::StreetParams sp;
-        sp.width = ctx.streets.t_crown[su] * inv_len;
-        sp.curb_height = ctx.streets.h_curb[su] * inv_len;
-        sp.slope = ctx.streets.sx[su] / 100.0; // % → fraction
-        sp.roughness = ctx.streets.n_road[su];
-        sp.gutter_depression = ctx.streets.gutter_depres[su] * inv_len;
-        sp.gutter_width = ctx.streets.gutter_width[su] * inv_len;
-        sp.sides = ctx.streets.sides[su];
-        sp.back_width = ctx.streets.back_width[su] * inv_len;
-        sp.back_slope = ctx.streets.back_slope[su] / 100.0; // % → fraction
-        sp.back_roughness = ctx.streets.back_n[su];
+        if (again) { // rebuild its table, and every other drawn from this street
+            openswmm::input::rebuild_street_sections(ctx, si);
+            openswmm::input::refresh_tabulated_link(ctx, idx);
+            rebump();
+            return SWMM_OK;
+        }
 
         openswmm::transect::TransectData td;
         td.name = ctx.streets.names[su];
-        openswmm::street::buildTransect(sp, td);
+        openswmm::input::build_street_table(ctx, si, td);
 
         const int idx_tbl = static_cast<int>(ctx.transect_tables.size());
         ctx.transect_tables.push_back(std::move(td));
@@ -750,6 +788,10 @@ SWMM_ENGINE_API int swmm_link_set_xsect(SWMM_Engine engine, int idx, int shape, 
         ctx.links.xsect_a_full[uidx] = built.a_full;
         ctx.links.xsect_r_full[uidx] = built.r_full;
         ctx.links.xsect_w_max[uidx] = built.w_max;
+        // An opened model was resolved already: give the link every full value and
+        // its flow scalars, as the open does (finalize's resolver does it while BUILDING).
+        if (ctx.state == openswmm::EngineState::OPENED)
+            openswmm::input::refresh_tabulated_link(ctx, idx);
         rebump();
         return SWMM_OK;
     }
@@ -764,6 +806,7 @@ SWMM_ENGINE_API int swmm_link_set_xsect(SWMM_Engine engine, int idx, int shape, 
         if (si < 0 || si >= ctx.transects.count())
             return SWMM_ERR_BADPARAM;
         const auto su = static_cast<std::size_t>(si);
+        const int own = own_table(ctx.transects.names[su], 0.0);
         ctx.links.pump_curve_name[uidx] = ctx.transects.names[su];
         // geom1 for IRREGULAR is the transect reference, whose identity is the
         // NAME in pump_curve_name — never keep the numeric index in retained
@@ -778,13 +821,14 @@ SWMM_ENGINE_API int swmm_link_set_xsect(SWMM_Engine engine, int idx, int shape, 
         // matching the resolver's xsect_curve = store index. A transect added
         // through the API after open has no table yet: build one from the
         // store with the shared helper (bit-identical to the resolver) and
-        // push it. Push-back only — cached table pointers must stay stable
+        // push it, once: setting the link again reuses it. Push-back only —
+        // cached table pointers must stay stable
         // (test_transect_table_stability).
-        int ti;
-        if (su < ctx.transect_tables.size() &&
-            ctx.transect_tables[su].name == ctx.transects.names[su]) {
+        int ti = own;
+        if (ti < 0 && su < ctx.transect_tables.size() &&
+            ctx.transect_tables[su].name == ctx.transects.names[su])
             ti = si;
-        } else {
+        if (ti < 0) {
             const int t_us = openswmm::ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
             const double t_ucf =
                 openswmm::ucf::Ucf[openswmm::ucf::LENGTH][static_cast<std::size_t>(t_us)];
@@ -800,6 +844,75 @@ SWMM_ENGINE_API int swmm_link_set_xsect(SWMM_Engine engine, int idx, int shape, 
         ctx.links.xsect_a_full[uidx] = built.a_full;
         ctx.links.xsect_r_full[uidx] = built.r_full;
         ctx.links.xsect_w_max[uidx] = built.w_max;
+        // An opened model: rebuild the table from the transect's current data
+        // (edits made while no link drew it never reached it) and give the link
+        // every full value and its flow scalars, as the open does.
+        if (ctx.state == openswmm::EngineState::OPENED) {
+            openswmm::input::rebuild_transect_sections(ctx, si);
+            openswmm::input::refresh_tabulated_link(ctx, idx);
+        }
+        rebump();
+        return SWMM_OK;
+    }
+
+    // POLYGON cross-sections reference a [CURVES] XPOLYGON entry by table
+    // index in geom3; geom1 is the scale (project length units, 0 meaning 1)
+    // and geom2 the open-channel flag, the columns of the [XSECTIONS] row.
+    // Like IRREGULAR, the reference's identity is the NAME in
+    // pump_curve_name, so the index never reaches retained storage.
+    if (xs == openswmm::XsectShape::POLYGON) {
+        const int ci = static_cast<int>(std::llround(geom3));
+        if (ci < 0 || ci >= ctx.n_tables() ||
+            ctx.tables[ci].type != openswmm::TableType::CURVE_XPOLYGON)
+            return SWMM_ERR_BADPARAM;
+        ctx.links.pump_curve_name[uidx] = ctx.tables[ci].id;
+        ctx.links.xsect_geom3[uidx] = 0.0;
+        ctx.links.xsect_geom4[uidx] = 0.0;
+        ctx.links.xsect_y_full[uidx] = 0.0;
+        ctx.links.xsect_a_full[uidx] = 0.0;
+        ctx.links.xsect_r_full[uidx] = 0.0;
+        ctx.links.xsect_w_max[uidx] = 0.0;
+        // While BUILDING, finalize's resolver compiles every POLYGON; an
+        // opened model was resolved already, so compile now with the
+        // resolver's own per-link body and refresh the conduit's flow
+        // scalars, as the run-time geometry setters do.
+        if (ctx.state == openswmm::EngineState::OPENED) {
+            if (openswmm::input::resolve_polygon_section(ctx, idx, nullptr) != 0)
+                return SWMM_ERR_GEOMETRY;
+            openswmm::input::recompute_conduit_flow_properties(ctx, idx);
+        }
+        rebump();
+        return SWMM_OK;
+    }
+
+    // CUSTOM cross-sections reference a [CURVES] SHAPE entry by table index in
+    // geom2 (checked above); geom1 is the full depth. Like POLYGON, the
+    // curve's identity is the NAME in pump_curve_name, so the index never
+    // reaches retained storage, and the unused geom3/geom4 are saved as 0.
+    if (xs == openswmm::XsectShape::CUSTOM) {
+        const int ci = static_cast<int>(std::llround(geom2));
+        // The deck open's own conversion (y / Ucf), so the section matches a
+        // deck's bit for bit.
+        const int us = openswmm::ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
+        const double y_full =
+            geom1 / openswmm::ucf::Ucf[openswmm::ucf::LENGTH][static_cast<std::size_t>(us)];
+        const bool again = own_table(ctx.tables[ci].id, y_full) >= 0;
+        ctx.links.pump_curve_name[uidx] = ctx.tables[ci].id;
+        ctx.links.xsect_geom2[uidx] = 0.0;
+        ctx.links.xsect_geom3[uidx] = 0.0;
+        ctx.links.xsect_geom4[uidx] = 0.0;
+        ctx.links.xsect_y_full[uidx] = y_full;
+        // While BUILDING, finalize's resolver builds every CUSTOM section; an
+        // opened model was resolved already, so build it now with the
+        // resolver's own tables and refresh the conduit's flow scalars. Set
+        // again, the link's table and every other drawn from the curve are
+        // rebuilt in place.
+        if (again) {
+            openswmm::input::rebuild_shape_curve_sections(ctx, ci);
+            openswmm::input::refresh_tabulated_link(ctx, idx);
+        } else if (ctx.state == openswmm::EngineState::OPENED) {
+            openswmm::input::resolve_custom_link(ctx, idx);
+        }
         rebump();
         return SWMM_OK;
     }
@@ -897,6 +1010,15 @@ SWMM_ENGINE_API int swmm_link_set_xsect(SWMM_Engine engine, int idx, int shape, 
     }
     }
 
+    // An opened model was resolved already, so the values above are only
+    // placeholders there. A circle takes the resolver's own body instead: its
+    // full values and the conduit's flow scalars are those a deck open computes,
+    // and under XSECT_GEOMETRY EXACT it is compiled as a true circle, so it routes
+    // as if the deck had that size.
+    if (ctx.state == openswmm::EngineState::OPENED &&
+        (xs == openswmm::XsectShape::CIRCULAR || xs == openswmm::XsectShape::FORCE_MAIN))
+        openswmm::input::resolve_circle_link(ctx, idx);
+
     (void)geom3;
     (void)geom4;
     rebump();
@@ -968,6 +1090,43 @@ SWMM_ENGINE_API int swmm_link_get_xsect(SWMM_Engine engine, int idx, int* shape,
             *geom3 = ctx.links.xsect_geom3[uidx];
         if (geom4)
             *geom4 = ctx.links.xsect_geom4[uidx];
+        return SWMM_OK;
+    }
+
+    // POLYGON links report geom1 = scale (1 when the file left it 0, as the
+    // writer saves it), geom2 = open flag, geom3 = the XPOLYGON curve's table
+    // index, or -1 for a boundary installed without a curve.
+    if (xs == openswmm::XsectShape::POLYGON) {
+        if (geom1)
+            *geom1 = ctx.links.xsect_geom1[uidx] > 0.0 ? ctx.links.xsect_geom1[uidx] : 1.0;
+        if (geom2)
+            *geom2 = ctx.links.xsect_geom2[uidx] != 0.0 ? 1.0 : 0.0;
+        if (geom3) {
+            const auto& nm = ctx.links.pump_curve_name[uidx];
+            *geom3 = nm.empty() ? -1.0 : static_cast<double>(ctx.find_curve(nm));
+        }
+        if (geom4)
+            *geom4 = 0.0;
+        return SWMM_OK;
+    }
+
+    // CUSTOM links report geom1 = full depth and geom2 = the SHAPE curve's
+    // table index, or -1 when its name matches no curve; geom3/geom4 are 0, as
+    // the writer saves them. geom2's retained slot holds the curve's NAME token
+    // as a number (0), never its index.
+    if (xs == openswmm::XsectShape::CUSTOM) {
+        if (geom1)
+            *geom1 = ctx.links.xsect_geom1[uidx] > 0.0
+                         ? ctx.links.xsect_geom1[uidx]
+                         : to_display(ctx, openswmm::ucf::LENGTH, ctx.links.xsect_y_full[uidx]);
+        if (geom2) {
+            const auto& nm = ctx.links.pump_curve_name[uidx];
+            *geom2 = nm.empty() ? -1.0 : static_cast<double>(ctx.find_curve(nm));
+        }
+        if (geom3)
+            *geom3 = 0.0;
+        if (geom4)
+            *geom4 = 0.0;
         return SWMM_OK;
     }
 
@@ -1094,8 +1253,8 @@ SWMM_ENGINE_API int swmm_link_get_velocity(SWMM_Engine engine, int idx, double* 
         // never diluted by Preissmann-slot area.
         double v_internal = 0.0;
         if (ctx.links.xsect_y_full[uidx] > 0.0) {
-            const openswmm::XSectParams xs =
-                openswmm::link::buildXSectParams(ctx.links, uidx, &ctx.transect_tables);
+            const openswmm::XSectParams xs = openswmm::link::buildXSectParams(
+                ctx.links, uidx, &ctx.transect_tables, &ctx.cheb_sections);
             const int cr = ctx.link_subtypes.conduit_row(idx);
             const int nb =
                 (cr >= 0) ? ctx.link_subtypes.conduits.barrels[static_cast<std::size_t>(cr)] : 1;
@@ -1154,7 +1313,10 @@ SWMM_ENGINE_API int swmm_link_set_control_setting(SWMM_Engine engine, int idx, d
     auto& ctx = to_engine(engine)->context();
     CHECK_RUNNING(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.n_links());
-    ctx.links.setting[static_cast<std::size_t>(idx)] = setting;
+    double& value = ctx.links.setting[static_cast<std::size_t>(idx)];
+    if (value != setting)
+        ctx.recordControlAction(ctx.apiChange(idx, "setting", value, setting));
+    value = setting;
     return SWMM_OK;
 }
 
@@ -1172,7 +1334,10 @@ SWMM_ENGINE_API int swmm_link_set_target_setting(SWMM_Engine engine, int idx, do
     auto& ctx = to_engine(engine)->context();
     CHECK_RUNNING(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.n_links());
-    ctx.links.target_setting[static_cast<std::size_t>(idx)] = setting;
+    double& value = ctx.links.target_setting[static_cast<std::size_t>(idx)];
+    if (value != setting)
+        ctx.recordTargetSetting(ctx.apiChange(idx, "target_setting", value, setting), false);
+    value = setting;
     return SWMM_OK;
 }
 
@@ -1190,6 +1355,10 @@ SWMM_ENGINE_API int swmm_link_set_closed(SWMM_Engine engine, int idx, int closed
     auto& ctx = to_engine(engine)->context();
     CHECK_RUNNING(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.n_links());
+    const bool was_closed = ctx.links.is_closed[static_cast<std::size_t>(idx)];
+    if (was_closed != (closed != 0))
+        ctx.recordControlAction(
+            ctx.apiChange(idx, "status", was_closed ? 0.0 : 1.0, closed != 0 ? 0.0 : 1.0));
     ctx.links.is_closed[static_cast<std::size_t>(idx)] = (closed != 0);
     return SWMM_OK;
 }
@@ -1304,8 +1473,8 @@ SWMM_ENGINE_API int swmm_link_get_velocities_bulk(SWMM_Engine engine, double* bu
         // across barrels) so bulk vs scalar stays bit-equivalent.
         double v_internal = 0.0;
         if (ctx.links.xsect_y_full[ui] > 0.0) {
-            const openswmm::XSectParams xs =
-                openswmm::link::buildXSectParams(ctx.links, ui, &ctx.transect_tables);
+            const openswmm::XSectParams xs = openswmm::link::buildXSectParams(
+                ctx.links, ui, &ctx.transect_tables, &ctx.cheb_sections);
             const int cr = ctx.link_subtypes.conduit_row(i);
             const int nb =
                 (cr >= 0) ? ctx.link_subtypes.conduits.barrels[static_cast<std::size_t>(cr)] : 1;
@@ -1450,9 +1619,13 @@ SWMM_ENGINE_API int swmm_link_set_pump_init_state(SWMM_Engine engine, int idx, i
     CHECK_INDEX(idx >= 0 && idx < ctx.n_links());
     {
         const int pr = ctx.link_subtypes.pump_row(idx);
-        if (pr >= 0)
+        if (pr >= 0) {
             ctx.link_subtypes.pumps.init_state[static_cast<std::size_t>(pr)] =
                 (on != 0) ? uint8_t{1} : uint8_t{0};
+            // The run starts from the settings, as the [PUMPS] handler leaves them.
+            ctx.links.setting[static_cast<std::size_t>(idx)] = on != 0 ? 1.0 : 0.0;
+            ctx.links.target_setting[static_cast<std::size_t>(idx)] = on != 0 ? 1.0 : 0.0;
+        }
     }
     return SWMM_OK;
 }
@@ -1477,9 +1650,10 @@ SWMM_ENGINE_API int swmm_link_set_crest_height(SWMM_Engine engine, int idx, doub
     auto& ctx = to_engine(engine)->context();
     CHECK_GEOMETRY(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.n_links());
+    // Only a weir or an outlet has a crest: any other link refuses it rather than drop the value.
     if (ctx.link_subtypes.weir_row(idx) >= 0 || ctx.link_subtypes.outlet_row(idx) >= 0)
         return swmm_link_set_offset_up(engine, idx, h);
-    return SWMM_OK;
+    return SWMM_ERR_BADPARAM;
 }
 
 SWMM_ENGINE_API int swmm_link_get_crest_height(SWMM_Engine engine, int idx, double* h) {
@@ -1507,22 +1681,24 @@ SWMM_ENGINE_API int swmm_link_set_discharge_coeff(SWMM_Engine engine, int idx, d
     auto& ctx = to_engine(engine)->context();
     CHECK_GEOMETRY(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.n_links());
-    {
-        const int orr = ctx.link_subtypes.orifice_row(idx);
-        if (orr >= 0) {
-            ctx.link_subtypes.orifices.cd[static_cast<std::size_t>(orr)] = cd;
-        } else {
-            const int wr = ctx.link_subtypes.weir_row(idx);
-            if (wr >= 0) {
-                ctx.link_subtypes.weirs.cd[static_cast<std::size_t>(wr)] = cd;
-            } else {
-                const int olr = ctx.link_subtypes.outlet_row(idx);
-                if (olr >= 0)
-                    ctx.link_subtypes.outlets.coeff[static_cast<std::size_t>(olr)] = cd;
-            }
-        }
+    // Only an orifice, a weir or an outlet has a discharge coefficient: a conduit or a pump
+    // refuses it rather than drop the value.
+    const int orr = ctx.link_subtypes.orifice_row(idx);
+    if (orr >= 0) {
+        ctx.link_subtypes.orifices.cd[static_cast<std::size_t>(orr)] = cd;
+        return SWMM_OK;
     }
-    return SWMM_OK;
+    const int wr = ctx.link_subtypes.weir_row(idx);
+    if (wr >= 0) {
+        ctx.link_subtypes.weirs.cd[static_cast<std::size_t>(wr)] = cd;
+        return SWMM_OK;
+    }
+    const int olr = ctx.link_subtypes.outlet_row(idx);
+    if (olr >= 0) {
+        ctx.link_subtypes.outlets.coeff[static_cast<std::size_t>(olr)] = cd;
+        return SWMM_OK;
+    }
+    return SWMM_ERR_BADPARAM;
 }
 
 SWMM_ENGINE_API int swmm_link_get_discharge_coeff(SWMM_Engine engine, int idx, double* cd) {
@@ -1552,11 +1728,11 @@ SWMM_ENGINE_API int swmm_link_set_end_contractions(SWMM_Engine engine, int idx, 
     auto& ctx = to_engine(engine)->context();
     CHECK_GEOMETRY(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.n_links());
-    {
-        const int wr = ctx.link_subtypes.weir_row(idx);
-        if (wr >= 0)
-            ctx.link_subtypes.weirs.end_contractions[static_cast<std::size_t>(wr)] = n;
-    }
+    // Only a weir has end contractions: any other link refuses them rather than drop the value.
+    const int wr = ctx.link_subtypes.weir_row(idx);
+    if (wr < 0)
+        return SWMM_ERR_BADPARAM;
+    ctx.link_subtypes.weirs.end_contractions[static_cast<std::size_t>(wr)] = n;
     return SWMM_OK;
 }
 
@@ -1634,13 +1810,13 @@ SWMM_ENGINE_API int swmm_link_set_seep_rate(SWMM_Engine engine, int idx, double 
     auto& ctx = to_engine(engine)->context();
     CHECK_GEOMETRY(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.n_links());
+    // Only a conduit seeps: any other link refuses the rate rather than drop the value.
+    const int cr = ctx.link_subtypes.conduit_row(idx);
+    if (cr < 0)
+        return SWMM_ERR_BADPARAM;
     // units: display RAINFALL -> internal ft/sec
-    {
-        const double sr = to_internal(ctx, openswmm::ucf::RAINFALL, rate);
-        const int cr = ctx.link_subtypes.conduit_row(idx);
-        if (cr >= 0)
-            ctx.link_subtypes.conduits.seep_rate[static_cast<std::size_t>(cr)] = sr;
-    }
+    ctx.link_subtypes.conduits.seep_rate[static_cast<std::size_t>(cr)] =
+        to_internal(ctx, openswmm::ucf::RAINFALL, rate);
     return SWMM_OK;
 }
 
@@ -1965,3 +2141,220 @@ SWMM_ENGINE_API int swmm_link_set_tag(SWMM_Engine engine, int idx, const char* t
 }
 
 } /* extern "C" */
+
+/* =========================================================================
+ * Polygon cross-section (Phase 7) — exact boundary, changeable at run time
+ * ========================================================================= */
+
+SWMM_ENGINE_API int swmm_link_set_section_boundary(SWMM_Engine engine, int link, const double* x,
+                                                   const double* y, const double* bulge, int n,
+                                                   int is_open, int policy,
+                                                   double* displaced_volume_out) {
+    if (displaced_volume_out)
+        *displaced_volume_out = 0.0;
+    CHECK_HANDLE(engine);
+    auto* eng = to_engine(engine);
+    auto& ctx = eng->context();
+    CHECK_READABLE(ctx);
+    CHECK_INDEX(link >= 0 && link < ctx.n_links());
+    if (!x || !y || n < 3)
+        return SWMM_ERR_BADPARAM;
+    if (policy != 0 && policy != 1)
+        return SWMM_ERR_BADPARAM;
+    const auto uj = static_cast<std::size_t>(link);
+    if (ctx.links.type[uj] != openswmm::LinkType::CONDUIT)
+        return SWMM_ERR_BADPARAM;
+
+    const bool running = (ctx.state == openswmm::EngineState::RUNNING);
+
+    // Gap D. Once the run is under way, only FV can adopt a new section: its
+    // state is per-cell flow AREA, which is exactly what the reconciliation
+    // acts on. DYNWAVE/KINWAVE hold per-link quantities derived from the
+    // section at init (conveyance, full flow, the Picard depth/area history)
+    // with no defined mid-Picard re-seed, so this is refused rather than left
+    // undefined. Before the run starts, every model accepts it — the section is
+    // just part of the model then.
+    if (running && ctx.options.routing_model != openswmm::RoutingModel::FV)
+        return SWMM_ERR_GEOMETRY;
+
+    // Vertices arrive in PROJECT length units, like every other geometry
+    // setter here (see swmm_link_set_xsect's geom1 handling).
+    std::vector<double> xi(static_cast<std::size_t>(n)), yi(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        const auto ui = static_cast<std::size_t>(i);
+        xi[ui] = to_internal(ctx, openswmm::ucf::LENGTH, x[ui]);
+        yi[ui] = to_internal(ctx, openswmm::ucf::LENGTH, y[ui]);
+    }
+
+    // The boundary compiler shifts the chain so its lowest point sits at
+    // y = 0, because every accessor measures depth from the section's own
+    // invert. Capture the shift first: y = 0 in the CALLER's frame is the
+    // conduit's invert elevation, so a boundary whose minimum is above 0 sits
+    // on a raised bed (sediment, a liner floor) and the conduit's flow bed has
+    // to rise with it. Without this the fill reads as EXTRA capacity near the
+    // invert — a flat sediment bed is wider there than the round invert it
+    // replaced — which is the opposite of what the caller asked for.
+    double bed_offset = yi[0];
+    for (int i = 1; i < n; ++i)
+        bed_offset = std::min(bed_offset, yi[static_cast<std::size_t>(i)]);
+    if (bed_offset < 0.0)
+        bed_offset = 0.0; // below the invert: no bed rise
+
+    std::vector<openswmm::xsboundary::BElem> elems;
+    // A bulge is tan(sweep/4), dimensionless: it needs no unit conversion.
+    if (openswmm::xsboundary::fromArcSpec(xi.data(), yi.data(), bulge, n, elems) != 0)
+        return SWMM_ERR_GEOMETRY;
+
+    // The open flag is part of the compiled section: a closed chain has a
+    // crown, which is what makes the Preissmann slot (and hence a finite
+    // surcharge depth) apply, and compile() takes a different branch for an
+    // open channel (see ChebSection::is_open).
+    openswmm::chebsec::ChebSection cs{};
+    if (openswmm::chebsec::compile(cs, elems.data(), static_cast<int>(elems.size()),
+                                   is_open != 0) != 0)
+        return SWMM_ERR_GEOMETRY;
+    if (!(cs.y_full > 0.0) || !(cs.a_full > 0.0))
+        return SWMM_ERR_GEOMETRY;
+
+    // Everything the router could still refuse is checked now, on the candidate,
+    // before a single field changes: a refused call must leave the link, the
+    // section list and the solver exactly as they were. (The link may be a
+    // DUMMY conduit the FV mesh never meshed, or the closure may have no slot.)
+    if (running) {
+        openswmm::XSectParams cand{};
+        cand.type = openswmm::link::translateShape(openswmm::XsectShape::POLYGON);
+        cand.y_full = cs.y_full;
+        cand.a_full = cs.a_full;
+        cand.w_max = cs.w_max;
+        cand.r_full = cs.r_full;
+        cand.s_full = cs.s_full;
+        cand.s_max = cs.s_max;
+        cand.cheb = &cs;
+        if (!eng->router().canRefreshConduitGeometry(ctx, link, cand))
+            return SWMM_ERR_GEOMETRY;
+    }
+
+    // The section takes a slot of the pool rather than appending one per call.
+    // Before the run nothing reads the pool, so a section no other link shares
+    // is overwritten in place. During a run the solver reconciles the cells
+    // against the OLD section through the mesh's pointer into the pool, so the
+    // link's slot is left alone and a free slot (or a new one) is taken; the
+    // old slot is released once the refresh below is done, and the next change
+    // takes it back. A client re-applying a section thousands of times (a slowly
+    // filling sediment bed) therefore holds at most two slots.
+    const int old_idx = ctx.links.xsect_cheb_idx[uj];
+    const int cheb_idx = openswmm::input::take_cheb_slot(ctx, link, /*reuse_own=*/!running);
+    ctx.cheb_boundaries[static_cast<std::size_t>(cheb_idx)] = elems;
+    ctx.cheb_sections[static_cast<std::size_t>(cheb_idx)] = cs;
+    const auto& stored = ctx.cheb_sections[static_cast<std::size_t>(cheb_idx)];
+
+    ctx.links.xsect_shape[uj] = openswmm::XsectShape::POLYGON;
+    ctx.links.xsect_cheb_idx[uj] = cheb_idx;
+    ctx.links.xsect_y_full[uj] = stored.y_full;
+    ctx.links.xsect_a_full[uj] = stored.a_full;
+    ctx.links.xsect_w_max[uj] = stored.w_max;
+    ctx.links.xsect_r_full[uj] = stored.r_full;
+    ctx.links.xsect_s_full[uj] = stored.s_full;
+    ctx.links.xsect_s_max[uj] = stored.s_max;
+    ctx.links.xsect_yw_max[uj] = stored.yw_max;
+    // The installed boundary is the link's section now. It names no curve, so
+    // a save writes it as the XPOLYGON curve <link>_XSECT with scale 1 and
+    // this open flag (see InpWriter), and swmm_link_get_xsect reports the same.
+    ctx.links.pump_curve_name[uj].clear();
+    ctx.links.xsect_geom1[uj] = 1.0;
+    ctx.links.xsect_geom2[uj] = (is_open != 0) ? 1.0 : 0.0;
+    ctx.links.xsect_geom3[uj] = 0.0;
+    ctx.links.xsect_geom4[uj] = 0.0;
+    ++ctx.xsect_generation;
+
+    // Conveyance, full flow and the derived conduit scalars are all functions
+    // of the section; the same helper every other cross-section setter here
+    // uses recomputes them.
+    openswmm::input::recompute_conduit_flow_properties(ctx, link);
+
+    if (!running) {
+        // Router::init has not run; nothing cached yet.
+        if (cheb_idx != old_idx)
+            openswmm::input::release_cheb_slot(ctx, old_idx);
+        return SWMM_OK;
+    }
+
+    double displaced_ft3 = 0.0;
+    const auto pol = (policy == 0) ? openswmm::fv::GeomChangePolicy::CONSERVE_DEPTH
+                                   : openswmm::fv::GeomChangePolicy::CONSERVE_VOLUME;
+    if (!eng->router().refreshConduitGeometry(ctx, link, pol, 0.001 * ctx.elapsed_ms, bed_offset,
+                                              &displaced_ft3))
+        return SWMM_ERR_GEOMETRY;
+    // Every cell and face of the link evaluates through the new slot now;
+    // nothing reads the old one any more.
+    openswmm::input::release_cheb_slot(ctx, old_idx);
+
+    // Record each link only ONCE, however many times its section is changed
+    // during the run: SWMMEngine::end() reports this list's SIZE as "N link(s)
+    // had their cross-section changed", and a caller reasonably re-applying a
+    // polygon repeatedly (e.g. tracking a slowly filling sediment bed) would
+    // otherwise inflate that count to the number of CALLS rather than the
+    // number of LINKS. A linear scan is fine — this fires only on an explicit,
+    // rare API call, never on the routing hot path, so the list stays small.
+    if (std::find(ctx.xsect_runtime_changed_links.begin(), ctx.xsect_runtime_changed_links.end(),
+                  link) == ctx.xsect_runtime_changed_links.end())
+        ctx.xsect_runtime_changed_links.push_back(link);
+    if (displaced_volume_out)
+        *displaced_volume_out = to_display(ctx, openswmm::ucf::VOLUME, displaced_ft3);
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_link_set_polygon(SWMM_Engine engine, int link, const double* x,
+                                          const double* y, int n, int policy,
+                                          double* displaced_volume_out) {
+    return swmm_link_set_section_boundary(engine, link, x, y, nullptr, n, 0, policy,
+                                          displaced_volume_out);
+}
+
+SWMM_ENGINE_API int swmm_link_get_section_boundary(SWMM_Engine engine, int link, double* x,
+                                                   double* y, double* bulge, int* n, int* is_open) {
+    CHECK_HANDLE(engine);
+    auto& ctx = to_engine(engine)->context();
+    CHECK_READABLE(ctx);
+    CHECK_INDEX(link >= 0 && link < ctx.n_links());
+    if (!n)
+        return SWMM_ERR_BADPARAM;
+    if (is_open)
+        *is_open = 0;
+
+    const auto uj = static_cast<std::size_t>(link);
+    const int ci = ctx.links.xsect_cheb_idx[uj];
+    if (ci < 0 || static_cast<std::size_t>(ci) >= ctx.cheb_boundaries.size()) {
+        *n = 0;
+        return SWMM_ERR_GEOMETRY;
+    }
+    const auto& elems = ctx.cheb_boundaries[static_cast<std::size_t>(ci)];
+    const int have = static_cast<int>(elems.size());
+    const int cap = *n;
+    *n = have;
+    if (is_open && static_cast<std::size_t>(ci) < ctx.cheb_sections.size())
+        *is_open = ctx.cheb_sections[static_cast<std::size_t>(ci)].is_open ? 1 : 0;
+    if (!x && !y && !bulge)
+        return SWMM_OK; // count query
+    if (cap < have)
+        return SWMM_ERR_BADPARAM;
+
+    for (int i = 0; i < have; ++i) {
+        const auto ui = static_cast<std::size_t>(i);
+        const auto& e = elems[ui];
+        if (x)
+            x[ui] = to_display(ctx, openswmm::ucf::LENGTH, e.x0);
+        if (y)
+            y[ui] = to_display(ctx, openswmm::ucf::LENGTH, e.y0);
+        // The chain is stored as arcs; the input format and
+        // swmm_link_set_section_boundary describe one by tan(sweep / 4).
+        if (bulge)
+            bulge[ui] = (e.radius != 0.0) ? std::tan(0.25 * (e.a1 - e.a0)) : 0.0;
+    }
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_link_get_polygon(SWMM_Engine engine, int link, double* x, double* y,
+                                          int* n) {
+    return swmm_link_get_section_boundary(engine, link, x, y, nullptr, n, nullptr);
+}

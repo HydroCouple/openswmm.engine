@@ -158,11 +158,13 @@ SECTION_API: dict[str, list[str]] = {
     "2D_VERTICES": [r"^swmm_2d_.*vert(ex|ices)"],
     "2D_TRIANGLES": [r"^swmm_2d_.*(triangle|cell)"],
     "2D_QUADS": [r"^swmm_2d_.*(quad|cell|triangle)"],  # quads are cells; setters are triangle-named
+    "2D_REFINEMENT": [r"^swmm_2d_refinement_"],  # the tree behind the triangles (AMR A2')
     "2D_INITIAL_VELOCITY": [r"^swmm_2d_.*(initial_vel|velocity)"],
     "2D_INITIAL_HGL": [r"^swmm_2d_.*init_hgl"],
     "2D_VERTEX_NODE_MAP": [r"^swmm_2d_.*vertex_coupl"],
     "2D_TRIANGLE_NODE_MAP": [r"^swmm_2d_.*(triangle|cell)_coupl"],
-    "2D_SUBCATCHMENT_CELL_MAP": [],  # no C function yet; justified in the allow-list
+    "2D_SUBCATCHMENT_CELL_MAP": [r"^swmm_2d_subcatch_cells_"],
+    "2D_RAINFALL": [r"^swmm_2d_rainfall_tags_"],
     "2D_NODE_COUPLING": [r"^swmm_node_.*2d_coupling"],
     "2D_BOUNDARY_CONDITIONS": [r"^swmm_2d_.*edge_bc"],
     "2D_EDGE_CONVEYANCE": [r"^swmm_2d_.*conveyance"],
@@ -254,18 +256,32 @@ def parsed_sections() -> dict[str, str]:
 _ROOT_OBJ = r"(?:ctx\s*\.\s*)?(?:opt|options|cfg|config|ard_config|ard)"
 
 
+def _block(text: str) -> str:
+    """The branch that starts ``text`` (the code after a key test): its ``{...}`` block."""
+    start = re.match(r"[^;{}]*\{", text)
+    if not start:
+        stop = re.search(r"\}\s*else\b", text)
+        return text[:stop.start()] if stop else text
+    depth = 1
+    for m in re.finditer(r"[{}]", text[start.end():]):
+        depth += 1 if m.group() == "{" else -1
+        if depth == 0:
+            return text[: start.end() + m.start()]
+    return text
+
+
 def _branch_fields(text: str, key_re: str) -> dict[str, set[str]]:
     """key -> qualified fields ('fv.limiter', 'water_density') its branch assigns.
 
-    A branch runs from its key test to the next ``else if``/``else`` or the
+    A branch is the ``{...}`` block after its key test, so an ``else`` inside it does not
+    end it. Without a block it runs to the next ``else if``/``else``. It never runs past the
     next key test, so a trailing branch cannot pick up unrelated code.
     """
     out: dict[str, set[str]] = {}
     matches = list(re.finditer(key_re, text))
     for i, m in enumerate(matches):
         nxt = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-        stop = re.search(r"\}\s*else\b", text[m.end():nxt])
-        branch = text[m.end(): m.end() + stop.start() if stop else nxt]
+        branch = _block(text[m.end():nxt])
         fields = set()
         for path in re.findall(_ROOT_OBJ + r"\s*(?:\.|->)\s*((?:\w+\s*\.\s*)*\w+)\s*(?:=[^=]|\))",
                                branch):
@@ -367,7 +383,7 @@ def option_keys() -> dict[str, dict[str, dict]]:
         sec[key] = {"fields": [], "reachable": ok, "via": via}
     out["REPORT"] = sec
     # [2D_OPTIONS]: is2DOptionKey() keys are served by swmm_options_*_ext.
-    s2 = SRC / "2d" / "input" / "SectionHandlers2D.cpp"
+    s2 = SRC / "input" / "handlers" / "Options2DHandler.cpp"
     if s2.exists():
         t = _text(s2)
         parse = t[t.find("parse2DOptionsLine"): t.find("bool is2DOptionKey")]

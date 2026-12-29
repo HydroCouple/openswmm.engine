@@ -39,11 +39,13 @@
 #include "openswmm_api_common.hpp"
 #include <charconv>
 #include "InpWriter.hpp"
+#include "InputPluginPreload.hpp"
 #include "DateTime.hpp"
 #include "charconv_compat.hpp"
 #include "../input/Tokenizer.hpp"
 #include "../input/InputParseUtils.hpp"
 #include "../input/PostParseResolver.hpp"
+#include "../edit/UnitsChange.hpp"
 #include "../../../include/openswmm/engine/openswmm_model.h"
 #include "../../../include/openswmm/engine/openswmm_hotstart.h"
 #include "../../../include/openswmm/plugin_sdk/IInputPlugin.hpp"
@@ -58,6 +60,7 @@
 #endif
 
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 
 namespace {
@@ -326,6 +329,38 @@ double time_seconds_strict(const std::string& v) {
 
 } // anonymous
 
+int openswmm::preloadInputPlugin(SWMM_Engine engine, const char* plugin_id,
+                                 const std::vector<std::string>& args) {
+    CHECK_HANDLE(engine);
+    auto& plugins = to_engine(engine)->plugin_factory();
+    if (!plugins.input_plugins().empty())
+        return SWMM_ERR_LIFECYCLE;
+    openswmm::IPluginComponentInfo* info =
+        plugin_id && plugin_id[0] ? plugins.find_component(plugin_id) : nullptr;
+    if (!info)
+        return SWMM_ERR_BADPARAM;
+    openswmm::IInputPlugin* reader = info->has_input() ? info->create_input_plugin() : nullptr;
+    if (!reader)
+        return SWMM_ERR_PLUGIN;
+    if (reader->initialize(args, info) != 0) {
+        delete reader;
+        return SWMM_ERR_PLUGIN;
+    }
+    plugins.add_input_plugin(reader);
+    return SWMM_OK;
+}
+
+/// NONE, ALL or the names asked for a [REPORT] SERIES family, separated by commas.
+static std::string series_names(const openswmm::SimulationOptions& opt, const std::string& family) {
+    const auto asked = opt.rpt_series.find(family);
+    if (asked == opt.rpt_series.end())
+        return "NONE";
+    std::string out;
+    for (const auto& name : asked->second)
+        out += (out.empty() ? "" : ",") + name;
+    return out.empty() ? "ALL" : out;
+}
+
 extern "C" {
 
 // ============================================================================
@@ -397,6 +432,15 @@ SWMM_ENGINE_API int swmm_finalize_model(SWMM_Engine engine) {
     // the programmatically-built model is missing the derived state the router
     // and computational modules depend on.
     openswmm::input::resolve_cross_references(ctx);
+    // An opened deck reports the checks legacy runs in project_validate when it validates (E3.3,
+    // benchmarks issue #7); a built model has no such stage, so they fail it here as before.
+    for (auto& held : ctx.validation_errors)
+        ctx.errors.push_back(std::move(held.second));
+    ctx.validation_errors.clear();
+    // An opened deck reports the rain-file errors when its run starts (benchmarks issue #6); a
+    // built model has no such stage, so they fail the initialization below as before.
+    ctx.errors.insert(ctx.errors.end(), ctx.start_errors.begin(), ctx.start_errors.end());
+    ctx.start_errors.clear();
 
     // Run the same runtime initialization as swmm_engine_initialize(): initial
     // node volumes / link flows plus computational-module and forcing-array
@@ -643,6 +687,12 @@ SWMM_ENGINE_API int swmm_plugin_remove(SWMM_Engine engine, const char* path_or_i
         }
     }
     return SWMM_OK; // idempotent
+}
+
+SWMM_ENGINE_API int swmm_plugin_search_path_add(const char* dir) {
+    if (!dir || !*dir)
+        return SWMM_ERR_BADPARAM;
+    return openswmm::PluginFactory::plugin_search_path_add(dir) < 0 ? SWMM_ERR_BADPARAM : SWMM_OK;
 }
 
 // ============================================================================
@@ -1137,6 +1187,17 @@ const char* const kStandardOptionKeys[] = {
     "RPT_AVERAGES",
     "RPT_LINK_STEPS",
     "RPT_STATS_COUNT",
+    "RPT_SERIES_RDII",
+    "RPT_SERIES_LANDUSES",
+    "RPT_SERIES_INFLOWS",
+    "RPT_SERIES_NODEBALANCE",
+    "RPT_SERIES_STORAGE",
+    "RPT_SERIES_SETTINGS",
+    "RPT_SERIES_REGIME",
+    "RPT_SERIES_LINKLOSSES",
+    "RPT_SERIES_LID",
+    "RPT_SERIES_INLETS",
+    "RPT_SERIES_SURFACE",
     "RPT_SUBCATCHMENTS",
     "RPT_NODES",
     "RPT_LINKS",
@@ -1171,6 +1232,7 @@ const char* const kStandardOptionKeys[] = {
     "NODE_CONTINUITY",
     "FORCE_MAIN_EQUATION",
     "NORMAL_FLOW_LIMITED",
+    "XSECT_GEOMETRY",
     "INERTIAL_DAMPING",
     "ANDERSON_ACCEL",
     "DPS_CELERITY",
@@ -1228,6 +1290,8 @@ const char* const kStandardOptionKeys[] = {
     "COMPATIBILITY",
     "VIRTUAL_JUNCTION_MOMENTUM",
     "THREADS",
+    "RECORD_MODULATED_CONTROLS",
+    "MODULATED_CONTROL_TOLERANCE",
 };
 
 } // namespace
@@ -1313,6 +1377,8 @@ SWMM_ENGINE_API int swmm_options_get(SWMM_Engine engine, const char* key, char* 
         val = opt.rpt_link_steps ? "YES" : "NO";
     else if (k == "RPT_STATS_COUNT") // ALL or n (#41)
         val = opt.rpt_stats_count > 0 ? std::to_string(opt.rpt_stats_count) : "ALL";
+    else if (k.rfind("RPT_SERIES_", 0) == 0 && openswmm::isSeriesFamily(k.substr(11)))
+        val = series_names(opt, k.substr(11));
     else if (k == "RPT_SUBCATCHMENTS") {
         if (opt.rpt_subcatchments == 0)
             val = "NONE";
@@ -1511,6 +1577,8 @@ SWMM_ENGINE_API int swmm_options_get(SWMM_Engine engine, const char* key, char* 
             val = "NEITHER";
             break;
         }
+    } else if (k == "XSECT_GEOMETRY") {
+        val = (opt.xsect_geometry == openswmm::XsectGeometryMode::EXACT) ? "EXACT" : "LEGACY";
     } else if (k == "INERTIAL_DAMPING") {
         switch (opt.inertial_damping) {
         case 0:
@@ -1715,6 +1783,12 @@ SWMM_ENGINE_API int swmm_options_get(SWMM_Engine engine, const char* key, char* 
     // System / Performance
     else if (k == "THREADS")
         val = fmt_full(opt.num_threads);
+
+    // Control actions kept with a run in a GeoPackage
+    else if (k == "RECORD_MODULATED_CONTROLS")
+        val = opt.record_modulated_controls ? "YES" : "NO";
+    else if (k == "MODULATED_CONTROL_TOLERANCE")
+        val = fmt_full(opt.modulated_control_tolerance);
 
     else
         return SWMM_ERR_BADPARAM;
@@ -1960,6 +2034,14 @@ SWMM_ENGINE_API int swmm_options_set(SWMM_Engine engine, const char* key, const 
                         return SWMM_ERR_BADPARAM;
                     opt.rpt_stats_count = n;
                 }
+            } else if (k.rfind("RPT_SERIES_", 0) == 0 && openswmm::isSeriesFamily(k.substr(11))) {
+                int mode = 0;
+                std::vector<std::string> names;
+                parse_selector(mode, names);
+                if (mode == 0)
+                    opt.rpt_series.erase(k.substr(11));
+                else
+                    opt.rpt_series[k.substr(11)] = names;
             } else if (k == "RPT_SUBCATCHMENTS")
                 parse_selector(opt.rpt_subcatchments, opt.rpt_subcatch_names);
             else if (k == "RPT_NODES")
@@ -2147,6 +2229,34 @@ SWMM_ENGINE_API int swmm_options_set(SWMM_Engine engine, const char* key, const 
                 opt.normal_flow_ltd = 3;
             else
                 return SWMM_ERR_BADPARAM;
+        } else if (k == "XSECT_GEOMETRY") {
+            // The compiled sections this selects are built by the resolver when the
+            // model opens (or is finalized). Until it is initialized they can be
+            // rebuilt: on an opened model the circles are compiled or released at
+            // once, so the model runs exactly as a deck naming the new value. From
+            // initialize on, the batch groups and the solver hold the sections, so a
+            // change is refused rather than leaving the flag and the geometry
+            // disagreeing. Writing back the value already in force changes nothing
+            // and is accepted.
+            std::string vu(v);
+            for (auto& c : vu)
+                c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
+            openswmm::XsectGeometryMode mode;
+            if (vu == "LEGACY")
+                mode = openswmm::XsectGeometryMode::LEGACY;
+            else if (vu == "EXACT")
+                mode = openswmm::XsectGeometryMode::EXACT;
+            else
+                return SWMM_ERR_BADPARAM;
+            auto& ctx = to_engine(engine)->context();
+            if (mode != opt.xsect_geometry) {
+                if (ctx.state == openswmm::EngineState::OPENED)
+                    openswmm::input::apply_xsect_geometry(ctx, mode);
+                else if (ctx.state != openswmm::EngineState::CREATED &&
+                         ctx.state != openswmm::EngineState::BUILDING)
+                    return SWMM_ERR_LIFECYCLE;
+            }
+            opt.xsect_geometry = mode;
         } else if (k == "INERTIAL_DAMPING") {
             std::string vu(v);
             for (auto& c : vu)
@@ -2194,6 +2304,21 @@ SWMM_ENGINE_API int swmm_options_set(SWMM_Engine engine, const char* key, const 
             opt.min_slope = stod_strict(v);
         else if (k == "THREADS")
             opt.num_threads = stoi_strict(v);
+        else if (k == "RECORD_MODULATED_CONTROLS") {
+            // Same grammar as the [OPTIONS] parser; any other word is refused.
+            const std::string vu = upper_copy(v);
+            if (vu == "YES" || vu == "TRUE" || vu == "ON" || vu == "1")
+                opt.record_modulated_controls = true;
+            else if (vu == "NO" || vu == "FALSE" || vu == "OFF" || vu == "0")
+                opt.record_modulated_controls = false;
+            else
+                return SWMM_ERR_BADPARAM;
+        } else if (k == "MODULATED_CONTROL_TOLERANCE") {
+            const double tolerance = stod_strict(v);
+            if (tolerance < 0.0)
+                return SWMM_ERR_BADPARAM;
+            opt.modulated_control_tolerance = tolerance;
+        }
 
         // Explicit finite-volume solver. Same value grammar as the [OPTIONS]
         // parser, so a value round-trips between the file and this API unchanged.
@@ -2204,7 +2329,7 @@ SWMM_ENGINE_API int swmm_options_set(SWMM_Engine engine, const char* key, const 
         else if (k == "FV_CFL")
             opt.fv.cfl = stod_strict(v);
         else if (k == "FV_ORDER")
-            opt.fv.order = stoi_strict(v);
+            opt.fv.setOrder(stoi_strict(v));
         else if (k == "FV_SLOT_CELERITY")
             opt.fv.slot_celerity = stod_strict(v);
         else if (k == "FV_PRESSURIZED_IMPLICIT") {
@@ -2273,9 +2398,9 @@ SWMM_ENGINE_API int swmm_options_set(SWMM_Engine engine, const char* key, const 
         } else if (k == "FV_TIME_INTEGRATION") {
             const std::string vu = upper_copy(v);
             if (vu == "EULER")
-                opt.fv.time_integration = openswmm::fv::TimeIntegration::EULER;
+                opt.fv.setTimeIntegration(openswmm::fv::TimeIntegration::EULER);
             else if (vu == "RK2")
-                opt.fv.time_integration = openswmm::fv::TimeIntegration::RK2;
+                opt.fv.setTimeIntegration(openswmm::fv::TimeIntegration::RK2);
             else
                 return SWMM_ERR_BADPARAM;
         } else if (k == "FV_STRUCTURE_COUPLING") {
@@ -2390,6 +2515,72 @@ SWMM_ENGINE_API int swmm_options_set(SWMM_Engine engine, const char* key, const 
         return SWMM_ERR_BADPARAM;
     }
 
+    return SWMM_OK;
+}
+
+// ============================================================================
+// Flow-units change (edit/UnitsChange.cpp)
+// ============================================================================
+
+namespace {
+/// Copy @p text into a caller buffer; false when the buffer is too small (nothing written).
+bool copyDetailText(const std::string& text, char* buf, int buflen) {
+    if (!buf)
+        return true;
+    if (buflen <= 0 || text.size() + 1 > static_cast<std::size_t>(buflen))
+        return false;
+    std::memcpy(buf, text.c_str(), text.size() + 1);
+    return true;
+}
+} // namespace
+
+SWMM_ENGINE_API int swmm_model_change_flow_units(SWMM_Engine engine, int new_flow_units, int mode,
+                                                 int dry_run, SWMM_UnitsChangeSummary* summary) {
+    CHECK_HANDLE(engine);
+    if (summary)
+        *summary = SWMM_UnitsChangeSummary{};
+    if (new_flow_units < 0 || new_flow_units > static_cast<int>(openswmm::FlowUnits::MLD))
+        return SWMM_ERR_BADPARAM;
+    if (mode != SWMM_UNITS_KEEP_VALUES && mode != SWMM_UNITS_CONVERT_VALUES)
+        return SWMM_ERR_BADPARAM;
+    auto* eng = to_engine(engine);
+    CHECK_EDITABLE(eng->context());
+    openswmm::edit::units::Summary s;
+    const int rc = openswmm::edit::units::changeFlowUnits(
+        *eng, static_cast<openswmm::FlowUnits>(new_flow_units),
+        static_cast<openswmm::edit::units::Mode>(mode), dry_run != 0, s, eng->unitsChangeDetails());
+    if (summary) {
+        summary->blocked = s.blocked;
+        summary->values_changed = s.values_changed;
+        summary->sections_changed = s.sections_changed;
+        summary->rules_changed = s.rules_changed;
+        summary->review_items = s.review_items;
+        summary->reloaded = s.reloaded;
+    }
+    return rc;
+}
+
+SWMM_ENGINE_API int swmm_model_units_change_detail_count(SWMM_Engine engine) {
+    if (!engine)
+        return 0;
+    return static_cast<int>(to_engine(engine)->unitsChangeDetails().size());
+}
+
+SWMM_ENGINE_API int swmm_model_units_change_detail(SWMM_Engine engine, int index, int* kind,
+                                                   int* count, char* subject, int subject_len,
+                                                   char* before, int before_len, char* after,
+                                                   int after_len) {
+    CHECK_HANDLE(engine);
+    const auto& rows = to_engine(engine)->unitsChangeDetails();
+    CHECK_INDEX(index >= 0 && static_cast<std::size_t>(index) < rows.size());
+    const auto& d = rows[static_cast<std::size_t>(index)];
+    if (!copyDetailText(d.subject, subject, subject_len) ||
+        !copyDetailText(d.before, before, before_len) || !copyDetailText(d.after, after, after_len))
+        return SWMM_ERR_BUFSIZE;
+    if (kind)
+        *kind = d.kind;
+    if (count)
+        *count = d.count;
     return SWMM_OK;
 }
 

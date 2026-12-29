@@ -44,6 +44,7 @@
 
 #include "Constants.hpp"
 #include "FilePathPair.hpp"
+#include <map>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -171,6 +172,37 @@ enum class NodeContinuity : int {
     EXPLICIT = 0,     ///< Classic explicit two-branch (default)
     SEMI_IMPLICIT = 1 ///< Unified semi-implicit formulation
 };
+
+/**
+ * @brief Cross-section geometry backend (`[OPTIONS] XSECT_GEOMETRY`).
+ *
+ * @details Maintainer decision, 2026-08-19 (see project history): ship
+ *          alpha-gated, default LEGACY.
+ *  - LEGACY: every shape (built-in and POLYGON) evaluates through the
+ *    EPA-parity 51-point tables / closed-form formulas it always has.
+ *    `test_xsect_kernels_parity` runs in this mode — existing models see no
+ *    change.
+ *  - EXACT: CIRCULAR and FORCE_MAIN conduits are compiled to a true circle
+ *    and evaluated through the piecewise-Chebyshev path (chebAll), and their
+ *    full area, hydraulic radius and section factor come from that circle.
+ *    POLYGON sections are compiled in either mode. The other tabulated shapes
+ *    (EGG, HORSESHOE, GOTHIC, CATENARY, SEMIELLIPTICAL, BASKETHANDLE,
+ *    SEMICIRCULAR, ARCH, the ellipses) stay on their LEGACY tables: rebuilt
+ *    from EPA's width tables they come out 2-8 % smaller than their catalog
+ *    sizes (see PostParseResolver and docs/dev/cheb_section.md). Shapes with
+ *    closed-form legacy geometry are left alone. Parity with EPA SWMM 5 is
+ *    INTENTIONALLY broken for the compiled circles at the ~1e-3-and-below
+ *    level documented in the design notes — the new numbers are more
+ *    accurate, not bit-identical. Alpha / experimental: no committed second
+ *    regression baseline yet.
+ *
+ * Specified in [OPTIONS] as:
+ * @code
+ * XSECT_GEOMETRY  LEGACY  ;; default
+ * XSECT_GEOMETRY  EXACT
+ * @endcode
+ */
+enum class XsectGeometryMode : int { LEGACY = 0, EXACT = 1 };
 
 // ============================================================================
 // SimulationOptions struct
@@ -519,6 +551,9 @@ struct SimulationOptions {
     /** @brief Node continuity formulation for depth update. Default: EXPLICIT (legacy). */
     NodeContinuity node_continuity = NodeContinuity::EXPLICIT;
 
+    /** @brief Cross-section geometry backend. Default: LEGACY (EPA parity). */
+    XsectGeometryMode xsect_geometry = XsectGeometryMode::LEGACY;
+
     /** @brief Virtual-junction momentum treatment. Always 0 (BASIC).
      *  @details BASIC applies zero storage, the shared junction sigma and
      *           cross-junction upwinding of area/hydraulic radius; it
@@ -785,8 +820,13 @@ struct SimulationOptions {
     /** @brief Snowmelt: negative melt ratio. */
     double snow_nrg_ratio = 0.6;
 
-    /** @brief Snowmelt: latitude (degrees). */
-    double snow_lat = 0.0;
+    /** @brief Legacy's site latitude when no [TEMPERATURE] SNOWMELT row sets one
+     *  (project.c Temp.anglat = 40). */
+    static constexpr double kDefaultSnowLat = 40.0;
+
+    /** @brief Snowmelt: latitude (degrees). Also the site latitude of Hargreaves
+     *  evaporation and of the daily temperature cycle, as legacy's Temp.anglat. */
+    double snow_lat = kDefaultSnowLat;
 
     /** @brief Snowmelt: longitude/solar-time correction (minutes).
      *  @details Legacy [TEMPERATURE] SNOWMELT longitude field. Stored verbatim
@@ -846,6 +886,15 @@ struct SimulationOptions {
     /** @brief Report control actions (default false). */
     bool rpt_controls = false;
 
+    /** @brief [OPTIONS] RECORD_MODULATED_CONTROLS: keep curve, time-series and PID rule actions
+     *  with the run's control actions in a GeoPackage, besides numeric ones (default false). */
+    bool record_modulated_controls = false;
+
+    /** @brief [OPTIONS] MODULATED_CONTROL_TOLERANCE: a modulated action is kept only when the
+     *  target setting moved more than this from the value last kept for the link (setting units,
+     *  default 0.001: 0.1 % of a full opening). */
+    double modulated_control_tolerance = 0.001;
+
     /** @brief Report time-averaged results (default false). */
     bool rpt_averages = false;
 
@@ -854,6 +903,12 @@ struct SimulationOptions {
      *  SWMM 5.x deck). DW: each conduit's CFL-allowable step and its share
      *  of converged steps; FV: the local step each conduit actually took. */
     bool rpt_link_steps = false;
+
+    /** @brief Optional time series asked for by [REPORT] SERIES (OpenSWMM extension; not written
+     *  to a SWMM 5.x deck).
+     *  @details Family (ResultSeries.hpp kSeriesFamilies) to the names it is asked for: none for
+     *  ALL. A family that is not here is off. */
+    std::map<std::string, std::vector<std::string>> rpt_series;
 
     /** @brief Named subcatchments to report (used when rpt_subcatchments == 2). */
     std::vector<std::string> rpt_subcatch_names;

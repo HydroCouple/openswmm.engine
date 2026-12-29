@@ -5,7 +5,8 @@ from typing import Any, Literal, Sequence, Union, overload
 import numpy as np
 from numpy.typing import NDArray
 
-from ._enums import XSectShape
+from ._enums import BoundaryCode, XSectShape
+from ._geometry import BoundaryCheck
 
 _Units = Literal["US", "SI"]
 _Scalar = float
@@ -66,6 +67,18 @@ class XSectionGeometry:
         back_width: float = ...,
         back_slope: float = ...,
         back_roughness: float = ...,
+        units: _Units,
+    ) -> "XSectionGeometry": ...
+
+    @classmethod
+    def from_boundary(
+        cls,
+        x: _Value,
+        y: _Value,
+        bulge: _Value | None = ...,
+        *,
+        scale: float = ...,
+        is_open: bool = ...,
         units: _Units,
     ) -> "XSectionGeometry": ...
 
@@ -138,3 +151,15 @@ class XSectionGeometry:
 
 
 def shape_name(shape: XSectShape | int) -> str: ...
+
+
+def validate_boundary(
+    x: _Value,
+    y: _Value,
+    bulge: _Value | None = ...,
+    *,
+    is_open: bool = ...,
+) -> BoundaryCheck: ...
+
+
+def boundary_error_name(code: BoundaryCode | int) -> str: ...

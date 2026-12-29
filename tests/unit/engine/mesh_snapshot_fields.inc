@@ -116,6 +116,8 @@ void dump(std::ostream& o, const openswmm::twoD::PendingBoundaryQualityRow& r) {
     o << "edge="; dump(o, r.edge); o << ";";
     o << "species="; dump(o, r.species); o << ";";
     o << "conc="; dump(o, r.conc); o << ";";
+    o << "line="; dump(o, r.line); o << ";";
+    o << "in_mesh_file="; dump(o, r.in_mesh_file); o << ";";
     o << "}";
 }
 
@@ -145,6 +147,8 @@ void dump(std::ostream& o, const openswmm::twoD::PendingInitialBedQualityRow& r)
     o << "all="; dump(o, r.all); o << ";";
     o << "species="; dump(o, r.species); o << ";";
     o << "conc="; dump(o, r.conc); o << ";";
+    o << "line="; dump(o, r.line); o << ";";
+    o << "in_mesh_file="; dump(o, r.in_mesh_file); o << ";";
     o << "}";
 }
 
@@ -155,6 +159,8 @@ void dump(std::ostream& o, const openswmm::twoD::PendingInitialQualityRow& r) {
     o << "all="; dump(o, r.all); o << ";";
     o << "species="; dump(o, r.species); o << ";";
     o << "conc="; dump(o, r.conc); o << ";";
+    o << "line="; dump(o, r.line); o << ";";
+    o << "in_mesh_file="; dump(o, r.in_mesh_file); o << ";";
     o << "}";
 }
 

@@ -66,6 +66,25 @@ namespace toposort {
 int sortLinks(const int* node1, const int* node2, int n_links, int n_nodes,
               std::vector<int>& sorted_links, const int* divert_link = nullptr);
 
+/**
+ * @brief List the closed cycles legacy prints under ERROR 131.
+ *
+ * @details Port of legacy findCycles, findSpanningTree, evalLoop and traceLoop
+ *          (toposort.c): grows an undirected spanning forest in node order; each
+ *          chord whose tree path runs head to tail is a cycle. Iterative where
+ *          legacy recurses, in the same visiting order. A directed cycle that is
+ *          not a fundamental cycle of that forest is not listed, as in legacy.
+ *
+ * @param node1   [in] Upstream node index per link (valid indices).
+ * @param node2   [in] Downstream node index per link (valid indices).
+ * @param n_links Number of links.
+ * @param n_nodes Number of nodes.
+ * @returns One list of link indices per cycle, chord first, in legacy's
+ *          report order.
+ */
+std::vector<std::vector<int>> findCycles(const int* node1, const int* node2, int n_links,
+                                         int n_nodes);
+
 } // namespace toposort
 } // namespace openswmm
 

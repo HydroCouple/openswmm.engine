@@ -74,7 +74,7 @@ namespace kinwave {
  *     if ( Link[j].type == CONDUIT || Link[j].type == PUMP ||
  *          Node[n1].type == STORAGE )  q = link_getInflow(j);
  *     else                             q = 0.0;
- *     return node_getMaxOutflow(n1, q, dt);
+ *     return node_getMaxOutflow(n1, q, Node[n1].outflow + pending, dt);
  * @endcode
  * A non-conduit link therefore carries its own HEAD-DISCHARGE flow when it
  * drains a storage unit, and NOTHING otherwise — never the upstream node's
@@ -86,11 +86,16 @@ namespace kinwave {
  *                    outlet discharge. May be null (structures then carry 0).
  * @param j           Link index.
  * @param dt          Routing timestep (seconds).
+ * @param pending     Flow (cfs) of the node's other outlets counted but not yet
+ *                    routed: the earlier outlets in a storage unit's trial
+ *                    outflow sum. Issue #271: the cap subtracts it and the
+ *                    node's outflow, so outlets share the node first come,
+ *                    first served.
  * @returns Link inflow (cfs), already limited by the upstream node's
  *          available volume.
  */
 double getLinkInflow(SimulationContext& ctx, hydstruct::StructureSolver* structures, int j,
-                     double dt);
+                     double dt, double pending = 0.0);
 
 /**
  * @brief Update a storage node's depth & volume by successive approximation.

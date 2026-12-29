@@ -72,6 +72,7 @@
 #include <vector>
 
 #include <openswmm/engine/openswmm_engine.h>
+#include <openswmm/engine/openswmm_checkpoint.h>
 #include <openswmm/engine/openswmm_coupling.h>
 #include <openswmm/engine/openswmm_forcing.h> // G-X4
 #include <openswmm/engine/openswmm_gw2d.h>
@@ -1936,8 +1937,29 @@ TEST(Aquifer2D, ClockOptionsRoundTripAndSharedAlwaysBindsTheSurface) {
     ASSERT_EQ(swmm_gw2d_option_set(r.e, "GW_CLOCK", "INDEPENDENT"), SWMM_OK);
     ASSERT_EQ(swmm_gw2d_option_get(r.e, "GW_BINDS_SURFACE_DT", value, sizeof(value)), SWMM_OK);
     EXPECT_STREQ(value, "NO");
+    // Each solver has its own longest step until one is given.
+    for (const auto& [solver, seconds] : {std::pair{"IMPLICIT", 300.}, {"CLOCK", 3600.}}) {
+        ASSERT_EQ(swmm_gw2d_option_set(r.e, "GW_SOLVER", solver), SWMM_OK);
+        ASSERT_EQ(swmm_gw2d_option_get(r.e, "GW_MAX_STEP", value, sizeof(value)), SWMM_OK);
+        EXPECT_EQ(std::stod(value), seconds) << solver;
+    }
     ASSERT_EQ(swmm_gw2d_option_set(r.e, "GW_BASE_STEP", "0.12500001234567891"), SWMM_OK);
     ASSERT_EQ(swmm_gw2d_option_set(r.e, "GW_MAX_STEP", "13.5"), SWMM_OK);
+    ASSERT_EQ(swmm_gw2d_option_get(r.e, "GW_CHECK_MARGIN", value, sizeof(value)), SWMM_OK);
+    EXPECT_STREQ(value, "AUTO");
+    ASSERT_EQ(swmm_gw2d_option_set(r.e, "GW_CHECK_MARGIN", "2.5000000000000004"), SWMM_OK);
+    EXPECT_NE(swmm_gw2d_option_set(r.e, "GW_CHECK_MARGIN", "0"), SWMM_OK);
+    EXPECT_NE(swmm_gw2d_option_set(r.e, "GW_CHECK_MARGIN", "nan"), SWMM_OK);
+    ASSERT_EQ(swmm_gw2d_option_get(r.e, "GW_SOLVER", value, sizeof(value)), SWMM_OK);
+    EXPECT_STREQ(value, "CLOCK");
+    EXPECT_NE(swmm_gw2d_option_set(r.e, "GW_SOLVER", "EXPLICIT"), SWMM_OK);
+    ASSERT_EQ(swmm_gw2d_option_set(r.e, "GW_SOLVER", "IMPLICIT"), SWMM_OK);
+    EXPECT_NE(swmm_gw2d_option_set(r.e, "GW_TOLERANCE", "0"), SWMM_OK);
+    ASSERT_EQ(swmm_gw2d_option_set(r.e, "GW_TOLERANCE", "0.000025"), SWMM_OK);
+    ASSERT_EQ(swmm_gw2d_option_get(r.e, "ZONE_CLOCKS", value, sizeof(value)), SWMM_OK);
+    EXPECT_STREQ(value, "SHARED");
+    EXPECT_NE(swmm_gw2d_option_set(r.e, "ZONE_CLOCKS", "BOTH"), SWMM_OK);
+    ASSERT_EQ(swmm_gw2d_option_set(r.e, "ZONE_CLOCKS", "SPLIT"), SWMM_OK);
     ASSERT_EQ(swmm_gw2d_option_set(r.e, "GW_BUDGET_FRACTION", "0.12345678912345678"), SWMM_OK);
     ASSERT_EQ(swmm_gw2d_option_set(r.e, "GW_HEAD_TOLERANCE", "0.012345678912345678"), SWMM_OK);
     EXPECT_NE(swmm_gw2d_option_set(r.e, "GW_BUDGET_FRACTION", "1.01"), SWMM_OK);
@@ -1953,8 +1975,9 @@ TEST(Aquifer2D, ClockOptionsRoundTripAndSharedAlwaysBindsTheSurface) {
         ASSERT_EQ(swmm_model_write(r.e, path.string().c_str()), SWMM_OK);
         auto again = openDeck(std::string("clock-options-reopened-") + binding, readAll(path));
         ASSERT_TRUE(again.opened);
-        for (const char* key : {"GW_CLOCK", "GW_BASE_STEP", "GW_MAX_STEP", "GW_BINDS_SURFACE_DT",
-                                "GW_BUDGET_FRACTION", "GW_HEAD_TOLERANCE"}) {
+        for (const char* key : {"GW_CLOCK", "GW_BASE_STEP", "GW_MAX_STEP", "GW_CHECK_MARGIN",
+                                "ZONE_CLOCKS", "GW_BINDS_SURFACE_DT", "GW_BUDGET_FRACTION",
+                                "GW_HEAD_TOLERANCE", "GW_SOLVER", "GW_TOLERANCE"}) {
             char original[64]{};
             ASSERT_EQ(swmm_gw2d_option_get(r.e, key, original, sizeof(original)), SWMM_OK);
             ASSERT_EQ(swmm_gw2d_option_get(again.e, key, value, sizeof(value)), SWMM_OK);
@@ -1963,6 +1986,929 @@ TEST(Aquifer2D, ClockOptionsRoundTripAndSharedAlwaysBindsTheSurface) {
         finish(again);
     }
     finish(r);
+}
+
+// Two dry cells of very permeable soil, one with a slightly higher table: lateral flow alone sets
+// the step, and the column can wait.
+std::string splitDeck(const std::string& options) {
+    return deck(
+        "[2D_AQUIFER_OPTIONS]\nGW_CLOCK INDEPENDENT\nCLOSURE SIGMA\nSOIL_CHAR VAN_GENUCHTEN\n"
+        "NODE_ENROLMENT ROWS\nLINK_SEEPAGE NONE\n" +
+            options +
+            "\n[2D_AQUIFER]\n* 20000 5 0.43 0.045 14.5 N 2.68 HG0 3\n"
+            "CELL 2 20000 5 0.43 0.045 14.5 N 2.68 HG0 3.001\n\n",
+        "", 0., 0.);
+}
+
+TEST(Aquifer2D, SplitZonesUpdateTheTableWithoutTheColumn) {
+    // 0 a fine-step reference, 1 both zones together, 2 split.
+    const std::string options[] = {"GW_BASE_STEP 0.5\nGW_MAX_STEP 0.5\n", "",
+                                   "ZONE_CLOCKS SPLIT\n"};
+    std::vector<double> heads[3];
+    for (int k = 0; k < 3; ++k) {
+        auto r = openDeck("zones-" + std::to_string(k), splitDeck(options[k]));
+        ASSERT_TRUE(r.opened);
+        ASSERT_TRUE(run(r));
+        const auto& gw = r.eng->surfaceRouter2D().subsurface();
+        heads[k] = gw.state().hg;
+        const double before = gw.state().led_init_storage;
+        EXPECT_NEAR(gw.state().storage(), before, 1e-11 * before);
+        ASSERT_NE(gw.clockState(), nullptr);
+        EXPECT_EQ(gw.clockState()->saturated_updates > 0, k == 2);
+        finish(r);
+    }
+    // The tables move by about 0.5 mm; the split stays within 1 % of that.
+    for (std::size_t i = 0; i < heads[0].size(); ++i) {
+        EXPECT_NEAR(heads[1][i], heads[0][i], 5e-6) << i;
+        EXPECT_NEAR(heads[2][i], heads[0][i], 5e-6) << i;
+    }
+}
+
+TEST(Aquifer2D, SplitZonesKeepWaterAndDyeWhileOneWaitsForTheOther) {
+    // What the zones owe each other is stored water: the books close at every step.
+    struct Case {
+        const char *name, *soil;
+        double table, pond, intake; // the second cell's HG0 (m), INIT_DEPTH (m), CONSTANT (mm/h)
+        double head;                // m, allowed against a fine-step reference
+        bool column;                // the zone this case updates alone
+    };
+    // A pond wets the column faster than the table needs an update (updating both zones together
+    // is itself 2.6 mm from the reference); lateral flow in sand moves a table under a dry column.
+    const Case cases[] = {
+        {"pond", " 300 5 0.43 0.078 3.6 N 1.56 HG0 ", 3.4, 0.05, 30., 3e-3, true},
+        {"lateral", " 20000 5 0.43 0.045 14.5 N 2.68 HG0 ", 3.001, 0., 0., 5e-6, false},
+    };
+    for (const auto& c : cases) {
+        std::vector<double> heads[2];
+        for (const bool split : {false, true}) {
+            std::ostringstream body;
+            body << "[POLLUTANTS]\nDye MG/L 0 0 0 0\n\n[2D_AQUIFER_OPTIONS]\n"
+                    "GW_CLOCK INDEPENDENT\nCLOSURE SIGMA\nSOIL_CHAR VAN_GENUCHTEN\n"
+                    "NODE_ENROLMENT ROWS\nLINK_SEEPAGE NONE\n"
+                 << (split ? "ZONE_CLOCKS SPLIT\n" : "GW_BASE_STEP 0.5\nGW_MAX_STEP 0.5\n")
+                 << "\n[2D_AQUIFER]\n*" << c.soil << "3\nCELL 2" << c.soil << c.table
+                 << "\n\n[GW_TRANSPORT_OPTIONS]\nTRANSPORT_POLLUTANTS YES\n"
+                    "[GW_INITIAL_QUALITY]\n* SAT Dye 2\n* UNSAT Dye 5\n\n";
+            auto r = openDeck(std::string("zones-dye-") + c.name + (split ? "-split" : "-fine"),
+                              deck(body.str(), "", c.pond, c.intake));
+            ASSERT_TRUE(r.opened);
+            ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+            ASSERT_EQ(swmm_engine_start(r.e, 1), SWMM_OK);
+            r.started = true;
+            const auto& gw = r.eng->surfaceRouter2D().subsurface();
+            double elapsed = 0, water = 0, dye = 0, owed = 0;
+            while (swmm_engine_step(r.e, &elapsed) == SWMM_OK && elapsed > 0) {
+                water = std::max(water, std::fabs(gw.state().continuityResidual()));
+                dye = std::max(dye, std::fabs(gw.transport().residual(0)));
+                for (double v : gw.state().table_owed)
+                    owed = std::max(owed, std::fabs(v));
+            }
+            EXPECT_LT(water, 1e-10) << c.name << split;
+            EXPECT_LT(dye, 1e-9) << c.name << split;
+            EXPECT_EQ(owed > 0, split) << c.name;
+            EXPECT_EQ((c.column ? gw.clockState()->column_updates
+                                : gw.clockState()->saturated_updates) > 0,
+                      split)
+                << c.name;
+            for (double v : gw.state().table_owed)
+                EXPECT_EQ(v, 0.) << c.name; // the end of the run settles it
+            heads[split] = gw.state().hg;
+            finish(r);
+        }
+        for (std::size_t i = 0; i < heads[0].size(); ++i)
+            EXPECT_NEAR(heads[1][i], heads[0][i], c.head) << c.name << i;
+    }
+}
+
+TEST(Aquifer2D, SplitZonesKeepAColumnAtRest) {
+    // A level table under hydrostatic columns, with no pond: nothing moves on either clock.
+    auto r = openDeck("zones-rest",
+                      deck("[2D_AQUIFER_OPTIONS]\nGW_CLOCK INDEPENDENT\nCLOSURE SIGMA\n"
+                           "SOIL_CHAR VAN_GENUCHTEN\nNODE_ENROLMENT ROWS\nLINK_SEEPAGE NONE\n"
+                           "GW_MAX_STEP 16\nZONE_CLOCKS SPLIT\n\n[2D_AQUIFER]\n"
+                           "* 300 5 0.43 0.078 3.6 N 1.56 HG0 3\n\n",
+                           "", 0., 0.));
+    ASSERT_TRUE(r.opened);
+    ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(r.e, 1), SWMM_OK);
+    r.started = true;
+    const auto& s = r.eng->surfaceRouter2D().subsurface().state();
+    const auto hg = s.hg, hu = s.hu;
+    double elapsed = 0;
+    while (swmm_engine_step(r.e, &elapsed) == SWMM_OK && elapsed > 0) {
+    }
+    for (std::size_t i = 0; i < hg.size(); ++i) {
+        EXPECT_NEAR(s.hg[i], hg[i], 1e-9) << i;
+        EXPECT_NEAR(s.hu[i], hu[i], 1e-9) << i;
+    }
+    finish(r);
+}
+
+TEST(Aquifer2D, SplitZonesMatchSharedBitForBitWhenEveryUpdateTakesTheColumn) {
+    openswmm::twoD::SubsurfaceState states[2];
+    for (const bool split : {false, true}) {
+        auto r =
+            openDeck("zones-together", splitDeck("GW_BASE_STEP 1\nGW_MAX_STEP 1\n" +
+                                                 std::string(split ? "ZONE_CLOCKS SPLIT\n" : "")));
+        ASSERT_TRUE(r.opened);
+        ASSERT_TRUE(run(r));
+        const auto& gw = r.eng->surfaceRouter2D().subsurface();
+        ASSERT_NE(gw.clockState(), nullptr);
+        EXPECT_EQ(gw.clockState()->saturated_updates, 0u);
+        states[split] = gw.state();
+        finish(r);
+    }
+    EXPECT_EQ(states[0].hg, states[1].hg);
+    EXPECT_EQ(states[0].hu, states[1].hu);
+    EXPECT_EQ(states[0].theta_sigma, states[1].theta_sigma);
+}
+
+TEST(Aquifer2D, SplitZonesUpdateTogetherInACheckpointSessionAndResumeBitForBit) {
+    fs::create_directories(kOutDir);
+    // A managed session wants a network that exchanges with the mesh, or none.
+    auto body = splitDeck("ZONE_CLOCKS SPLIT\n");
+    body.erase(body.find("[JUNCTIONS]"), body.find("[2D_OPTIONS]") - body.find("[JUNCTIONS]"));
+    const auto session = [&](const std::string& name) {
+        const fs::path inp = kOutDir / (name + ".inp"), rpt = kOutDir / (name + ".rpt");
+        std::ofstream(inp) << body;
+        fs::remove(rpt); // a managed session wants a fresh report destination
+        DeckRun r;
+        r.e = swmm_engine_create();
+        r.eng = static_cast<openswmm::SWMMEngine*>(r.e);
+        SWMM_CheckpointSessionOptions options{};
+        options.struct_size = sizeof options;
+        options.schema_version = 1;
+        options.output = SWMM_CHECKPOINT_OUTPUT_NONE;
+        r.opened = swmm_engine_open(r.e, inp.string().c_str(), rpt.string().c_str(), nullptr,
+                                    nullptr) == SWMM_OK;
+        r.started = swmm_checkpoint_start_session(r.e, &options) == SWMM_OK;
+        EXPECT_TRUE(r.started) << swmm_checkpoint_last_error_msg();
+        return r;
+    };
+    auto whole = session("zones-whole"), resumed = session("zones-resumed");
+    ASSERT_TRUE(whole.started && resumed.started);
+    const auto& a = whole.eng->surfaceRouter2D().subsurface();
+    const auto& b = resumed.eng->surfaceRouter2D().subsurface();
+    double elapsed = 1;
+    for (int k = 0; k < 40; ++k)
+        ASSERT_EQ(swmm_engine_step(whole.e, &elapsed), SWMM_OK);
+    const auto saved = kOutDir / "zones-resume.chk";
+    fs::remove(saved);
+    ASSERT_EQ(swmm_checkpoint_save(whole.e, saved.string().c_str()), SWMM_OK)
+        << swmm_checkpoint_last_error_msg();
+    ASSERT_EQ(swmm_checkpoint_restore(resumed.e, saved.string().c_str()), SWMM_OK)
+        << swmm_checkpoint_last_error_msg();
+    for (auto e : {whole.e, resumed.e})
+        for (int k = 0; k < 20; ++k)
+            ASSERT_EQ(swmm_engine_step(e, &elapsed), SWMM_OK);
+    EXPECT_EQ(a.clockState()->saturated_updates, 0u);
+    EXPECT_EQ(b.clockState()->saturated_updates, 0u);
+    EXPECT_EQ(a.state().hg, b.state().hg);
+    EXPECT_EQ(a.state().hu, b.state().hu);
+    EXPECT_EQ(a.state().theta_sigma, b.state().theta_sigma);
+    finish(whole);
+    finish(resumed);
+}
+
+// Bellinge's soil over a table 2 m down, as the infiltration accuracy study's columns
+// (tests/output/gw_infiltration_accuracy_2026-12-26).
+std::string gradedDeck(const std::string& options, double pond) {
+    return deck("[2D_AQUIFER_OPTIONS]\nGW_CLOCK INDEPENDENT\nCLOSURE SIGMA\n"
+                "SOIL_CHAR VAN_GENUCHTEN\nNODE_ENROLMENT ROWS\nLINK_SEEPAGE NONE\n" +
+                    options + "\n[2D_AQUIFER]\n* 2.6 5 0.41 0.095 1.9 N 1.31 HG0 3\n\n",
+                "", pond, 50.);
+}
+
+TEST(Aquifer2D, GradedLayersOptionRoundTripsAndNamesWhatItNeeds) {
+    auto r = openDeck("graded-options", gradedDeck("", 0.));
+    ASSERT_TRUE(r.opened);
+    char value[64]{};
+    ASSERT_EQ(swmm_gw2d_option_get(r.e, "SIGMA_LAYERS", value, sizeof(value)), SWMM_OK);
+    EXPECT_STREQ(value, "EQUAL");
+    ASSERT_EQ(swmm_gw2d_option_get(r.e, "TOP_LAYER", value, sizeof(value)), SWMM_OK);
+    EXPECT_STREQ(value, "AUTO");
+    EXPECT_NE(swmm_gw2d_option_set(r.e, "SIGMA_LAYERS", "FINE"), SWMM_OK);
+    EXPECT_NE(swmm_gw2d_option_set(r.e, "TOP_LAYER", "0"), SWMM_OK);
+    EXPECT_NE(swmm_gw2d_option_set(r.e, "TOP_LAYER", "nan"), SWMM_OK);
+    ASSERT_EQ(swmm_gw2d_option_set(r.e, "SIGMA_LAYERS", "GRADED"), SWMM_OK);
+    ASSERT_EQ(swmm_gw2d_option_set(r.e, "TOP_LAYER", "0.012500000000000001"), SWMM_OK);
+    const auto path = kOutDir / "graded-options-saved.inp";
+    ASSERT_EQ(swmm_model_write(r.e, path.string().c_str()), SWMM_OK);
+    auto again = openDeck("graded-options-reopened", readAll(path));
+    ASSERT_TRUE(again.opened);
+    for (const char* key : {"SIGMA_LAYERS", "TOP_LAYER"}) {
+        char original[64]{};
+        ASSERT_EQ(swmm_gw2d_option_get(r.e, key, original, sizeof(original)), SWMM_OK);
+        ASSERT_EQ(swmm_gw2d_option_get(again.e, key, value, sizeof(value)), SWMM_OK);
+        EXPECT_STREQ(original, value) << key;
+    }
+    finish(again);
+    finish(r);
+
+    // The graded column is the implicit one under the independent clock, zones together.
+    for (const char* missing :
+         {"GW_CLOCK SHARED\n", "CAPILLARY_DIFF NO\n", "ZONE_CLOCKS SPLIT\n"}) {
+        auto bad = openDeck("graded-needs",
+                            gradedDeck(std::string("SIGMA_LAYERS GRADED\n") + missing, 0.));
+        ASSERT_TRUE(bad.opened) << missing;
+        EXPECT_FALSE(run(bad)) << missing;
+        finish(bad);
+    }
+}
+
+TEST(Aquifer2D, GradedLayersDefaultToTwentyAndKeepAnAuthoredCount) {
+    const auto layers = [](const char* options, const char* saved) {
+        auto r = openDeck("graded-count", gradedDeck(options, 0.));
+        EXPECT_TRUE(r.opened) << options;
+        char value[64]{};
+        EXPECT_EQ(swmm_gw2d_option_get(r.e, "M_LAYERS", value, sizeof(value)), SWMM_OK);
+        const auto path = kOutDir / saved;
+        EXPECT_EQ(swmm_model_write(r.e, path.string().c_str()), SWMM_OK);
+        auto again = openDeck("graded-count-again", readAll(path));
+        char kept[64]{};
+        EXPECT_EQ(swmm_gw2d_option_get(again.e, "M_LAYERS", kept, sizeof(kept)), SWMM_OK);
+        EXPECT_STREQ(value, kept) << options;
+        finish(again);
+        finish(r);
+        return std::string(value);
+    };
+    EXPECT_EQ(layers("", "graded-count-equal.inp"), "8");
+    EXPECT_EQ(layers("SIGMA_LAYERS GRADED\n", "graded-count-auto.inp"), "20");
+    EXPECT_EQ(layers("SIGMA_LAYERS GRADED\nM_LAYERS 8\n", "graded-count-8.inp"), "8");
+}
+
+TEST(SoilFluxPotential, IsTheIntegralOfTheRelativeConductivity) {
+    namespace soil = openswmm::twoD::soil;
+    using openswmm::twoD::SoilChar;
+    for (const SoilChar law :
+         {SoilChar::GARDNER, SoilChar::RUSSO, SoilChar::BROOKS_COREY, SoilChar::VAN_GENUCHTEN})
+        for (const double n : {1.09, 1.31, 2.68}) {
+            soil::Params p;
+            p.law = law;
+            p.alpha = 1.9;
+            p.vg_n = n;
+            // Simpson in log(suction), from a suction where the soil is still saturated.
+            const double start = 1e-12;
+            double sum = start, a = std::log(start);
+            for (const double psi : {0.01, 0.2, 1.0, 30.0}) {
+                const int pieces = 20000;
+                const double h = (std::log(psi) - a) / pieces;
+                const auto f = [&](double u) {
+                    return std::exp(u) * soil::relativeConductivity(p, std::exp(u));
+                };
+                for (int i = 0; i < pieces; ++i)
+                    sum += h / 6 * (f(a + i * h) + 4 * f(a + (i + .5) * h) + f(a + (i + 1) * h));
+                a = std::log(psi);
+                EXPECT_NEAR(soil::fluxPotential(p, psi), sum, 2e-7 * sum)
+                    << static_cast<int>(law) << " n " << n << " psi " << psi;
+            }
+            EXPECT_EQ(soil::fluxPotential(p, 0.), 0.);
+            EXPECT_EQ(soil::fluxPotential(p, -.3), -.3); // saturated under pressure
+        }
+}
+
+TEST(Aquifer2D, ImplicitSolverPassesColumnsThatLeaveTheGroundSurface) {
+    // Soil full to the ground under a pond, drained below: as the table leaves the surface, the
+    // column settles by trial and can miss by more than a micrometre of water. That once stopped
+    // the run with "SIGMA table/column water settlement did not converge."
+    std::string mesh = "[2D_VERTICES]\n";
+    for (int j = 0; j <= 4; ++j)
+        for (int i = 0; i <= 4; ++i)
+            mesh += std::to_string(10 * i) + " " + std::to_string(10 * j) + " " +
+                    std::to_string(10. + .02 * j) + "\n";
+    mesh += "[2D_TRIANGLES]\n";
+    for (int j = 0; j < 4; ++j)
+        for (int i = 0; i < 4; ++i) {
+            const int p = 5 * j + i;
+            const std::string tag = i == 1 && j == 1 ? " 0.035 MOUND\n" : " 0.035 BASE\n";
+            mesh += std::to_string(p) + " " + std::to_string(p + 1) + " " + std::to_string(p + 6) +
+                    tag + std::to_string(p) + " " + std::to_string(p + 6) + " " +
+                    std::to_string(p + 5) + tag;
+        }
+    std::string rain = "[TIMESERIES]\n";
+    int k = 0;
+    for (const int mm : {4, 84, 12, 2, 1, 26, 2, 1, 1, 2, 8, 4, 6}) {
+        rain += "T1 " + std::to_string(k / 6) + ":" + std::to_string(k % 6) + "0 " +
+                std::to_string(mm) + "\n";
+        ++k;
+    }
+    struct Case {
+        const char *ks, *loss, *table;
+    };
+    for (const Case& c : {Case{"120", "8", "4.85"}, Case{"65", "9", "4.9"}}) {
+        auto r = openDeck(
+            "implicit-full-column",
+            "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nSTART_DATE 06/29/2012\n"
+            "START_TIME 00:00:00\nEND_DATE 06/29/2012\nEND_TIME 04:00:00\nREPORT_STEP 00:15:00\n"
+            "WET_STEP 00:01:00\nDRY_STEP 00:15:00\nROUTING_STEP 10\n\n"
+            "[RAINGAGES]\nRG VOLUME 0:10 1 TIMESERIES T1\n[SYMBOLS]\nRG 0 0\n"
+            "[JUNCTIONS]\nJ1 0 2 0 0 0\n[OUTFALLS]\nO1 -1 FREE NO\n"
+            "[CONDUITS]\nC1 J1 O1 100 0.013 0 0 0 0\n[XSECTIONS]\nC1 CIRCULAR 0.5 0 0 0 1\n"
+            "[COORDINATES]\nJ1 -100 -100\nO1 -200 -100\n"
+            "[2D_OPTIONS]\nMAX_TIMESTEP 60\nDRY_DEPTH 0.0001\nCOUPLING_CD 0\nREPORT_2D NO\n"
+            "INFILTRATION YES\n"
+            "[2D_AQUIFER_OPTIONS]\nGW_SOLVER IMPLICIT\nSOIL_CHAR VAN_GENUCHTEN\n"
+            "CLOSURE SIGMA\nSIGMA_LAYERS MOVING\n"
+            "[2D_AQUIFER]\n* 2.6 5 0.41 0.095 1.9 N 1.31 C_LOSS " +
+                std::string(c.loss) + " HG0 " + c.table + "\nTAG MOUND " + c.ks +
+                " 5 0.43 0.078 3.6 N 1.56 C_LOSS " + c.loss + " HG0 5\n" + mesh + rain);
+        ASSERT_TRUE(r.opened) << swmm_get_last_error_msg(r.e);
+        ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+        ASSERT_EQ(swmm_engine_start(r.e, 1), SWMM_OK);
+        r.started = true;
+        const auto& s = r.eng->surfaceRouter2D().subsurface().state();
+        const double before = s.storage(), residual0 = s.continuityResidual();
+        double elapsed = 1;
+        while (elapsed > 0)
+            ASSERT_EQ(swmm_engine_step(r.e, &elapsed), SWMM_OK)
+                << c.ks << ": " << swmm_get_last_error_msg(r.e);
+        EXPECT_NEAR(s.continuityResidual(), residual0, 1e-12 * before) << c.ks;
+        finish(r);
+    }
+}
+
+TEST(Aquifer2D, GradedLayersStartOneCentimetreThickAndKeepAColumnAtRest) {
+    // No pond over hydrostatic columns: nothing moves, exactly.
+    for (const char* layers : {"M_LAYERS 8\n", "M_LAYERS 16\n", "M_LAYERS 8\nTOP_LAYER 0.3\n"}) {
+        auto r =
+            openDeck("graded-rest",
+                     gradedDeck(std::string("SIGMA_LAYERS GRADED\nGW_MAX_STEP 16\n") + layers, 0.));
+        ASSERT_TRUE(r.opened);
+        ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+        ASSERT_EQ(swmm_engine_start(r.e, 1), SWMM_OK);
+        r.started = true;
+        const auto& s = r.eng->surfaceRouter2D().subsurface().state();
+        const bool thick = std::string(layers).find("TOP_LAYER") != std::string::npos;
+        for (int i = 0; i < s.n_cells; ++i) {
+            const auto& g = openswmm::twoD::sigma::grid(s.m_layers, s.sigma_growth[i]);
+            // 8 equal layers of a 2 m column are 25 cm: already thinner than a 30 cm top layer.
+            EXPECT_EQ(g.equal, thick) << layers;
+            if (!thick)
+                EXPECT_NEAR(g.d[0] * (s.zs[i] - s.hg[i]), 0.01, 1e-12) << layers;
+        }
+        const auto hg = s.hg, hu = s.hu, theta = s.theta_sigma;
+        double elapsed = 0;
+        while (swmm_engine_step(r.e, &elapsed) == SWMM_OK && elapsed > 0) {
+        }
+        for (std::size_t i = 0; i < hg.size(); ++i) {
+            EXPECT_NEAR(s.hg[i], hg[i], 1e-12) << layers << i;
+            EXPECT_NEAR(s.hu[i], hu[i], 1e-12) << layers << i;
+        }
+        for (std::size_t k = 0; k < theta.size(); ++k)
+            EXPECT_NEAR(s.theta_sigma[k], theta[k], 1e-12) << layers << k;
+        finish(r);
+    }
+}
+
+TEST(Aquifer2D, GradedLayersTakeLessThanEqualOnesAndBalance) {
+    // A 10 cm pond for half an hour. Eight equal 25 cm layers take in too much (the study's
+    // finding); graded ones take less, hand back what the ground refused, and lose no water.
+    double taken[2]{};
+    for (const bool graded : {false, true}) {
+        auto r = openDeck(graded ? "graded-pond" : "equal-pond",
+                          gradedDeck(graded ? "SIGMA_LAYERS GRADED\n" : "", .1));
+        ASSERT_TRUE(r.opened);
+        ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+        ASSERT_EQ(swmm_engine_start(r.e, 1), SWMM_OK);
+        r.started = true;
+        const auto& s = r.eng->surfaceRouter2D().subsurface().state();
+        const double before = s.storage(), residual0 = s.continuityResidual();
+        double elapsed = 0;
+        while (swmm_engine_step(r.e, &elapsed) == SWMM_OK && elapsed > 0) {
+        }
+        taken[graded] = s.led_infil_in - s.led_reject;
+        EXPECT_GT(taken[graded], 0.);
+        EXPECT_NEAR(s.continuityResidual(), residual0, 1e-12 * before) << graded;
+        EXPECT_NEAR(s.storage() - before, taken[graded], 1e-12 * before) << graded;
+        for (double theta : s.theta_sigma) {
+            EXPECT_GE(theta, .095 - 1e-12);
+            EXPECT_LE(theta, .41 + 1e-12);
+        }
+        finish(r);
+    }
+    EXPECT_LT(taken[1], .9 * taken[0]);
+}
+
+void resumeFromACheckpointBitForBit(const std::string& layers, bool implicit = false) {
+    const std::string option =
+        "SIGMA_LAYERS " + layers + "\n" + (implicit ? "GW_SOLVER IMPLICIT\nGW_MAX_STEP 300\n" : "");
+    const std::string tag = layers + (implicit ? "-implicit" : "");
+    // A session's sources book the intake, against the room the graded column offers them.
+    fs::create_directories(kOutDir);
+    auto input = gradedDeck(option, .1);
+    if (implicit) { // a lower table on one side, so that water flows between the cells
+        const std::string rows = "HG0 3\n";
+        input.insert(input.find(rows) + rows.size(),
+                     "CELL 2 2.6 5 0.41 0.095 1.9 N 1.31 HG0 2.5\n");
+    }
+    auto body = input;
+    body.erase(body.find("[JUNCTIONS]"), body.find("[2D_OPTIONS]") - body.find("[JUNCTIONS]"));
+    const auto session = [&](const std::string& name) {
+        const fs::path inp = kOutDir / (name + ".inp"), rpt = kOutDir / (name + ".rpt");
+        std::ofstream(inp) << body;
+        fs::remove(rpt); // a managed session wants a fresh report destination
+        DeckRun r;
+        r.e = swmm_engine_create();
+        r.eng = static_cast<openswmm::SWMMEngine*>(r.e);
+        SWMM_CheckpointSessionOptions options{};
+        options.struct_size = sizeof options;
+        options.schema_version = 1;
+        options.output = SWMM_CHECKPOINT_OUTPUT_NONE;
+        r.opened = swmm_engine_open(r.e, inp.string().c_str(), rpt.string().c_str(), nullptr,
+                                    nullptr) == SWMM_OK;
+        r.started = swmm_checkpoint_start_session(r.e, &options) == SWMM_OK;
+        EXPECT_TRUE(r.started) << swmm_checkpoint_last_error_msg();
+        return r;
+    };
+    auto whole = session(tag + "-whole"), resumed = session(tag + "-resumed");
+    ASSERT_TRUE(whole.started && resumed.started);
+    const auto& a = whole.eng->surfaceRouter2D().subsurface();
+    const auto& b = resumed.eng->surfaceRouter2D().subsurface();
+    double elapsed = 1;
+    for (int k = 0; k < 150; ++k)
+        ASSERT_EQ(swmm_engine_step(whole.e, &elapsed), SWMM_OK)
+            << k << ": " << swmm_get_last_error_msg(whole.e);
+    EXPECT_GT(a.state().led_reject, 0.); // the soil, not the offer, is setting the intake
+    const auto saved = kOutDir / (tag + "-resume.chk");
+    fs::remove(saved);
+    ASSERT_EQ(swmm_checkpoint_save(whole.e, saved.string().c_str()), SWMM_OK)
+        << swmm_checkpoint_last_error_msg();
+    ASSERT_EQ(swmm_checkpoint_restore(resumed.e, saved.string().c_str()), SWMM_OK)
+        << swmm_checkpoint_last_error_msg();
+    for (auto e : {whole.e, resumed.e})
+        for (int k = 0; k < 150; ++k)
+            ASSERT_EQ(swmm_engine_step(e, &elapsed), SWMM_OK);
+    if (implicit) {
+        EXPECT_NE(a.state().hg[0], a.state().hg[1]);
+    }
+    EXPECT_EQ(a.state().hg, b.state().hg);
+    EXPECT_EQ(a.state().hu, b.state().hu);
+    EXPECT_EQ(a.state().theta_sigma, b.state().theta_sigma);
+    EXPECT_EQ(a.state().sigma_edge, b.state().sigma_edge);
+    EXPECT_EQ(a.state().sigma_slope, b.state().sigma_slope);
+    EXPECT_EQ(a.state().led_infil_in, b.state().led_infil_in);
+    EXPECT_EQ(a.state().led_reject, b.state().led_reject);
+    // A model with equal layers does not read it.
+    body.erase(body.find(option), option.size());
+    auto equal = session(tag + "-into-equal");
+    ASSERT_TRUE(equal.started);
+    EXPECT_NE(swmm_checkpoint_restore(equal.e, saved.string().c_str()), SWMM_OK);
+    finish(equal);
+    // To the end of the run, a session takes what an ordinary run of the same column takes.
+    for (int k = 0; k < 400 && swmm_engine_step(whole.e, &elapsed) == SWMM_OK && elapsed > 0; ++k) {
+    }
+    const double in_session = a.state().storage() - a.state().led_init_storage;
+    finish(whole);
+    finish(resumed);
+    auto plain = openDeck(tag + "-plain", input);
+    ASSERT_TRUE(plain.opened);
+    ASSERT_TRUE(run(plain));
+    const auto& s = plain.eng->surfaceRouter2D().subsurface().state();
+    EXPECT_NEAR(in_session, s.storage() - s.led_init_storage,
+                .02 * (s.storage() - s.led_init_storage));
+    finish(plain);
+}
+
+TEST(Aquifer2D, GradedLayersResumeFromACheckpointBitForBit) {
+    resumeFromACheckpointBitForBit("GRADED");
+}
+
+TEST(Aquifer2D, MovingLayersResumeFromACheckpointBitForBit) {
+    resumeFromACheckpointBitForBit("MOVING");
+}
+
+TEST(Aquifer2D, ImplicitSolverResumesFromACheckpointBitForBit) {
+    resumeFromACheckpointBitForBit("MOVING", true);
+}
+
+void resumeFromAHotStart(const std::string& layers, const std::string& solver = "") {
+    const std::string option = "SIGMA_LAYERS " + layers + "\n" + solver;
+    // The layer ratio is found again from the input's starting table, so a continuation of the
+    // same model reads the saved layers on the grid that wrote them.
+    fs::create_directories(kOutDir);
+    const fs::path hsf = kOutDir / (layers + "-resume.hsf");
+    fs::remove(hsf);
+    auto body = gradedDeck(option, .1);
+    // A hot start under the independent clock is an engine checkpoint: no results file, and a
+    // network that exchanges with the mesh, or none.
+    body.erase(body.find("[JUNCTIONS]"), body.find("[2D_OPTIONS]") - body.find("[JUNCTIONS]"));
+    const auto open = [&](const std::string& tag, const std::string& files) {
+        const fs::path inp = kOutDir / (tag + ".inp");
+        std::ofstream(inp) << body << "\n[FILES]\n"
+                           << files << " HOTSTART \"" << hsf.generic_string() << "\"\n";
+        DeckRun r;
+        r.e = swmm_engine_create();
+        r.eng = static_cast<openswmm::SWMMEngine*>(r.e);
+        r.opened =
+            swmm_engine_open(r.e, inp.string().c_str(), (kOutDir / (tag + ".rpt")).string().c_str(),
+                             nullptr, nullptr) == SWMM_OK;
+        return r;
+    };
+    auto saved = open(layers + "-hsf-save", "SAVE");
+    ASSERT_TRUE(saved.opened);
+    ASSERT_TRUE(run(saved)) << swmm_get_last_error_msg(saved.e);
+    ASSERT_EQ(swmm_engine_end(saved.e), SWMM_OK) << swmm_get_last_error_msg(saved.e);
+    saved.started = false;
+    const auto end = saved.eng->surfaceRouter2D().subsurface().state();
+    finish(saved);
+    EXPECT_GT(end.led_infil_in, 0.);
+
+    auto resumed = open(layers + "-hsf-use", "USE");
+    ASSERT_TRUE(resumed.opened);
+    ASSERT_EQ(swmm_engine_initialize(resumed.e), SWMM_OK) << swmm_get_last_error_msg(resumed.e);
+    ASSERT_EQ(swmm_engine_start(resumed.e, 1), SWMM_OK) << swmm_get_last_error_msg(resumed.e);
+    resumed.started = true;
+    const auto& s = resumed.eng->surfaceRouter2D().subsurface().state();
+    EXPECT_EQ(s.sigma_growth, end.sigma_growth);
+    EXPECT_EQ(s.hg, end.hg);
+    EXPECT_EQ(s.hu, end.hu);
+    EXPECT_EQ(s.theta_sigma, end.theta_sigma);
+    EXPECT_EQ(s.sigma_edge, end.sigma_edge);
+    EXPECT_EQ(s.sigma_slope, end.sigma_slope);
+    finish(resumed);
+}
+
+TEST(Aquifer2D, GradedLayersResumeFromAHotStart) {
+    resumeFromAHotStart("GRADED");
+}
+
+TEST(Aquifer2D, MovingLayersResumeFromAHotStart) {
+    resumeFromAHotStart("MOVING");
+}
+
+TEST(Aquifer2D, ImplicitSolverResumesFromAHotStart) {
+    resumeFromAHotStart("MOVING", "GW_SOLVER IMPLICIT\nGW_MAX_STEP 300\n");
+}
+
+TEST(Aquifer2D, MovingLayersOptionRoundTripsAndNamesWhatItNeeds) {
+    auto r = openDeck("moving-options", gradedDeck("SIGMA_LAYERS MOVING\n", 0.));
+    ASSERT_TRUE(r.opened);
+    const auto path = kOutDir / "moving-options-saved.inp";
+    ASSERT_EQ(swmm_model_write(r.e, path.string().c_str()), SWMM_OK);
+    auto again = openDeck("moving-options-reopened", readAll(path));
+    ASSERT_TRUE(again.opened);
+    char value[64]{};
+    ASSERT_EQ(swmm_gw2d_option_get(again.e, "SIGMA_LAYERS", value, sizeof(value)), SWMM_OK);
+    EXPECT_STREQ(value, "MOVING");
+    ASSERT_EQ(swmm_gw2d_option_get(again.e, "M_LAYERS", value, sizeof(value)), SWMM_OK);
+    EXPECT_STREQ(value, "8");
+    finish(again);
+    finish(r);
+    for (const char* wrong :
+         {"GW_CLOCK SHARED\n", "CAPILLARY_DIFF NO\n", "ZONE_CLOCKS SPLIT\n", "TOP_LAYER 0.02\n"}) {
+        auto bad =
+            openDeck("moving-needs", gradedDeck(std::string("SIGMA_LAYERS MOVING\n") + wrong, 0.));
+        ASSERT_TRUE(bad.opened) << wrong;
+        EXPECT_FALSE(run(bad)) << wrong;
+        finish(bad);
+    }
+}
+
+TEST(Aquifer2D, MovingLayersFollowThePondAndBalance) {
+    auto r = openDeck("moving-pond", gradedDeck("SIGMA_LAYERS MOVING\n", .1));
+    ASSERT_TRUE(r.opened);
+    ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(r.e, 1), SWMM_OK);
+    r.started = true;
+    const auto& s = r.eng->surfaceRouter2D().subsurface().state();
+    const double before = s.storage(), residual0 = s.continuityResidual();
+    const auto first = s.sigma_edge, hg = s.hg;
+    double elapsed = 0;
+    while (swmm_engine_step(r.e, &elapsed) == SWMM_OK && elapsed > 0) {
+    }
+    const double taken = s.led_infil_in - s.led_reject;
+    EXPECT_GT(taken, 0.);
+    EXPECT_NEAR(s.continuityResidual(), residual0, 1e-12 * before);
+    EXPECT_NEAR(s.storage() - before, taken, 1e-12 * before);
+    EXPECT_NE(s.sigma_edge, first);
+    const auto n = static_cast<std::size_t>(s.n_cells);
+    for (std::size_t i = 0; i < n; ++i) {
+        EXPECT_NEAR(s.hg[i], hg[i], .01) << i; // the front is still far above the table
+        double above = 0.;
+        for (int j = 0; j < s.m_layers; ++j) {
+            const double edge = s.sigma_edge[static_cast<std::size_t>(j) * n + i];
+            EXPECT_GT(edge, above) << i << " layer " << j;
+            above = edge;
+        }
+        EXPECT_EQ(above, 1.) << i;
+    }
+    for (double theta : s.theta_sigma) {
+        EXPECT_GE(theta, .095 - 1e-12);
+        EXPECT_LE(theta, .41 + 1e-12);
+    }
+    finish(r);
+}
+
+TEST(Aquifer2D, ADeepLossKeepsTheTableMoving) {
+    // A deep loss close to the soil's conductivity. Soil that has just begun to drain gives little
+    // water, so the table falls far on what the flow takes: both solvers left it for 35 minutes.
+    for (const char* solver : {"GW_CLOCK INDEPENDENT\n", "GW_SOLVER IMPLICIT\n"}) {
+        auto body = gradedDeck("SIGMA_LAYERS MOVING\n", 0.);
+        const std::string clock = "GW_CLOCK INDEPENDENT\n", soil = "N 1.31 HG0 3";
+        body.replace(body.find(clock), clock.size(), solver);
+        body.replace(body.find(soil), soil.size(), "N 1.31 C_LOSS 4 HG0 3");
+        body.replace(body.find("00:30:00"), 8, "01:00:00");
+        auto r = openDeck("deep-loss", body);
+        ASSERT_TRUE(r.opened) << swmm_get_last_error_msg(r.e);
+        ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+        ASSERT_EQ(swmm_engine_start(r.e, 0), SWMM_OK);
+        r.started = true;
+        const auto& s = r.eng->surfaceRouter2D().subsurface().state();
+        double elapsed = 0, table = s.hg[0], since = 0, longest = 0, now = 0;
+        while (swmm_engine_step(r.e, &elapsed) == SWMM_OK && elapsed > 0) {
+            now = elapsed * 86400.;
+            longest = std::max(longest, now - since);
+            if (s.hg[0] != table) {
+                since = now;
+                table = s.hg[0];
+            }
+        }
+        EXPECT_GE(now, 3600.) << solver;
+        EXPECT_LE(longest, 600.) << solver;
+        EXPECT_LT(table, 2.4) << solver;
+        EXPECT_NEAR(s.continuityResidual(), 0., 1e-9) << solver;
+        finish(r);
+    }
+}
+
+TEST(Aquifer2D, MovingLayersSpreadAMoundWithoutOvershoot) {
+    // A mound in loam under 1.5 m cells. The soil just above the table is nearly full, so the
+    // tables move far on little water: they must stay in the range they started in.
+    constexpr int side = 10;
+    std::ostringstream vertices, triangles, heads;
+    for (int j = 0; j <= side; ++j)
+        for (int i = 0; i <= side; ++i)
+            vertices << 1.5 * i << ' ' << 1.5 * j << " -10\n";
+    for (int j = 0, cell = 1; j < side; ++j)
+        for (int i = 0; i < side; ++i) {
+            const int p = j * (side + 1) + i;
+            triangles << p << ' ' << p + 1 << ' ' << p + side + 2 << " 0.03 0\n"
+                      << p << ' ' << p + side + 2 << ' ' << p + side + 1 << " 0.03 0\n";
+            const bool mound = i >= 3 && i < 7 && j >= 3 && j < 7;
+            for (int k = 0; k < 2; ++k)
+                heads << "CELL " << cell++ << " 10.4 5 .43 .078 3.6 N 1.56 HG0 "
+                      << (mound ? 3.5 : 3.0) << "\n";
+        }
+    // On the clock, then on one shared step with one and with four threads.
+    std::vector<double> shared;
+    const std::string implicit = "GW_SOLVER IMPLICIT\nGW_MAX_STEP 3600";
+    for (const auto& [solver, threaded] :
+         {std::pair<std::string, bool>{"GW_CLOCK INDEPENDENT", false},
+          {implicit, false},
+          {implicit, true}}) {
+        auto body =
+            deck("[2D_AQUIFER_OPTIONS]\n" + solver +
+                     "\nCLOSURE SIGMA\n"
+                     "SOIL_CHAR VAN_GENUCHTEN\nSIGMA_LAYERS MOVING\nM_LAYERS 8\n[2D_AQUIFER]\n" +
+                     heads.str(),
+                 "", 0.0);
+        const auto from = body.find("[2D_VERTICES]"), to = body.find("[2D_INFILTRATION_DEFAULTS]");
+        body.replace(from, to - from,
+                     "[2D_VERTICES]\n" + vertices.str() + "\n[2D_TRIANGLES]\n" + triangles.str() +
+                         "\n");
+        if (threaded)
+            body.insert(body.find("ROUTING_STEP"), "THREADS 4\n");
+        auto r = openDeck("moving-mound", body);
+        ASSERT_TRUE(r.opened) << swmm_get_last_error_msg(r.e);
+        ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+        ASSERT_EQ(swmm_engine_start(r.e, 0), SWMM_OK);
+        r.started = true;
+        const auto& s = r.eng->surfaceRouter2D().subsurface().state();
+        double elapsed = 0, low = 1e9, high = -1e9;
+        while (swmm_engine_step(r.e, &elapsed) == SWMM_OK && elapsed > 0) {
+            const auto [least, most] = std::minmax_element(s.hg.begin(), s.hg.end());
+            low = std::min(low, *least);
+            high = std::max(high, *most);
+        }
+        EXPECT_GT(low, 3.0 - 1e-3);
+        EXPECT_LT(high, 3.5 + 1e-3);
+        EXPECT_NEAR(s.continuityResidual(), 0., 1e-9);
+        if (threaded)
+            EXPECT_EQ(shared, s.hg);
+        else
+            shared = s.hg;
+        finish(r);
+    }
+}
+
+TEST(Aquifer2D, ImplicitSolverMatchesTheClockWithPondAndNodeBed) {
+    // Ponded soil over a table that a manhole drains: infiltration and the manhole's water must
+    // agree with the clock's, and no water may be lost.
+    double intake[2]{}, node[2]{};
+    for (int k = 0; k < 2; ++k) {
+        auto body =
+            deck(aquiferSection("HG0 2",
+                                std::string(k ? "GW_SOLVER IMPLICIT" : "GW_CLOCK INDEPENDENT") +
+                                    "\nCLOSURE SIGMA\nSOIL_CHAR VAN_GENUCHTEN\n"
+                                    "SIGMA_LAYERS MOVING\nNODE_ENROLMENT ROWS\n",
+                                "J1 1 KC 36 DC 0.3 AREA 5\n"),
+                 "", .1, 20.);
+        // The manhole starts half a metre under the table.
+        body.replace(body.find("J1 0.0 3.0"), 10, "J1 -12.5 3.0");
+        body.replace(body.find("O1 -1.0"), 7, "O1 -13.5");
+        auto r = openDeck(std::string("implicit-pond-") + (k ? "shared" : "clock"), body);
+        ASSERT_TRUE(r.opened) << swmm_get_last_error_msg(r.e);
+        ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK) << swmm_get_last_error_msg(r.e);
+        ASSERT_EQ(swmm_engine_start(r.e, 0), SWMM_OK) << swmm_get_last_error_msg(r.e);
+        r.started = true;
+        const auto& s = r.eng->surfaceRouter2D().subsurface().state();
+        const double before = s.storage();
+        double elapsed = 0;
+        while (swmm_engine_step(r.e, &elapsed) == SWMM_OK && elapsed > 0) {
+        }
+        EXPECT_NEAR(s.continuityResidual(), 0., 1e-9);
+        node[k] = s.led_node;
+        intake[k] = s.storage() - before + node[k]; // booked less what the soil gave back
+        finish(r);
+    }
+    EXPECT_GT(intake[0], 0.5);
+    EXPECT_NEAR(intake[1], intake[0], .05 * intake[0]);
+    EXPECT_GT(std::abs(node[0]), 1e-3);
+    EXPECT_NEAR(node[1], node[0], .05 * std::abs(node[0]));
+}
+
+/// A two-cell column pair over a manhole bed under GW_SOLVER IMPLICIT, started but not stepped.
+/// The caller owns the node's state (`nodes`) and steps the solver itself.
+struct ImplicitBedRig {
+    DeckRun r;
+    openswmm::NodeData nodes;
+    int node = -1;
+
+    ImplicitBedRig(const std::string& tag, const std::string& table) {
+        auto body = deck(aquiferSection(table,
+                                        "GW_SOLVER IMPLICIT\nGW_MAX_STEP 300\nCLOSURE SIGMA\n"
+                                        "SOIL_CHAR VAN_GENUCHTEN\nSIGMA_LAYERS MOVING\n"
+                                        "NODE_ENROLMENT ROWS\n",
+                                        "J1 1 KC 36 DC 0.3 AREA 5\n"),
+                         "", 0.);
+        // The aquifer's bottom is at -14 m, the manhole's at -13.6 m.
+        body.replace(body.find("J1 0.0 3.0"), 10, "J1 -13.6 3.0");
+        body.replace(body.find("O1 -1.0"), 7, "O1 -14.6");
+        r = openDeck(tag, body);
+        r.started = r.opened && swmm_engine_initialize(r.e) == SWMM_OK &&
+                    swmm_engine_start(r.e, 0) == SWMM_OK;
+        if (!r.started)
+            return;
+        nodes = r.eng->context().nodes;
+        r.eng->surfaceRouter2D().state().nodes_1d = &nodes;
+        gw().prepareClock();
+        for (const auto& bed : gw().nodeBeds())
+            if (bed.cell >= 0)
+                node = bed.node;
+    }
+    ~ImplicitBedRig() {
+        if (r.started)
+            r.eng->surfaceRouter2D().state().nodes_1d = &r.eng->context().nodes;
+        finish(r);
+    }
+    openswmm::twoD::SubsurfaceSolver& gw() { return r.eng->surfaceRouter2D().subsurface(); }
+    /// Routing steps of 10 s, `from` to `to`; `pipe(k)` is the depth in the manhole.
+    template <class Pipe> void run(int from, int to, Pipe&& pipe, bool finish = false) {
+        for (int k = from; k <= to; ++k) {
+            nodes.depth[node] = pipe(k);
+            nodes.volume[node] = 5. * pipe(k);
+            gw().resetNodeExchangeVolumes();
+            gw().advanceImplicit(10. * k, r.eng->surfaceRouter2D().state(), finish && k == to);
+        }
+    }
+};
+
+TEST(Aquifer2D, ImplicitSolverResumesWithANodeBedBitForBit) {
+    ImplicitBedRig rig("implicit-bed-resume", "HG0 1.5");
+    ASSERT_TRUE(rig.r.started) << swmm_get_last_error_msg(rig.r.e);
+    ASSERT_GE(rig.node, 0);
+    // The manhole fills over the table and empties again.
+    const auto pipe = [](int k) { return k % 120 < 60 ? 2.5 : .1; };
+    auto& gw = rig.gw();
+    rig.run(1, 137, pipe); // within a step, with the last one's exchange still being handed over
+    ASSERT_GT(gw.implicitState()->solves, 2u);
+    EXPECT_NE(gw.state().nacc[0], 0.);
+    const std::string saved = gw.transportRestartState();
+    rig.run(138, 300, pipe);
+    const std::string straight = gw.transportRestartState();
+    const auto table = gw.state().hg;
+    const double exchanged = gw.state().led_node;
+    ASSERT_NE(straight, saved);
+    ASSERT_EQ(gw.restoreTransportRestart(saved, true), "");
+    EXPECT_EQ(gw.transportRestartState(), saved);
+    rig.run(138, 300, pipe);
+    EXPECT_EQ(gw.transportRestartState(), straight);
+    EXPECT_EQ(gw.state().hg, table);
+    EXPECT_EQ(gw.state().led_node, exchanged);
+    EXPECT_NE(exchanged, 0.);
+    EXPECT_NEAR(gw.state().continuityResidual(), 0., 1e-9);
+}
+
+TEST(Aquifer2D, ImplicitSolverHandlesADryCellOverANodeBed) {
+    ImplicitBedRig rig("implicit-bed-dry", "HG0 0");
+    ASSERT_TRUE(rig.r.started) << swmm_get_last_error_msg(rig.r.e);
+    ASSERT_GE(rig.node, 0);
+    auto& gw = rig.gw();
+    const int cell = gw.nodeBeds()[0].cell;
+    ASSERT_EQ(gw.state().hg[cell], 0.);
+    // Nothing to draw, and an empty manhole has nothing to give.
+    rig.nodes.inflow[rig.node] = 0.;
+    rig.run(1, 90, [](int) { return 0.; });
+    EXPECT_LT(gw.state().hg[cell], 1e-3); // what the soil above lets go
+    EXPECT_EQ(gw.state().led_node, 0.);
+    // A full one wets the soil from below; the bed drains it again once the manhole is empty.
+    rig.run(91, 1440, [](int) { return 2.5; });
+    const double gained = -gw.state().led_node, wet = gw.state().hg[cell];
+    EXPECT_GT(gained, 0.);
+    EXPECT_GT(wet, .4); // over the manhole's invert
+    rig.run(1441, 2880, [](int) { return 0.; }, true);
+    EXPECT_LT(-gw.state().led_node, gained);
+    EXPECT_GE(gw.state().hg[cell], 0.);
+    EXPECT_LT(gw.state().hg[cell], wet);
+    EXPECT_NEAR(gw.state().continuityResidual(), 0., 1e-9);
+}
+
+TEST(Aquifer2D, ImplicitSolverKeepsTheNodeExchangeWhenItsStepIsHalved) {
+    // A mound under 1.5 m cells over a manhole that fills and empties within the hour. The long
+    // step does not converge and is halved. The second half used to take back the exchange of the
+    // first, and what the manhole could not supply was asked of a full column, which stopped the
+    // loam run.
+    constexpr int side = 10;
+    const auto exchange = [](const std::string& tag, const std::string& soil, int longest,
+                             std::uint64_t& halvings) {
+        std::ostringstream d;
+        d << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nSTART_DATE 01/01/2026\n"
+             "START_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 02:00:00\n"
+             "REPORT_STEP 00:05:00\nWET_STEP 00:05:00\nDRY_STEP 00:05:00\nROUTING_STEP 5\n"
+             "ALLOW_PONDING NO\n[JUNCTIONS]\nJ1 -13 13 0 0 0\n[OUTFALLS]\nO1 -13.2 FREE NO\n"
+             "[CONDUITS]\nC1 J1 O1 30 0.013 0 0 0\n[XSECTIONS]\nC1 CIRCULAR 0.3 0 0 0 1\n"
+             "[INFLOWS]\nJ1 FLOW TS1 FLOW 1.0 1.0\n[TIMESERIES]\nTS1 0:00 0\nTS1 0:20 0\n"
+             "TS1 0:30 0.6\nTS1 0:50 0.6\nTS1 1:00 0\nTS1 9:00 0\n"
+             "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nINTEGRATOR EXPLICIT\n"
+             "LTS_TIERS 1\nMAX_TIMESTEP 5\nDRY_DEPTH 0.001\n[2D_VERTICES]\n";
+        for (int j = 0; j <= side; ++j)
+            for (int i = 0; i <= side; ++i)
+                d << 1.5 * i << ' ' << 1.5 * j << " -10\n";
+        d << "[2D_TRIANGLES]\n";
+        std::ostringstream heads;
+        for (int j = 0, cell = 1; j < side; ++j)
+            for (int i = 0; i < side; ++i) {
+                const int p = j * (side + 1) + i;
+                d << p << ' ' << p + 1 << ' ' << p + side + 2 << " 0.03 0\n"
+                  << p << ' ' << p + side + 2 << ' ' << p + side + 1 << " 0.03 0\n";
+                const bool mound = i >= 3 && i < 7 && j >= 3 && j < 7;
+                for (int k = 0; k < 2; ++k)
+                    heads << "CELL " << cell++ << ' ' << soil << " HG0 " << (mound ? 3.5 : 3.0)
+                          << "\n";
+            }
+        d << "[2D_INFILTRATION_DEFAULTS]\n* CONSTANT 50 - - - -\n"
+             "[2D_AQUIFER_OPTIONS]\nGW_SOLVER IMPLICIT\nGW_MAX_STEP "
+          << longest
+          << "\nCLOSURE SIGMA\nSOIL_CHAR VAN_GENUCHTEN\nSIGMA_LAYERS MOVING\nM_LAYERS 8\n"
+             "NODE_ENROLMENT ROWS\n[2D_AQUIFER]\n"
+          << heads.str() << "[2D_AQUIFER_NODE]\nJ1 " << side * side + side
+          << " KC 36 DC 0.3 AREA 1\n";
+        auto r = openDeck(tag, d.str());
+        r.started = r.opened && swmm_engine_initialize(r.e) == SWMM_OK &&
+                    swmm_engine_start(r.e, 0) == SWMM_OK;
+        EXPECT_TRUE(r.started) << swmm_get_last_error_msg(r.e);
+        if (!r.started) {
+            finish(r);
+            return 0.;
+        }
+        double elapsed = 0.;
+        int rc = SWMM_OK;
+        while ((rc = swmm_engine_step(r.e, &elapsed)) == SWMM_OK && elapsed > 0) {
+        }
+        EXPECT_EQ(rc, SWMM_OK) << tag << ": " << swmm_get_last_error_msg(r.e);
+        const auto& gw = r.eng->surfaceRouter2D().subsurface();
+        EXPECT_NEAR(gw.state().continuityResidual(), 0., 1e-9) << tag;
+        halvings = gw.implicitState()->halvings;
+        const double node = gw.state().led_node;
+        finish(r);
+        return node;
+    };
+    std::uint64_t halved = 0;
+    const std::string sand = "297 5 .43 .045 14.5 N 2.68", loam = "10.4 5 .43 .078 3.6 N 1.56";
+    const double fine = exchange("implicit-halved-sand-60", sand, 60, halved);
+    const double coarse = exchange("implicit-halved-sand-3600", sand, 3600, halved);
+    EXPECT_GT(halved, 0u);
+    EXPECT_LT(fine, -.1); // the manhole feeds the ground
+    EXPECT_NEAR(coarse, fine, .05 * std::abs(fine));
+    EXPECT_LT(exchange("implicit-halved-loam-300", loam, 300, halved), -.1);
+}
+
+TEST(Aquifer2D, ImplicitSolverRefusesWhatItDoesNotCarry) {
+    for (const char* options :
+         {"CLOSURE ENSLAVED\n", "CLOSURE SIGMA\n", "CLOSURE SIGMA\nZONE_CLOCKS SPLIT\n"}) {
+        auto r = openDeck("implicit-refused",
+                          deck(aquiferSection("", std::string("GW_SOLVER IMPLICIT\n") + options)));
+        ASSERT_TRUE(r.opened);
+        const bool ran =
+            swmm_engine_initialize(r.e) == SWMM_OK && swmm_engine_start(r.e, 0) == SWMM_OK;
+        r.started = ran;
+        double elapsed = 0;
+        EXPECT_FALSE(ran && swmm_engine_step(r.e, &elapsed) == SWMM_OK) << options;
+        EXPECT_NE(std::string(swmm_get_last_error_msg(r.e)).find("GW_SOLVER IMPLICIT"),
+                  std::string::npos)
+            << options;
+        finish(r);
+    }
 }
 
 TEST(Aquifer2D, AutoBaseStepIsFinerWhenANodeBedExchanges) {
@@ -2051,10 +2997,350 @@ TEST(Aquifer2D, ClockAccuracyFloorIsPerCell) {
                  std::invalid_argument);
 }
 
-TEST(Aquifer2D, AutoBaseStepFloorsOnlyNodeBedCells) {
-    // Under AUTO with an exchanging bed, only the bed's cell may be checked
-    // every 0.125 s for accuracy; the rest keep the 1 s they would get with no
-    // bed. An authored base step and AUTO without beds keep one floor.
+namespace {
+struct ClockRecorder final : openswmm::twoD::GwClock::Owner {
+    using Interval = openswmm::twoD::GwClock::Interval;
+    std::vector<double> limits;     // accuracy limit per cell
+    std::vector<double> bed_limits; // and of its bed side; empty = none
+    std::vector<Interval> fired;
+    bool wake = false; // fire cell 0 at the next check, due or not
+    void faces(std::span<const Interval>) override {}
+    void cells(std::span<const Interval> cells, std::optional<double>) override {
+        fired.insert(fired.end(), cells.begin(), cells.end());
+    }
+    double stability(int) const override { return 1e30; }
+    double accuracy(int cell) const override { return limits[cell]; }
+    double bedAccuracy(int cell) const override {
+        return bed_limits.empty() ? 1e30 : bed_limits[cell];
+    }
+    void early(double, std::vector<int>& landing) override {
+        if (wake)
+            landing.push_back(0);
+    }
+};
+} // namespace
+
+TEST(Aquifer2D, ClockAccuracyAllowanceIsPerCell) {
+    using openswmm::twoD::GwClock;
+    // Accuracy asks for 20 s. A check may come a 60 s surface step late, more than half of
+    // that, so both cells take half (the 8 s rung) and ask the surface to check there.
+    const std::vector<double> bounds{1e30, 1e30}, accuracy{20., 20.};
+    const GwClock::Options options{0., 1., 3600., 60.};
+    const GwClock surface(options, bounds, {}, accuracy);
+    EXPECT_EQ(surface.rung(0), 3);
+    EXPECT_EQ(surface.producerStep(), 8.);
+    EXPECT_EQ(surface.checkedCells(), 2u);
+    EXPECT_EQ(surface.accuracyAllowance(1), 60.);
+    // A 4 s allowance leaves cell 0 the 16 s rung. Cell 1 keeps the surface step.
+    const std::vector<double> allowance{4., 60.};
+    const GwClock mixed(options, bounds, {}, accuracy, {}, allowance);
+    EXPECT_EQ(mixed.rung(0), 4);
+    EXPECT_EQ(mixed.rung(1), 3);
+    EXPECT_EQ(mixed.checkedCells(), 1u); // cell 0 can wait for the check that comes
+    EXPECT_EQ(mixed.accuracyAllowance(0), 4.);
+    EXPECT_EQ(mixed.margin(), 60.); // stability keeps the surface step
+    // Physical stability does not use it: 30 s less the 60 s wait is a stiff cell.
+    EXPECT_LT(GwClock(options, std::vector<double>{30., 30.}, {}, {}, {}, allowance).rung(0), 0);
+    EXPECT_THROW(GwClock(options, bounds, {}, accuracy, {}, std::vector<double>{4.}),
+                 std::invalid_argument);
+    EXPECT_THROW(GwClock(options, bounds, {}, accuracy, {}, std::vector<double>{0., 60.}),
+                 std::invalid_argument);
+    EXPECT_THROW(GwClock(options, bounds, {}, accuracy, {}, std::vector<double>{61., 60.}),
+                 std::invalid_argument);
+
+    // The clock keeps what the rung assumed. Inside one 60 s surface step the
+    // cell with the 4 s allowance is advanced at its own deadlines; with the
+    // surface step as its allowance it is advanced once, at the check.
+    const std::vector<double> one{1e30};
+    ClockRecorder owner;
+    owner.limits = {20.};
+    GwClock prompt(options, one, {}, owner.limits, {}, std::vector<double>{4.});
+    prompt.check(60., owner);
+    ASSERT_EQ(owner.fired.size(), 3u);
+    for (int k = 0; k < 3; ++k) {
+        EXPECT_EQ(owner.fired[k].start, 16. * k);
+        EXPECT_EQ(owner.fired[k].end, 16. * (k + 1));
+    }
+    owner.fired.clear();
+    GwClock late(options, one, {}, owner.limits);
+    late.check(60., owner);
+    ASSERT_EQ(owner.fired.size(), 1u);
+    EXPECT_EQ(owner.fired[0].end, 60.);
+}
+
+TEST(Aquifer2D, ClockLoosensToTheWantedRungAtAnyDeadline) {
+    using openswmm::twoD::GwClock;
+    ClockRecorder owner;
+    owner.limits = {1.6}; // less the 0.5 s wait: the 1 s base
+    GwClock clock(GwClock::Options{0., 1., 3600., .5}, std::vector<double>{1e30}, {}, owner.limits);
+    ASSERT_EQ(clock.rung(0), 0);
+    owner.limits = {40.}; // from now on the 32 s rung
+    // Fired before its deadline, a cell keeps its rung.
+    owner.wake = true;
+    clock.check(.5, owner);
+    ASSERT_EQ(owner.fired.size(), 1u);
+    EXPECT_EQ(clock.rung(0), 0);
+    // At its 1 s deadline it takes the 32 s rung, though 1 s is not a
+    // multiple of 32 s. Its first step there ends on that rung's grid.
+    owner.wake = false;
+    clock.check(1., owner);
+    ASSERT_EQ(owner.fired.size(), 2u);
+    EXPECT_EQ(clock.rung(0), 5);
+    clock.check(40., owner, true);
+    ASSERT_EQ(owner.fired.size(), 3u);
+    EXPECT_EQ(owner.fired[2].start, 1.);
+    EXPECT_EQ(owner.fired[2].end, 32.);
+
+    // A grid-bound cell waits for a deadline on the 32 s grid.
+    ClockRecorder bound;
+    bound.limits = {1.6};
+    const std::vector<char> grid_bound{1};
+    GwClock held(GwClock::Options{0., 1., 3600., .5}, std::vector<double>{1e30}, {}, bound.limits,
+                 {}, {}, grid_bound);
+    bound.limits = {40.};
+    held.check(1., bound, true);
+    EXPECT_EQ(held.rung(0), 0);
+    held.check(32., bound, true);
+    EXPECT_EQ(bound.fired.size(), 32u);
+    EXPECT_EQ(held.rung(0), 5);
+    EXPECT_THROW(GwClock(GwClock::Options{0., 1., 3600., .5}, std::vector<double>{1e30}, {},
+                         bound.limits, {}, {}, std::vector<char>{1, 0}),
+                 std::invalid_argument);
+}
+
+// Water into the saturated zone is the bed side's. It holds the bed cell at the 0.125 s base
+// while the other cell, handed the same water, stays on its 1 s floor. A restart keeps both
+// limits: the restored run goes on bit for bit.
+TEST(Aquifer2D, NodeBedSideSurvivesARestart) {
+    const std::string sections =
+        aquiferSection("", "GW_CLOCK INDEPENDENT\nNODE_ENROLMENT ROWS\n", "J1 1\n") +
+        "[POLLUTANTS]\nDye MG/L 0 0 0 0\n"
+        "[GW_TRANSPORT_OPTIONS]\nTRANSPORT_POLLUTANTS YES\n";
+    auto r = openDeck("bed-side-restart", deck(sections, "INFILTRATION NO\n", 0.));
+    ASSERT_TRUE(r.opened);
+    ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(r.e, 0), SWMM_OK);
+    r.started = true;
+    auto& surface = r.eng->surfaceRouter2D();
+    auto& gw = surface.subsurface();
+    gw.prepareClock();
+    const auto* clock = gw.clockState();
+    ASSERT_TRUE(clock && clock->schedule);
+    int bed = -1, other = -1;
+    for (const auto& b : gw.nodeBeds())
+        bed = b.cell;
+    for (int cell : clock->cells)
+        if (cell != bed)
+            other = cell;
+    ASSERT_GE(bed, 0);
+    ASSERT_GE(other, 0);
+    const auto run = [&](int from, int to) {
+        for (int k = from; k <= to; ++k) {
+            gw.setProducerEnd(.125 * k);
+            for (int cell : {bed, other})
+                gw.bookLinkSeepage(cell, 1e-3 * gw.state().area[cell] * .125);
+            gw.advanceClock(.125 * k, surface.state(), false);
+        }
+    };
+    run(1, 20);
+    EXPECT_EQ(gw.clockRung(bed), 0);
+    EXPECT_EQ(gw.clockRung(other), 3);
+    EXPECT_LT(clock->bed_limit[bed], 1e30);
+    EXPECT_EQ(clock->bed_limit[other], 1e30);
+    const std::string saved = gw.transportRestartState();
+    run(21, 40);
+    const std::string straight = gw.transportRestartState();
+    ASSERT_NE(straight, saved);
+    ASSERT_EQ(gw.restoreTransportRestart(saved, true), "");
+    EXPECT_EQ(gw.transportRestartState(), saved);
+    run(21, 40);
+    EXPECT_EQ(gw.transportRestartState(), straight);
+    finish(r);
+}
+
+// The margin is the wait a cell's surface side allows for, with or without a node bed. A bed
+// cell's bed side keeps the surface step (ClockBedSideSelectsItsOwnRung).
+// A bed cell has two accuracy limits. Its surface side takes the floor and the allowance the
+// cell was given, as a cell without a bed does. Its bed side keeps the base step as its floor
+// and the surface step as its allowance. The cell takes the finer rung, and the producer is
+// asked to check at the finest rung that holds a cell on the base rung or on its own floor. A
+// stiff cell asks for checks at its floor, and at the base step if it holds a bed.
+TEST(Aquifer2D, ClockBedSideSelectsItsOwnRung) {
+    using openswmm::twoD::GwClock;
+    // 0.125 s ladder, 64 s ceiling, 4 s surface step. Every cell's own floor is 1 s (rung 3)
+    // and its own allowance 1 s. Cells 0 and 1 are bed cells, cell 2 is not.
+    const GwClock::Options options{0., .125, 64., 4.};
+    const std::vector<double> bounds(3, 1e30), floors(3, 1.), allowance(3, 1.);
+    const std::vector<char> bed{1, 1, 0};
+    ClockRecorder owner;
+    owner.limits = {.01, .01, .01};
+    GwClock clock(options, bounds, {}, owner.limits, floors, allowance, bed);
+    for (int cell = 0; cell < 3; ++cell)
+        EXPECT_EQ(clock.rung(cell), 3) << cell;
+    // Cells on their 1 s floor are checked every 1 s, with or without bed cells on the mesh.
+    EXPECT_TRUE(clock.needsBaseCheck());
+    EXPECT_EQ(clock.checkedCells(), 3u);
+    EXPECT_EQ(clock.producerStep(), 1.);
+
+    // 10 ms asked by the surface side of cell 0, by the bed side of cell 1, and by a bed
+    // side cell 2 does not have.
+    owner.limits = {.01, 1e30, 1e30};
+    owner.bed_limits = {1e30, .01, .01};
+    clock.check(1., owner, true);
+    EXPECT_EQ(clock.rung(0), 3); // the plain floor
+    EXPECT_EQ(clock.rung(1), 0); // the base step
+    EXPECT_EQ(clock.rung(2), 8); // no bed, no limit: the ceiling less the surface step
+    EXPECT_EQ(clock.producerStep(), .125);
+
+    // 5 s asked by each. The surface side waits out the cell's 1 s allowance (4 s, rung 5),
+    // the bed side half its limit, less than its 4 s allowance (2 s, rung 4). Bed cells loosen on
+    // the wanted grid.
+    owner.limits = {5., 1e30, 5.};
+    owner.bed_limits = {1e30, 5., 1e30};
+    owner.fired.clear();
+    clock.check(2., owner, true);
+    EXPECT_EQ(owner.fired.size(), 9u); // cell 1 eight times, cell 0 once
+    EXPECT_EQ(clock.rung(0), 3);       // 2 s is not on the 4 s grid
+    EXPECT_EQ(clock.rung(1), 4);
+    EXPECT_EQ(clock.producerStep(), 1.);
+    clock.check(4., owner, true);
+    EXPECT_EQ(clock.rung(0), 5);
+    EXPECT_EQ(clock.rung(1), 4);
+    EXPECT_EQ(clock.producerStep(), 2.); // cell 1 is checked at its rung
+
+    // With no limit left the bed cell leaves its floor and no check is asked for.
+    owner.bed_limits = {1e30, 1e30, 1e30};
+    clock.check(32., owner, true);
+    EXPECT_EQ(clock.rung(0), 5);
+    EXPECT_EQ(clock.rung(1), 8);
+    EXPECT_EQ(clock.checkedCells(), 0u);
+    EXPECT_FALSE(clock.needsBaseCheck());
+
+    // The count of cells asking for checks is rebuilt on restore.
+    owner.limits = {.01, 1e30, 1e30};
+    clock.check(64., owner, true);
+    ASSERT_EQ(clock.rung(0), 3);
+    openswmm::detail::CompletedSourceArchive saved;
+    clock.checkpoint(saved);
+    GwClock restored(options, bounds, {}, owner.limits, floors, allowance, bed);
+    openswmm::detail::CompletedSourceArchive read(saved.bytes());
+    restored.checkpoint(read);
+    read.finish();
+    EXPECT_EQ(restored.checkedCells(), clock.checkedCells());
+    EXPECT_EQ(restored.producerStep(), clock.producerStep());
+
+    // A record written before the bed side had its own rung holds rungs selected by another
+    // rule. It is refused by its tag, with every option the same.
+    openswmm::detail::CompletedSourceArchive old;
+    std::string old_tag = "Independent groundwater clock v3 loosens at any deadline";
+    double epoch = 0., base = .125, maximum = 64., surface = 4.;
+    old(old_tag, epoch, base, maximum, surface);
+    openswmm::detail::CompletedSourceArchive old_read(old.bytes());
+    EXPECT_THROW(restored.checkpoint(old_read), std::runtime_error);
+
+    // A stiff cell subcycles on a negative rung. Without a bed it is checked at its own 1 s
+    // floor, as it would be on a mesh without beds; with a bed, at the base step.
+    const std::vector<double> none(2, 1e30);
+    const std::vector<double> two_floors(2, 1.), two_allowance(2, 1.);
+    const GwClock plain(options, std::vector<double>{.05, 1e30}, {}, none, two_floors,
+                        two_allowance, std::vector<char>{0, 1});
+    ASSERT_LT(plain.rung(0), 0);
+    EXPECT_TRUE(plain.needsBaseCheck());
+    EXPECT_EQ(plain.producerStep(), 1.);
+    const GwClock under_bed(options, std::vector<double>{1e30, .05}, {}, none, two_floors,
+                            two_allowance, std::vector<char>{0, 1});
+    ASSERT_LT(under_bed.rung(1), 0);
+    EXPECT_EQ(under_bed.producerStep(), .125);
+}
+
+// Two identical cells are handed the same steady surface intake; one holds a node bed that
+// exchanges nothing. The bed cell is updated exactly as often as the other. Held on the bed
+// rules it was updated at every 0.125 s check: on Bellinge 96% of bed-cell updates were that.
+TEST(Aquifer2D, QuietNodeBedDoesNotPaceItsCellsSurfaceIntake) {
+    auto r =
+        openDeck("quiet-bed-intake",
+                 deck(aquiferSection("", "GW_CLOCK INDEPENDENT\nNODE_ENROLMENT ROWS\n", "J1 1\n"),
+                      "INFILTRATION NO\n", 0.));
+    ASSERT_TRUE(r.opened);
+    ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(r.e, 0), SWMM_OK);
+    r.started = true;
+    auto& surface = r.eng->surfaceRouter2D();
+    auto& gw = surface.subsurface();
+    gw.prepareClock();
+    const auto* clock = gw.clockState();
+    ASSERT_TRUE(clock && clock->schedule);
+    int bed = -1, other = -1;
+    for (const auto& b : gw.nodeBeds())
+        bed = b.cell;
+    for (int cell : clock->cells)
+        if (cell != bed)
+            other = cell;
+    ASSERT_GE(bed, 0);
+    ASSERT_GE(other, 0);
+    ASSERT_EQ(gw.state().area[bed], gw.state().area[other]);
+    // 360 mm/h for 64 s, delivered at every 0.125 s check.
+    const double volume = 1e-4 * gw.state().area[bed] * .125;
+    int bed_updates = 0, other_updates = 0;
+    for (int k = 1; k <= 512; ++k) {
+        const double before_bed = gw.cellCompletedTime(bed),
+                     before_other = gw.cellCompletedTime(other);
+        gw.setProducerEnd(.125 * k);
+        gw.bookInfiltrationFromSurface(bed, volume);
+        gw.bookInfiltrationFromSurface(other, volume);
+        gw.advanceClock(.125 * k, surface.state(), false);
+        bed_updates += gw.cellCompletedTime(bed) != before_bed;
+        other_updates += gw.cellCompletedTime(other) != before_other;
+        EXPECT_EQ(gw.cellCompletedTime(bed), gw.cellCompletedTime(other)) << k;
+    }
+    RecordProperty("bed_updates", bed_updates);
+    RecordProperty("other_updates", other_updates);
+    EXPECT_GT(other_updates, 0);
+    EXPECT_LE(other_updates, 64); // never finer than its 1 s floor
+    EXPECT_EQ(bed_updates, other_updates);
+    EXPECT_NEAR(gw.state().hg[bed], gw.state().hg[other], 1e-12);
+    finish(r);
+}
+
+TEST(Aquifer2D, CheckMarginAppliesToEveryCellsSurfaceSide) {
+    const std::string independent = "GW_CLOCK INDEPENDENT\nNODE_ENROLMENT ROWS\n";
+    for (const char* margin : {"", "GW_CHECK_MARGIN 0.25\n", "GW_CHECK_MARGIN 1e6\n"}) {
+        auto r = openDeck("check-margin", deck(aquiferSection("", independent + margin, "J1 1\n")));
+        ASSERT_TRUE(r.opened) << margin;
+        ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK) << margin;
+        ASSERT_EQ(swmm_engine_start(r.e, 0), SWMM_OK) << margin;
+        r.started = true;
+        double elapsed = 0;
+        ASSERT_EQ(swmm_engine_step(r.e, &elapsed), SWMM_OK) << margin;
+        const auto& gw = r.eng->surfaceRouter2D().subsurface();
+        const auto* clock = gw.clockState();
+        ASSERT_TRUE(clock && clock->schedule) << margin;
+        const double surface = clock->schedule->margin();
+        ASSERT_GT(surface, .25);
+        std::vector<char> bed(gw.state().n_cells, 0);
+        for (const auto& b : gw.nodeBeds())
+            if (b.cell >= 0)
+                bed[b.cell] = 1;
+        int beds = 0, others = 0;
+        for (int cell : clock->cells) {
+            // A margin above the surface step is the surface step.
+            const double want =
+                std::string(margin).find("0.25") == std::string::npos ? surface : .25;
+            EXPECT_EQ(clock->schedule->accuracyAllowance(clock->dense[cell]), want)
+                << margin << " cell " << cell;
+            ++(bed[cell] ? beds : others);
+        }
+        EXPECT_EQ(beds, 1) << margin;
+        EXPECT_GT(others, 0) << margin;
+        finish(r);
+    }
+}
+
+TEST(Aquifer2D, AutoBaseStepFloorsOnlyNodeBedSides) {
+    // Under AUTO with an exchanging bed, only the bed side of the bed's cell may
+    // be checked every 0.125 s for accuracy. Every cell's surface side, the bed
+    // cell's too, keeps the 1 s it would get with no bed. An authored base step
+    // and AUTO without beds keep one floor.
     struct Case {
         const char* tag;
         std::string options, nodes;
@@ -2084,7 +3370,7 @@ TEST(Aquifer2D, AutoBaseStepFloorsOnlyNodeBedCells) {
         int beds = 0, others = 0;
         for (int cell : clock->cells) {
             const int floor = clock->schedule->floorRung(clock->dense[cell]);
-            EXPECT_EQ(floor, bed[cell] ? 0 : c.other) << c.tag << " cell " << cell;
+            EXPECT_EQ(floor, c.other) << c.tag << " cell " << cell;
             ++(bed[cell] ? beds : others);
         }
         EXPECT_EQ(beds, c.nodes.empty() ? 0 : 1) << c.tag;
@@ -2093,10 +3379,12 @@ TEST(Aquifer2D, AutoBaseStepFloorsOnlyNodeBedCells) {
     }
 }
 
-// A budget wake is an accuracy firing, so under AUTO a cell is checked for one at its own floor:
-// the node-bed cell at every 0.125 s check, the rest only at 1 s checks. Checking every cell at
-// every 0.125 s was a third of an independent-clock run's wall time on Bellinge.
-TEST(Aquifer2D, AutoBaseStepChecksBudgetsAtEachCellsOwnFloor) {
+// A budget wake is an accuracy firing, so under AUTO a budget is checked at its own floor:
+// surface intake at 1 s checks, in a node-bed cell as in any other, and only a bed cell's
+// saturated-zone receipts at every 0.125 s check. Checking every cell at every 0.125 s was a
+// third of an independent-clock run's wall time on Bellinge; holding the bed cells there for
+// their surface intake was half of what was left.
+TEST(Aquifer2D, AutoBaseStepChecksBudgetsAtEachSidesOwnFloor) {
     auto r =
         openDeck("floor-auto-bed-budget",
                  deck(aquiferSection("", "GW_CLOCK INDEPENDENT\nNODE_ENROLMENT ROWS\n", "J1 1\n"),
@@ -2118,21 +3406,22 @@ TEST(Aquifer2D, AutoBaseStepChecksBudgetsAtEachCellsOwnFloor) {
             other = cell;
     ASSERT_GE(bed, 0);
     ASSERT_GE(other, 0);
-    ASSERT_EQ(clock->schedule->floorRung(clock->dense[bed]), 0);
+    ASSERT_EQ(clock->schedule->floorRung(clock->dense[bed]), 3);
     ASSERT_EQ(clock->schedule->floorRung(clock->dense[other]), 3);
     ASSERT_GT(gw.clockRung(other), 3); // not due at 1 s on its own
-    ASSERT_GT(gw.clockRung(bed), 0);   // nor the bed cell at 0.125 s
+    ASSERT_GT(gw.clockRung(bed), 3);   // nor the bed cell
     // Each cell is handed far more water than its budget room in the first 0.125 s.
     gw.setProducerEnd(.125);
     gw.bookInfiltrationFromSurface(bed, 1.);
     gw.bookInfiltrationFromSurface(other, 1.);
     gw.advanceClock(.125, surface.state(), false);
-    EXPECT_EQ(gw.cellCompletedTime(bed), .125); // woken at the base-step check
+    EXPECT_EQ(gw.cellCompletedTime(bed), 0.);   // surface intake: not checked until 1 s
     EXPECT_EQ(gw.cellCompletedTime(other), 0.); // not checked until its 1 s floor
     for (int k = 2; k <= 8; ++k) {
         gw.setProducerEnd(.125 * k);
         gw.advanceClock(.125 * k, surface.state(), false);
     }
+    EXPECT_EQ(gw.cellCompletedTime(bed), 1.);
     EXPECT_EQ(gw.cellCompletedTime(other), 1.);
     EXPECT_GE(std::accumulate(clock->budget_firings.begin(), clock->budget_firings.end(), 0ull),
               2ull);
@@ -4435,6 +5724,38 @@ TEST(Aquifer2D, DarcyVelocityCountsRuntimeFlowBoundaryEdges) {
         << "the runtime FLOW face is in the moment";
     EXPECT_NEAR(qy, 0.0, 1e-3 * std::abs(expected));
     finish(r);
+}
+
+// Node water joins the saturated zone, so a full top layer over a column with room does not hold
+// it back, and it does not come back as saturation excess. A full column still takes nothing.
+TEST(AquiferReview, FullTopLayerDoesNotHoldBackNodeInflow) {
+    NodeTrialRig rig(1, GwClosure::SIGMA, 2, 1, 1, 1e-4, .1);
+    auto& s = rig.gw.state();
+    s.theta_sigma[0] = s.theta_s[0];
+    ASSERT_DOUBLE_EQ(rig.gw.infiltrationHeadroom(0), 0)
+        << "surface water still needs the top layer";
+    openswmm::NodeData nodes;
+    nodes.resize(1);
+    nodes.invert_elev[0] = -3; // under the table at -2; the ground is at 0
+    nodes.depth[0] = 3;
+    nodes.volume[0] = 100;
+    const double table = s.hg[0], expected = -(1e-4 / .1) * (s.zs[0] - table);
+    const double water = s.continuityResidual();
+    rig.gw.sampleNodeExchange(&nodes, 1);
+    EXPECT_NEAR(rig.gw.nodeExchangeVolumes()[0], expected, 1e-12);
+    SurfaceStateData surface;
+    surface.resize(1, 0);
+    rig.gw.assignTiers(1, 1);
+    rig.gw.fireGwCells(0, 1, surface);
+    EXPECT_GT(s.hg[0], table);
+    EXPECT_NEAR(s.continuityResidual(), water, 1e-10);
+    EXPECT_NEAR(s.led_dunne, 0, 1e-12);
+
+    for (int j = 0; j < s.m_layers; ++j)
+        s.theta_sigma[std::size_t(j) * s.n_cells] = s.theta_s[0];
+    rig.gw.resetNodeExchangeVolumes();
+    rig.gw.sampleNodeExchange(&nodes, 1);
+    EXPECT_NEAR(rig.gw.nodeExchangeVolumes()[0], 0, 1e-15);
 }
 
 TEST(AquiferReview, UnsaturatedNodeBedUsesDisconnectedHeadWithoutTransport) {

@@ -1,6 +1,84 @@
 Editing, forcing and live output
 ================================
 
+Plugin search path (2026-12-26)
+-------------------------------
+
+:func:`plugin_search_path_add` adds a folder to the search path for file-format
+(I/O) plugin libraries (C API ``swmm_plugin_search_path_add``). An engine looks
+beside its own library first, then in the folders of the ``OPENSWMM_PLUGIN_PATH``
+environment variable, then in the folders added with this function, in the order
+added. A ``[PLUGINS]`` row or a file-format option can then name a plugin found
+there by its ID or ``id:version``. The list belongs to the process and is read
+when an engine is created, so add a folder before creating the :class:`Solver`
+that should see it. A folder that does not exist raises :class:`BadParamError`.
+The engine loads every shared library in a searched folder to read its plugin
+information: add only folders whose contents you trust.
+
+Compatibility key (2026-12-26)
+------------------------------
+
+:func:`compatibility_key` returns the engine's stable compatibility key,
+``openswmm-engine-compat/1:<api>:<toolchain>`` (C API
+``swmm_engine_compatibility_key``), and :func:`capabilities` gains
+``compatibility_key``. The API piece covers the public headers and the optional
+modules and is the same on every platform; the toolchain piece names the
+platform, processor, pointer size, C++ ABI and C++ library of the build.
+``compatibility_key().rpartition(":")`` splits them. Unlike :func:`abi_tag` the
+key does not hold the compiler's version, so it stays the same from one engine
+version to the next until the headers, the modules or the toolchain change. It
+is what a separately shipped native component is matched on; plugin loading
+still compares the ABI tag. The wheel's ``openswmm/engine/_abi.json`` records
+the key under ``compatibility``.
+
+Error rows, cancel, GPU devices and history records (2026-12-19)
+-----------------------------------------------------------------
+
+The December C API is bound in full, and what the bindings return is typed:
+
+* :attr:`Solver.open_error_locations` pairs each ``open_errors`` message
+  with the ``[SECTION]`` and 1-based ``.inp`` line it was read at, as
+  :class:`InputError` records (:doc:`solver`).
+* :meth:`Solver.request_cancel` stops a running simulation at its next
+  step from any thread; a :func:`run_with_callback` callback that returns
+  ``False`` does the same, and both :func:`run` and :func:`run_with_callback`
+  release the GIL while the engine runs. The engine stays ``RUNNING`` so
+  ``end()`` finalizes normally (:doc:`solver`; C API
+  ``swmm_engine_request_cancel``).
+* :func:`gpu_set_device`, :func:`gpu_device`, :func:`gpu_devices`
+  (:class:`GpuDevice`) and :func:`gpu_active_device` expose the process-wide
+  GPU device choice; :func:`backend_info` returns a :class:`BackendInfo`
+  record; :func:`capabilities` gains ``abi_tag``, ``backends`` and
+  ``gpu_devices``.
+* :meth:`Solver.plugins_count` / :meth:`plugin_get` / :meth:`plugin_set` /
+  :meth:`plugin_remove` edit the ``[PLUGINS]`` rows of an opened model.
+* :class:`UnitsChangeMode` and :class:`UnitsChangeDetailKind` name the
+  :meth:`ModelEditor.change_flow_units` modes and detail kinds
+  (:doc:`editing`).
+* :class:`History` returns records instead of dicts: :class:`HistoryStatus`,
+  :class:`HistoryRef`, :class:`HistoryChange`, :class:`Revision`,
+  :class:`PatchInfo`, :class:`PatchReport` and :class:`PatchChange`; read
+  fields by attribute or ``._asdict()`` for JSON. Its writing calls release
+  the GIL (:doc:`geopackage`).
+* The catalog's effects were reviewed: ``rename_*`` is ``structural``,
+  about a hundred getters whose C names carry ``init``, ``step``, ``start``,
+  ``end``, ``run`` or ``read`` are ``read``, and a method no rule places
+  fails ``gen_catalog.py --check`` until reviewed (:doc:`catalog`).
+
+Guide sections were added for the families that landed in December:
+scenarios, revisions and patches (:doc:`geopackage`), POLYGON sections and
+section boundaries (:doc:`links`, :doc:`xsect_geometry`), 2-D refinement
+(:doc:`2d`), the flow-units change and the table-delete refusal
+(:doc:`editing`), the run actor (:doc:`solver`), storage footprints
+(:doc:`spatial`) and ``TimeSeries.quantity`` (:doc:`tables`).
+
+Two maintained checks joined the CI contracts job:
+
+.. code-block:: console
+
+   python python/scripts/engine_feature_gaps.py --check
+   python python/scripts/python_surface.py --check
+
 Saved results and C API parity (2026-10-21)
 -------------------------------------------
 

@@ -249,8 +249,10 @@ TEST(XSectShapeEnumParity, PublishedCodeSelectsTheShapeItNames) {
 TEST(XSectShapeEnumParity, ShapeNameRejectsOutOfRange) {
     EXPECT_STREQ(swmm_xsect_shape_name(SWMM_XSECT_CIRCULAR), "CIRCULAR");
     EXPECT_STREQ(swmm_xsect_shape_name(SWMM_XSECT_IRREGULAR), "IRREGULAR");
+    // POLYGON=26 (Phase 5) extended the valid range by one.
+    EXPECT_STREQ(swmm_xsect_shape_name(SWMM_XSECT_POLYGON), "POLYGON");
     EXPECT_EQ(swmm_xsect_shape_name(-1), nullptr);
-    EXPECT_EQ(swmm_xsect_shape_name(26), nullptr);
+    EXPECT_EQ(swmm_xsect_shape_name(27), nullptr);
 }
 
 // ===========================================================================
@@ -998,4 +1000,145 @@ TEST(XSectArray, InputAndOutputMayAlias) {
     EXPECT_DOUBLE_EQ(buf[0], 2.0);
     EXPECT_DOUBLE_EQ(buf[1], 4.0);
     EXPECT_DOUBLE_EQ(buf[2], 6.0);
+}
+
+// ---------------------------------------------------------------------------
+// 10. Polygon — the explicit boundary constructor and the validation call.
+// ---------------------------------------------------------------------------
+
+namespace {
+constexpr double kQuarterArc = 0.41421356237309503; // tan(pi/8)
+constexpr double kPolyPi = 3.14159265358979323846;
+} // namespace
+
+TEST(XSectPolygon, FourArcsMakeTheCircleTheyTrace) {
+    const double x[] = {2, 0, -2, 0}, y[] = {0, 2, 0, -2};
+    const double b[] = {kQuarterArc, kQuarterArc, kQuarterArc, kQuarterArc};
+    Xs poly;
+    ASSERT_EQ(swmm_xsect_create_polygon(x, y, b, 4, 1.0, 0, SWMM_UNITS_US, poly.out()), SWMM_OK);
+    int shape = -1;
+    ASSERT_EQ(swmm_xsect_get_shape(poly.get(), &shape), SWMM_OK);
+    EXPECT_EQ(shape, SWMM_XSECT_POLYGON);
+    int open = -1;
+    ASSERT_EQ(swmm_xsect_is_open(poly.get(), &open), SWMM_OK);
+    EXPECT_EQ(open, 0);
+    double y_full = 0, a_full = 0, w_max = 0;
+    ASSERT_EQ(
+        swmm_xsect_full_properties(poly.get(), &y_full, &a_full, nullptr, &w_max, nullptr, nullptr),
+        SWMM_OK);
+    EXPECT_NEAR(y_full, 4.0, 1e-9);
+    EXPECT_NEAR(a_full, 4.0 * kPolyPi, 1e-6);
+    EXPECT_NEAR(w_max, 4.0, 1e-6);
+    // Against the closed form of a circle of radius 2, not the CIRCULAR
+    // handle: that one interpolates legacy's 51-row tables and is off by
+    // about 2e-3 at these depths, while the compiled series is good to about
+    // 1e-9.
+    const double r = 2.0;
+    for (double d : {0.5, 1.0, 2.0, 3.0, 3.5}) {
+        const double chord = std::sqrt(d * (2.0 * r - d));
+        const double area = r * r * std::acos(1.0 - d / r) - (r - d) * chord;
+        EXPECT_NEAR(areaAt(poly.get(), d), area, 1e-6) << d;
+        EXPECT_NEAR(widthAt(poly.get(), d), 2.0 * chord, 1e-6) << d;
+    }
+}
+
+TEST(XSectPolygon, ScaleAndOpenFlagApply) {
+    // An 8 by 8 U drawn at twice its size and halved, open at the top.
+    const double x[] = {-8, -8, 8, 8}, y[] = {16, 0, 0, 16};
+    Xs u;
+    ASSERT_EQ(swmm_xsect_create_polygon(x, y, nullptr, 4, 0.5, 1, SWMM_UNITS_US, u.out()), SWMM_OK);
+    int open = -1;
+    ASSERT_EQ(swmm_xsect_is_open(u.get(), &open), SWMM_OK);
+    EXPECT_EQ(open, 1);
+    double y_full = 0, a_full = 0, w_max = 0;
+    ASSERT_EQ(
+        swmm_xsect_full_properties(u.get(), &y_full, &a_full, nullptr, &w_max, nullptr, nullptr),
+        SWMM_OK);
+    EXPECT_NEAR(y_full, 8.0, 1e-9);
+    EXPECT_NEAR(w_max, 8.0, 1e-6);
+    EXPECT_NEAR(a_full, 64.0, 1e-6);
+    EXPECT_NEAR(areaAt(u.get(), 2.0), 16.0, 1e-6);
+}
+
+TEST(XSectPolygon, ConstructorRejectsBadInput) {
+    const double x[] = {2, 0, -2, 0}, y[] = {0, 2, 0, -2};
+    SWMM_XSect h = nullptr;
+    EXPECT_EQ(swmm_xsect_create_polygon(x, y, nullptr, 4, 1.0, 0, SWMM_UNITS_US, nullptr),
+              SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_xsect_create_polygon(nullptr, y, nullptr, 4, 1.0, 0, SWMM_UNITS_US, &h),
+              SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_xsect_create_polygon(x, y, nullptr, 2, 1.0, 0, SWMM_UNITS_US, &h),
+              SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_xsect_create_polygon(x, y, nullptr, 4, 0.0, 0, SWMM_UNITS_US, &h),
+              SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_xsect_create_polygon(x, y, nullptr, 4, 1.0, 0, 2, &h), SWMM_ERR_BADPARAM);
+    // A bow tie is a geometry failure, not a parameter one.
+    const double bx[] = {0, 2, 0, 2}, by[] = {0, 2, 2, 0};
+    EXPECT_EQ(swmm_xsect_create_polygon(bx, by, nullptr, 4, 1.0, 0, SWMM_UNITS_US, &h),
+              SWMM_ERR_GEOMETRY);
+    EXPECT_EQ(h, nullptr);
+}
+
+TEST(XSectValidateBoundary, NamesTheCodeAndTheOffendingElement) {
+    int code = -1, element = -2, partner = -2, used = -1, max = -1;
+    // The circle compiles within the budget.
+    const double x[] = {2, 0, -2, 0}, y[] = {0, 2, 0, -2};
+    const double b[] = {kQuarterArc, kQuarterArc, kQuarterArc, kQuarterArc};
+    ASSERT_EQ(swmm_xsect_validate_boundary(x, y, b, 4, 0, &code, &element, &partner, &used, &max),
+              SWMM_OK);
+    EXPECT_EQ(code, 0);
+    EXPECT_EQ(element, -1);
+    EXPECT_EQ(partner, -1);
+    EXPECT_GT(used, 0);
+    EXPECT_EQ(max, 24);
+    EXPECT_LE(used, max);
+    EXPECT_STREQ(swmm_xsect_boundary_error_name(code), "OK");
+    // A bow tie: chords 0 and 2 cross.
+    const double bx[] = {0, 2, 0, 2}, by[] = {0, 2, 2, 0};
+    ASSERT_EQ(
+        swmm_xsect_validate_boundary(bx, by, nullptr, 4, 0, &code, &element, &partner, &used, &max),
+        SWMM_OK);
+    EXPECT_EQ(code, 2);
+    EXPECT_EQ(element, 0);
+    EXPECT_EQ(partner, 2);
+    EXPECT_EQ(used, 0);
+    EXPECT_STREQ(swmm_xsect_boundary_error_name(code), "SELF_INTERSECTING");
+    // A NaN at vertex 1.
+    const double nx[] = {2, std::nan(""), -2, 0};
+    ASSERT_EQ(swmm_xsect_validate_boundary(nx, y, nullptr, 4, 0, &code, &element, &partner, nullptr,
+                                           nullptr),
+              SWMM_OK);
+    EXPECT_EQ(code, 4);
+    EXPECT_EQ(element, 1);
+    EXPECT_EQ(partner, -1);
+    EXPECT_STREQ(swmm_xsect_boundary_error_name(code), "NON_FINITE");
+    // A bulge past a half circle at vertex 2.
+    const double big[] = {0, 0, 1.5, 0};
+    ASSERT_EQ(
+        swmm_xsect_validate_boundary(x, y, big, 4, 0, &code, &element, nullptr, nullptr, nullptr),
+        SWMM_OK);
+    EXPECT_EQ(code, 7);
+    EXPECT_EQ(element, 2);
+    EXPECT_STREQ(swmm_xsect_boundary_error_name(code), "BULGE_TOO_LARGE");
+    // Two points, and three on a line.
+    ASSERT_EQ(swmm_xsect_validate_boundary(x, y, nullptr, 2, 0, &code, nullptr, nullptr, nullptr,
+                                           nullptr),
+              SWMM_OK);
+    EXPECT_EQ(code, 1);
+    const double lx[] = {0, 1, 2}, ly[] = {0, 0, 0};
+    ASSERT_EQ(swmm_xsect_validate_boundary(lx, ly, nullptr, 3, 0, &code, nullptr, nullptr, nullptr,
+                                           nullptr),
+              SWMM_OK);
+    EXPECT_EQ(code, 3);
+    EXPECT_STREQ(swmm_xsect_boundary_error_name(code), "ZERO_AREA");
+    // Every code has a name; values outside the table do not.
+    EXPECT_STREQ(swmm_xsect_boundary_error_name(5), "PIECES_EXHAUSTED");
+    EXPECT_STREQ(swmm_xsect_boundary_error_name(6), "NOT_MONOTONE");
+    EXPECT_STREQ(swmm_xsect_boundary_error_name(9), "POOL_EXHAUSTED");
+    EXPECT_EQ(swmm_xsect_boundary_error_name(10), nullptr);
+    EXPECT_EQ(swmm_xsect_boundary_error_name(-1), nullptr);
+    // Bad parameters are the only failures of the call itself.
+    EXPECT_EQ(swmm_xsect_validate_boundary(nullptr, y, nullptr, 4, 0, &code, nullptr, nullptr,
+                                           nullptr, nullptr),
+              SWMM_ERR_BADPARAM);
 }

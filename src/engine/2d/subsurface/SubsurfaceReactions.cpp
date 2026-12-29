@@ -120,7 +120,7 @@ std::string SubsurfaceSolver::initReactions(SimulationContext& ctx) {
     reaction_identity_ = transport::serializeReactionSystem(ctx);
     return {};
 }
-void SubsurfaceSolver::reactCell(int cell, double dt, double hg) {
+void SubsurfaceSolver::reactCell(int cell, double dt, double hg, double column_dt) {
     perf::ProcessTimer process_timer(perf::ProcessPhase::gw_reactions);
     if (!reactions_ || reactors_.empty())
         return;
@@ -182,7 +182,8 @@ void SubsurfaceSolver::reactCell(int cell, double dt, double hg) {
             aqueous[s] = capacities[s] > 0 ? original / capacities[s] : 0;
             scale[s] = capacities[s] > 0 ? volume / capacities[s] : 0;
         }
-        if (!(volume > 0))
+        const double step = zone == 0 ? dt : column_dt;
+        if (!(volume > 0) || !(step > 0))
             continue;
         if (!std::isfinite(theta) || theta < state_.theta_r[cell] - 1e-12 ||
             theta > state_.theta_s[cell] + 1e-12)
@@ -204,10 +205,10 @@ void SubsurfaceSolver::reactCell(int cell, double dt, double hg) {
         const auto report =
             opts_ && opts_->rk2Stages()
                 ? transport::ReactionIntegrator::stepSubcycled(
-                      rx, reactor.forms, reactor.expressions, dt, aqueous.data(), variables,
+                      rx, reactor.forms, reactor.expressions, step, aqueous.data(), variables,
                       reaction_workspace_, pollutants.data(), scale.data())
                 : transport::ReactionIntegrator::step(
-                      rx, reactor.forms, reactor.expressions, dt, aqueous.data(), variables,
+                      rx, reactor.forms, reactor.expressions, step, aqueous.data(), variables,
                       reaction_workspace_, pollutants.data(), scale.data());
         if (!report.ok)
             throw std::runtime_error("[REACTION_SUBSURFACE] " + report.error);
@@ -477,7 +478,7 @@ void SubsurfaceSolver::advanceRk2Reactions(double seconds) {
             // this composition symmetric too; duplicate decay ownership was
             // already refused when the groundwater reaction context was bound.
             decay(reactors_.empty() ? seconds : .5 * seconds);
-            reactCell(cell, seconds, state_.hg[cell]);
+            reactCell(cell, seconds, state_.hg[cell], seconds);
             if (!reactors_.empty())
                 decay(.5 * seconds);
             if (heat_.active()) {

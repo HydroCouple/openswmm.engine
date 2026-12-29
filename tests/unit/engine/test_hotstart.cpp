@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "../../src/engine/core/HotStartManager.hpp"
+#include "../../src/engine/hydraulics/DynamicWave.hpp"
 #include "../../src/engine/core/SWMMEngine.hpp"
 #include "../../src/engine/core/SimulationContext.hpp"
 #include "../../src/engine/hydraulics/Node.hpp"
@@ -1620,7 +1621,13 @@ TEST(HotStartInspection, ConsistentEditsDeriveHeadAndVolumeAtRestart) {
     EXPECT_DOUBLE_EQ(out.nodes.volume[node("J1")], routed);
     EXPECT_DOUBLE_EQ(out.links.flow[c1], ref.links.flow[c1]);
     EXPECT_DOUBLE_EQ(out.links.depth[c1], ref.links.depth[c1]);
-    EXPECT_DOUBLE_EQ(out.links.volume[c1], ref.links.volume[c1]);
+    // A conduit's volume follows the heads at its two ends (the dynamic wave's opening rule,
+    // issues #256, #258). J2 keeps the dry file's depth while the reference's initialization
+    // seeded it from C1's initial flow, so the restart is checked against the rule with its own
+    // node state, not against the reference.
+    EXPECT_GT(out.links.volume[c1], 0.0);
+    EXPECT_DOUBLE_EQ(out.links.volume[c1],
+                     openswmm::dynwave::openingVolume(out, static_cast<int>(c1)));
     // Records that were not edited keep their stored values.
     const auto j2 = node("J2");
     EXPECT_EQ(out.nodes.head[j2], dry.context().nodes.head[j2]);

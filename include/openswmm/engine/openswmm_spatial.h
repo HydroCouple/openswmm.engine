@@ -359,6 +359,63 @@ SWMM_ENGINE_API int swmm_spatial_get_subcatch_polygon(SWMM_Engine engine, int id
                                                       double* y, int max_count);
 
 /* =========================================================================
+ * Storage footprint
+ * ========================================================================= */
+
+/**
+ * @brief Set the footprint polygon of a storage node.
+ * @details The footprint is display geometry, kept in [POLYGONS] as the EPA SWMM 5.2.4 GUI keeps
+ * it; no computation reads it. Rings follow the subcatchment polygon convention: concatenated,
+ * each closed by repeating its first vertex, the last one may be open. A count of 0 removes the
+ * footprint.
+ * @param[in] engine Engine handle.
+ * @param[in] idx Zero-based node index of a storage node.
+ * @param[in] x Array of footprint vertex X coordinates.
+ * @param[in] y Array of footprint vertex Y coordinates.
+ * @param[in] count Number of footprint vertices.
+ * @returns SWMM_OK on success, or an error code.
+ *
+ * @note A null engine returns SWMM_ERR_BADHANDLE and an index outside the nodes
+ *     SWMM_ERR_BADINDEX. A node that is not a storage, a negative count, or a positive count
+ *     without both arrays returns SWMM_ERR_BADPARAM. Arrays are copied; the caller keeps
+ *     ownership. No polygon validity, closure or orientation check is made.
+ */
+SWMM_ENGINE_API int swmm_spatial_set_storage_polygon(SWMM_Engine engine, int idx, const double* x,
+                                                     const double* y, int count);
+
+/**
+ * @brief Get the number of footprint vertices of a node.
+ * @details A node keeps its footprint while converted to another type, so converting it back
+ * restores it; only storage nodes have their footprints saved.
+ * @param[in] engine Engine handle.
+ * @param[in] idx Zero-based node index.
+ * @param[out] count Receives the footprint vertex count, 0 when the node has none.
+ * @returns SWMM_OK on success, or an error code.
+ *
+ * @note count may be NULL to suppress that output. A null engine returns SWMM_ERR_BADHANDLE and
+ *     an index outside the nodes SWMM_ERR_BADINDEX.
+ */
+SWMM_ENGINE_API int swmm_spatial_get_storage_polygon_count(SWMM_Engine engine, int idx, int* count);
+
+/**
+ * @brief Get the footprint polygon vertices of a node.
+ * @details Rings as swmm_spatial_set_storage_polygon() describes them; counts include repeated
+ * closing vertices.
+ * @param[in] engine Engine handle.
+ * @param[in] idx Zero-based node index.
+ * @param[out] x Caller-allocated buffer for X coordinates.
+ * @param[out] y Caller-allocated buffer for Y coordinates.
+ * @param[in] max_count Maximum number of vertices to write to the buffers.
+ * @returns SWMM_OK on success, or an error code.
+ *
+ * @note A null engine returns SWMM_ERR_BADHANDLE and an index outside the nodes
+ *     SWMM_ERR_BADINDEX. Both output arrays must be non-null and max_count positive or BADPARAM is
+ *     returned. A short buffer receives the first max_count vertices; query the count first.
+ */
+SWMM_ENGINE_API int swmm_spatial_get_storage_polygon(SWMM_Engine engine, int idx, double* x,
+                                                     double* y, int max_count);
+
+/* =========================================================================
  * Gage coordinates
  * ========================================================================= */
 

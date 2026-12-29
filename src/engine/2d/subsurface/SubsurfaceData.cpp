@@ -28,6 +28,8 @@
 
 #include "SubsurfaceData.hpp"
 
+#include "SigmaColumn.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -59,6 +61,7 @@ void SubsurfaceState::resize(int n, int m) {
     hg.assign(nn, 0.0);
     hu.assign(nn, 0.0);
     theta_sigma.assign(nn * static_cast<std::size_t>(m_layers), 0.0);
+    sigma_growth.assign(nn, 1.0);
 
     q0_last.assign(nn, 0.0);
     qnode_last.assign(nn, 0.0);
@@ -92,6 +95,7 @@ void SubsurfaceState::resize(int n, int m) {
     tier.assign(nn, 0);
     xacc_from_surface.assign(nn, 0.0);
     xacc_to_surface.assign(nn, 0.0);
+    table_owed.assign(nn, 0.0);
     lacc.assign(nn, 0.0); // G-X3
     // eacc_L/R and nacc are sized by the solver against the edge and node
     // counts, which this struct deliberately does not know.
@@ -109,15 +113,18 @@ double SubsurfaceState::storage() const noexcept {
         if (closure[u] == static_cast<int8_t>(GwClosure::SIGMA)) {
             const double L = zs[u] - hg[u];
             const double Ldsig = (L > 0.0 ? L : 0.0) * dsig;
+            const sigma::Grid& G = sigma::grid(m_layers, layers(u));
             for (int j = 0; j < m_layers; ++j) {
                 col += theta_sigma[static_cast<std::size_t>(j) * static_cast<std::size_t>(n_cells) +
                                    u] *
-                       Ldsig;
+                       (G.equal ? Ldsig : (L > 0.0 ? L : 0.0) * G.d[static_cast<std::size_t>(j)]);
             }
         } else {
             col = hu[u];
         }
         s += (hg[u] * theta_s[u] + col) * area[u];
+        if (!table_owed.empty())
+            s += table_owed[u];
     }
     return s;
 }

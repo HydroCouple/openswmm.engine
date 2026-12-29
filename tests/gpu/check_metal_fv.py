@@ -21,10 +21,13 @@ def make_model(network, surface, tiers=1, momentum="FULL_SWE", terrace=False):
     # (on by default since 3bdd6e2c). With the cap, faces by the chamber reverse inside a report
     # step and the FP32 error of that swing lands on near-zero values: FULL_SWE face 88 depth
     # differed by 6.4e-4 m on an M1 Max (macOS 27.2), 4.5e-8 m with the cap off.
-    equalize = "COUPLING_EQUALIZE NO\n" if terrace else ""
+    # They also turn off LTS_WINDOW_ALIGN (on by default since 1a450632): Metal face offload
+    # always takes the global tail steps, so the host must take them too or the two runs step
+    # differently, which alone moves LOCAL_INERTIAL depths by centimetres.
+    terrace_options = "COUPLING_EQUALIZE NO\nLTS_WINDOW_ALIGN NO\n" if terrace else ""
     deck = deck.replace("MOMENTUM_EQUATION LOCAL_INERTIAL",
                         f"BACKEND {surface}\nLTS_TIERS {tiers}\nRECONSTRUCTION_ORDER 1\n"
-                        f"{equalize}MOMENTUM_EQUATION {momentum}")
+                        f"{terrace_options}MOMENTUM_EQUATION {momentum}")
     deck = deck.replace("REPORT_2D NO", "REPORT_2D YES\nOUTPUT_FILE surface.h5\n"
                         "OUTPUT_PRECISION FLOAT64\nREPORT_2D_VARIABLES DEPTH VELOCITY")
     deck = deck.replace("CONTINUITY YES", "CONTINUITY YES\nNODES ALL\nLINKS ALL")

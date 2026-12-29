@@ -48,6 +48,7 @@
 #include <vector>
 #include <cstdint>
 #include <map>
+#include <span>
 #include <string>
 
 namespace openswmm::twoD {
@@ -108,6 +109,11 @@ public:
             f(it->second);
             it = it->second.empty() ? names_.erase(it) : std::next(it);
         }
+    }
+    /// Visit every stored (slot, name) pair, in no particular order.
+    template <class F> void forEach(F&& f) const {
+        for (const auto& [slot, name] : names_)
+            f(slot, name);
     }
     /// The names as a dense array of size() entries: an archive's fixed-extent encoding.
     std::vector<std::string> dense() const {
@@ -434,6 +440,57 @@ struct BoundaryData {
         edge_bc_flow_tseries_name.resize(n);
         edge_bc_rating_curve.assign(n, -1);
         edge_bc_rating_curve_name.resize(n);
+    }
+
+    /**
+     * @brief Re-slot for a new cell numbering (AMR DYNAMIC): slot s moves to new_slot_of_old[s];
+     * -1 drops it. Runtime overrides, owners and receipts move with their slots. A slot the map
+     * does not name is dropped.
+     */
+    void remapSlots(std::span<const int> new_slot_of_old, int n_new_edges) {
+        BoundaryData out;
+        out.resize(n_new_edges);
+        const auto n_old = std::min(edge_bc_type.size(), new_slot_of_old.size());
+        const auto target = [&](std::size_t s) { return s < n_old ? new_slot_of_old[s] : -1; };
+        for (std::size_t s = 0; s < n_old; ++s) {
+            const int t = target(s);
+            if (t < 0)
+                continue;
+            out.edge_bc_type[static_cast<std::size_t>(t)] = edge_bc_type[s];
+            out.edge_is_exterior[static_cast<std::size_t>(t)] = edge_is_exterior[s];
+        }
+        const auto values = [&](const auto& from, auto& to) {
+            for (const auto& [s, v] : from.entries())
+                if (const int t = target(s); t >= 0)
+                    to.set(static_cast<std::size_t>(t), v);
+        };
+        values(edge_wall_drag, out.edge_wall_drag);
+        values(edge_bed_slope, out.edge_bed_slope);
+        values(edge_bc_head, out.edge_bc_head);
+        values(edge_bc_tseries, out.edge_bc_tseries);
+        values(edge_bc_cum_flux, out.edge_bc_cum_flux);
+        values(edge_bc_flow, out.edge_bc_flow);
+        values(edge_bc_flow_tseries, out.edge_bc_flow_tseries);
+        values(edge_bc_rating_curve, out.edge_bc_rating_curve);
+        const auto names = [&](const SlotNames& from, SlotNames& to) {
+            // The stored names only: a lookup per slot of the whole mesh cost more than the rest.
+            from.forEach([&](std::size_t s, const std::string& name) {
+                if (const int t = target(s); t >= 0)
+                    to.set(static_cast<std::size_t>(t), name);
+            });
+        };
+        names(edge_bc_tseries_name, out.edge_bc_tseries_name);
+        names(edge_bc_flow_tseries_name, out.edge_bc_flow_tseries_name);
+        names(edge_bc_rating_curve_name, out.edge_bc_rating_curve_name);
+        const auto maps = [&](auto& from, auto& to) {
+            for (auto& [s, v] : from)
+                if (const int t = s >= 0 ? target(static_cast<std::size_t>(s)) : -1; t >= 0)
+                    to.emplace(t, std::move(v));
+        };
+        maps(runtime_original, out.runtime_original);
+        maps(runtime_owner, out.runtime_owner);
+        maps(receipts, out.receipts);
+        *this = std::move(out);
     }
 
     /**

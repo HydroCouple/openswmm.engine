@@ -230,6 +230,21 @@ TEST(EditorRoundtripApi, AquiferEvapPatternSetGet) {
     destroy(e);
 }
 
+// A new aquifer starts from SWMM 5's editor defaults, which legacy's gwater_validateAquifer
+// accepts; an all-zero one was ERROR 109 at the next strict open (benchmarks #10 P5).
+TEST(EditorRoundtripApi, AquiferAddStartsFromSwmm5Defaults) {
+    SWMM_Engine e = makeEngine();
+    ASSERT_EQ(swmm_aquifer_add(e, "AQ1"), SWMM_OK);
+    const double expected[] = {0.5,  0.15, 0.30,  5.0, 10.0, 15.0,
+                               0.35, 14.0, 0.002, 0.0, 10.0, 0.30};
+    for (int k = SWMM_AQUIFER_POROSITY; k <= SWMM_AQUIFER_UPPER_MOISTURE; ++k) {
+        double v = -1.0;
+        ASSERT_EQ(swmm_aquifer_get_param(e, 0, k, &v), SWMM_OK) << k;
+        EXPECT_DOUBLE_EQ(v, expected[k]) << k;
+    }
+    destroy(e);
+}
+
 // ---------------------------------------------------------------------------
 // Snowpack surfaces + removal + destination subcatchment
 // ---------------------------------------------------------------------------

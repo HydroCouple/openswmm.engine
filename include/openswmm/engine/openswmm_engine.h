@@ -138,9 +138,12 @@ typedef enum SWMM_ErrorCode {
     SWMM_ERR_CRS = 13,
     SWMM_ERR_NUMERICAL = 14,
     SWMM_ERR_DEPENDENCY = 15, /**< Object has dependents that would be affected by deletion. */
-    SWMM_ERR_CANCELLED = 16,  /**< A caller cancelled a cancellable read-only operation. */
+    SWMM_ERR_CANCELLED = 16,  /**< A caller cancelled a cancellable read, or a simulation step after
+                                   swmm_engine_request_cancel(). */
     SWMM_ERR_BUFSIZE = 17,    /**< A caller's output buffer is too small for the value; nothing
                                    was written. Retry with a larger buffer. */
+    SWMM_ERR_GEOMETRY = 18,   /**< Cross-section geometry is invalid, or cannot be changed at run
+                                   time in the active routing model. @see swmm_link_set_polygon. */
     SWMM_ERR_INTERNAL = 99
 } SWMM_ErrorCode;
 
@@ -210,6 +213,22 @@ SWMM_ENGINE_API SWMM_Engine swmm_engine_create(void);
  * automatically change the tag. Comment-only header changes may conservatively change it too. */
 SWMM_ENGINE_API const char* swmm_engine_abi_tag(void);
 
+/** @brief Identify what a separately shipped native component must match to fit this engine.
+ * @return Borrowed immutable UTF-8 key, valid while the library remains loaded; never free it.
+ * @details The key is `openswmm-engine-compat/1:<api>:<toolchain>`. The text before the last
+ * colon is the API piece: one SHA-256 of the public headers, read without regard to line endings,
+ * and of the optional modules that change the exported API. It is the same on every platform. The
+ * text after the last colon is the toolchain piece: the platform, processor, pointer size, C++ ABI
+ * and C++ library of this build, with the C library on Linux and the runtime library on Windows.
+ * Unlike swmm_engine_abi_tag() the key does not change with the compiler's patch version, so a
+ * component built once keeps fitting later engine releases until the public headers, those modules
+ * or the toolchain change.
+ * @note Thread-safe, requires no engine handle and performs no allocation or file IO. Equal to
+ * OPENSWMM_ENGINE_COMPATIBILITY_KEY from the installed openswmm_abi_tag.h and to
+ * `compatibility.key` in the installed engine-abi.json. Plugin loading does not consult it: the
+ * loader compares swmm_engine_abi_tag(). */
+SWMM_ENGINE_API const char* swmm_engine_compatibility_key(void);
+
 /**
  * @brief Load a model and prepare its plugin configuration in SWMM_STATE_OPENED.
  *
@@ -274,7 +293,9 @@ SWMM_ENGINE_API int swmm_engine_open_simulation_period(SWMM_Engine engine, const
  * @brief Allocate simulation modules and initial state, entering SWMM_STATE_INITIALIZED.
  *
  * Requires OPENED, or INITIALIZED for a pre-start rebuild. Resolves runtime physics/transport
- * guards, initializes forcing arrays and compiles stored control rules. Metadata-only handles are
+ * guards, initializes forcing arrays and compiles stored control rules. Under DYNWAVE or FV,
+ * reverses each conduit with an adverse slope that the open would reverse, including one an edit
+ * made adverse or that swmm_links_restore_authored_orientation() restored. Metadata-only handles are
  * refused. Reinitializing after a run requires a fresh open; initialization may change state to an
  * error state on failure.
  *
@@ -300,6 +321,91 @@ SWMM_ENGINE_API int swmm_engine_initialize(SWMM_Engine engine);
  *     lifecycle state, or the underlying initialization/IO/plugin error.
  */
 SWMM_ENGINE_API int swmm_engine_start(SWMM_Engine engine, int save_results);
+
+/**
+ * @brief Name the person, and any agent session acting for them, who starts this run.
+ *
+ * A GeoPackage results file stores them with the run (simulations.author, agent_session, app)
+ * and in its PROV-JSON. Call after open and before start; open forgets them, so each run names
+ * its own.
+ *
+ * @param[in] engine Non-null live engine handle; caller provides exclusive access on the owning
+ *     thread.
+ * @param[in] author Person responsible for the run; NULL or "" records none.
+ * @param[in] agent_session Script or AI agent session acting for them; NULL or "" when none.
+ * @param[in] app Client that started the run, for example "SWMMVis 6.0.0"; NULL or "" when
+ *     unknown.
+ * @return SWMM_OK on success; SWMM_ERR_BADHANDLE for null engine, SWMM_ERR_LIFECYCLE before open
+ *     or once the run has started.
+ */
+SWMM_ENGINE_API int swmm_engine_set_run_actor(SWMM_Engine engine, const char* author,
+                                              const char* agent_session, const char* app);
+
+/**
+ * @brief Name what drives this run: a real-time controller, a script or an agent.
+ *
+ * A GeoPackage results file stores it with the run (simulations.controller_name,
+ * controller_version, controller_digest, controller_uri) and its PROV-JSON names it as an entity
+ * the run used. Call after open and before start; open forgets it, so each run names its own.
+ *
+ * @param[in] engine Non-null live engine handle; caller provides exclusive access on the owning
+ *     thread.
+ * @param[in] name The controller's name; NULL or "" records none, and then nothing else is kept.
+ * @param[in] version Its version; NULL or "" when none.
+ * @param[in] digest What identifies its code exactly, for example a Git commit or a file's
+ *     SHA-256; NULL or "" when none.
+ * @param[in] uri Where to find it; NULL or "" when none.
+ * @return SWMM_OK on success; SWMM_ERR_BADHANDLE for null engine, SWMM_ERR_LIFECYCLE before open
+ *     or once the run has started.
+ */
+SWMM_ENGINE_API int swmm_engine_set_run_controller(SWMM_Engine engine, const char* name,
+                                                   const char* version, const char* digest,
+                                                   const char* uri);
+
+/**
+ * @brief Write an optional series family of [REPORT] SERIES, for this run only.
+ *
+ * A client that plots the series asks here instead of adding a SERIES row to the model: the model
+ * and its hash stay as they are. Every reported object of the family is written, or the names the
+ * model's own SERIES row gives. A model without the family's data writes nothing more. Call after
+ * open and before start; open forgets it. A run that asks cannot hold a checkpoint session or be
+ * split, as with a SERIES row.
+ *
+ * @param[in] engine Non-null live engine handle; caller provides exclusive access on the owning
+ *     thread.
+ * @param[in] family A family of [REPORT] SERIES, in any case: RDII, LANDUSES, INFLOWS, NODEBALANCE,
+ *     STORAGE, SETTINGS, REGIME, LINKLOSSES, LID, INLETS or SURFACE.
+ * @return SWMM_OK on success; SWMM_ERR_BADHANDLE for null engine, SWMM_ERR_BADPARAM for a null or
+ *     unknown family, SWMM_ERR_LIFECYCLE before open or once the run has started.
+ */
+SWMM_ENGINE_API int swmm_engine_set_run_series(SWMM_Engine engine, const char* family);
+
+/**
+ * @brief Write this run's results and report with plugin writers too, for this run only.
+ *
+ * A client that keeps its runs in a project file, such as SWMMVis with a GeoPackage project,
+ * names the writers here instead of storing IO_OUTPUT_WRITER / IO_REPORT_WRITER in the model:
+ * the model and its hash stay as they are. A role the model already gives a writer keeps it, so
+ * a run never writes the same results twice. The .out and .rpt files given to open are written
+ * as well. Call after open and before start; open forgets them, so each run names its own.
+ *
+ * @param[in] engine Non-null live engine handle; caller provides exclusive access on the owning
+ *     thread.
+ * @param[in] output_writer Plugin ID for the results, for example
+ *     "org.hydrocouple.openswmm.plugins.geopackage"; NULL or "" adds none.
+ *     "org.hydrocouple.openswmm.plugins.hdf5" records the run in the GeoPackage project
+ *     @p path and keeps its time series in an HDF5 file beside it, which no one can read until
+ *     the run ends. With an .h5 @p path it writes that file alone, which swmm_gpkg_open() reads.
+ * @param[in] report_writer Plugin ID for the summary statistics; NULL or "" adds none.
+ * @param[in] path Destination of both writers, relative to the input's folder; NULL or "" uses
+ *     the input's name with the writer's extension. A GeoPackage project names itself.
+ * @return SWMM_OK on success; SWMM_ERR_BADHANDLE for null engine, SWMM_ERR_LIFECYCLE before open
+ *     or once the run has started, SWMM_ERR_PLUGIN for an unknown writer or a destination that
+ *     would overwrite a native input file. A refusal leaves the engine as it was, so the run can
+ *     go on without these writers; swmm_get_last_error_msg() says why.
+ */
+SWMM_ENGINE_API int swmm_engine_set_run_writers(SWMM_Engine engine, const char* output_writer,
+                                                const char* report_writer, const char* path);
 
 /**
  * @brief Advance to a specified elapsed-second exchange boundary without overshooting.
@@ -368,6 +474,21 @@ SWMM_ENGINE_API int swmm_engine_step(SWMM_Engine engine, double* elapsed_time);
  *     by swmm_engine_step().
  */
 SWMM_ENGINE_API int swmm_engine_stride(SWMM_Engine engine, int n_steps, double* elapsed_time);
+
+/**
+ * @brief Ask a running simulation to stop at its next physical step.
+ *
+ * The next swmm_engine_step() (also one inside swmm_engine_stride(), swmm_engine_advance_to() or
+ * the swmm_engine_run*() loop) returns SWMM_ERR_CANCELLED before advancing and clears the request.
+ * The lifecycle state and the error state are not changed: swmm_engine_end() finalizes the
+ * accepted steps normally, and stepping may even resume. This is the one engine call that may
+ * be made from another thread while the owning thread is inside a step; a progress callback may
+ * also make it with the engine it is given, which is how a swmm_engine_run*() caller cancels.
+ *
+ * @param[in] engine Non-null live engine handle.
+ * @return SWMM_OK, or SWMM_ERR_BADHANDLE for a null engine.
+ */
+SWMM_ENGINE_API int swmm_engine_request_cancel(SWMM_Engine engine);
 
 /**
  * @brief Finalize a running or completed simulation and enter SWMM_STATE_ENDED.
@@ -628,6 +749,21 @@ SWMM_ENGINE_API int swmm_get_error_count(SWMM_Engine engine);
  *     index. Never free; copy before operations that change the list or destroy the engine.
  */
 SWMM_ENGINE_API const char* swmm_get_error_at(SWMM_Engine engine, int index);
+/**
+ * @brief Find the input row an accumulated error was raised at.
+ *
+ * An error found while reading an .inp file carries its row, as legacy SWMM reports it ("at line
+ * N of [SECTION] section:"); other errors, and models not read from an .inp file, have none.
+ *
+ * @param[in] engine Non-null live engine handle; caller provides exclusive access on the owning
+ *     thread.
+ * @param[in] index Zero-based message index, as for swmm_get_error_at().
+ * @param[out] line Receives the 1-based file line, or 0 when the error has no row; may be NULL.
+ * @return Engine-owned NUL-terminated section name without brackets (for example "XSECTIONS"),
+ *     or an empty string when the error has no row, for a null engine or an out-of-range index.
+ *     Never free; copy before operations that change the list or destroy the engine.
+ */
+SWMM_ENGINE_API const char* swmm_get_error_location_at(SWMM_Engine engine, int index, int* line);
 /**
  * @brief Count accumulated warning messages.
  *

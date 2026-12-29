@@ -928,6 +928,7 @@ struct CoupledRkRig {
               int layers = 8, bool capillary = false) {
         opts.momentum = Momentum2D::FULL_SWE;
         opts.reconstruction_order = 2;
+        opts.order2_time_scheme = 0; // the RK2 coupling these fixtures test
         opts.lts_tiers = 1;
         opts.max_timestep = dt;
         seedSurface(mesh, opts, state, pond);
@@ -1299,7 +1300,9 @@ TEST(CoupledGroundwaterRk2, JunctionSpillOntoADryCellClosesWater) {
 }
 
 // Both stages of a step see the node's ponded budget. The first takes all of it and books what
-// the orifice asked for beyond it; the second finds nothing left. The step is their average.
+// the orifice asked for beyond it; the second finds nothing left and books its whole request
+// (#357). The step is their average: half the budget moves, and what the law asked for minus
+// what moved is withheld, per node as for the whole marcher.
 TEST(CoupledGroundwaterRk2, JunctionSpillShortfallIsAveragedOverTheTwoStages) {
     const double ponded = 1e-4, dt = .05;
     JunctionRkRig r(1, ponded);
@@ -1310,7 +1313,12 @@ TEST(CoupledGroundwaterRk2, JunctionSpillShortfallIsAveragedOverTheTwoStages) {
     RecordProperty("steps", int(r.solver.last_num_steps()));
     const double budget = r.node.volume[0] - r.node.full_volume[0];
     EXPECT_DOUBLE_EQ(r.solver.last_coupling_exchange()[0], -.5 * budget);
-    EXPECT_NEAR(r.solver.spillDeficit(), .5 * (want - budget), 1e-2 * want);
+    EXPECT_NEAR(r.solver.spillDeficit(), want - .5 * budget, 1e-2 * want);
+    ASSERT_EQ(r.solver.last_spill_withheld().size(), 1u);
+    EXPECT_NEAR(r.solver.last_spill_withheld()[0], r.solver.spillDeficit(), 1e-12 * want);
+    EXPECT_NEAR(r.solver.last_spill_asked()[0], want, 1e-2 * want);
+    EXPECT_NEAR(r.solver.last_spill_asked()[0] - r.solver.last_spill_withheld()[0], .5 * budget,
+                1e-12 * want);
 }
 
 TEST(CoupledGroundwaterRk2, JunctionFullStepAndTwoHalfStepsDifferAtThirdLocalOrder) {
@@ -1465,6 +1473,7 @@ struct SurfaceJunctionRig {
     void init(double dt, double pond, double node_head, double ponded) {
         opts.momentum = Momentum2D::FULL_SWE;
         opts.reconstruction_order = 2;
+        opts.order2_time_scheme = 0; // the RK2 coupling these fixtures test
         opts.lts_tiers = 1;
         opts.max_timestep = dt;
         opts.len_1d_to_2d = opts.vol_1d_to_2d = opts.flow_2d_to_1d = 1;
@@ -1529,7 +1538,8 @@ TEST(SecondOrderJunction, DrainAndSpillBookExactlyWhatTheCellsReceive) {
 }
 
 // The second stage sees the spill budget reduced by all of the first stage's draw, and the
-// step books half of each stage: a budget the first stage exhausts gives half of it.
+// step books half of each stage: a budget the first stage exhausts gives half of it, and the
+// rest of what the law asked for is withheld (#357).
 TEST(SecondOrderJunction, ExhaustedSpillBudgetGivesHalfOfItPerStep) {
     const double ponded = 1e-4, dt = .05;
     SurfaceJunctionRig r;
@@ -1539,7 +1549,9 @@ TEST(SecondOrderJunction, ExhaustedSpillBudgetGivesHalfOfItPerStep) {
     r.solver.advance(0, dt);
     const double budget = r.node.volume[0] - r.node.full_volume[0];
     EXPECT_DOUBLE_EQ(r.solver.last_coupling_exchange()[0], -.5 * budget);
-    EXPECT_NEAR(r.solver.spillDeficit(), .5 * (want - budget), 1e-2 * want);
+    EXPECT_NEAR(r.solver.spillDeficit(), want - .5 * budget, 1e-2 * want);
+    EXPECT_NEAR(r.solver.last_spill_withheld()[0], r.solver.spillDeficit(), 1e-12 * want);
+    EXPECT_NEAR(r.solver.last_spill_asked()[0], want, 1e-2 * want);
 }
 
 TEST(CoupledGroundwaterRk2, UnsupportedOwnersRefuseBeforeAnyNumericalMutation) {

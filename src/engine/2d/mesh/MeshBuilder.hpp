@@ -82,6 +82,23 @@ void buildCellNeighbours(MeshData& mesh);
 bool buildMeshTopologyCancellable(MeshData& mesh, const std::function<bool(int)>& progress);
 
 /**
+ * @brief The planimetric area, centroid and mean bed elevation of cell t from its vertices, as
+ * buildMeshTopology() computes them: the same expressions, so a cell computed alone is
+ * bit-identical to the full build's.
+ * @param[in,out] mesh Mesh with its geometry arrays sized (size_geometry()).
+ * @param[in] t The cell.
+ */
+void computeCellGeometry(MeshData& mesh, int t);
+
+/**
+ * @brief The length and outward unit normal of each edge of cell t from its vertices and
+ * centroid, as buildMeshTopology() computes them; a padding slot gets zero geometry.
+ * @param[in,out] mesh Mesh with the cell's centroid computed (computeCellGeometry()).
+ * @param[in] t The cell.
+ */
+void computeEdgeGeometry(MeshData& mesh, int t);
+
+/**
  * @brief Validate mesh data for consistency.
  *
  * Checks: vertex indices in bounds, positive areas, no degenerate triangles.

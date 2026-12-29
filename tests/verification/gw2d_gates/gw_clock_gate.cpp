@@ -312,8 +312,12 @@ void timingContracts() {
     accuracy.accuracy_limit = 4.75;
     GwClock accuracy_ten({0, 1, 10, 3}, accuracy.bounds, {}, std::array{4.75});
     GwClock accuracy_sixty({0, 1, 60, 3}, accuracy.bounds, {}, std::array{4.75});
-    require(accuracy_ten.rung(0) == 0 && accuracy_sixty.rung(0) == 0,
+    require(accuracy_ten.rung(0) == 1 && accuracy_sixty.rung(0) == 1,
             "nonbinding ceiling changed the accuracy period");
+    // The three-second allowance would take more than half of the limit, so the producer checks
+    // at the rung and a firing one period late is still within the limit.
+    require(2 * accuracy_ten.period(accuracy_ten.rung(0)) <= 4.75,
+            "a tight accuracy limit can be overrun by a late check");
     ClockProbe deadlines;
     deadlines.bounds = {1e30, 1e30};
     deadlines.accuracy_limits = {3., 1e30};

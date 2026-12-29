@@ -196,6 +196,7 @@ public:
     /// Plan S3: the router's ledgers stay on the device between folds (ISurfaceSolver).
     void bindLedgers(const LedgerBindings& bindings) override;
     bool foldLedgers(const LedgerFold& fold) override;
+    bool refreshInfiltration(const InfiltrationRefresh& refresh) override;
     void ensureHost(unsigned fields) noexcept override;
     void ledgersChangedOnHost(unsigned fields) noexcept override;
     /// Plan S4: volume, head, depth, edge_flux and the momentum stay on the device between
@@ -245,6 +246,15 @@ public:
      * @return Seconds, set when the exchange is copied back at publication; zero before.
      */
     double last_coupling_interval() const noexcept override { return exch_span_; }
+    /// Per 1D node, the spill the law asked for beyond the pond budget over the published
+    /// advance (#357); copied back with the exchange.
+    const std::vector<double>& last_spill_withheld() const noexcept override {
+        return spill_withheld_host_;
+    }
+    /// Per 1D node, the spill the law asked for over the published advance (#357).
+    const std::vector<double>& last_spill_asked() const noexcept override {
+        return spill_asked_host_;
+    }
     /**
      * @brief Snapshot accumulated Kokkos marcher work and active-tier telemetry.
      * @return Value snapshot of cumulative substeps/face work, last duration, telemetry-sample
@@ -341,6 +351,9 @@ private:
     /// Node draw of the step so far, accumulated at half weight per stage.
     DView d_rk_drawn_half_;
     bool rk_exchange_stage_ = false;
+    /// ORDER2_TIME_SCHEME HANCOCK: half-step increments per cell (depth = surface, x and y
+    /// velocity) for the face and wall traces; sized at initialize only under HANCOCK.
+    DView d_hk_dh_, d_hk_du_, d_hk_dv_;
     // Optional momentum physics (Coriolis, turbulence, wall drag). Stress work arrays, the
     // least-squares stencil of each cell (five entries), the cells whose stencil must be
     // borrowed from a neighbor, each cell's edges in ascending edge order, the wall-drag slots
@@ -391,6 +404,10 @@ private:
     IView d_cells_compact_, d_edges_compact_; ///< per-tier segments
     IView d_scratch_;                         ///< seed flags scratch (nt)
     IView d_edge_scratch_;                    ///< edge compaction scratch (ne), plan S6
+    /// Order 2: the vertices keyed by the finest tier among the active cells that reach them, in
+    /// per-tier segments (B3); a substep refits the bounds of the first `due` segments only.
+    IView d_verts_compact_;
+    IView d_vert_key_, d_vert_scratch_; ///< that key and the vertex compaction scratch (nv)
     IView d_front_pack_; ///< the compact front-edge pack: 6 ints per candidate edge (plan S6)
     IView d_front_fix_;  ///< (cell, tier) pairs the front pull-down lowered
     std::vector<int> front_tier_host_, front_fix_host_; ///< host side of the front pull-down
@@ -423,9 +440,13 @@ private:
     DView d_node_sealed_;    ///< 1 while the node's sealed lid holds (no exchange), else 0
     DView d_node_pond_area_; ///< COUPLING_EQUALIZE 1D area per node (m²)
     DView d_exch_, d_node_drawn_;
+    /// #357: per node this advance, the spill the law asked for and the budget withheld (m³, at
+    /// the stage weight of a second-order step); zeroed with d_node_drawn_, read back with exch.
+    DView d_node_spill_asked_, d_node_spill_withheld_;
     DView d_node_head_, d_node_depth_, d_node_volume_;
     DView d_node_invert_, d_node_fulldepth_;
     std::vector<double> exch_host_;
+    std::vector<double> spill_asked_host_, spill_withheld_host_;
     double exch_span_ = 0.0; ///< advance span exch_host_ covers (s)
 
     // ---- transport rows (species, age, temperature) -------------------------
@@ -466,6 +487,8 @@ private:
     // ---- host mirrors / control -------------------------------------------
     std::array<int, 9> tier_off_{};  ///< cells_compact_ segment offsets
     std::array<int, 9> ftier_off_{}; ///< edges_compact_ segment offsets
+    std::array<int, 9> vtier_off_{}; ///< verts_compact_ segment offsets (order 2)
+    bool verts_identity_ = false;    ///< one tier, most cells active: no verts_compact_
     int n_active_ = 0;
     double dt0_ = 0.0;
     int K_ = 1;
@@ -473,8 +496,11 @@ private:
     bool diffusive_ = false;    ///< MOMENTUM_EQUATION DIFFUSIVE_WAVE
     bool has_quads_ = false;    ///< the mesh holds at least one quadrilateral cell
     bool swe_ = false;          ///< MOMENTUM_EQUATION FULL_SWE
-    bool second_order_ = false; ///< RECONSTRUCTION_ORDER 2 (MUSCL faces, SSP-RK2 step)
-    bool physics_ = false;      ///< Coriolis, turbulence or wall drag is enabled
+    bool second_order_ = false; ///< RECONSTRUCTION_ORDER 2 (MUSCL faces; the step is rk2_'s)
+    /// The order-2 step is the two-stage SSP-RK2 (ORDER2_TIME_SCHEME RK2). False at order 1 and
+    /// under HANCOCK, whose single stage runs through the first-order macro cycle (== serial).
+    bool rk2_ = false;
+    bool physics_ = false; ///< Coriolis, turbulence or wall drag is enabled
     int n_wall_drag_ = 0, n_wall_groups_ = 0;
     double wall_drag_energy_ = 0.0; ///< kinetic energy removed by wall drag, per unit density
     double ph_last_limit_ = 0.0;    ///< last diffusion step bound, seconds
@@ -483,6 +509,22 @@ private:
     bool front_rebuild_ = false; ///< widened halo and breach-triggered rebuild
     bool front_breach_ = false;  ///< a wetting front reached the halo's outer ring
     double h_on_front_ = 0.0;    ///< activation depth the breach test uses, m
+    /// LTS_WINDOW_ALIGN YES (SolverOptions2D::lts_window_align): a window that holds no macro
+    /// cycle at dt0_ runs ONE tiered cycle of 2^j substeps in place of the global tail steps, and
+    /// syncAndRebuild assigns the tiers against that cycle's base (== serial marcher, X3-P3/P4).
+    bool lts_window_align_ = false;
+    double align_span_ = 0.0;      ///< the advance's window, s: the aligned rebuild's span
+    bool rebuild_aligned_ = false; ///< the last rebuild assigned the tiers against the window
+    int align_j_ = 0;              ///< the halvings the aligned rebuild assigned the tiers for
+    long align_cliffs_ = 0;        ///< RunStats::align_cliffs
+    /// HANCOCK with LTS_TIERS > 1: a cell's increments are fitted once per ITS interval, over
+    /// its own step, and a face scales a coarser side's increment to the face's time lag
+    /// (runMacroCycle, swe::hancockLagFactor). False at one tier (== serial hk_tiered_).
+    bool hk_tiered_ = false;
+    /// Inside a tiered macro cycle the gradients and increments are fitted by the cycle, not by
+    /// the face pass; hk_substep_ is the cycle's current substep for the lag factors.
+    bool hk_cycle_ = false;
+    int hk_substep_ = 0;
     std::vector<double> qcx_host_, qcy_host_; ///< FULL_SWE cell momentum at publication
     /// The forcing arrays as last uploaded (plan S1): pushForcings uploads one only when the host
     /// array differs from its shadow, so a window without a forcing change moves nothing.
@@ -511,6 +553,10 @@ private:
     std::vector<double> fold_out_host_, pin_coupling_host_;
     /// The state arrays hold pending applied values: the next fold uploads them whole.
     bool host_applied_dirty_ = true;
+    /// The device may hold applied depths no reader has drained: set by whatever fires sources,
+    /// cleared by the drain in ensureHost, so repeated host reads between advances cost nothing
+    /// (#411). Conservative: it may be set over a ledger of zeros.
+    bool applied_host_stale_ = true;
     bool cum_host_stale_ = false, memory_host_stale_ = false, subcatch_host_stale_ = false;
     /// Size each mirror to its bound vector, uploading the host contents on a shape change.
     void syncLedgerMirrors();
@@ -566,6 +612,27 @@ private:
     void buildStatisticsArrays(const MeshData& mesh, const SurfaceStateData& state);
     double t_last_sync_ = 0.0;
     int cycles_since_rebuild_ = 1000;
+    /// A face pass has booked into the side accumulators (or the row gathers) since every cell
+    /// last gathered them. False lets settleAccumulatorsDev return without its sweep over every
+    /// cell and edge; true is always safe. Mirrors ExplicitInertialSolver::accumulators_pending_.
+    bool accumulators_pending_ = true;
+    /// The compact lists and face tiers match d_active_ and d_tier_ (syncAndRebuild skips
+    /// rebuilding them while neither changes).
+    bool lists_current_ = false;
+    IView d_active_flips_; ///< one int: the last halo pass changed some cell's activity
+    /// The infiltration histories, once refreshInfiltration took them over: rows of n cells as
+    /// InfiltrationHistory lays them out, and the depth offered since the last refresh.
+    bool infil_on_device_ = false, infil_rate_host_stale_ = false, rain_host_stale_ = false;
+    int infil_slots_ = 0;
+    std::vector<int> infil_methods_; ///< the methods present, one kernel each
+    IView d_infil_method_, d_infil_saved_valid_;
+    DView d_infil_params_, d_infil_state_, d_infil_bank_cum_, d_infil_saved_, d_infil_offered_;
+    DView d_rain_cum_;
+    /// Host change counters at the last look at each forcing array (pushForcings).
+    std::uint64_t rain_epoch_seen_ = 0, evap_epoch_seen_ = 0, coup_epoch_seen_ = 0,
+                  infil_epoch_seen_ = 0;
+    /// The last window's edge flux is not formed yet (materializeEdgeFlux forms it on demand).
+    bool edge_flux_pending_ = false;
     double last_dt_ = 0.0;
     long last_steps_ = 0, substeps_run_ = 0, face_passes_ = 0;
     bool initialized_ = false;
@@ -581,7 +648,9 @@ public:
     /// d_fold_out_ (infiltration volume, storage, evaporation) and, when consuming, adds the
     /// pending applied ledgers into the cumulative mirrors and clears them; the subcatchment fold
     /// adds each subcatchment's applied infiltration volume in ascending cell order first.
-    void ledgerBlockFold(bool consume, bool infiltration, int nblocks);
+    void ledgerBlockFold(bool consume, bool infiltration, int nblocks, double dt = 0.0,
+                         bool rainfall = false);
+    template <int Method> void refreshInfiltrationMethod(const InfiltrationRefresh& refresh);
     void ledgerSubcatchFold(int nblocks);
     /// Plan S4 gather: host[k] = view(index(k)) for k < n, through d_gather_.
     void gatherToHost(std::vector<double>& host, const DView& view, const IView& index, int n);
@@ -643,7 +712,7 @@ public:
     /// each, and lower the dry front cells' tiers over the compact list of the edges that can act.
     void launchDtCandidate();
     void compactByTier();
-    void frontPullDown();
+    bool frontPullDown(); ///< true when it lowered a tier
     /**
      * @brief Settle device receipts/sources and rebuild active halos, CFL tiers and compact
      * lists.
@@ -656,6 +725,13 @@ public:
      * rollback. Requires exclusive initialized views.
      */
     void syncAndRebuild(double t);
+    /**
+     * @brief Whether the advance runs window-aligned cycles (ExplicitInertialSolver::windowAligned
+     * less the configurations a plugin never serves, plus the Metal face offload).
+     * @return LTS_WINDOW_ALIGN YES at first order with more than one tier, without momentum
+     * physics or the Metal face offload.
+     */
+    bool windowAligned() const noexcept;
     /**
      * @brief Tighten the current base duration against active-cell CFL limits.
      * @note Reads active device depths/optional Perot speed with existing tiers, min-reduces the
@@ -767,6 +843,16 @@ public:
      * gradients.
      */
     void computeLimitedGradientsSwe();
+    /// The velocity bounds at a vertex over the wet active cells that reach it, a function of the
+    /// state alone (the first half of computeLimitedGradientsSwe()), for the vertices keyed to the
+    /// first `tiers` tiers by compactByTier: every vertex a cell of those tiers has.
+    void computeVertexBoundsSwe(int tiers);
+    /**
+     * @brief The limited gradients of the compact active cells [lo, hi) from the current vertex
+     * bounds: every active cell, or one tier's cells at the start of their interval under
+     * HANCOCK with LTS (mirrors ExplicitInertialSolver::computeLimitedGradientsSwe(cells)).
+     */
+    void computeLimitedGradientsSwe(int lo, int hi);
     /**
      * @brief One SSP-RK2 (Heun) step of the whole active set: two global Euler stages, then the
      * average with the beginning state.
@@ -776,6 +862,17 @@ public:
      * and counts two steps.
      */
     void runRk2Step(double dt);
+    /**
+     * @brief ORDER2_TIME_SCHEME HANCOCK: each active cell's half-step increments of depth (and
+     * surface) and x/y velocity from its limited gradients, for the face and wall traces.
+     * @param[in] dt Finite positive step the faces integrate over, s.
+     * @note Mirrors ExplicitInertialSolver::computeHancockPredictorSwe. Requires
+     * computeLimitedGradientsSwe() for the same state; one launch, no fence, no reduction.
+     */
+    void computeHancockPredictorSwe(double dt);
+    /// The increments of the compact active cells [lo, hi) over their step `dt`: one tier's cells
+    /// over their own step under HANCOCK with LTS (mirrors the serial list overload).
+    void computeHancockPredictorSwe(int lo, int hi, double dt);
     /**
      * @brief One globally stepped interval with the optional momentum physics split around it.
      * @param[in] limit Largest admissible interval, seconds.
@@ -813,9 +910,11 @@ public:
      * @brief Refresh each active cell's largest face surface slope for the DIFFUSIVE_WAVE step
      * bound.
      * @note Mirrors ExplicitInertialSolver::refreshDiffusiveSlopes; inactive cells keep their
-     * previous value, which no reduction reads.
+     * previous value, which no reduction reads. Over the compact active list when `compact`
+     * (between rebuilds), otherwise over every cell with the active test (inside a rebuild, whose
+     * compact list is still the previous one).
      */
-    void refreshDiffusiveSlopes();
+    void refreshDiffusiveSlopes(bool compact);
     /**
      * @brief Fire one device cell tier or a global tail selection.
      * @param[in] tier Valid tier index [0,K_), called k in the definition; unchecked.
@@ -872,6 +971,8 @@ public:
      * advance engine calendar or 1D node state, and does not rebuild tiers.
      */
     void publishAndCopyBack(double t_current, double t_target);
+    /// Form the last window's per-slot edge flux in d_edge_flux_, if no reader has yet.
+    void materializeEdgeFlux();
 };
 
 } // namespace openswmm::twoD::gpu

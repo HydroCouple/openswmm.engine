@@ -278,3 +278,31 @@ TEST(StorageExfilGeometry, ChamberBankAreaStaysAtItsWidestAboveThePeak) {
         EXPECT_NEAR(S.exfil_rate[ur], Ks * (100.0 + p.bank_area), 1e-12);
     }
 }
+
+// #280. A functional storage's coefficients stay in user units, while the
+// surface area the bank seepage is measured against is in ft2, so the bottom
+// area is converted to ft2 too. Left in m2 under SI units, a vertical-walled
+// 1000 m2 pond had a 1000 ft2 (93 m2) floor and the other 907 m2 seeped as
+// bank at half the depth.
+TEST(StorageExfilGeometry, FunctionalBottomAreaIsInSquareFeetUnderSiUnits) {
+    SimulationContext ctx;
+    ctx.options.flow_units = FlowUnits::CMS;
+    auto& nodes = ctx.nodes;
+    nodes.resize(1);
+    nodes.full_depth[0] = 5.0 / 0.3048;
+    const int sr = ctx.node_subtypes.set_node_type(nodes, 0, NodeType::STORAGE);
+    auto& S = ctx.node_subtypes.storages;
+    const auto ur = static_cast<std::size_t>(sr);
+    S.curve[ur] = -1;
+    S.a[ur] = 0.0; // A(d) = 1000 m2 at every depth
+    S.b[ur] = 0.0;
+    S.c[ur] = 1000.0;
+    S.exfil_suction[ur] = 320.0; // mm
+    S.exfil_ksat[ur] = 1.0;      // mm/h
+    S.exfil_imd[ur] = 0.3;
+
+    exfil::ExfilSolver solver;
+    solver.init(ctx);
+    ASSERT_EQ(solver.state().count, 1);
+    EXPECT_DOUBLE_EQ(solver.state().btm_area[0], 1000.0 / (0.3048 * 0.3048));
+}

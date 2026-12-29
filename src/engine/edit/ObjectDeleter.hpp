@@ -63,6 +63,9 @@ struct CascadeEntry {
 /** @brief Aggregate cascade result for one deletion operation. */
 struct CascadeResult {
     std::vector<CascadeEntry> entries;
+    /// True when the delete was refused: nothing changed, and entries name the objects that still
+    /// use the target.
+    bool refused = false;
 
     /**
      * @brief Append one owned impact descriptor with a borrowed static field label.
@@ -209,8 +212,9 @@ CascadeResult analyze_gage_impact(const SimulationContext& ctx, int gage_idx);
  * @brief Inspect references to a time-series/curve table.
  *
  * Scans current incoming references without mutating ctx. Covers
- * gage/outfall/storage/divider/pump/cross-section references. Returned report predicts supported
- * reference changes rather than certifying model validity.
+ * gage/outfall/storage/divider/pump/outlet references and the conduits whose CUSTOM or POLYGON
+ * section names the curve. Returned report predicts supported reference changes rather than
+ * certifying model validity.
  * @see swmm_table_analyze_impact() for
  * the checked C wrapper.
  *
@@ -224,9 +228,9 @@ CascadeResult analyze_table_impact(const SimulationContext& ctx, int table_idx);
 /**
  * @brief Inspect references to a transect.
  *
- * Scans current incoming references without mutating ctx. Covers irregular conduit references and
- * shape resets. Returned report predicts supported reference changes rather than certifying model
- * validity.
+ * Scans current incoming references without mutating ctx: the conduits whose IRREGULAR section
+ * names the transect, which its delete resets to CIRCULAR. Returned report predicts supported
+ * reference changes rather than certifying model validity.
  * @see swmm_transect_analyze_impact() for the checked C wrapper.
  *
  * @param[in] ctx Borrowed context with aligned object/reference stores; no concurrent edits during
@@ -559,25 +563,30 @@ void seal_delete_record(const SimulationContext& ctx, DeleteRecord& record);
 /**
  * @brief Delete a time-series/curve table.
  *
- * Erases the object, cascades/nullifies supported references and shifts later object indices.
- * Covers gage/outfall/storage/divider/pump/cross-section references. Re-resolve cached indices
- * after success; exceptions can leave partial mutation because no transactional rollback is
- * implemented.
+ * Refuses, changing nothing, while a curve user still names the table: a conduit's CUSTOM or
+ * POLYGON section, a pump, an outlet, a divider or a storage unit. Their saved rows name the curve,
+ * so clearing only the reference would save a model that does not open again or that silently
+ * changes shape. The refused result lists those users. Otherwise erases the table, clears the
+ * time-series references (gages, external inflows, outfalls) and subcatchment patterns, and shifts
+ * later table indices. Re-resolve cached indices after success; exceptions can leave partial
+ * mutation because no transactional rollback is implemented.
  * @see swmm_table_delete() for the checked C wrapper.
  *
  * @param[in,out] ctx Caller-owned editable BUILDING/OPENED context with aligned stores. Caller
  *     enforces lifecycle/index validity; no guards or solver-cache rebuild are provided here.
  * @param[in] table_idx Existing zero-based time-series/curve table index, validated by the caller.
  * @return Owned impact entries with static field-name literals and indices at the time each entry
- *     was recorded.
+ *     was recorded; on a refusal, refused is true and the entries are the blocking users.
  */
 CascadeResult delete_table(SimulationContext& ctx, int table_idx);
 /**
  * @brief Delete a transect.
  *
- * Erases the object, cascades/nullifies supported references and shifts later object indices.
- * Covers irregular conduit references and shape resets. Re-resolve cached indices after success;
- * exceptions can leave partial mutation because no transactional rollback is implemented.
+ * Erases the object, resets the conduits whose IRREGULAR section names it to CIRCULAR, and shifts
+ * later object indices. Its built section table is erased only when it holds that slot (built at
+ * open); then every later IRREGULAR, CUSTOM and STREET section-table index moves down one.
+ * Re-resolve cached indices after success; exceptions can leave partial mutation because no
+ * transactional rollback is implemented.
  * @see
  * swmm_transect_delete() for the checked C wrapper.
  *

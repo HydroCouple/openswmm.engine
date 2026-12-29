@@ -55,6 +55,14 @@ struct GwBoundaryPulse {
  * resolution can perform table I/O; all other inputs are read-only. Full field units and refusal
  * conditions are documented at the definition.
  */
+/**
+ * @brief True when @p units, a reactions species' units, name a native amount that a
+ *     [GW_BOUNDARY_QUALITY] MASSFLUX row can load: MG, UG, G, KG, MOL, MMOL, UMOL, COUNT or #, in
+ *     any case, with or without a trailing /L. The open checks it at the row (benchmarks #10 P9b
+ *     slice d2), resolveGwBoundaries again for a model built through the API.
+ */
+bool gwNativeAmountUnits(std::string units);
+
 std::vector<GwResolvedBoundary>
 resolveGwBoundaries(SimulationContext&, const MeshData&, const SubsurfaceConfig&,
                     const GwTransportData&, const SubsurfaceState&, const SubsurfaceTransportState&,

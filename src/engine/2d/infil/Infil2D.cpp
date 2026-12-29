@@ -27,6 +27,7 @@
  */
 
 #include "Infil2D.hpp"
+#include "../../hydrology/InfiltrationKernels.hpp"
 
 #include "../data/MeshData.hpp"
 #include "../data/SurfaceStateData.hpp"
@@ -451,6 +452,7 @@ void Infil2D::updateRates(const MeshData& mesh, SurfaceStateData& state, double 
     } else
         for (std::size_t i = 0; i < n; ++i)
             update_cell(i);
+    ++state.infil_epoch;
 }
 
 void Infil2D::commitApplied(const std::vector<double>& applied, const std::vector<double>& offered,
@@ -479,6 +481,13 @@ void Infil2D::commitApplied(const std::vector<double>& applied, const std::vecto
     } else
         for (std::size_t i = 0; i < n; ++i)
             commit_cell(i);
+}
+
+void Infil2D::exportHistory(InfiltrationHistory& out) const {
+    bank_.exportHistory(out);
+    for (std::size_t i = 0; i < out.method.size(); ++i)
+        if (i >= resolved_.size() || !resolved_[i].has_method)
+            out.method[i] = -1;
 }
 
 void Infil2D::reset() {

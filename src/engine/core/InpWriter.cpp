@@ -60,6 +60,7 @@
 #include "core/FileIO.hpp" // issue #7: UTF-8 paths on Windows
 #include "Constants.hpp"
 #include "NodeCoupling2D.hpp"
+#include "Rainfall2D.hpp"
 #include "PathResolver.hpp"
 #include "SimulationContext.hpp"
 #include "../data/StorageGeometry.hpp"
@@ -67,6 +68,7 @@
 #include "FvOptionRows.hpp"
 #include "UnitConversion.hpp"
 #include "../input/PostParseResolver.hpp"
+#include "../input/InputParseUtils.hpp"
 #include "../input/Tokenizer.hpp"
 
 // 2D model definition (plain define-free data structs; reached at runtime
@@ -299,6 +301,7 @@ static const std::unordered_map<int, const char*> CURVE_TYPE_LABEL = {
     {static_cast<int>(TableType::CURVE_PUMP3), "PUMP3"},
     {static_cast<int>(TableType::CURVE_PUMP4), "PUMP4"},
     {static_cast<int>(TableType::CURVE_PUMP5), "PUMP5"},
+    {static_cast<int>(TableType::CURVE_XPOLYGON), "XPOLYGON"},
 };
 
 /**
@@ -435,7 +438,7 @@ static const char* sspN(const SimulationContext& c, size_t u) {
 /**
  * @brief Translate a cross-section ordinal to its INP token.
  *
- * @param[in] s Cross-section ordinal; accepts 0..25.
+ * @param[in] s Cross-section ordinal; accepts 0..XsectShape::POLYGON.
  * @return Static canonical token, otherwise CIRCULAR fallback; never free.
  */
 static const char* xsName(int s) {
@@ -446,8 +449,12 @@ static const char* xsName(int s) {
         "HORSESHOE",    "GOTHIC",          "CATENARY",    "SEMIELLIPTICAL",  "BASKETHANDLE",
         "SEMICIRCULAR", "RECT_TRIANGULAR", "RECT_ROUND",  "HORIZ_ELLIPSE",   "VERT_ELLIPSE",
         "ARCH",         "IRREGULAR",       "CUSTOM",      "FORCE_MAIN",      "STREET",
-        "DUMMY"};
-    return (s >= 0 && s <= 25) ? n[s] : "CIRCULAR";
+        "DUMMY",        "POLYGON"};
+    constexpr int kLast = static_cast<int>(XsectShape::POLYGON);
+    static_assert(
+        sizeof(n) / sizeof(n[0]) == kLast + 1,
+        "xsName must name every XsectShape; a new shape would otherwise save as CIRCULAR");
+    return (s >= 0 && s <= kLast) ? n[s] : "CIRCULAR";
 }
 /**
  * @brief Translate an outfall type to its INP token.
@@ -1255,9 +1262,10 @@ static bool copyContainerInputs(SimulationContext& ctx, const std::string& path,
 /**
  * @brief Serialize 2D options and publish the current external mesh when configured.
  *
- * No-op without mesh/options or any mesh/reference. Inline mode writes geometry to f; external mode
- * emits FILE and writes loaded current mesh via AtomicOutputFile, preserving a referenced unloaded
- * mesh. Publishing sidecar is an individual atomic replace, not coordinated with main INP commit.
+ * No-op without options; without a mesh it writes the options alone. Inline mode writes geometry
+ * to f; external mode emits FILE and writes loaded current mesh via AtomicOutputFile, preserving a
+ * referenced unloaded mesh.
+ * Publishing sidecar is an individual atomic replace, not coordinated with main INP commit.
  * Main stream errors are checked by caller; exceptions can propagate.
  *
  * @param[in,out] f Borrowed non-NULL writable FILE stream; caller owns flush/error checks/close and
@@ -1275,12 +1283,12 @@ static bool write2DSections(FILE* f, const SimulationContext& ctx, const std::st
                             bool force_abs_paths, std::vector<std::string>* warnings,
                             const InpWriteOptions& opts) {
     const auto& tio = ctx.twod_io;
-    if (!tio.mesh || !tio.options)
+    if (!tio.options)
         return true;
-    const auto& mesh = *tio.mesh;
     const auto& o = *tio.options;
 
-    const bool has_mesh = mesh.n_vertices() > 0 && mesh.n_triangles() > 0;
+    // An engine built without the 2D module attaches options but no mesh (#318).
+    const bool has_mesh = tio.mesh && tio.mesh->n_vertices() > 0 && tio.mesh->n_triangles() > 0;
     const bool external = !opts.inline_mesh && !o.mesh_file.empty();
 
     // ---- [2D_OPTIONS] -----------------------------------------------------
@@ -1334,10 +1342,47 @@ static bool write2DSections(FILE* f, const SimulationContext& ctx, const std::st
         std::fprintf(f, "%-22s %.17g\n", "EDDY_VISCOSITY_BACKGROUND", o.eddy_viscosity_background);
     if (o.turbulence == twoD::Turbulence2D::MIXING_LENGTH || o.mixing_length_coefficient != 0.5)
         std::fprintf(f, "%-22s %.17g\n", "MIXING_LENGTH_COEFFICIENT", o.mixing_length_coefficient);
+    // WIND_STRESS (Chapter 9, section 9.2.5): written only when on, every key then, so a
+    // saved model reopens with the same wind.
+    if (o.wind_stress) {
+        std::fprintf(f, "%-22s %s\n", "WIND_STRESS", "YES");
+        if (!o.wind_speed_series.empty())
+            std::fprintf(f, "%-22s %s\n", "WIND_SPEED_SERIES", o.wind_speed_series.c_str());
+        if (!o.wind_direction_series.empty())
+            std::fprintf(f, "%-22s %s\n", "WIND_DIRECTION_SERIES", o.wind_direction_series.c_str());
+        std::fprintf(f, "%-22s %s\n", "WIND_SPEED_UNITS", o.wind_speed_units.c_str());
+        std::fprintf(f, "%-22s %s\n", "WIND_DRAG",
+                     o.wind_drag == twoD::WindDrag2D::CONSTANT ? "CONSTANT" : "WU1982");
+        std::fprintf(f, "%-22s %.17g\n", "WIND_CD", o.wind_cd);
+        std::fprintf(f, "%-22s %.17g\n", "WIND_CD_MAX", o.wind_cd_max);
+        std::fprintf(f, "%-22s %.17g\n", "WIND_MIN_DEPTH", o.wind_min_depth);
+        std::fprintf(f, "%-22s %.17g\n", "WIND_AIR_DENSITY", o.wind_air_density);
+        std::fprintf(f, "%-22s %.17g\n", "WIND_WATER_DENSITY", o.wind_water_density);
+    }
     if (o.reconstruction_order != 1)
         std::fprintf(f, "%-22s %d\n", "RECONSTRUCTION_ORDER", o.reconstruction_order);
-    if (o.order2_time_scheme != 0)
-        std::fprintf(f, "%-22s %s\n", "ORDER2_TIME_SCHEME", "HANCOCK");
+    // Every order-2 model names its scheme: the default changed to HANCOCK, so a written deck
+    // keeps its meaning across engine versions.
+    if (o.reconstruction_order == 2)
+        std::fprintf(f, "%-22s %s\n", "ORDER2_TIME_SCHEME",
+                     o.order2_time_scheme != 0 ? "HANCOCK" : "RK2");
+    // YES is the default (2026-12-16); a model that keeps the global tail names it.
+    if (o.lts_window_align == 0)
+        std::fprintf(f, "%-22s %s\n", "LTS_WINDOW_ALIGN", "NO");
+    if (o.flux_precision != 0)
+        std::fprintf(f, "%-22s %s\n", "FLUX_PRECISION", "SINGLE");
+    if (o.amr != 0)
+        std::fprintf(f, "%-22s %s\n", "AMR", "DYNAMIC");
+    if (o.amr_terrain_tol != 0.05)
+        std::fprintf(f, "%-22s %.17g\n", "AMR_TERRAIN_TOL", o.amr_terrain_tol);
+    if (o.amr_terrain_ratio != 0.25)
+        std::fprintf(f, "%-22s %.17g\n", "AMR_TERRAIN_RATIO", o.amr_terrain_ratio);
+    if (o.amr_surface_tol != 0.002)
+        std::fprintf(f, "%-22s %.17g\n", "AMR_SURFACE_TOL", o.amr_surface_tol);
+    if (o.amr_interval != 1)
+        std::fprintf(f, "%-22s %d\n", "AMR_INTERVAL", o.amr_interval);
+    if (o.amr_min_level != 0)
+        std::fprintf(f, "%-22s %d\n", "AMR_MIN_LEVEL", o.amr_min_level);
     if (o.front_rebuild >= 0)
         std::fprintf(f, "%-22s %s\n", "FRONT_REBUILD", o.front_rebuild ? "YES" : "NO");
     if (o.lazy_source_landing != 0)
@@ -1637,6 +1682,14 @@ static void emit2DMeshSections(FILE* f, const SimulationContext& ctx) {
                 std::fprintf(f, " %s", mesh.tri_tag[t].c_str());
             std::fprintf(f, "\n");
         }
+    }
+
+    // ---- [2D_REFINEMENT] ------------------------------------------------------
+    // The refinement tree behind the triangles (AMR A2'); only a mesh that holds one
+    // writes it, so every other file is byte-identical to before.
+    if (mesh.has_refinement()) {
+        std::fputs("\n", f);
+        std::fputs(twoD::format2DRefinementSection(mesh.refine_base, mesh.refine_split).c_str(), f);
     }
 
     // ---- [2D_INITIAL_VELOCITY] ------------------------------------------------
@@ -2186,15 +2239,10 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
     const bool force_abs_paths = ctx.options.write_absolute_paths;
 
     sec(f, "TITLE");
-    std::fprintf(f, ";;Project Title/Notes\n");
-    // Skip any re-parsed copies of the section-header comment so repeated
-    // load/save cycles don't accumulate duplicate ";;Project Title/Notes"
-    // lines in the [TITLE] block.
-    for (const auto& line : ctx.title_notes) {
-        if (line == ";;Project Title/Notes")
-            continue;
+    // The lines as the model holds them, comments included: a header of the writer's own would come
+    // back as a title line of a model that had none.
+    for (const auto& line : ctx.title_notes)
         std::fprintf(f, "%s\n", line.c_str());
-    }
 
     // [OPTIONS] — writes every option unconditionally, matching legacy SWMM GUI
     // ExportOptions() structure: core group, ignore group, date/time group,
@@ -2358,6 +2406,13 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
             std::fprintf(f, "%-20s %.17g\n", "UF_K3", o.uf_k3);
             if (o.report_signed_heads) // issue #156 O-6: non-default only
                 std::fprintf(f, "%-20s %s\n", "REPORT_SIGNED_HEADS", "YES");
+            // Non-default only, so a LEGACY model saves exactly as models did before
+            // the option existed (issue #259).
+            if (o.xsect_geometry == XsectGeometryMode::EXACT)
+                std::fprintf(f, "%-20s %s\n", "XSECT_GEOMETRY", "EXACT");
+        } else if (o.xsect_geometry == XsectGeometryMode::EXACT) {
+            note("[OPTIONS] XSECT_GEOMETRY EXACT left out (SWMM 5.x profile): circular conduits "
+                 "use the legacy tables");
         }
         std::fprintf(f, "%-20s %.17g\n", "VARIABLE_STEP", o.variable_step);
         std::fprintf(f, "%-20s %.17g\n", "LENGTHENING_STEP", o.lengthening_step);
@@ -2384,6 +2439,11 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
             std::fprintf(f, "%-20s %s\n", "NODE_CONTINUITY", "SEMI_IMPLICIT");
         if (o.anderson_accel && !swmm5)
             std::fprintf(f, "%-20s %s\n", "ANDERSON_ACCEL", "YES");
+        if (o.record_modulated_controls && !swmm5)
+            std::fprintf(f, "%-20s %s\n", "RECORD_MODULATED_CONTROLS", "YES");
+        if (o.modulated_control_tolerance != 0.001 && !swmm5)
+            std::fprintf(f, "%-20s %.17g\n", "MODULATED_CONTROL_TOLERANCE",
+                         o.modulated_control_tolerance);
         // VIRTUAL_JUNCTION_MOMENTUM is not emitted: FULL is retired (see
         // SimulationOptions.hpp) and virtual_junction_momentum is now always 0,
         // so writing the key could only ever re-emit the retired value.
@@ -2429,7 +2489,11 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
             put("WIND_FUNC_COEFF_B", o.wind_func_coeff_b, defaults.wind_func_coeff_b);
             put("PRESSURE_RATIO", o.pressure_ratio, defaults.pressure_ratio);
         }
-        for (const auto& kv : o.ext_options) {
+        // In key order: ext_options is a hash map, whose own order differs from one load of a
+        // model to the next, so two saves of one model would differ.
+        const std::map<std::string, std::string> ext_sorted(o.ext_options.begin(),
+                                                            o.ext_options.end());
+        for (const auto& kv : ext_sorted) {
             // "GWF:<subcatch>:<type>" entries are the parsed [GWF] section, not real
             // options — they are re-emitted by the [GWF] writer. Round-tripping them
             // through here corrupts them: handle_options() uppercases the key and
@@ -2490,8 +2554,9 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
     // [TEMPERATURE]
     {
         const auto& opts = ctx.options;
-        bool has_temp = (opts.temp_source > 0 || opts.wind_type > 0 || opts.snow_divt != 34.0 ||
-                         opts.snow_lat != 0.0 || opts.snow_dtlong != 0.0);
+        bool has_temp =
+            (opts.temp_source > 0 || opts.wind_type > 0 || opts.snow_divt != 34.0 ||
+             opts.snow_lat != SimulationOptions::kDefaultSnowLat || opts.snow_dtlong != 0.0);
         for (int i = 0; i < 10 && !has_temp; ++i)
             if (opts.adc_imperv[i] != 1.0 || opts.adc_perv[i] != 1.0)
                 has_temp = true;
@@ -2862,12 +2927,14 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                 // Neither a resolved series index nor a file path. Dropping the row
                 // entirely would delete the gage while [SUBCATCHMENTS] still names it,
                 // which fails reload with a fatal ERR_NAME (209) on the subcatchment.
-                // Emit the retained series name (or the '*' placeholder, which the gage
-                // resolver tolerates) so the gage definition always survives.
+                // Emit the retained series name (or the '*' placeholder) so the gage
+                // definition always survives. Reading it back is ERROR 209 until the gage
+                // has a series, as in legacy (benchmarks #10).
                 const std::string& tsn = ctx.gages.ts_name[u];
                 if (tsn.empty() && warnings)
                     warnings->push_back("[RAINGAGES] gage \"" + ctx.gage_names.name_of(j) +
-                                        "\": no rainfall source set; wrote 'TIMESERIES *'");
+                                        "\": no rainfall source set; wrote 'TIMESERIES *', "
+                                        "which does not open until one is (ERROR 209)");
                 std::fprintf(f, "%-16s %-12s %-8s     %.17g     TIMESERIES %s",
                              ctx.gage_names.name_of(j).c_str(), fmt, gsb, ctx.gages.snow_factor[u],
                              tsn.empty() ? "*" : tsn.c_str());
@@ -3567,16 +3634,16 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
             const bool has_route = (oroute >= 0 && oroute < ctx.n_subcatches());
             // Legacy reads the two trailing columns with EXACT token-count equality:
             // `ntoks == n` assigns the flap gate, `ntoks == n+1` assigns RouteTo
-            // (node.c outfall_readParams). Writing both therefore makes legacy skip
-            // the gate entirely and default it to NO — the combination simply cannot
-            // be expressed in the legacy grammar. We still write both, because our own
-            // reader takes them, but say so rather than losing it silently.
+            // (node.c outfall_readParams), and so does handle_outfalls: a row with
+            // both has no gate. The combination cannot be expressed in the grammar.
+            // Both columns are still written, as authored, and the writer says the
+            // gate is lost rather than losing it silently.
             if (oflap && has_route && warnings)
                 warnings->push_back(
                     "[OUTFALLS] node \"" + ctx.node_names.name_of(j) +
                     "\": a flap gate together with a Route To subcatchment cannot be "
-                    "expressed in SWMM 5.x — a legacy engine reading this file will "
-                    "ignore the flap gate.");
+                    "expressed in an input file — SWMM 5.x and OpenSWMM reading this "
+                    "file ignore the flap gate.");
             std::fprintf(f, "%-16s %.17g %-12s", ctx.node_names.name_of(j).c_str(),
                          ctx.nodes.invert_elev[u], ofName(otype));
             if (stage[0] != '\0')
@@ -3996,6 +4063,33 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                              ctx.links.pump_curve_name[u].c_str(), 0.0, 0.0, xbarrels);
                 continue;
             }
+            // POLYGON: "Link POLYGON Scale Open 0 0 Barrels Curve". Geom1 is the
+            // scale (the parser reads 0 as 1), Geom2 the open flag, and the
+            // XPOLYGON curve NAME follows Barrels (LinksHandler reads tok[7]).
+            // y_full/w_max are derived from the compiled boundary, so the
+            // generic numeric row below would write them as if they were
+            // Geom1/Geom2 and the file would reopen as a different section.
+            if (ctx.links.xsect_shape[u] == XsectShape::POLYGON) {
+                const double scale =
+                    (ctx.links.xsect_geom1[u] > 0.0) ? ctx.links.xsect_geom1[u] : 1.0;
+                const int open_flag = (ctx.links.xsect_geom2[u] != 0.0) ? 1 : 0;
+                // A boundary installed through the API names no curve: the
+                // [CURVES] section writes it as <link>_XSECT.
+                const int ci = ctx.links.xsect_cheb_idx[u];
+                std::string curve = ctx.links.pump_curve_name[u];
+                if (curve.empty() && ci >= 0 &&
+                    static_cast<size_t>(ci) < ctx.cheb_boundaries.size())
+                    curve = ctx.link_names.name_of(j) + "_XSECT";
+                if (warnings && curve.empty())
+                    warnings->push_back("[XSECTIONS] link \"" + ctx.link_names.name_of(j) +
+                                        "\": POLYGON section has neither an XPOLYGON curve nor a "
+                                        "compiled boundary; the written row cannot be read back");
+                std::fprintf(f, "%-16s %-16s %.17g %d %.17g %.17g %8d %s\n",
+                             ctx.link_names.name_of(j).c_str(),
+                             xsName(static_cast<int>(ctx.links.xsect_shape[u])), scale, open_flag,
+                             0.0, 0.0, xbarrels, curve.c_str());
+                continue;
+            }
             double g1, g2, g3, g4;
             if (ctx.links.xsect_geom1[u] != 0.0) {
                 g1 = ctx.links.xsect_geom1[u];
@@ -4276,6 +4370,13 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
         // STATS_COUNT (#41): ALL is the default and needs no row; 5.x rejects the key.
         if (ctx.options.rpt_stats_count > 0 && !swmm5)
             std::fprintf(f, "%-20s %d\n", "STATS_COUNT", ctx.options.rpt_stats_count);
+        if (!swmm5) // v6-only key; 5.x rejects it
+            for (const auto& [family, names] : ctx.options.rpt_series) {
+                if (names.empty())
+                    std::fprintf(f, "%-20s %-12s %s\n", "SERIES", family.c_str(), "ALL");
+                for (const auto& n : names)
+                    std::fprintf(f, "%-20s %-12s %s\n", "SERIES", family.c_str(), n.c_str());
+            }
         if (ctx.options.rpt_subcatchments == 0)
             std::fprintf(f, "%-20s %s\n", "SUBCATCHMENTS", "NONE");
         else if (ctx.options.rpt_subcatchments == 1)
@@ -4629,12 +4730,20 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                      "----------", "----------", "----------------");
         for (int j = 0; j < ctx.ext_inflows.count(); ++j) {
             auto u = static_cast<size_t>(j);
+            // The type as the run reads it (Inflow.cpp): a FLOW row is FLOW, any other row MASS
+            // or else CONCEN. swmm_ext_inflow_add stores FLOW when given no type, which a
+            // pollutant row may not be (legacy ERROR 205), and an empty type would shift the row.
+            const std::string& cons = ctx.ext_inflows.constituent[u];
+            const char* type =
+                ctx.pollutant_names.find(cons) < 0 && input::legacy_match(cons, "FLOW") ? "FLOW"
+                : input::Tokenizer::to_upper(ctx.ext_inflows.inflow_type[u]) == "MASS"  ? "MASS"
+                                                                                        : "CONCEN";
             std::fprintf(
                 f, "%-16s %-16s %-16s %-16s %.17g %.17g %.17g %-16s\n",
-                nN(ctx, ctx.ext_inflows.node_idx[u]), ctx.ext_inflows.constituent[u].c_str(),
+                nN(ctx, ctx.ext_inflows.node_idx[u]), cons.c_str(),
                 ctx.ext_inflows.ts_name[u].empty() ? "\"\"" : ctx.ext_inflows.ts_name[u].c_str(),
-                ctx.ext_inflows.inflow_type[u].c_str(), ctx.ext_inflows.m_factor[u],
-                ctx.ext_inflows.s_factor[u], ctx.ext_inflows.baseline[u],
+                type, ctx.ext_inflows.m_factor[u], ctx.ext_inflows.s_factor[u],
+                ctx.ext_inflows.baseline[u],
                 ctx.ext_inflows.pattern_name[u].empty() ? ""
                                                         : ctx.ext_inflows.pattern_name[u].c_str());
         }
@@ -4827,7 +4936,19 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
 
     // [CURVES]
     {
-        bool has = false;
+        // A POLYGON link whose boundary was installed through the API names no
+        // curve. The file gets one, <link>_XSECT, in display length units so
+        // the scale 1 of its [XSECTIONS] row reads it back as written.
+        std::vector<int> anonymous_polygons;
+        for (int j = 0; j < ctx.n_links(); ++j) {
+            const auto u = static_cast<size_t>(j);
+            const int ci = ctx.links.xsect_cheb_idx[u];
+            if (ctx.links.xsect_shape[u] == XsectShape::POLYGON &&
+                ctx.links.pump_curve_name[u].empty() && ci >= 0 &&
+                static_cast<size_t>(ci) < ctx.cheb_boundaries.size())
+                anonymous_polygons.push_back(j);
+        }
+        bool has = !anonymous_polygons.empty();
         for (const auto& t : ctx.tables.tables)
             if (t.type != TableType::TIMESERIES) {
                 has = true;
@@ -4863,9 +4984,46 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                 // Full precision on the ordinates: a storage or pump curve IS the node's
                 // geometry or the pump's operating point, and the former fixed-decimal format rounded both
                 // on every save.
-                for (size_t k = 0; k < tb.x.size(); ++k)
-                    std::fprintf(f, "%-16s %-12s %.17g %.17g\n", tN(ctx, t), (k == 0 ? lbl : ""),
-                                 tb.x[k], tb.y[k]);
+                // An XPOLYGON curve with any arc writes every vertex as an
+                // (X, Y, Bulge) triple: the parser fixes the column count from
+                // the first row, so pairs and triples cannot be mixed.
+                bool with_bulge = false;
+                if (tb.type == TableType::CURVE_XPOLYGON)
+                    for (size_t k = 0; k < tb.bulge.size() && k < tb.x.size(); ++k)
+                        if (tb.bulge[k] != 0.0)
+                            with_bulge = true;
+                for (size_t k = 0; k < tb.x.size(); ++k) {
+                    if (with_bulge)
+                        std::fprintf(f, "%-16s %-12s %.17g %.17g %.17g\n", tN(ctx, t),
+                                     (k == 0 ? lbl : ""), tb.x[k], tb.y[k],
+                                     (k < tb.bulge.size() ? tb.bulge[k] : 0.0));
+                    else
+                        std::fprintf(f, "%-16s %-12s %.17g %.17g\n", tN(ctx, t),
+                                     (k == 0 ? lbl : ""), tb.x[k], tb.y[k]);
+                }
+            }
+            // The compiled chain is in feet, already counter-clockwise with
+            // its lowest point at 0; an arc's bulge is tan(sweep / 4).
+            const double len = ucf::Ucf[ucf::LENGTH][static_cast<size_t>(
+                ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units)))];
+            for (int j : anonymous_polygons) {
+                const auto& elems = ctx.cheb_boundaries[static_cast<size_t>(
+                    ctx.links.xsect_cheb_idx[static_cast<size_t>(j)])];
+                bool with_bulge = false;
+                for (const auto& e : elems)
+                    if (e.radius != 0.0)
+                        with_bulge = true;
+                const std::string name = ctx.link_names.name_of(j) + "_XSECT";
+                for (size_t k = 0; k < elems.size(); ++k) {
+                    const auto& e = elems[k];
+                    if (with_bulge)
+                        std::fprintf(f, "%-16s %-12s %.17g %.17g %.17g\n", name.c_str(),
+                                     (k == 0 ? "XPOLYGON" : ""), e.x0 * len, e.y0 * len,
+                                     (e.radius != 0.0 ? std::tan(0.25 * (e.a1 - e.a0)) : 0.0));
+                    else
+                        std::fprintf(f, "%-16s %-12s %.17g %.17g\n", name.c_str(),
+                                     (k == 0 ? "XPOLYGON" : ""), e.x0 * len, e.y0 * len);
+                }
             }
         }
     }
@@ -4889,10 +5047,20 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                 has_polys = true;
                 break;
             }
+        // A storage node's footprint (a node converted from a storage keeps its own unwritten).
+        const auto& fx = ctx.spatial.storage_polygon_x;
+        const auto& fy = ctx.spatial.storage_polygon_y;
+        auto has_footprint = [&](int j) {
+            const auto u = static_cast<size_t>(j);
+            return u < fx.size() && !fx[u].empty() && ctx.nodes.type[u] == NodeType::STORAGE;
+        };
+        bool has_footprints = false;
+        for (int j = 0; j < ctx.n_nodes() && !has_footprints; ++j)
+            has_footprints = has_footprint(j);
         const bool has_gages = !ctx.spatial.gage_x.empty();
-        const bool has_spatial = has_nodes || has_verts || has_polys || has_gages ||
-                                 ctx.spatial.map_x2 != 0.0 || ctx.spatial.map_y2 != 0.0 ||
-                                 !ctx.spatial.map_units.empty();
+        const bool has_spatial = has_nodes || has_verts || has_polys || has_footprints ||
+                                 has_gages || ctx.spatial.map_x2 != 0.0 ||
+                                 ctx.spatial.map_y2 != 0.0 || !ctx.spatial.map_units.empty();
 
         if (has_spatial) {
             // [MAP] first — legacy writes this before coordinates
@@ -4903,7 +5071,8 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
             // written in the legacy GUI's mixed case too, mapped from the parser's
             // uppercase canonical — writing the canonical directly made the second
             // save differ from the first ("None" → "NONE"), the gen2→gen3 drift the
-            // H6b save check caught. Always written; defaults to "None".
+            // H6b save check caught. Written only when the model has units: "None" would come
+            // back as NONE for a model that had none.
             const std::string& mu = ctx.spatial.map_units;
             const char* map_units = "None";
             if (mu == "FEET")
@@ -4914,7 +5083,8 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                 map_units = "Degrees";
             else if (!mu.empty() && mu != "NONE")
                 map_units = mu.c_str();
-            std::fprintf(f, "Units      %s\n", map_units);
+            if (!mu.empty())
+                std::fprintf(f, "Units      %s\n", map_units);
         }
 
         // [COORDINATES] — all nodes (junctions, outfalls, dividers, storage)
@@ -4950,12 +5120,12 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
             }
         }
 
-        // [Polygons] — subcatchment boundary polygons.
+        // [Polygons] — subcatchment boundary polygons, then storage footprints under their own
+        // header, as the EPA SWMM 5.2.4 GUI writes them (Uexport.pas).
         // Mixed-case tag matches legacy SWMM GUI (readers are case-insensitive).
-        // Legacy also appends storage-node polygons under the same section tag;
-        // storage polygon data is not yet modelled in SpatialFrame.
-        if (has_polys) {
+        if (has_polys || has_footprints)
             std::fprintf(f, "\n[Polygons]\n");
+        if (has_polys) {
             std::fprintf(f, ";;%-14s %-18s %-18s\n", "Subcatchment", "X-Coord", "Y-Coord");
             std::fprintf(f, ";;%-14s %-18s %-18s\n", "--------------", "------------------",
                          "------------------");
@@ -4968,6 +5138,21 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                 for (size_t k = 0; k < px.size(); ++k)
                     std::fprintf(f, "%-16s %.17g %.17g\n", ctx.subcatch_names.name_of(j).c_str(),
                                  px[k], py[k]);
+            }
+        }
+        if (has_footprints) {
+            if (has_polys)
+                std::fprintf(f, "\n");
+            std::fprintf(f, ";;%-14s %-18s %-18s\n", "Storage Node", "X-Coord", "Y-Coord");
+            std::fprintf(f, ";;%-14s %-18s %-18s\n", "--------------", "------------------",
+                         "------------------");
+            for (int j = 0; j < ctx.n_nodes(); ++j) {
+                if (!has_footprint(j))
+                    continue;
+                const auto u = static_cast<size_t>(j);
+                for (size_t k = 0; k < fx[u].size(); ++k)
+                    std::fprintf(f, "%-16s %.17g %.17g\n", ctx.node_names.name_of(j).c_str(),
+                                 fx[u][k], fy[u][k]);
             }
         }
 
@@ -5330,8 +5515,8 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
         }
     }
 
-    // [2D_*] — 2D surface-routing model definition (no-op for 1D models
-    // and for engine builds without the 2D module).
+    // [2D_*] — 2D surface-routing model definition: [2D_OPTIONS] in every
+    // engine build (#318), plus the mesh sections when the model has a mesh.
     // Do not publish a sidecar after an already-detected main stream failure.
     // The outputs still need coordinated publication/rollback at project level.
     if (std::ferror(f) || std::fflush(f) != 0) {
@@ -5350,6 +5535,17 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
             std::fprintf(f, ";;%-14s %-8s %s\n", "Node", "Type", "KEY=VALUE ...");
             for (int r = 0; r < ctx.node_coupling_2d.count(); ++r)
                 std::fprintf(f, "%s\n", nodecoupling2d::formatRow(ctx, r).c_str());
+        }
+    }
+    // [2D_RAINFALL] — names gages, so it stays in the main file when the mesh is external.
+    if (!ctx.rainfall_2d.empty()) {
+        if (swmm5) {
+            note("SWMM 5 export omits [2D_RAINFALL]");
+        } else {
+            sec(f, "2D_RAINFALL");
+            std::fprintf(f, ";;%-14s %-16s %s\n", "Tag", "Gage", "Factor");
+            for (int r = 0; r < static_cast<int>(ctx.rainfall_2d.size()); ++r)
+                std::fprintf(f, "%s\n", rainfall2d::formatRow(ctx, r).c_str());
         }
     }
     if (!swmm5 && !write2DSections(f, ctx, dst_dir, force_abs_paths, warnings, opts))

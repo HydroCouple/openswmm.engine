@@ -9,9 +9,8 @@ compared with where the shared tier ladder would put them:
   (GwClock::select, src/engine/2d/subsurface/GwClock.cpp:39-72);
 * absolute deadlines on a 2^k x GW_BASE_STEP grid from the epoch
   (GwClock::next, :74-94; GwClock::period, :31-33);
-* after a firing, the rung re-selected from the new limits, loosened only
-  when the deadline is shared with the slower rung (GwClock::event,
-  :186-213);
+* after a firing, the rung re-selected from the new limits; a cell fired
+  before its deadline is not loosened (GwClock::event);
 * coarse cells collected at the producer check that reaches their
   deadline, stiff cells (negative rungs) subcycled at their own deadlines
   (GwClock::check, :216-270);
@@ -114,10 +113,8 @@ def simulate():
         s["last"] = t
         fired[c].append(t)
         k = select(CELLS[c], max(BASE, s["acc"]))
-        if k > s["rung"]:
-            grid = round(s["due"] / period(k)) * period(k)
-            if s["due"] > t or grid != s["due"]:
-                k = s["rung"]
+        if k > s["rung"] and s["due"] > t:
+            k = s["rung"]
         s["rung"] = k
         s["due"] = next_due(t, k)
         if c == "C":

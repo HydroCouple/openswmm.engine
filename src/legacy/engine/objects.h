@@ -152,7 +152,6 @@ typedef struct {
     int pastInterval;                 // seconds since pastRain last updated
     int coGage;                       // index of gage with same rain timeseries
     int isUsed;                       // TRUE if gage used by any subcatchment
-    int isCurrent;                    // TRUE if gage's rainfall is current
     double scaleFactor;               // rainfall scaling factor added in Build 5.3.0
 } TGage;
 
@@ -507,6 +506,7 @@ typedef struct {
     int inlet;                  // is an inlet BYPASS or CAPTURE node
     char updated;               // true if state has been updated
     char linkAboveFull;         // a link's opening rises above fullDepth (storage, WARN14)
+    char openCrown;             // DW junction an open channel joins: holds water above its crown
     double crownElev;           // top of highest flowing closed conduit (ft)
     double inflow;              // total inflow (cfs)
     double outflow;             // total outflow (cfs)

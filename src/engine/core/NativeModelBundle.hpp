@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "AtomicOutputFile.hpp"
+#include "ContainerFolder.hpp"
 #include "FileIO.hpp"
 #include "SimulationContext.hpp"
 #include "../plugins/ProcessComponentRegistry.hpp"
@@ -42,7 +43,7 @@ inline void restoreConfigurations(SimulationContext& ctx,
         return;
     auto folder = io::utf8_path(ctx.inp_file_path);
     folder += ".resources";
-    folder /= "components";
+    folder = container_folder::unpackInto(ctx, folder) / "components";
     std::filesystem::create_directories(folder);
     int index = 0;
     for (auto& component : ctx.process_component_specs) {
@@ -56,7 +57,11 @@ inline void restoreConfigurations(SimulationContext& ctx,
                 found->second.size() ||
             !file.commit())
             throw std::runtime_error("Cannot restore component configuration: " + file.error());
-        component.config_path = component.resolved_config_path = io::path_utf8(path);
+        // The authored config= token stays, so a container stores the same [PROCESS_COMPONENTS]
+        // text whatever its own file name; the restored copy is where the configuration is read.
+        component.resolved_config_path = io::path_utf8(path);
+        if (component.config_path.empty())
+            component.config_path = component.resolved_config_path;
     }
 }
 }

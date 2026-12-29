@@ -20,6 +20,7 @@ class CompletedSourceArchive;
 
 namespace openswmm {
 struct SimulationContext;
+struct InfiltrationHistory;
 }
 namespace openswmm::surface {
 
@@ -132,6 +133,11 @@ public:
      * water, so the kernel takes min(capacity, supply) and lands on the applied depth; the
      * snapshot is consumed. */
     double commitApplied(int e, double applied_m, double dt, Factors factors);
+    /** @brief Copy every bank-owned entry's parameters, history, cumulative metres and snapshot
+     * into plain rows, for a device backend that advances the histories from then on.
+     * @param[out] out Replaced whole; an EXTERNAL entry gets method -1. This bank is unchanged and
+     * no longer current once the backend has advanced its copy. */
+    void exportHistory(InfiltrationHistory& out) const;
     /** @brief Release all method/owner/parameter/history/cumulative entries.
      * Invalidates all element borrows; no external solver/water store is reset. Safe
      * for an empty bank. Call init/setMethod before further indexed rate/owner access. */

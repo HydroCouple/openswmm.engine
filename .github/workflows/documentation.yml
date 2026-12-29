@@ -22,11 +22,12 @@ on:
             'scripts/gen_manual_frontmatter.py', 'scripts/build_manual_figures.py']
   workflow_dispatch:
 
-# Allow only one concurrent deployment.  Do NOT cancel in-progress runs so
-# that production deployments always complete.
+# One run per branch or pull request; a newer commit cancels a pull request's older run. The
+# deploy job alone holds the `pages` group. The whole workflow used to, so a queued deployment
+# from swmm6_rel was dropped by the next pull request run, usually its own.
 concurrency:
-  group: pages
-  cancel-in-progress: false
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Job 0 – Lint the manual sources
@@ -234,6 +235,10 @@ jobs:
           || github.ref == 'refs/heads/swmm6_rel')
     needs: [build_python_docs, build_doxygen_docs]
     runs-on: ubuntu-latest
+    # One deployment at a time, and never cut short.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
@@ -266,9 +271,14 @@ jobs:
       - name: Upload combined site artifact
         uses: actions/upload-pages-artifact@v4
         with:
+          # One name per attempt: a rerun uploads again, and deploy-pages refuses a run
+          # that holds two artifacts of the same name.
+          name: github-pages-${{ github.run_attempt }}
           path: site/
 
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
 

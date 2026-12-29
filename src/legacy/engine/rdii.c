@@ -75,14 +75,25 @@ typedef struct         // Data for a unit hydrograph group
     double area;       // sewered area covered by UH's gage (ft2)
     double rdii;       // rdii flow (in rainfall units)
     DateTime gageDate; // calendar date of rain gage period
+    double gageTime;   // elapsed time at the rain gage period's start (sec)
     DateTime lastDate; // date of last rdii computed
     TUHData uh[3];     // data for each unit hydrograph
 } TUHGroup;
+
+typedef struct       // Rain rate runs recorded for a rain gage
+{                    //----------------------------------------
+    int count;       // number of runs recorded
+    int size;        // allocated length of the run arrays
+    DateTime* start; // start date of each run of equal rate
+    double* rate;    // rain rate of each run (in/hr or mm/hr)
+    DateTime until;  // date the recorded runs reach
+} TGageRuns;
 
 //-----------------------------------------------------------------------------
 // Shared Variables
 //-----------------------------------------------------------------------------
 static TUHGroup* UHGroup;      // processing data for each UH group
+static TGageRuns* GageRuns;    // rain rate runs recorded for each gage
 static int RdiiStep;           // RDII time step (sec)
 static int NumRdiiNodes;       // number of nodes w/ RDII data
 static int* RdiiNodeIndex;     // indexes of nodes w/ RDII data
@@ -131,11 +142,15 @@ static void validateRdii(void);
 static void openRdiiProcessor(void);
 static int allocRdiiMemory(void);
 static int getRainInterval(int i);
+static int getCommonDivisor(int a, int b);
 static int getMaxPeriods(int i, int k);
 static void initGageData(void);
 static void initUnitHydData(void);
 static int openNewRdiiFile(void);
-static void getRainfall(DateTime currentDate);
+static void getRainfall(double elapsedTime);
+static double getChunkRainfall(int g, DateTime start, int rainInterval);
+static void recordGageRuns(int g, DateTime tEnd);
+static void trimGageRuns(void);
 
 static double applyIA(int j, int k, DateTime aDate, double dt, double rainDepth);
 static void updateDryPeriod(int j, int k, double rain, int gageInterval);
@@ -810,7 +825,7 @@ void createRdiiFile() {
             currentDate = StartDateTime + elapsedTime / SECperDAY;
 
             // --- update rainfall at all rain gages
-            getRainfall(currentDate);
+            getRainfall(elapsedTime);
 
             // --- compute convolutions of past rainfall with UH's
             getUnitHydRdii(currentDate);
@@ -875,8 +890,12 @@ void validateRdii() {
                 // --- restriction on time to peak being less than the
                 //     rain gage's recording interval no longer applies
 
-                // --- can't have negative UH parameters
-                if (UnitHyd[j].tPeak[m][k] < 0.0) {
+                // --- can't have negative UH parameters, nor a base time short
+                //     of the peak (K < 0 with R > 0): the triangle is cut off
+                //     on its rising limb and loses -K of the unit volume (#293).
+                //     K = 0 keeps the whole volume and stays accepted.
+                if (UnitHyd[j].tPeak[m][k] < 0.0 ||
+                    (UnitHyd[j].r[m][k] > 0.0 && UnitHyd[j].tBase[m][k] < UnitHyd[j].tPeak[m][k])) {
                     report_writeErrorMsg(ERR_UNITHYD_TIMES, UnitHyd[j].ID);
                 }
 
@@ -914,6 +933,7 @@ void openRdiiProcessor() {
 
     // --- set RDII processing arrays to NULL
     UHGroup = NULL;
+    GageRuns = NULL;
     RdiiNodeIndex = NULL;
     RdiiNodeFlow = NULL;
     TotalRainVol = 0.0;
@@ -977,6 +997,11 @@ int allocRdiiMemory() {
         }
     }
 
+    // --- allocate memory for the rain rate runs recorded for each gage
+    GageRuns = (TGageRuns*)calloc(Nobjects[GAGE], sizeof(TGageRuns));
+    if (!GageRuns && Nobjects[GAGE] > 0)
+        return FALSE;
+
     // --- allocate memory for RDII indexes & inflow at each node w/ RDII data
     RdiiNodeIndex = (int*)calloc(NumRdiiNodes, sizeof(int));
     if (!RdiiNodeIndex)
@@ -998,6 +1023,7 @@ int allocRdiiMemory() {
 int getRainInterval(int i) {
     int ri;    // rainfal processing time interval for the UH group
     int tLimb; // duration of a UH's rising & falling limbs
+    int d;     // divisor of the wet step used as the interval
     int k, m;
 
     // --- begin with UH group time step equal to wet runoff step
@@ -1017,7 +1043,41 @@ int getRainInterval(int i) {
             }
         }
     }
-    return ri;
+
+    // --- shrink the interval to a divisor of the wet step so that whole
+    //     chunks tile every RDII step: chunks that drift against the steps
+    //     are sampled unevenly by the convolution and miss the unit
+    //     hydrograph's volume (issue #279); an interval that already divides
+    //     the wet step is unchanged. The common divisor keeps limb breakpoints
+    //     on chunk edges, but when it is under a quarter of the interval (odd
+    //     limbs: 233 s at a 900 s step gives 1 s, multiplying the chunks to
+    //     convolve) the largest divisor of the wet step not above the interval
+    //     is used instead.
+    d = getCommonDivisor(WetStep, ri);
+    if (4 * d < ri) {
+        for (d = ri; WetStep % d != 0; d--) {
+        }
+    }
+    return d;
+}
+
+//=============================================================================
+
+/**
+ * @brief Finds the greatest common divisor of two positive whole numbers.
+ *
+ * @param[in] a A positive whole number of seconds.
+ * @param[in] b A positive whole number of seconds.
+ * @return The largest whole number of seconds that divides both.
+ */
+int getCommonDivisor(int a, int b) {
+    int r;
+    while (b > 0) {
+        r = a % b;
+        a = b;
+        b = r;
+    }
+    return a;
 }
 
 //=============================================================================
@@ -1108,8 +1168,15 @@ void initUnitHydData() {
 
         // --- initialize gage date to simulation start date
         UHGroup[i].gageDate = StartDateTime;
+        UHGroup[i].gageTime = 0.0;
         UHGroup[i].area = 0.0;
         UHGroup[i].rdii = 0.0;
+    }
+
+    // --- no gage rain rate recorded yet
+    for (i = 0; i < Nobjects[GAGE]; i++) {
+        GageRuns[i].count = 0;
+        GageRuns[i].until = StartDateTime;
     }
 
     // --- assume each UH group is not used
@@ -1168,37 +1235,38 @@ int openNewRdiiFile() {
 /**
  * @brief Determines rainfall at current RDII processing date.
  *
- * @param[in] currentDate Current calendar date/time.
+ * @param[in] elapsedTime Current elapsed time (sec).
  */
-void getRainfall(DateTime currentDate) {
+void getRainfall(double elapsedTime) {
     int j;              // UH group index
     int k;              // UH index
     int g;              // rain gage index
     int i;              // past rainfall index
-    int month;          // month of current date
+    int month;          // month of the rain chunk
     int rainInterval;   // rainfall interval (sec)
     double rainDepth;   // rainfall depth (inches or mm)
     double excessDepth; // excess rainfall depth (inches or mm))
     DateTime gageDate;  // calendar date for rain gage
 
+    // --- forget gage rain rates that no group's next chunk needs
+    trimGageRuns();
+
     // --- examine each UH group
-    month = datetime_monthOfYear(currentDate) - 1;
-    for (g = 0; g < Nobjects[GAGE]; g++)
-        Gage[g].isCurrent = FALSE;
     for (j = 0; j < Nobjects[UNITHYD]; j++) {
-        // --- repeat until gage's date reaches or exceeds current date
+        // --- repeat until gage's time reaches or exceeds current time; whole
+        //     seconds, so that no chunk is taken a step early as when the
+        //     gage's date was compared with StartDateTime + elapsedTime /
+        //     SECperDAY, whose roundings can differ (issue #344)
         g = UnitHyd[j].rainGage;
         rainInterval = UHGroup[j].rainInterval;
-        while (UHGroup[j].gageDate < currentDate) {
-            // --- get rainfall volume over gage's recording interval
-            //     at gage'a current date (in original depth units)
+        while (UHGroup[j].gageTime < elapsedTime) {
+            // --- get the rainfall that fell over the chunk that starts at
+            //     the gage's current date (in original depth units); the
+            //     chunk's month also tags it for the convolution (issue #279)
             gageDate = UHGroup[j].gageDate;
-            Adjust.rainFactor = Adjust.rain[datetime_monthOfYear(gageDate) - 1];
-            if (!Gage[g].isCurrent) {
-                gage_setState(g, gageDate);
-                Gage[g].isCurrent = TRUE;
-            }
-            rainDepth = Gage[g].rainfall * (double)rainInterval / 3600.0;
+            month = datetime_monthOfYear(gageDate) - 1;
+            Adjust.rainFactor = Adjust.rain[month];
+            rainDepth = getChunkRainfall(g, gageDate, rainInterval);
 
             // --- update amount of total rainfall volume (ft3)
             TotalRainVol += rainDepth / UCF(RAINDEPTH) * UHGroup[j].area;
@@ -1223,6 +1291,115 @@ void getRainfall(DateTime currentDate) {
 
             // --- advance rain date by gage recording interval
             UHGroup[j].gageDate = datetime_addSeconds(gageDate, rainInterval);
+            UHGroup[j].gageTime += rainInterval;
+        }
+    }
+}
+
+//=============================================================================
+
+/**
+ * @brief Finds the rainfall that fell over one RDII rain chunk.
+ *
+ * Integrates the gage's recorded rate runs over the chunk, one term per run
+ * in time order, so a chunk inside one run gives rate * rainInterval / 3600.
+ * The rate at the first chunk of an RDII step used to be held for every chunk
+ * of that step, misplacing the rain of a chunk that straddles a gage record
+ * boundary (issue #279).
+ *
+ * @param[in] g Rain gage index.
+ * @param[in] start Chunk start date.
+ * @param[in] rainInterval Chunk length (sec).
+ * @return Rainfall depth over the chunk (inches or mm).
+ */
+double getChunkRainfall(int g, DateTime start, int rainInterval) {
+    TGageRuns* runs = &GageRuns[g];
+    DateTime tEnd = datetime_addSeconds(start, rainInterval);
+    DateTime lo, hi;
+    double depth = 0.0;
+    int i;
+
+    if (runs->until < tEnd)
+        recordGageRuns(g, tEnd);
+    for (i = 0; i < runs->count; i++) {
+        lo = MAX(runs->start[i], start);
+        hi = (i + 1 < runs->count) ? MIN(runs->start[i + 1], tEnd) : tEnd;
+        if (hi > lo)
+            depth += runs->rate[i] * (double)datetime_timeDiff(hi, lo) / 3600.0;
+    }
+    return depth;
+}
+
+//=============================================================================
+
+/**
+ * @brief Records a gage's rain rate runs up to a given date.
+ *
+ * Walks the gage's record forward from where its runs end, adding a run each
+ * time the rate changes. A gage only marches forward and keeps its rate
+ * between records, so every UH group that reads it shares these runs: a
+ * second group asking for an earlier date would zero the rate the first group
+ * reads next (issue #279).
+ *
+ * @param[in] g Rain gage index.
+ * @param[in] tEnd Date to record the runs up to.
+ */
+void recordGageRuns(int g, DateTime tEnd) {
+    TGageRuns* runs = &GageRuns[g];
+    DateTime t = runs->until;
+    DateTime tNext;
+    DateTime* start;
+    double* rate;
+    int n;
+
+    while (t < tEnd) {
+        gage_setState(g, t);
+        tNext = gage_getNextRainDate(g, t);
+        if (tNext <= t || tNext > tEnd)
+            tNext = tEnd;
+        if (runs->count == 0 || Gage[g].rainfall != runs->rate[runs->count - 1]) {
+            if (runs->count == runs->size) {
+                n = 2 * runs->size + 8;
+                start = (DateTime*)realloc(runs->start, n * sizeof(DateTime));
+                if (start)
+                    runs->start = start;
+                rate = (double*)realloc(runs->rate, n * sizeof(double));
+                if (rate)
+                    runs->rate = rate;
+                if (!start || !rate) {
+                    report_writeErrorMsg(ERR_MEMORY, "");
+                    return;
+                }
+                runs->size = n;
+            }
+            runs->start[runs->count] = t;
+            runs->rate[runs->count] = Gage[g].rainfall;
+            runs->count++;
+        }
+        t = tNext;
+    }
+    runs->until = t;
+}
+
+//=============================================================================
+
+/**
+ * @brief Drops the gage rain rate runs that end by every group's next chunk.
+ */
+void trimGageRuns() {
+    DateTime first = UHGroup[0].gageDate;
+    int g, j, k;
+
+    for (j = 1; j < Nobjects[UNITHYD]; j++)
+        first = MIN(first, UHGroup[j].gageDate);
+    for (g = 0; g < Nobjects[GAGE]; g++) {
+        k = 0;
+        while (k + 1 < GageRuns[g].count && GageRuns[g].start[k + 1] <= first)
+            k++;
+        if (k > 0) {
+            GageRuns[g].count -= k;
+            memmove(GageRuns[g].start, GageRuns[g].start + k, GageRuns[g].count * sizeof(DateTime));
+            memmove(GageRuns[g].rate, GageRuns[g].rate + k, GageRuns[g].count * sizeof(double));
         }
     }
 }
@@ -1514,6 +1691,13 @@ void freeRdiiMemory() {
             }
         }
         FREE(UHGroup);
+    }
+    if (GageRuns) {
+        for (i = 0; i < Nobjects[GAGE]; i++) {
+            FREE(GageRuns[i].start);
+            FREE(GageRuns[i].rate);
+        }
+        FREE(GageRuns);
     }
     FREE(RdiiNodeIndex);
     FREE(RdiiNodeFlow);

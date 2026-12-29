@@ -507,8 +507,8 @@ TEST(SideOrificeCrownTransition, PartiallyGatedRectClosedReverseAndFlapGate) {
 }
 
 TEST(SideOrificeCrownTransition, BottomOrificeIsUntouched) {
-    // Verify BOTTOM orifice still uses its unmodified legacy rating curve above and below hCrit,
-    // and keeps exact legacy/v6 parity.
+    // Verify BOTTOM orifice still uses its legacy rating curve above and below hCrit, with the
+    // tailwater counted once (#282), and keeps exact legacy/v6 parity.
     const double D = 2.0;
     const double cd = 0.65;
     const double area = 0.25 * kPi * D * D;
@@ -518,7 +518,7 @@ TEST(SideOrificeCrownTransition, BottomOrificeIsUntouched) {
     const double c_weir = cd * std::sqrt(h_crit) * f_area;
 
     std::vector<ProbeSpec> specs;
-    // Below hCrit (weir regime with Villemonte) and above hCrit (orifice regime)
+    // Below hCrit (weir regime) and above hCrit (orifice regime)
     const std::vector<std::pair<double, double>> cases = {
         {1.0 + 0.5 * h_crit, 1.0}, // submerged weir regime
         {1.0 + 1.5 * h_crit, 1.0}, // submerged orifice regime
@@ -547,10 +547,8 @@ TEST(SideOrificeCrownTransition, BottomOrificeIsUntouched) {
         const double head = (h2 > 0.0) ? (h1 - h2) : h1;
         const double f = std::min(head / h_crit, 1.0);
         double expected = (f < 1.0) ? (c_weir * std::pow(f, 1.5)) : (c_orif * std::sqrt(head));
-        if (f < 1.0 && h2 > 0.0) {
-            const double ratio = h2 / h1;
-            expected *= std::pow(1.0 - std::pow(ratio, 1.5), 0.385);
-        }
+        // Since #282 the tailwater counts once: the head difference carries it, so no Villemonte
+        // factor on top (EPA SWMM 5.2.4 applied both).
         EXPECT_NEAR(eng[i].q, expected, 1e-8 * expected) << "bottom orifice mismatch at " << i;
     }
 }

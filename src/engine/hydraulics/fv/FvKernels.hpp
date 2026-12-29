@@ -66,6 +66,7 @@
 #include "../../core/Constants.hpp"
 #include "FvOptions.hpp"
 #include "NetworkMeshData.hpp"
+#include "../ChebSectionBatch.hpp" // chebAWRofY — the fused closure path
 
 // Portable kernel-function marker — identical convention to
 // 2d/solver/InertialKernels.hpp:45. Host builds get plain `inline`; the GPU
@@ -208,6 +209,32 @@ OPENSWMM_KERNEL_FN double i1OfDepth(const FvGeometry& g, double h, double area_a
 }
 
 /**
+ * @brief Evaluate the whole closure at one depth in a single pass.
+ *
+ * Semantically identical to calling areaOfDepth / widthOfDepth / hydRadOfDepth
+ * / i1OfDepth separately, and asserted bit-identical to them by
+ * `FvClosure.F1_ClosureAllIsBitIdenticalToUnfusedPath_*`.
+ *
+ * @note Kept as the fused facade over the four kernels above after the
+ *       FvClosure rework replaced this branch's own fusion: the solver's hot
+ *       path now calls `closureEval` directly (one panel locate for A, T and
+ *       I₁), so this is the convenience entry point and the invariant the
+ *       acceptance test pins, not a performance path.
+ */
+OPENSWMM_KERNEL_FN void closureAll(const FvGeometry& g, double h, double* a, double* w, double* r,
+                                   double* i1) noexcept {
+    const ClosureEval e = closureEval(g.closure_tbl, h);
+    if (a)
+        *a = e.a;
+    if (w)
+        *w = e.t;
+    if (i1)
+        *i1 = e.i1;
+    if (r)
+        *r = hydRadOfDepth(g, h);
+}
+
+/**
  * @brief Invert aggregate area on the memoryless closure.
  *
  * Polynomial inversion is direct; tabulated inversion uses up to 12 guarded Newton steps on the
@@ -220,6 +247,19 @@ OPENSWMM_KERNEL_FN double i1OfDepth(const FvGeometry& g, double h, double area_a
  * @return Depth in ft from closureDepthOfArea.
  */
 OPENSWMM_KERNEL_FN double depthOfArea(const FvGeometry& g, double a) noexcept {
+    // NOTE (promptperf.md Phase E, carried forward): a COMPILED inverse was
+    // built here and rejected. Seeding from chebYofA and running Newton on the
+    // true areaOfDepth measured 264 s -> 162 s on Bellinge FV EXACT (2 h), but
+    // stopping on a 1e-15*y_full step leaves the iterate short of a true fixed
+    // point and this function's contract is to be the EXACT inverse of
+    // areaOfDepth: worst free-surface drift on a partly-full closed pipe went
+    // 5.6e-5 -> 1.1e-4 ft, and lake-at-rest is the property the whole
+    // well-balanced construction exists to deliver. Tightening to a
+    // machine-precision fixed point is unreachable (areaOfDepth carries ~1e-16
+    // relative noise, so the step jitters at the noise floor) and measured
+    // SLOWER than doing nothing. The bracket is what makes the root reachable
+    // on a noisy function; closureDepthOfArea keeps one. Anyone revisiting
+    // should attack the number of CALLS, not the cost of one.
     return closureDepthOfArea(g.closure_tbl, a);
 }
 
@@ -434,6 +474,33 @@ OPENSWMM_KERNEL_FN FaceFluxT<Real> riemannFlux(const FaceStateT<Real>& L,
         out.sstar = (a_hll > Real(kDryArea)) ? out.mass / a_hll : Real(0.0);
     }
     return out;
+}
+
+/**
+ * @brief Give a node's own-head ghost the interior side's discharge where the inherited velocity
+ *     would carry it supercritically into the node at the node's greater depth.
+ *
+ * The ghost takes the node's depth and the interior cell's velocity. Beside a thin jet running
+ * into a deep node that pairs a deep pool with the jet's speed: a ghost faster than its own waves
+ * lets no wave cross the face, so the jet ignored the node's head (a channel ran at 22 ft/s into a
+ * storage 3 ft above its upper invert) until it slowed below the ghost's wave speed and the head
+ * came back as a surge. Such a ghost carries the cell side's discharge instead, the quantity the
+ * face transmits. Every other ghost is left as it is: a subcritical one, one no deeper than the
+ * cell side, and one the cell is drawing from.
+ *
+ * @param[in,out] ghost Own-head node ghost state in the face section; pass-through and closed-end
+ *     ghosts must not be passed.
+ * @param[in] cell The face's interior cell side, reconstructed at the same z*.
+ * @param[in] into +1 when the ghost is the face's right side, -1 when it is the left: the sign of
+ *     a face velocity that runs from the cell into the node.
+ */
+template <class Real>
+OPENSWMM_KERNEL_FN void ghostKeepsDischarge(FaceStateT<Real>& ghost, const FaceStateT<Real>& cell,
+                                            Real into) noexcept {
+    if (ghost.a > cell.a && into * ghost.u >= ghost.c) {
+        ghost.q = cell.q;
+        ghost.u = cell.q / ghost.a;
+    }
 }
 
 /**

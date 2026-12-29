@@ -558,6 +558,207 @@ int compute_max_stack_depth(const Expression& expr) {
 }
 
 // ============================================================================
+// SWMM 5's parser: which expressions it accepts
+// ============================================================================
+
+namespace {
+
+/**
+ * @brief Legacy mathexpr.c's parser (getLex, getSingleOp, getOp, getTree) without its tree: it
+ *     keeps only what decides acceptance, the error flag (Err) and the parenthesis count (Bc).
+ *     Lexeme codes are legacy's: 0 end or unknown, 1 '(', 2 ')', 3 '+', 4 '-', 5 '*', 6 '/',
+ *     7 number, 8 variable, 10-28 functions, 31 '^'.
+ */
+class LegacyParse {
+public:
+    LegacyParse(std::string_view s, const std::function<bool(const std::string&)>& is_variable)
+        : s_(s), len_(static_cast<int>(s.size())), is_variable_(is_variable) {}
+
+    bool accepts() {
+        tree();
+        return !err_ && bc_ == 0;
+    }
+
+private:
+    static bool digit(char c) { return c >= '0' && c <= '9'; }
+    static bool letter(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+    }
+    /// S[i], with legacy's terminating NUL at S[Len].
+    char at(int i) const { return i < len_ ? s_[static_cast<std::size_t>(i)] : '\0'; }
+
+    /// getNumber(): moves past a number; its value does not decide acceptance.
+    void number() {
+        while (pos_ < len_ && digit(at(pos_)))
+            ++pos_;
+        if (pos_ < len_) {
+            if (at(pos_) == '.') {
+                ++pos_;
+                while (pos_ < len_ && digit(at(pos_)))
+                    ++pos_;
+            }
+            if (pos_ < len_ && (at(pos_) == 'e' || at(pos_) == 'E')) {
+                ++pos_;
+                if (pos_ < len_ && (at(pos_) == '-' || at(pos_) == '+'))
+                    ++pos_;
+                while (pos_ < len_ && digit(at(pos_)))
+                    ++pos_;
+            }
+        }
+        --pos_;
+    }
+
+    /// getOperand(): a '-' before a digit after an operator or '(' is a negative number. Legacy's
+    /// test (CurLex <= 6) also takes in ')', so it refuses "(TSS)-1" (swmm-code-review IO-40);
+    /// 6.0 reads that '-' as a subtraction and keeps doing so.
+    int operand() {
+        switch (at(pos_)) {
+        case '(':
+            return 1;
+        case ')':
+            return 2;
+        case '+':
+            return 3;
+        case '-':
+            if (pos_ < len_ - 1 && digit(at(pos_ + 1)) &&
+                ((cur_lex_ <= 6 && cur_lex_ != 2) || cur_lex_ == 31)) {
+                ++pos_;
+                number();
+                return 7;
+            }
+            return 4;
+        case '*':
+            return 5;
+        case '/':
+            return 6;
+        case '^':
+            return 31;
+        default:
+            return 0;
+        }
+    }
+
+    /// getMathFunc(): legacy's functions, whole words in any case.
+    static bool function(const std::string& word) {
+        static const char* const kFunctions[] = {
+            "COS",  "SIN",  "TAN",  "COT",  "ABS",  "SGN",  "SQRT", "LOG",   "EXP", "ASIN",
+            "ACOS", "ATAN", "ACOT", "SINH", "COSH", "TANH", "COTH", "LOG10", "STEP"};
+        for (const char* f : kFunctions) {
+            const std::string_view fv(f);
+            if (fv.size() == word.size() &&
+                std::equal(fv.begin(), fv.end(), word.begin(), [](char a, char b) {
+                    return std::toupper(static_cast<unsigned char>(a)) ==
+                           std::toupper(static_cast<unsigned char>(b));
+                }))
+                return true;
+        }
+        return false;
+    }
+
+    /// getLex(); at the end of the text it returns 0 without moving PrevLex and CurLex.
+    int lex() {
+        while (pos_ < len_ && at(pos_) == ' ')
+            ++pos_;
+        if (pos_ >= len_)
+            return 0;
+        int n = operand();
+        if (n == 0) {
+            if (letter(at(pos_))) {
+                std::string word;
+                while (letter(at(pos_)) || digit(at(pos_)))
+                    word += at(pos_++);
+                --pos_;
+                n = function(word) ? 10 : (is_variable_(word) ? 8 : 0);
+            } else if (at(pos_) == '.' || digit(at(pos_))) {
+                n = 7;
+                number();
+            }
+        }
+        ++pos_;
+        prev_lex_ = cur_lex_;
+        cur_lex_ = n;
+        return n;
+    }
+
+    /// getSingleOp(): '(' and a subexpression, a number, a variable, or a function and its
+    /// parenthesized argument; then an optional '^' and its operand.
+    void single_op(int& lex) {
+        if (lex == 1) {
+            ++bc_;
+            tree();
+        } else {
+            if (lex < 7 || lex > 30) {
+                err_ = true;
+                return;
+            }
+            if (lex != 7 && lex != 8) {
+                lex = this->lex();
+                if (lex != 1) {
+                    err_ = true;
+                    return;
+                }
+                ++bc_;
+                tree();
+            }
+        }
+        if (err_)
+            return;
+        lex = this->lex();
+        if (lex == 31) {
+            lex = this->lex();
+            single_op(lex);
+        }
+    }
+
+    /// getOp(): an optional leading sign, then operands joined by '*' and '/'.
+    void op(int& lex) {
+        lex = this->lex();
+        if ((prev_lex_ == 0 || prev_lex_ == 1) && (lex == 3 || lex == 4))
+            lex = this->lex();
+        single_op(lex);
+        while (!err_ && (lex == 5 || lex == 6)) {
+            lex = this->lex();
+            single_op(lex);
+        }
+    }
+
+    /// getTree(): terms joined by '+' and '-', to the end or a ')'.
+    void tree() {
+        int lex = 0;
+        op(lex);
+        while (!err_) {
+            if (lex == 0 || lex == 2) {
+                if (lex == 2)
+                    --bc_;
+                return;
+            }
+            if (lex != 3 && lex != 4) {
+                err_ = true;
+                return;
+            }
+            op(lex);
+        }
+    }
+
+    std::string_view s_;
+    int len_;
+    const std::function<bool(const std::string&)>& is_variable_;
+    int pos_ = 0;
+    int bc_ = 0;
+    int prev_lex_ = 0;
+    int cur_lex_ = 0;
+    bool err_ = false;
+};
+
+} // namespace
+
+// Contract: openswmm::mathexpr::legacy_accepts.
+bool legacy_accepts(std::string_view formula,
+                    const std::function<bool(const std::string&)>& is_variable) {
+    return LegacyParse(formula, is_variable).accepts();
+}
+
+// ============================================================================
 // Fast evaluator (Tier 1: fixed stack, indexed variables, no heap)
 // ============================================================================
 

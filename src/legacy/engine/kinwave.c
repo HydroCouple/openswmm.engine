@@ -119,9 +119,14 @@ int kinwave_execute(int linkIndex, double* qinflow, double* qoutflow, double tSt
     a1 = Conduit[k].a1 / Afull;
     a2 = Conduit[k].a2 / Afull;
 
-    // --- use full area when inlet flow >= full flow
-    if (qin >= 1.0)
+    // --- use full area and full flow when inlet flow >= full flow: the
+    //     conduit takes in no more than full flow (the excess stays at its
+    //     upstream node), so continuity is solved with the inflow it books
+    //     (#273; EPA 5.2.4 solved with the uncapped inflow)
+    if (qin >= 1.0) {
         ain = 1.0;
+        qin = 1.0;
+    }
 
     // --- get normalized inlet area corresponding to inlet flow
     else
@@ -161,8 +166,6 @@ int kinwave_execute(int linkIndex, double* qinflow, double* qoutflow, double tSt
 
         // --- compute normalized outlet flow from outlet area
         qout = Beta1 * xsect_getSofA(pXsect, aout * Afull);
-        if (qin > 1.0)
-            qin = 1.0;
     }
 
     // --- save new flows and areas

@@ -37,6 +37,8 @@
 #include <vector>
 #include <charconv>
 #include <initializer_list>
+#include <cctype>
+#include <cstdio>
 #include "../core/charconv_compat.hpp"
 #include "../core/DateTime.hpp"
 #include "../core/ErrorCodes.hpp"
@@ -54,12 +56,16 @@ namespace openswmm::input {
  * Not a whole-token validator; leading whitespace/plus and overflow semantics depend on
  * from_chars_double() backend.
  *
- * @param[in] sv Borrowed character range; trailing nonnumeric bytes are accepted.
+ * @param[in] sv Borrowed character range; trailing nonnumeric bytes are accepted. A single leading
+ *     plus is stripped, as strtod reads it and std::from_chars does not, so `+5` reads 5 on every
+ *     platform.
  * @param[in] def Initial result returned if the backend leaves its destination unchanged.
  * @return Parsed numeric prefix or default; conversion status and final pointer are intentionally
  *     ignored.
  */
 inline double to_double(std::string_view sv, double def = 0.0) noexcept {
+    if (!sv.empty() && sv.front() == '+')
+        sv.remove_prefix(1);
     double v = def;
     openswmm::from_chars_double(sv.data(), sv.data() + sv.size(), v);
     return v;
@@ -72,7 +78,8 @@ inline double to_double(std::string_view sv, double def = 0.0) noexcept {
  * from_chars_double(); use a separate finite/range check when required.
  *
  * @param[in] sv Borrowed token; empty is explicitly accepted as zero. A single leading plus is
- *     stripped before backend conversion.
+ *     stripped before backend conversion. Hexadecimal (`0x10`) is refused on every platform:
+ *     strtod reads it and std::from_chars does not.
  * @param[out] out Written only on success; preserved on partial/failed conversion.
  * @return True after complete conversion or the empty-token zero case; false otherwise.
  */
@@ -86,6 +93,9 @@ inline bool parse_double_strict(std::string_view sv, double& out) noexcept {
         if (sv.empty() || sv.front() == '+' || sv.front() == '-')
             return false;
     }
+    const std::string_view digits = sv.front() == '-' ? sv.substr(1) : sv;
+    if (digits.size() > 1 && digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X'))
+        return false;
     double v = 0.0;
     const auto [ptr, ec] = openswmm::from_chars_double(sv.data(), sv.data() + sv.size(), v);
     if (ec != std::errc{} || ptr != sv.data() + sv.size())
@@ -109,6 +119,139 @@ inline int to_int(std::string_view sv, int def = 0) noexcept {
     if (ec != std::errc{})
         return def;
     return v;
+}
+
+/**
+ * @brief Read an integer field as legacy getInt() does: a whole number, truncated toward zero after
+ *     moving it 0.01 away from zero, so `1.999` reads 2 and `-2.5` reads -2.
+ *
+ * @param[in] sv Borrowed token, checked as parse_double_strict() checks it.
+ * @param[out] out Written only on success.
+ * @return False when the token is not a whole number (out unchanged).
+ */
+inline bool parse_int_legacy(std::string_view sv, int& out) noexcept {
+    double x = 0.0;
+    if (!parse_double_strict(sv, x))
+        return false;
+    out = static_cast<int>(x < 0.0 ? x - 0.01 : x + 0.01);
+    return true;
+}
+
+/**
+ * @brief Legacy's getDouble() loop over a row's numeric fields (benchmarks #10).
+ *
+ * Legacy readers return at a row's first token that is not a whole number, with an error naming
+ * it. Call this where the legacy reader runs that loop, before the row's own checks, and skip the
+ * row when it returns false.
+ *
+ * @param[in,out] errors Sink receiving format_error(code, tok[i]) for the first bad field.
+ * @param[in] tok The row's tokens.
+ * @param[in] fields Token indices read as numbers; those past the row's end are not checked.
+ * @param[in] code Legacy's code for these fields: ERR_NUMBER, except where legacy uses another
+ *     (ERR_NAME in [SUBAREAS]).
+ * @return True when every field the row has is a whole number.
+ */
+inline bool numbers_ok(std::vector<std::string>& errors, const std::vector<std::string>& tok,
+                       std::initializer_list<std::size_t> fields, int code = ERR_NUMBER) {
+    for (const std::size_t i : fields) {
+        double v = 0.0;
+        if (i < tok.size() && !parse_double_strict(tok[i], v)) {
+            errors.push_back(format_error(code, tok[i]));
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * @brief numbers_ok() with legacy's range test on each field (benchmarks #10).
+ *
+ * Legacy tests each field as it reads it (`!getDouble(tok[i], &x) || x < 0.0`), so the row's
+ * first field that is not a whole number or is out of range is its error.
+ *
+ * @param[in,out] errors Sink receiving format_error(code, tok[i]) for the first bad field.
+ * @param[in] tok The row's tokens.
+ * @param[in] fields Token indices read as numbers; those past the row's end are not checked.
+ * @param[in] in_range Legacy's range test on a field's value.
+ * @param[in] code Legacy's code for these fields, as in numbers_ok().
+ * @return True when every field the row has is a whole number in range.
+ */
+template <class InRange>
+bool values_ok(std::vector<std::string>& errors, const std::vector<std::string>& tok,
+               std::initializer_list<std::size_t> fields, InRange in_range, int code = ERR_NUMBER) {
+    for (const std::size_t i : fields) {
+        double v = 0.0;
+        if (i < tok.size() && (!parse_double_strict(tok[i], v) || !in_range(v))) {
+            errors.push_back(format_error(code, tok[i]));
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * @brief A 6.0-only reader's error for one of a row's tokens (benchmarks #10, P9b): legacy's
+ *     message for @p code naming @p tok, then "in" and v6's own text, the form P3 gave [XSECTIONS].
+ *
+ * @param[in] code ERR_NUMBER, ERR_KEYWORD, ERR_NAME or ERR_DATETIME; ERR_ITEMS, @p tok empty.
+ * @param[in] tok The token at fault.
+ * @param[in] detail v6's text naming the field, e.g. "[2D_LOADINGS] value for 'S'"; a parser
+ *     several sections share names the field alone ("SNOW_STEP"), the report's line names the
+ *     section.
+ */
+inline std::string token_error(int code, std::string_view tok, std::string_view detail) {
+    return format_error(code, tok, "in " + std::string(detail));
+}
+
+/** @brief True when @p err carries a legacy code (format_error's "  ERROR N: ..." form). */
+inline bool is_coded_error(std::string_view err) {
+    return err.starts_with("  ERROR ");
+}
+
+/**
+ * @brief The text a 6.0-only reader pushes for its row parser's error @p err (benchmarks #10, P9b):
+ *     a legacy-coded error (token_error) as it is, v6's own text after the section tag.
+ */
+inline std::string section_error(std::string_view section, std::string err) {
+    if (is_coded_error(err))
+        return err;
+    return "[" + std::string(section) + "] " + err;
+}
+
+/**
+ * @brief Error @p err of the row at line @p line of [@p section] in the file @p file beside the
+ *     .inp (a .2dm or a component file), which has no report location: its text names the file
+ *     and line after the section tag, before v6's own words (owner D-1, 2026-12-15, benchmarks
+ *     #10 P9b slice d). "ERROR 211: invalid number abc in [2D_VERTICES] X." becomes "ERROR 211:
+ *     invalid number abc in [2D_VERTICES] of mesh.2dm line 4: X."; a text without the tag gets
+ *     " in [SECTION] of mesh.2dm line 4" before its final period.
+ * @param[in] err The error text, with or without its section tag.
+ * @param[in] section Section name without brackets.
+ * @param[in] file The file as the .inp names it.
+ * @param[in] line The row's 1-based line in that file.
+ * @return The text naming the file and line.
+ */
+inline std::string file_row_error(std::string err, std::string_view section, std::string_view file,
+                                  int line) {
+    const std::string tag = "[" + std::string(section) + "]";
+    const std::string where = " of " + std::string(file) + " line " + std::to_string(line);
+    // token_error's " in [SECTION]" (a token holds no space), or section_error's leading tag.
+    std::size_t at = err.find(" in " + tag);
+    if (at != std::string::npos)
+        at += 4 + tag.size();
+    else if (err.starts_with(tag))
+        at = tag.size();
+    else {
+        const bool period = !err.empty() && err.back() == '.';
+        if (period)
+            err.pop_back();
+        return err + " in " + tag + where + (period ? "." : "");
+    }
+    err.insert(at, where);
+    at += where.size();
+    if (at < err.size() && err[at] == ' ')
+        err.insert(at, ":");
+    return err;
 }
 
 // ============================================================================
@@ -257,6 +400,98 @@ inline double parse_time_day_fraction(std::string_view sv) {
 }
 
 /**
+ * @brief Whether legacy datetime_strToTime() reads @p sv as a time (benchmarks #10).
+ *
+ * A whole number is decimal hours. Otherwise legacy reads `hr:min:sec` with sscanf("%d:%d:%d"):
+ * a leading integer is enough and the rest of the token is ignored, so `1abc` is one hour and
+ * `abc` is not a time. A negative part refuses it. Only the check; values still come from
+ * parse_time_day_fraction() or the caller's own reading.
+ *
+ * @param[in] sv Borrowed token.
+ * @return True when legacy reads a time from the token.
+ */
+inline bool is_legacy_time(std::string_view sv) noexcept {
+    double hours = 0.0;
+    if (parse_double_strict(sv, hours))
+        return true;
+    const char* p = sv.data();
+    const char* end = p + sv.size();
+    auto read_int = [&](int& out) {
+        const char* q = (p < end && *p == '+') ? p + 1 : p; // %d takes a sign
+        const auto [np, ec] = std::from_chars(q, end, out);
+        if (ec != std::errc{})
+            return false;
+        p = np;
+        return true;
+    };
+    int hr = 0, min = 0, sec = 0;
+    if (!read_int(hr))
+        return false;
+    if (p < end && *p == ':') {
+        ++p;
+        if (read_int(min) && p < end && *p == ':') {
+            ++p;
+            read_int(sec);
+        }
+    }
+    return hr >= 0 && min >= 0 && sec >= 0;
+}
+
+/**
+ * @brief The time legacy datetime_strToTime() reads from a token is_legacy_time() accepts.
+ *
+ * @param[in] sv Borrowed token is_legacy_time() accepts.
+ * @return Decimal hours / 24, or hr:min:sec read as sscanf("%d:%d:%d") reads it, in days.
+ */
+inline double legacy_time_days(const std::string& sv) {
+    double hours = 0.0;
+    if (parse_double_strict(sv, hours))
+        return hours / 24.0;
+    int hr = 0, min = 0, sec = 0;
+    std::sscanf(sv.c_str(), "%d:%d:%d", &hr, &min, &sec);
+    return datetime::encodeTime(hr, min, sec);
+}
+
+/**
+ * @brief Read a date as legacy datetime_strToDate() does in its M/D/Y format (benchmarks #10).
+ *
+ * The token must hold a '/' or '-'. Then sscanf("%d%c%d%c%d") reads month, day and year with any
+ * character between them, or "%3s%c%d%c%d" reads a three-letter month name; the rest of the token
+ * is ignored. A date the calendar does not hold is refused.
+ *
+ * @param[in] val Borrowed token.
+ * @param[out] out The date in SWMM days; set only when the token is read.
+ * @return True when legacy reads a date from the token.
+ */
+inline bool legacy_date(const std::string& val, double& out) {
+    if (val.find_first_of("/-") == std::string::npos)
+        return false;
+    int year = 0, month = 0, day = 0;
+    char sep1 = 0, sep2 = 0, month_text[4] = {};
+    if (std::sscanf(val.c_str(), "%d%c%d%c%d", &month, &sep1, &day, &sep2, &year) < 3) {
+        month = 0;
+        if (std::sscanf(val.c_str(), "%3s%c%d%c%d", month_text, &sep1, &day, &sep2, &year) < 3)
+            return false;
+    }
+    if (month == 0) {
+        static const char* const months[] = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+                                             "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
+        for (char& c : month_text)
+            c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        for (int i = 0; i < 12; ++i)
+            if (std::string_view(month_text) == months[i]) {
+                month = i + 1;
+                break;
+            }
+    }
+    const double date = datetime::encodeDate(year, month, day);
+    if (date == -datetime::DateDelta)
+        return false;
+    out = date;
+    return true;
+}
+
+/**
  * @brief Combine the permissive date and decimal-hour/clock parsers.
  *
  * @param[in] date_sv Borrowed date accepted by parse_date(), including its historical failure
@@ -392,18 +627,14 @@ constexpr bool legacy_strcomp(std::string_view a, std::string_view b) noexcept {
 /**
  * @brief Read a YES/NO flag column as legacy findmatch(tok, NoYesWords) does.
  *
- * This engine's TRUE/FALSE/1/0 are taken first, as whole words. Then a word that begins with NO
- * is NO and one that begins with YES is YES ("NOZ" is NO). Legacy refuses any other word with
- * ERROR 205, so callers do too.
+ * A word that begins with NO is NO and one that begins with YES is YES ("NOZ" is NO). Legacy
+ * refuses any other word with ERROR 205, TRUE, FALSE, 1 and 0 included, so callers do too
+ * (benchmarks #10).
  *
  * @param[in] tok Borrowed token as authored.
  * @return 1 for yes, 0 for no, -1 when tok is neither.
  */
 constexpr int legacy_no_yes(std::string_view tok) noexcept {
-    if (legacy_strcomp(tok, "TRUE") || tok == "1")
-        return 1;
-    if (legacy_strcomp(tok, "FALSE") || tok == "0")
-        return 0;
     return legacy_findmatch(tok, {"NO", "YES"});
 }
 

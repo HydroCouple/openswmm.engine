@@ -282,6 +282,7 @@ void ExplicitFvSolver::initialize(NetworkMeshData& mesh, NetworkStateData& state
     node_alg_.assign(nn, 0);
     node_carry_.assign(nn, 0.0);
     node_vfull_.assign(nn, 0.0);
+    pond_refused_.assign(nn, 0.0);
     node_pass_static_.assign(nn, 0);
     node_pass_.assign(nn, 0);
     node_pub_static_.assign(nn, 0);
@@ -314,6 +315,44 @@ void ExplicitFvSolver::initialize(NetworkMeshData& mesh, NetworkStateData& state
         // Static half of the pass-through test: clean AND exactly two faces.
         if (clean && mesh_->node_face_ptr[un + 1] - mesh_->node_face_ptr[un] == 2)
             node_pass_static_[un] = 1;
+    }
+
+    // Each face of such a junction and what it sees through it (face_far_):
+    // the lookups faceSide, computeFaceFlux and the census made per call by
+    // walking the junction's two faces.
+    face_far_.assign(nf, FaceFar{});
+    for (std::size_t un = 0; un < nn; ++un) {
+        if (!node_pass_static_[un])
+            continue;
+        const auto ub = static_cast<std::size_t>(mesh_->node_face_ptr[un]);
+        if (mesh_->node_face_idx[ub] == mesh_->node_face_idx[ub + 1])
+            continue;
+        for (std::size_t e = 0; e < 2; ++e) {
+            const std::size_t up_this = ub + e;
+            const std::size_t up_far = ub + (1 - e);
+            const auto uof = static_cast<std::size_t>(mesh_->node_face_idx[up_far]);
+            FaceFar& far = face_far_[static_cast<std::size_t>(mesh_->node_face_idx[up_this])];
+            far.cell = (mesh_->face_cl[uof] >= 0) ? mesh_->face_cl[uof] : mesh_->face_cr[uof];
+            const double s_this = mesh_->node_face_sign[up_this];
+            const double s_far = mesh_->node_face_sign[up_far];
+            far.carries_u = far.cell >= 0 && s_this != 0.0 && s_far != 0.0;
+            const double odir = (mesh_->face_cl[uof] >= 0)
+                                    ? static_cast<double>(mesh_->face_dir_l[uof])
+                                    : static_cast<double>(mesh_->face_dir_r[uof]);
+            far.ufac = -s_this * s_far * odir;
+            if (far.cell >= 0) {
+                const auto uthis = static_cast<std::size_t>(mesh_->node_face_idx[up_this]);
+                const int own =
+                    (mesh_->face_cl[uthis] >= 0) ? mesh_->face_cl[uthis] : mesh_->face_cr[uthis];
+                far.end = (mesh_->face_cl[uof] >= 0) ? odir : -odir;
+                // An offset at either end puts a step in the bed between the two
+                // cells, which no slope through both of them describes.
+                far.like = far.carries_u && own >= 0 && own != far.cell &&
+                           mesh_->cell_geom[static_cast<std::size_t>(own)] ==
+                               mesh_->cell_geom[static_cast<std::size_t>(far.cell)] &&
+                           std::fabs(mesh_->face_zb[uthis] - mesh_->face_zb[uof]) < 1.0e-9;
+            }
+        }
     }
 
     // Rim cap for the diverted lateral (face_a_rim_ in the header): the
@@ -808,6 +847,157 @@ void ExplicitFvSolver::reinitialize(double /*t0*/) {
     refreshNodeAreas();
 }
 
+double ExplicitFvSolver::refreshConduitGeometry(int conduit, const FvGeometry& g_new,
+                                                double /*t_now*/, GeomChangePolicy policy) {
+    if (!mesh_ || !state_)
+        return 0.0;
+    if (conduit < 0 || conduit >= mesh_->n_conduits())
+        return 0.0;
+    const auto ur = static_cast<std::size_t>(conduit);
+
+    // With a device marcher the cell arrays stay on the device between advances
+    // (plan N3) and the host copies hold what the last advance uploaded. The
+    // reconciliation below reads and rewrites cell_a, so the device's values
+    // come down first; reinitialize() at the end pulled them AFTER the read and
+    // overwrote the reconciled areas with the device's old ones.
+    ensureHostCells();
+
+    // The OLD closure must outlive the swap: CONSERVE_DEPTH inverts area in it
+    // (depthOfArea -> areaOfDepth -> sectionArea -> eval->getAofY(g.xs, .)), so
+    // a reference into mesh_->geom would read the new section halfway through.
+    //
+    // Sections are SHARED: mesh_->geom is indexed by section, and every
+    // conduit with identical geometry points at the same entry
+    // (NetworkMeshBuilder's geom_memo). Overwriting it in place would silently
+    // re-shape every one of them, so this conduit is given a section of its
+    // own and repointed at it — the conduit it was sharing with keeps the
+    // original. geom may reallocate here, so g_old is a value and g is bound
+    // only after the push_back.
+    const int sec_old = mesh_->conduit_section[ur];
+    const FvGeometry g_old = mesh_->geom[static_cast<std::size_t>(sec_old)];
+
+    const int c0 = mesh_->conduit_cell_begin[ur];
+    const int nc = mesh_->conduit_cell_count[ur];
+
+    const int sec_new = static_cast<int>(mesh_->geom.size());
+    mesh_->geom.push_back(g_new);
+    mesh_->conduit_section[ur] = sec_new;
+    for (int i = 0; i < nc; ++i)
+        mesh_->cell_geom[static_cast<std::size_t>(c0 + i)] = sec_new;
+    const FvGeometry& g = mesh_->geom[static_cast<std::size_t>(sec_new)];
+
+    // How far the FLOW INVERT moved. Both closures measure depth from their own
+    // lowest point, so a section sitting on a raised bed reports a smaller depth
+    // for the same water surface. Moving cell_zb by the same amount keeps the
+    // free-surface ELEVATION the physical quantity and the local depth the
+    // bookkeeping one — which is the only reading under which "sediment
+    // deposition removes capacity" comes out with the right sign.
+    const double dz = g.bed_offset - g_old.bed_offset;
+
+    double displaced = 0.0;
+    for (int i = 0; i < nc; ++i) {
+        const auto uc = static_cast<std::size_t>(c0 + i);
+        double a_old = state_->cell_a[uc];
+        if (a_old < 0.0)
+            a_old = 0.0;
+        mesh_->cell_zb[uc] += dz;
+
+        if (policy == GeomChangePolicy::CONSERVE_DEPTH) {
+            // Solid material intruded: the free surface stays where it is and
+            // the displaced water leaves the conduit. Booked and returned, so
+            // the caller can close the mass balance — an unbooked change is
+            // indistinguishable from a continuity bug in the report.
+            const double h_old = k::depthOfArea(g_old, a_old);
+            // Same surface elevation, new bed: the depth available above the
+            // raised bed is smaller by exactly the bed rise. Clamped at dry —
+            // a bed that rises above the old surface leaves no water at all,
+            // and all of it is displaced.
+            double h_new = h_old - dz;
+            if (h_new < 0.0)
+                h_new = 0.0;
+            const double a_new = k::areaOfDepth(g, h_new);
+            state_->cell_a[uc] = a_new;
+            displaced += (a_old - a_new) * mesh_->cell_dx[uc];
+
+            // Momentum: hold the VELOCITY, not the discharge. Q = u*A with A
+            // changed would keep the flux constant through a section that just
+            // lost part of its opening, which is the one reading that cannot be
+            // right; velocity continuity is what a sudden area change actually
+            // preserves for the water that stays.
+            const double u_old = (a_old > 0.0) ? state_->cell_q[uc] / a_old : 0.0;
+            state_->cell_q[uc] = u_old * a_new;
+        }
+        // CONSERVE_VOLUME: cell_a is left exactly as it is. Depth follows from
+        // the new closure in refreshDepths() below, and the displaced volume is
+        // 0 by construction — nothing left the conduit.
+    }
+
+    // Faces. buildNetworkMesh assigns face sections in two passes: every face
+    // takes its adjacent cell's section — the LEFT cell's, or the right one's
+    // at an upstream boundary (NetworkMeshData::deriveFaceGeom) — and then both
+    // faces at a clean degree-2 node between two different sections get one
+    // section-averaged geometry, unless either side carries a compiled
+    // boundary. Every run-time change installs a compiled boundary
+    // (Router::refreshConduitGeometry builds it from the polygon), so after it
+    // no averaged pair can involve this conduit, and a full rebuild's result
+    // is reproduced exactly by:
+    //   * re-deriving every face that touches one of this conduit's cells, and
+    //   * giving the PARTNER face at each of its degree-2 end nodes — the
+    //     neighbouring conduit's boundary face, which carried the averaged
+    //     section — its own cell's section back.
+    // Faces are found through cell OWNERSHIP (this conduit's contiguous cell
+    // range), never by comparing a section index with a conduit index: sections
+    // are shared between conduits with identical geometry, so the two index
+    // spaces differ, and the cells above already point at sec_new. Faces of
+    // every other conduit — including ones still sharing sec_old, and averaged
+    // pairs at nodes this conduit does not touch — are left as they are. The
+    // C-property holds for ANY consistent per-face choice, so well-balancedness
+    // is untouched; the interface merely drops to first order in the width
+    // step, as it does everywhere else a compiled boundary meets a section.
+    const auto ownsCell = [&](int c) { return c >= c0 && c < c0 + nc; };
+    const auto cellRule = [&](std::size_t uf) {
+        const int c = (mesh_->face_cl[uf] >= 0) ? mesh_->face_cl[uf] : mesh_->face_cr[uf];
+        return (c >= 0) ? mesh_->cell_geom[static_cast<std::size_t>(c)] : mesh_->face_geom[uf];
+    };
+    const int nfaces = mesh_->n_faces();
+    for (int f = 0; f < nfaces; ++f) {
+        const auto uf = static_cast<std::size_t>(f);
+        if (!ownsCell(mesh_->face_cl[uf]) && !ownsCell(mesh_->face_cr[uf]))
+            continue;
+        mesh_->face_geom[uf] = cellRule(uf);
+        const int node = mesh_->face_node[uf];
+        if (node < 0)
+            continue; // interior or spliced face
+        const auto un = static_cast<std::size_t>(node);
+        const int nb = mesh_->node_face_ptr[un];
+        const int ne = mesh_->node_face_ptr[un + 1];
+        if (ne - nb != 2)
+            continue; // averaging needs degree 2
+        for (int k = nb; k < ne; ++k) {
+            const int fp = mesh_->node_face_idx[static_cast<std::size_t>(k)];
+            if (fp != f)
+                mesh_->face_geom[static_cast<std::size_t>(fp)] =
+                    cellRule(static_cast<std::size_t>(fp));
+        }
+    }
+
+    // The device holds its own copy of the mesh: geom has a new entry (and may
+    // have reallocated under the pointer the bind took), and this conduit's
+    // cells and faces point at it now. Bind the mesh as it is; the marcher
+    // copies all of it, a per-section upload being a follow-up.
+    refreshDeviceMesh();
+
+    // Every cached quantity derived from the section is now wrong: depths and
+    // free surfaces (refreshDepths), the node surface areas the coupling reads,
+    // the LTS tiering, and the active lists. reinitialize() is exactly this
+    // set, and routing it through one place keeps the two entry points from
+    // drifting apart. The lists it invalidates are rebuilt by the next advance
+    // from that step's forcing, as every advance does; between steps there is
+    // no forcing to rebuild them from (the Router's is a local of its step).
+    reinitialize(0.0);
+    return displaced;
+}
+
 void ExplicitFvSolver::finalize() {
     mesh_ = nullptr;
     state_ = nullptr;
@@ -1221,18 +1411,10 @@ int ExplicitFvSolver::passThroughFarCell(int face, int nd) const noexcept {
     if (nd < 0 || node_pass_.empty() || !node_pass_[static_cast<std::size_t>(nd)] ||
         !algebraicActive(nd))
         return -1;
-    const auto und = static_cast<std::size_t>(nd);
-    for (int p = mesh_->node_face_ptr[und]; p < mesh_->node_face_ptr[und + 1]; ++p) {
-        const int of = mesh_->node_face_idx[static_cast<std::size_t>(p)];
-        if (of == face)
-            continue;
-        const auto uof = static_cast<std::size_t>(of);
-        return (mesh_->face_cl[uof] >= 0) ? mesh_->face_cl[uof] : mesh_->face_cr[uof];
-    }
-    return -1;
+    return face_far_[static_cast<std::size_t>(face)].cell;
 }
 
-double ExplicitFvSolver::censusDt(bool press_edit) const {
+double ExplicitFvSolver::censusDt(bool press_edit, bool tiered) const {
     perf::GatedTimer _pt(perf::sec_fv_census);
     perf::count(perf::n_fv_census);
     perf::count(perf::n_fv_census_face, static_cast<long>(active_faces_.size()));
@@ -1353,9 +1535,11 @@ double ExplicitFvSolver::censusDt(bool press_edit) const {
     // face's wettest side (ghost included), or the node bound when a node
     // loop below lowers dt past the face census. Telemetry only.
     bool node_owns_dt = false;
+    census_argmin_ = 0;
     auto count_argmin = [&]() {
         if (node_owns_dt) {
             ++dt_argmin_node_;
+            census_argmin_ = 1;
             return;
         }
         if (trace_face < 0)
@@ -1384,12 +1568,16 @@ double ExplicitFvSolver::censusDt(bool press_edit) const {
         }
         if (!gm)
             return;
-        if (h_max >= gm->y_full)
+        if (h_max >= gm->y_full) {
             ++dt_argmin_pressurized_;
-        else if (h_max >= gm->y_crown)
+            census_argmin_ = 2;
+        } else if (h_max >= gm->y_crown) {
             ++dt_argmin_band_;
-        else
+            census_argmin_ = 3;
+        } else {
             ++dt_argmin_free_;
+            census_argmin_ = 4;
+        }
     };
 
     // Diagnostic: report which face is setting the step, and what its dx and
@@ -1433,18 +1621,21 @@ double ExplicitFvSolver::censusDt(bool press_edit) const {
     // Δx = 20 ft, dropping it without tiering moved mean peak-flow agreement
     // from 7.2 % to 18.8 % and the worst conduit from 18.7 % to 128 %.
     //
-    // The skip is gated on tiering being ELIGIBLE TO RUN, not on the FV_LTS
-    // option alone. An earlier gate tested `opts_.lts` — but the option being
-    // on does not mean tiering runs: RK2 disables the LTS path outright, and
-    // a water-quality run (species FCT needs a synchronous sweep) degenerates
-    // assignTiers() to K = 1. Both fall through to the global path, and
-    // skipping the node term there silently dropped the bound — with its
-    // measured 10-50× accuracy loss — while nothing had asked for that.
+    // The skip belongs to the census that bounds a macro cycle, where every
+    // node does fire on its own tier, and to nothing else. Gates on the option
+    // (`opts_.lts`), on eligibility (`ltsEligible()`) and on the tier count
+    // each let it reach global substeps — RK2 and species runs, one tier
+    // (FV_LTS_MAX_TIERS 1, or a re-tier that finds nothing to separate), the
+    // tail of a routing step that a whole cycle no longer fits, a rejected
+    // cycle — and each dropped the bound, with its measured 10-50× accuracy
+    // loss, where a node steps with everything else. tunnelmh's 10 ft²
+    // regulator went 115 % off global stepping with one tier, and the
+    // routing-step tails rang the pid-extran structure junctions (2026-12-20).
     //
     // The relaxation was swept rather than assumed: with tiering on, 1×, 4×,
     // 16×, 64× and unbounded gave 14.7 / 7.3 / 5.1 / 5.1 / 5.0 s at 7.2 / 7.2 /
     // 7.1 / 7.2 / 7.2 % mean agreement.
-    if (ltsEligible()) {
+    if (tiered) {
         if (dt >= std::numeric_limits<double>::max() * 0.5)
             dt = 1.0e30;
         count_argmin();
@@ -1510,6 +1701,25 @@ double ExplicitFvSolver::censusDt(bool press_edit) const {
         dt = 1.0e30;
     count_argmin();
     return dt;
+}
+
+void ExplicitFvSolver::recountCensusArgmin() const noexcept {
+    switch (census_argmin_) {
+    case 1:
+        ++dt_argmin_node_;
+        break;
+    case 2:
+        ++dt_argmin_pressurized_;
+        break;
+    case 3:
+        ++dt_argmin_band_;
+        break;
+    case 4:
+        ++dt_argmin_free_;
+        break;
+    default:
+        break;
+    }
 }
 
 // ===========================================================================
@@ -1609,74 +1819,81 @@ void ExplicitFvSolver::reconstructState() {
         cell_ho2_[uc] = (h > k::kDryDepth && fall < 0.5 * h && !tpaCell(uc)) ? char{1} : char{0};
     }
 
-    for (int ch = 0; ch < mesh_->n_chains(); ++ch) {
-        const int b = mesh_->chain_ptr[static_cast<std::size_t>(ch)];
-        const int e = mesh_->chain_ptr[static_cast<std::size_t>(ch) + 1];
-        for (int i = b; i < e; ++i) {
-            const int c = mesh_->chain_cells[static_cast<std::size_t>(i)];
-            const auto uc = static_cast<std::size_t>(c);
-            // A cell without a stencil is FIRST order: not a second-order cell
-            // with zero slopes. The latter still bed-extrapolated its face
-            // depths under a flat surface and a flat velocity and still took
-            // the centred bed source — a scheme of neither order. Ordinary
-            // junctions end chains, so at one cell per conduit every cell was
-            // one: on the SWASHES transcritical bump FV_ORDER 2 read l1 17.8 %
-            // against 5.2 % at order 1, with MINMOD and VANLEER bit-identical
-            // because no slope was ever limited (#229).
-            if (i == b || i == e - 1 || !cell_active_[uc] || !cell_ho2_[uc]) {
-                cell_eta_slope_[uc] = 0.0;
-                cell_u_slope_[uc] = 0.0;
-                cell_ho2_[uc] = 0;
-                continue;
+    for (int c = 0; c < nc; ++c) {
+        const auto uc = static_cast<std::size_t>(c);
+        // The neighbour beyond each end of the cell and the factor that brings its
+        // velocity into this cell's frame, both read from the faces: [0] upstream,
+        // [1] downstream along the cell's OWN axis. A pass-through junction between
+        // two like conduits presents its two end cells to each other (faceSide), so
+        // it has a neighbour too; any other node face, or a wall, has none.
+        int nb[2] = {-1, -1};
+        double to_axis[2] = {0.0, 0.0};
+        if (cell_active_[uc] && cell_ho2_[uc]) {
+            for (const int f : {mesh_->cell_face0[uc], mesh_->cell_face1[uc]}) {
+                const auto uf = static_cast<std::size_t>(f);
+                const bool is_left = mesh_->face_cl[uf] == c;
+                const double dir =
+                    static_cast<double>(is_left ? mesh_->face_dir_l[uf] : mesh_->face_dir_r[uf]);
+                const int end = ((is_left ? dir : -dir) > 0.0) ? 1 : 0;
+                const int across = is_left ? mesh_->face_cr[uf] : mesh_->face_cl[uf];
+                if (across >= 0) {
+                    nb[end] = across;
+                    to_axis[end] = dir * static_cast<double>(is_left ? mesh_->face_dir_r[uf]
+                                                                     : mesh_->face_dir_l[uf]);
+                } else if (face_far_[uf].like && passThroughFarCell(f, mesh_->face_node[uf]) >= 0) {
+                    nb[end] = face_far_[uf].cell;
+                    to_axis[end] = dir * face_far_[uf].ufac;
+                }
             }
-            const int cm = mesh_->chain_cells[static_cast<std::size_t>(i - 1)];
-            const int cp = mesh_->chain_cells[static_cast<std::size_t>(i + 1)];
-            const auto um = static_cast<std::size_t>(cm);
-            const auto up = static_cast<std::size_t>(cp);
-            // A dry neighbour carries no usable state; falling back to first
-            // order at the wet/dry front is what keeps the front positive.
-            // Fully first order, as above: a thin film beside the front kept
-            // on the second-order face path took a bed source its faces did
-            // not balance, and the SWASHES Thacker bowl diverged on the dry
-            // bank at -1000 to -2000 ft/s (#229).
-            if (state_->cell_h[um] <= k::kDryDepth || state_->cell_h[up] <= k::kDryDepth ||
-                state_->cell_h[uc] <= k::kDryDepth) {
-                cell_eta_slope_[uc] = 0.0;
-                cell_u_slope_[uc] = 0.0;
-                cell_ho2_[uc] = 0;
-                continue;
-            }
-            const double dm = 0.5 * (mesh_->cell_dx[um] + mesh_->cell_dx[uc]);
-            const double dp = 0.5 * (mesh_->cell_dx[uc] + mesh_->cell_dx[up]);
-            const double dirc = static_cast<double>(mesh_->chain_dir[static_cast<std::size_t>(i)]);
-            const double dirm =
-                static_cast<double>(mesh_->chain_dir[static_cast<std::size_t>(i - 1)]);
-            const double dirp =
-                static_cast<double>(mesh_->chain_dir[static_cast<std::size_t>(i + 1)]);
-
-            // Deadband on the free-surface difference. eta is reconstructed
-            // from the stored area, so a lake at rest carries ulp-level noise
-            // in eta; without this the limiter turns that noise into a real
-            // slope (superbee doubles it), the momentum equation integrates the
-            // resulting face imbalance, and machine-precision lake-at-rest
-            // decays over a long run. Same reasoning — and the same 1e-12 ft
-            // threshold — as the 2D marcher's kEtaDeadband.
-            const double d_eta_m = cell_eta_[uc] - cell_eta_[um];
-            const double d_eta_p = cell_eta_[up] - cell_eta_[uc];
-            if (std::fabs(d_eta_m) < k::kEtaDeadband && std::fabs(d_eta_p) < k::kEtaDeadband) {
-                cell_eta_slope_[uc] = 0.0;
-            } else {
-                cell_eta_slope_[uc] = limitSlope(d_eta_m / dm, d_eta_p / dp, opts_.limiter) * dirc;
-            }
-
-            // u is ODD under an axis flip, so neighbours are brought into this
-            // cell's frame before differencing.
-            const double um_axis = cell_u_[um] * dirm * dirc;
-            const double up_axis = cell_u_[up] * dirp * dirc;
-            const double gm_u = (cell_u_[uc] - um_axis) / dm;
-            const double gp_u = (up_axis - cell_u_[uc]) / dp;
-            cell_u_slope_[uc] = limitSlope(gm_u, gp_u, opts_.limiter);
         }
+        const int cm = nb[0];
+        const int cp = nb[1];
+        // A cell without a stencil is FIRST order: not a second-order cell
+        // with zero slopes. The latter still bed-extrapolated its face
+        // depths under a flat surface and a flat velocity and still took
+        // the centred bed source — a scheme of neither order (#229).
+        //
+        // A dry neighbour carries no usable state; falling back to first
+        // order at the wet/dry front is what keeps the front positive.
+        // Fully first order, as above: a thin film beside the front kept
+        // on the second-order face path took a bed source its faces did
+        // not balance, and the SWASHES Thacker bowl diverged on the dry
+        // bank at -1000 to -2000 ft/s (#229).
+        if (cm < 0 || cp < 0 || state_->cell_h[static_cast<std::size_t>(cm)] <= k::kDryDepth ||
+            state_->cell_h[static_cast<std::size_t>(cp)] <= k::kDryDepth ||
+            state_->cell_h[uc] <= k::kDryDepth) {
+            cell_eta_slope_[uc] = 0.0;
+            cell_u_slope_[uc] = 0.0;
+            cell_ho2_[uc] = 0;
+            continue;
+        }
+        const auto um = static_cast<std::size_t>(cm);
+        const auto up = static_cast<std::size_t>(cp);
+        const double dm = 0.5 * (mesh_->cell_dx[um] + mesh_->cell_dx[uc]);
+        const double dp = 0.5 * (mesh_->cell_dx[uc] + mesh_->cell_dx[up]);
+
+        // Deadband on the free-surface difference. eta is reconstructed
+        // from the stored area, so a lake at rest carries ulp-level noise
+        // in eta; without this the limiter turns that noise into a real
+        // slope (superbee doubles it), the momentum equation integrates the
+        // resulting face imbalance, and machine-precision lake-at-rest
+        // decays over a long run. Same reasoning — and the same 1e-12 ft
+        // threshold — as the 2D marcher's kEtaDeadband.
+        const double d_eta_m = cell_eta_[uc] - cell_eta_[um];
+        const double d_eta_p = cell_eta_[up] - cell_eta_[uc];
+        if (std::fabs(d_eta_m) < k::kEtaDeadband && std::fabs(d_eta_p) < k::kEtaDeadband) {
+            cell_eta_slope_[uc] = 0.0;
+        } else {
+            cell_eta_slope_[uc] = limitSlope(d_eta_m / dm, d_eta_p / dp, opts_.limiter);
+        }
+
+        // u is ODD under an axis flip, so neighbours are brought into this
+        // cell's frame before differencing.
+        const double um_axis = cell_u_[um] * to_axis[0];
+        const double up_axis = cell_u_[up] * to_axis[1];
+        const double gm_u = (cell_u_[uc] - um_axis) / dm;
+        const double gp_u = (up_axis - cell_u_[uc]) / dp;
+        cell_u_slope_[uc] = limitSlope(gm_u, gp_u, opts_.limiter);
     }
 }
 
@@ -1772,22 +1989,21 @@ void ExplicitFvSolver::faceSide(int face, int cell, int node, double zstar, int 
             // subcritical chain integrates into a 0.23 m backwater
             // (macdonald-long-sub L1 0.228 → 0.0064 with this treatment).
             if (!node_pass_.empty() && node_pass_[und] && algebraicActive(node)) {
-                const int nb2 = mesh_->node_face_ptr[und];
-                const int ne2 = mesh_->node_face_ptr[und + 1];
-                for (int p2 = nb2; p2 < ne2; ++p2) {
-                    const int of = mesh_->node_face_idx[static_cast<std::size_t>(p2)];
-                    if (of == face)
-                        continue;
-                    const auto uof = static_cast<std::size_t>(of);
-                    const int oc =
-                        (mesh_->face_cl[uof] >= 0) ? mesh_->face_cl[uof] : mesh_->face_cr[uof];
-                    if (oc >= 0) {
-                        const auto uoc = static_cast<std::size_t>(oc);
-                        eta = cell_eta_[uoc];
-                        h_raw = state_->cell_h[uoc];
-                        z_side = mesh_->cell_zb[uoc];
-                        node_head_ghost = false;
+                const int oc = face_far_[uf].cell;
+                if (oc >= 0) {
+                    const auto uoc = static_cast<std::size_t>(oc);
+                    eta = cell_eta_[uoc];
+                    h_raw = state_->cell_h[uoc];
+                    z_side = mesh_->cell_zb[uoc];
+                    if (opts_.order >= 2 && cell_ho2_[uoc]) {
+                        // The far cell's state at ITS end of the splice, as its own face
+                        // presents it, so the two faces pose the same Riemann problem.
+                        const double half = face_far_[uf].end * 0.5 * mesh_->cell_dx[uoc];
+                        z_side = mesh_->cell_zb[uoc] + mesh_->cell_dzdx[uoc] * half;
+                        eta = cell_eta_[uoc] + cell_eta_slope_[uoc] * half;
+                        h_raw = std::max(0.0, eta - z_side);
                     }
+                    node_head_ghost = false;
                 }
             }
         } else {
@@ -1819,27 +2035,59 @@ void ExplicitFvSolver::faceSide(int face, int cell, int node, double zstar, int 
     // hs < 0, so neither dry cutoff applies — the pipe is full of water at
     // (possibly sub-atmospheric) piezometric head. Which regime a SIDE uses:
     // a cell side follows its own cell's flag; a node ghost follows the
-    // interior cell's flag only when the node is SEALED (SUR_DEPTH > 0) —
-    // a vented node's ghost carries hs = 0 by construction (plan §A3); a
-    // closed-end mirror ghost mirrors the interior regime.
+    // interior cell's flag when the node is SEALED (SUR_DEPTH > 0) — a vented
+    // node's ghost carries hs = 0 by construction (plan §A3) unless its head
+    // stands above the face's crown (below); a closed-end mirror ghost mirrors
+    // the interior regime.
+    //
+    // Where a pressurization front crosses a cell on a slope, the two sides of
+    // its higher face must still meet on one area-head relation. The flagged
+    // cell is full at its centre, but its head at the raised face bed is below
+    // that face's crown, beside a part-full neighbour or a vented node. On the
+    // TPA line it showed a full pipe there, beside the neighbour's part-full
+    // section at the same head, and HLL carried the area jump at the acoustic
+    // speed as a standing flux. So such a cell shows its free-surface section
+    // at that face, keeping its own TPA moment for the well-balanced
+    // correction. A vented node's ghost whose head stands above the face's
+    // crown, beside a flagged cell, likewise shows the slot line: the closure
+    // table's slot carries a pressure term the TPA line leaves out. A flagged
+    // cell below its own crown is a sealed or not yet vented column and keeps
+    // the line (updateTpaFlags vents it). Without these, a storage drained by
+    // a pipe whose crown at the storage stood above both heads filled from an
+    // outfall 1 cm below its rim at 6.8 m3/s, the same pipe at rest held a
+    // false step of 1 mm to 10 cm with the cell count, and a pumped force main
+    // into a free outfall peaked 20 % under the slot closure (2026-12-21).
     bool tpa_side = false;
+    bool free_side = false;
     if (tpa_) {
+        const bool below_crown = eta - zstar < gf->y_full;
         if (cell >= 0) {
-            tpa_side = tpaCell(static_cast<std::size_t>(cell));
+            const auto uct = static_cast<std::size_t>(cell);
+            tpa_side = tpaCell(uct);
+            if (tpa_side && below_crown && state_->cell_h[uct] >= g->y_full) {
+                if (node >= 0) {
+                    free_side = mesh_->node_sur_depth[static_cast<std::size_t>(node)] <= 0.0;
+                } else {
+                    const int nb =
+                        (mesh_->face_cl[uf] == cell) ? mesh_->face_cr[uf] : mesh_->face_cl[uf];
+                    free_side = nb >= 0 && !tpaCell(static_cast<std::size_t>(nb));
+                }
+            }
         } else {
             const int other2 = (mesh_->face_cl[uf] >= 0) ? mesh_->face_cl[uf] : mesh_->face_cr[uf];
             if (other2 >= 0) {
                 const bool interior_tpa = tpaCell(static_cast<std::size_t>(other2));
                 if (node >= 0) {
-                    tpa_side =
-                        interior_tpa && mesh_->node_sur_depth[static_cast<std::size_t>(node)] > 0.0;
+                    tpa_side = interior_tpa &&
+                               (mesh_->node_sur_depth[static_cast<std::size_t>(node)] > 0.0 ||
+                                !below_crown);
                 } else {
                     tpa_side = interior_tpa;
                 }
             }
         }
     }
-    if (tpa_side) {
+    if (tpa_side && !free_side) {
         // Use the UNCLAMPED piezometric depth (eta − z_side): every h_raw
         // branch above floors at 0, which is wrong for a sub-atmospheric
         // column whose head can sit below the local invert.
@@ -1864,7 +2112,9 @@ void ExplicitFvSolver::faceSide(int face, int cell, int node, double zstar, int 
     // Audusse correction as a cell source and drops a ghost side's i1_raw
     // (`(cl >= 0) ? … : 0.0`), so evaluating it there was pure waste — one
     // area and one I₁ per node face per flux, and per node-solve trial.
-    if (cell >= 0 && h_raw > k::kDryDepth) {
+    if (free_side) {
+        i1_raw = k::tpaI1OfDepth(*g, eta - z_side); // the cell's own TPA moment
+    } else if (cell >= 0 && h_raw > k::kDryDepth) {
         if (centred) {
             i1_raw = cell_i1_[uc_cached]; // I₁(cell_h), cached at the write
         } else {
@@ -1911,7 +2161,7 @@ void ExplicitFvSolver::faceSide(int face, int cell, int node, double zstar, int 
             mesh_->node_sur_depth[static_cast<std::size_t>(node)] <= 0.0)
             o.press = mw_rh_ ? uint8_t{2} : uint8_t{0};
     };
-    if (centred && gf == g && h_star == h_raw) {
+    if (centred && gf == g && h_star == h_raw && !free_side) {
         out.a = cell_ah_[uc_cached];
         out.u = u;
         out.q = out.a * u;
@@ -1970,6 +2220,11 @@ void ExplicitFvSolver::computeFaceFlux(int f, bool mass_only, NodeFaceMemo* memo
                 i1r = memo->i1_cell;
             }
         } else {
+            // Whether the node is presenting its two faces to each other (see
+            // faceSide): the ghost's bed and velocity below follow from it.
+            const bool pass = nd >= 0 && !node_pass_.empty() &&
+                              node_pass_[static_cast<std::size_t>(nd)] && algebraicActive(nd);
+
             // Pass 1: resolve each side's reconstructed bed, so the hydrostatic
             // z* = max(z_L, z_R) is built from the values the flux will actually
             // use. At first order these are the cell-centred beds and this is a
@@ -1984,6 +2239,16 @@ void ExplicitFvSolver::computeFaceFlux(int f, bool mass_only, NodeFaceMemo* memo
                 // them without traversing the general ghost/geometry path twice.
                 zl = mesh_->cell_zb[static_cast<std::size_t>(cl)];
                 zr = mesh_->cell_zb[static_cast<std::size_t>(cr)];
+            } else if (opts_.order < 2) {
+                // First order with a ghost side: the probe below would return
+                // the cell side's stored bed and, for the ghost, the face bed
+                // or the far cell's bed through a pass-through junction. Read
+                // them here instead of making the two calls.
+                const int oc = pass ? face_far_[uf].cell : -1;
+                const double z_ghost =
+                    (oc >= 0) ? mesh_->cell_zb[static_cast<std::size_t>(oc)] : mesh_->face_zb[uf];
+                zl = (cl >= 0) ? mesh_->cell_zb[static_cast<std::size_t>(cl)] : z_ghost;
+                zr = (cr >= 0) ? mesh_->cell_zb[static_cast<std::size_t>(cr)] : z_ghost;
             } else {
                 faceSide(f, cl, nd, 0.0, mesh_->face_dir_l[uf], 0.0, probe, i1probe, zl, true);
                 faceSide(f, cr, nd, 0.0, mesh_->face_dir_r[uf], 0.0, probe, i1probe, zr, true);
@@ -2004,33 +2269,17 @@ void ExplicitFvSolver::computeFaceFlux(int f, bool mass_only, NodeFaceMemo* memo
             // own side's, which never transmitted momentum across the interface
             // (bump-subcritical L1 0.105 → 0.008 with this treatment; see the
             // matching depth/bed presentation in faceSide).
-            if (nd >= 0 && !node_pass_.empty() && node_pass_[static_cast<std::size_t>(nd)] &&
-                algebraicActive(nd)) {
-                const auto und2 = static_cast<std::size_t>(nd);
-                const int nb2 = mesh_->node_face_ptr[und2];
-                const int ne2 = mesh_->node_face_ptr[und2 + 1];
-                double s_this = 0.0, s_far = 0.0;
-                int oc = -1;
-                std::size_t uof = 0;
-                for (int p2 = nb2; p2 < ne2; ++p2) {
-                    const auto up2 = static_cast<std::size_t>(p2);
-                    const int of = mesh_->node_face_idx[up2];
-                    if (of == f) {
-                        s_this = mesh_->node_face_sign[up2];
-                        continue;
-                    }
-                    uof = static_cast<std::size_t>(of);
-                    s_far = mesh_->node_face_sign[up2];
-                    oc = (mesh_->face_cl[uof] >= 0) ? mesh_->face_cl[uof] : mesh_->face_cr[uof];
-                }
-                if (oc >= 0 && s_this != 0.0 && s_far != 0.0) {
+            if (pass) {
+                const FaceFar& far = face_far_[uf];
+                if (far.carries_u) {
                     // Through-flow continuity: inflow at the far face is outflow
                     // here; map the far cell's velocity from its face frame into
                     // this one.
-                    const double odir = (mesh_->face_cl[uof] >= 0)
-                                            ? static_cast<double>(mesh_->face_dir_l[uof])
-                                            : static_cast<double>(mesh_->face_dir_r[uof]);
-                    u_int = -s_this * s_far * odir * cell_u_[static_cast<std::size_t>(oc)];
+                    const auto ufc = static_cast<std::size_t>(far.cell);
+                    u_int = far.ufac * cell_u_[ufc];
+                    if (opts_.order >= 2 && cell_ho2_[ufc])
+                        u_int = far.ufac * (cell_u_[ufc] + cell_u_slope_[ufc] * far.end * 0.5 *
+                                                               mesh_->cell_dx[ufc]);
                 }
             }
 
@@ -2043,6 +2292,18 @@ void ExplicitFvSolver::computeFaceFlux(int f, bool mass_only, NodeFaceMemo* memo
                 memo->cell = (cl >= 0) ? L : R;
                 memo->i1_cell = (cl >= 0) ? i1l : i1r;
             }
+        }
+
+        // A ghost built from the node's own head (not a pass-through far cell, not a closed end)
+        // carries the cell side's discharge where the inherited velocity would carry it
+        // supercritically into the node at the node's greater depth (k::ghostKeepsDischarge).
+        if (nd >= 0 && (cl < 0 || cr < 0) &&
+            !(!node_pass_.empty() && node_pass_[static_cast<std::size_t>(nd)] &&
+              algebraicActive(nd) && face_far_[uf].cell >= 0)) {
+            if (cl < 0)
+                k::ghostKeepsDischarge(L, R, -1.0);
+            else
+                k::ghostKeepsDischarge(R, L, 1.0);
         }
 
         // Mass-only trial (plan Phase 1c): the algebraic node solve reads back
@@ -2306,7 +2567,11 @@ void ExplicitFvSolver::limitPositivity(double dt) {
                                : 1.0;
             continue;
         }
-        out_node[un] = k::positivityScale(state_->node_volume[un] - pondBase(un), out_node[un], dt);
+        const double scale =
+            k::positivityScale(state_->node_volume[un] - pondBase(un), out_node[un], dt);
+        if (scale < 1.0 && pondBase(un) > 0.0)
+            pond_refused_[un] += (1.0 - scale) * out_node[un] * dt; // see updateNodes
+        out_node[un] = scale;
     }
 
     for (const int f : active_faces_) {
@@ -2487,7 +2752,19 @@ void ExplicitFvSolver::relaxOneNode(int n, double dt, const FvStepForcing& forci
         return;
 
     const double as = state_->node_surf_area[un];
-    const double dh = dt * (sum_f + q_lat) / (as + dt * resist);
+    double dh = dt * (sum_f + q_lat) / (as + dt * resist);
+    // A node that cannot pond stops rising at its ceiling (applyNodeCapacity)
+    // and spills the rest, so the faces must not see a head above it. An
+    // uncapped rise pushed the surplus out through the faces instead, by a
+    // share dt·resist / (as + dt·resist) that grows with the step: a small
+    // storage flooding 1 cm above its outfall lost 14 % of its flood volume to
+    // the step under global stepping and 43 % under LTS, whose coarse node tier
+    // takes the longer step (Bellinge G71F320, 2026-12-20).
+    const double full = mesh_->node_full_depth[un];
+    if (dh > 0.0 && full > 0.0 && !mesh_->node_can_pond[un]) {
+        const double ceiling = mesh_->node_invert[un] + full + mesh_->node_sur_depth[un];
+        dh = std::min(dh, std::max(0.0, ceiling - h0));
+    }
     if (dh == 0.0)
         return;
 
@@ -2606,15 +2883,16 @@ void ExplicitFvSolver::computeUfGradients(const std::vector<int>* cells) {
 // pass rewrites its own level, which the vent test must not see (it did before
 // 2026-12-04, so the serial order, and the thread split above kOmpMinCells,
 // decided some vent tests at a pressurization front).
-void ExplicitFvSolver::updateTpaFlags() {
-    const int nc = mesh_->n_cells();
+void ExplicitFvSolver::updateTpaFlags(const std::vector<int>* due) {
+    const int nc = due ? static_cast<int>(due->size()) : mesh_->n_cells();
     tpa_scratch_ = state_->cell_tpa;
     tpa_eta_scratch_ = cell_eta_;
     using k::kEpsHead; // ft — FUDGE-scale hysteresis (FvKernels.hpp)
 #ifdef SWMM_USE_OPENMP
 #pragma omp parallel for schedule(static) if (nc >= kOmpMinCells)
 #endif
-    for (int c = 0; c < nc; ++c) {
+    for (int i = 0; i < nc; ++i) {
+        const int c = due ? (*due)[static_cast<std::size_t>(i)] : i;
         const auto uc = static_cast<std::size_t>(c);
         // An inactive cell is SKIPPED, not mutated (issue #156 R4a): the old
         // `cell_tpa = 0` write here destroyed the seal of any flagged cell
@@ -2912,7 +3190,7 @@ void ExplicitFvSolver::updateCells(double dt, const FvStepForcing& forcing) {
         q_new = frictionFor(
             g, mesh_->conduit_roughness[static_cast<std::size_t>(mesh_->cell_conduit[uc])],
             mesh_->conduit_rough_factor[static_cast<std::size_t>(mesh_->cell_conduit[uc])], q_new,
-            u, tpa_cell ? g.y_full : h_new, dt, radius);
+            u, a_new, tpa_cell ? g.y_full : h_new, dt, radius);
         if (k_loss > 0.0)
             q_new = k::localLossUpdate(q_new, u, k_loss, dx, dt);
         // Unsteady friction (issue #156): cell_u_[uc] still holds Vⁿ here —
@@ -3390,6 +3668,7 @@ void ExplicitFvSolver::refreshStructFlows(const FvStepForcing& forcing) {
     perf::GatedTimer _pt(perf::sec_fv_structref);
     perf::count(perf::n_fv_structref);
     const auto nn = static_cast<std::size_t>(mesh_->n_nodes());
+    node_pass_changed_ = false;
     node_qstruct_.assign(nn, 0.0);
     if (forcing.structure_flow) {
         const int nstruct = static_cast<int>(mesh_->struct_link.size());
@@ -3461,9 +3740,21 @@ void ExplicitFvSolver::refreshStructFlows(const FvStepForcing& forcing) {
         const bool extracting = forcing.node_withdrawal && forcing.node_withdrawal[un] > 0 &&
                                 forcing.node_lateral && forcing.node_lateral[un] < 0.0;
         const bool pinned = forcing.node_fixed_head && std::isfinite(forcing.node_fixed_head[un]);
+        // A solved junction the solve holds at its ceiling is flooding, which the
+        // splice cannot do: it has no head. Booking the surplus as flooding also
+        // clears the carry that keeps a solved junction solved, so the next refresh
+        // spliced it again, the injection cap refilled its cells to the rim and
+        // pressurizedNeedsHead revoked the splice once more: a flip every substep,
+        // during which the pipe from a dead end behind it drained straight into the
+        // outlet pipe (looped-fm junction 50, 2026-12-21). It stays solved until its
+        // head falls below the ceiling (settleAlgebraicNode's flooding test).
+        const double full = mesh_->node_full_depth[un];
+        const bool flooding = !node_pass_[un] && full > 0.0 && !mesh_->node_can_pond[un] &&
+                              state_->node_head[un] - mesh_->node_invert[un] >=
+                                  full + mesh_->node_sur_depth[un] - 1.0e-9;
         const bool clean = node_pass_static_[un] && !drains && !pinned &&
                            node_qstruct_[un] == 0.0 && node_carry_[un] == 0.0 &&
-                           !pressurizedNeedsHead(un) && !extracting;
+                           !pressurizedNeedsHead(un) && !extracting && !flooding;
         const double lat = forcing.node_lateral ? forcing.node_lateral[un] : 0.0;
         if (clean && lat != 0.0) {
             bool credited = false;
@@ -3505,7 +3796,10 @@ void ExplicitFvSolver::refreshStructFlows(const FvStepForcing& forcing) {
                     lists_valid_ = false;
             }
         }
-        node_pass_[un] = (clean && (lat == 0.0 || node_lat_div_[un])) ? 1 : 0;
+        const std::uint8_t pass = (clean && (lat == 0.0 || node_lat_div_[un])) ? 1 : 0;
+        if (node_pass_[un] != pass)
+            node_pass_changed_ = true;
+        node_pass_[un] = pass;
         // PUBLISH eligibility at any degree. A structure flow means the node
         // head carries information the incident conduit cells do not, so it
         // must be reported as solved.
@@ -3812,6 +4106,34 @@ void ExplicitFvSolver::updateNodes(double dt, const FvStepForcing& forcing) {
                 water_.node_deficit[un] += v_floor - vol;
             vol = v_floor;
         }
+        // A SPENT pond: its faces asked for more than the pond and everything
+        // that arrived with it (vol less what the limiter refused them ends
+        // below the base), so the rim no longer binds. Hand what stands above
+        // the base back to the algebraic path as carry, with any carry the
+        // junction kept beside the pond (bookLateralSpills); the junction solve
+        // then sets the head, and settleAlgebraicNode re-ponds the node if the
+        // rim binds again. The bucket could not do this on its own: its faces
+        // may draw only the pond, so an inflow that refilled the pond every
+        // substep held the head on the rim for as long as it ran (Bellinge,
+        // 2026-12-18: some 290 junctions on their rims for hours after the
+        // first burst, carrying the flow DW carried below them).
+        //
+        // A pond its faces could not empty against what arrived stays a pond:
+        // returned, a junction surcharged at its rim alternated between the two
+        // paths and its 2D exchange reversed with it. So does an account above
+        // v_full: algebraicActive reads such a volume as a pond, whose base is
+        // not water, and the next spent pond counted the carry a second time
+        // (-0.30 % routing continuity on the coupled Bellinge window).
+        if (pond_refused_[un] > 0.0) {
+            const double refused = pond_refused_[un];
+            pond_refused_[un] = 0.0;
+            const double carry = node_carry_[un] + vol - v_floor;
+            if (vol - refused < v_floor && carry <= node_vfull_[un]) {
+                node_carry_[un] = carry;
+                state_->node_volume[un] = std::max(0.0, carry);
+                continue;
+            }
+        }
 
         double depth = nodeDepthFromVolume(n, vol);
         applyNodeCapacity(n, v_prev, vol, depth);
@@ -4054,17 +4376,24 @@ void ExplicitFvSolver::bookLateralSpills(const std::vector<int>* nodes) {
 // ForceMain.cpp's public entry points forward to — so this compiles unchanged
 // for the device backend (plan §5.1).
 double ExplicitFvSolver::frictionFor(const FvGeometry& g, double roughness, double rough_factor,
-                                     double q, double u, double h, double dt, double r) const {
+                                     double q, double u, double a, double h, double dt,
+                                     double r) const {
     perf::count(perf::n_fv_geom_hydrad);
+    // Above a closed conduit's crown the slot stores water but carries none: Sf is the conveyance
+    // velocity's, q / a_crown, and acts over the whole area, as the pressure gradient does, so a
+    // pressurized reach falls at Sf(q / a_crown) whatever the slot width (benchmarks issue #2).
+    const bool slot = !g.is_open && a > g.a_crown;
+    const double uc = slot ? q / g.a_crown : u;
     if (g.xs.type == static_cast<int>(XSectShape::FORCE_MAIN) && h >= g.y_full) {
         const double absu = std::fabs(u);
         if (absu <= 0.0)
             return q;
-        const double sf = (roughness < 1.0) ? hydkernels::fricSlopeDW(u, r, roughness)
-                                            : hydkernels::fricSlopeHW(u, r, roughness);
+        const double sf = (roughness < 1.0) ? hydkernels::fricSlopeDW(uc, r, roughness)
+                                            : hydkernels::fricSlopeHW(uc, r, roughness);
         return q / (1.0 + dt * k::kGravity * sf / absu);
     }
-    return k::frictionUpdate(q, u, r, dt, rough_factor);
+    // frictionUpdate's sink is rf*|u|*q/R^(4/3); g*a*Sf(uc) is u = uc * a / a_crown.
+    return k::frictionUpdate(q, slot ? uc * (a / g.a_crown) : u, r, dt, rough_factor);
 }
 
 // ===========================================================================
@@ -4164,6 +4493,7 @@ void ExplicitFvSolver::restoreState() {
     // substep, so nothing should be pending here; a rolled-back step must not
     // leave any to be booked against the restored state.
     std::fill(face_lat_spill_.begin(), face_lat_spill_.end(), 0.0);
+    std::fill(pond_refused_.begin(), pond_refused_.end(), 0.0);
     perf::count(perf::n_fv_invert_restore, static_cast<long>(mesh_->n_cells()));
     if (tpa_)
         state_->cell_tpa = save_tpa_; // BEFORE refreshDepths: h(A)
@@ -4361,11 +4691,26 @@ void ExplicitFvSolver::rkAverage(const FvStepForcing& forcing) {
     // conserved variable, and averaging head instead would move water in and
     // out of a storage node's non-linear curve. Fixed-head nodes are unaffected
     // — both stages imposed the same head.
+    rk_crossed_.clear();
     for (int n = 0; n < mesh_->n_nodes(); ++n) {
         const auto un = static_cast<std::size_t>(n);
         if (mesh_->node_kind[un] == kNodeVirtual)
             continue;
         if (forcing.node_fixed_head && std::isfinite(forcing.node_fixed_head[un])) {
+            state_->node_head[un] = 0.5 * (rk_node_head_[un] + state_->node_head[un]);
+            continue;
+        }
+        // A pondable junction holds its water as a pond above the v_full base
+        // (which is not water) while it ponds, and as the carry ledger while it
+        // is algebraic. One that crossed its rim between Uⁿ and the second
+        // stage cannot average either form alone: the volume average mixes the
+        // base with water and the carry average misses the pond. Average the
+        // water and settle it after the carry average below.
+        if (const double base = pondBase(un);
+            base > 0.0 && (rk_node_vol_[un] > base) != (state_->node_volume[un] > base)) {
+            const double w0 = rk_carry_[un] + std::max(0.0, rk_node_vol_[un] - base);
+            const double w2 = node_carry_[un] + std::max(0.0, state_->node_volume[un] - base);
+            rk_crossed_.emplace_back(un, 0.5 * (w0 + w2));
             state_->node_head[un] = 0.5 * (rk_node_head_[un] + state_->node_head[un]);
             continue;
         }
@@ -4399,6 +4744,23 @@ void ExplicitFvSolver::rkAverage(const FvStepForcing& forcing) {
     avg_delta(unmet_withdrawal_, rk_unmet_);
     if (water_tracking_)
         water_.averageDelta(rk_water_);
+    // A junction that crossed its rim keeps the second stage's form when the
+    // averaged water allows it: a pond of what the averaged carry leaves, or a
+    // carry of all of it. A carry above v_full would read as a pond whose base
+    // is water (updateNodes), so that water ponds instead.
+    for (const auto& [un, water] : rk_crossed_) {
+        const int n = static_cast<int>(un);
+        const double base = pondBase(un);
+        const double pond = water - node_carry_[un];
+        if (pond > 0.0 && (state_->node_volume[un] > base || water > base)) {
+            state_->node_volume[un] = base + pond;
+            state_->node_head[un] =
+                mesh_->node_invert[un] + nodeDepthFromVolume(n, state_->node_volume[un]);
+        } else {
+            node_carry_[un] = water;
+            state_->node_volume[un] = std::max(0.0, water);
+        }
+    }
     // Publish the accepted carry, not the unaveraged second-stage balance.
     // settleAlgebraicNode treats any excess published volume as real water
     // returning from ponding; a stale value would create it on the next step.
@@ -4772,8 +5134,28 @@ int ExplicitFvSolver::assignTiers(double& dt0, int k_cap_override) {
     // One-level grading is the standard admissibility condition for LTS on an
     // unstructured mesh, and it is cheap: the sweep converges in at most K
     // passes because every pass either lowers a tier or terminates.
-    for (int pass = 0; pass < k_cap; ++pass) {
-        bool changed = false;
+    //
+    // TPA takes no level at all where a flagged cell meets a part-full one, or at a
+    // junction a flagged cell touches. The part-full cell takes the bore's inflow
+    // and its crossing overshoots in proportion to its step; the flagged cell's
+    // vent test reads its level. One tier coarser, it peaked a force main 40 %
+    // over global stepping (small-pump-fm, 2026-12-20). FV_LTS_CROWN_TIER does not
+    // reach it: that hold is for cells that HAVE crossed, and skips flagged ones.
+    // Equal tiers can chain along alternating cells, so the sweep runs until
+    // nothing changes; a pass only lowers tiers, and without TPA it still ends
+    // within K passes.
+    static thread_local std::vector<char> node_tpa;
+    node_tpa.assign(static_cast<std::size_t>(nn), 0);
+    if (tpa_) {
+        for (int f = 0; f < nf; ++f) {
+            const auto uf = static_cast<std::size_t>(f);
+            const int c = (mesh_->face_cl[uf] >= 0) ? mesh_->face_cl[uf] : mesh_->face_cr[uf];
+            if (mesh_->face_node[uf] >= 0 && c >= 0 && tpaCell(static_cast<std::size_t>(c)))
+                node_tpa[static_cast<std::size_t>(mesh_->face_node[uf])] = 1;
+        }
+    }
+    for (bool changed = true; changed;) {
+        changed = false;
         for (int f = 0; f < nf; ++f) {
             const auto uf = static_cast<std::size_t>(f);
             const int cl = mesh_->face_cl[uf];
@@ -4787,17 +5169,19 @@ int ExplicitFvSolver::assignTiers(double& dt0, int k_cap_override) {
                 b = &node_tier_[static_cast<std::size_t>(nd)];
             if (!a || !b)
                 continue;
-            if (*a > *b + 1) {
-                *a = static_cast<std::uint8_t>(*b + 1);
+            const bool same = (cl >= 0 && cr >= 0) ? tpaCell(static_cast<std::size_t>(cl)) !=
+                                                         tpaCell(static_cast<std::size_t>(cr))
+                                                   : node_tpa[static_cast<std::size_t>(nd)] != 0;
+            const int span = same ? 0 : 1;
+            if (*a > *b + span) {
+                *a = static_cast<std::uint8_t>(*b + span);
                 changed = true;
             }
-            if (*b > *a + 1) {
-                *b = static_cast<std::uint8_t>(*a + 1);
+            if (*b > *a + span) {
+                *b = static_cast<std::uint8_t>(*a + span);
                 changed = true;
             }
         }
-        if (!changed)
-            break;
     }
 
     // A volume with no wave speed at all — dry and still — carries the cap
@@ -5081,8 +5465,11 @@ void ExplicitFvSolver::fireFaces(const std::vector<int>& faces, double dt0) {
                     : 1.0;
             continue;
         }
-        out_node[nn] = k::positivityScale(state_->node_volume[nn] + acc_nvol_[nn] - pondBase(nn),
-                                          out_node[nn], 1.0);
+        const double scale = k::positivityScale(
+            state_->node_volume[nn] + acc_nvol_[nn] - pondBase(nn), out_node[nn], 1.0);
+        if (scale < 1.0 && pondBase(nn) > 0.0)
+            pond_refused_[nn] += (1.0 - scale) * out_node[nn]; // see updateNodes
+        out_node[nn] = scale;
     }
 
     // Book. The IDENTICAL scaled flux enters both incident accumulators, which
@@ -5235,7 +5622,22 @@ void ExplicitFvSolver::fireCells(const std::vector<int>& cells, double dt0,
         cell_eta_[uc] = mesh_->cell_zb[uc] + h_new;
         double radius;
         cacheClosure(uc, g, h_new, &radius);
-        if (!tpa_cell && h_new <= k::kDryDepth) {
+        // Column-separation floor in the window that crosses it, as takeSubstep
+        // applies it per substep (#156 R4d). The flag is otherwise held to the
+        // next macro cycle, and the cell goes on draining against a line depth
+        // far below the floor (a copy of Bellinge's G75F65Y_G75S541_l1 throttle:
+        // -285 ft, then zero area). Same action: regime change with regime-true
+        // h, no mass touched.
+        if (tpa_cell && a_new < g.a_crown - g.t_slot * kCavHead) {
+            state_->cell_tpa[uc] = 0;
+            const double h2 = k::depthOfArea(g, a_new);
+            state_->cell_h[uc] = h2;
+            cell_eta_[uc] = mesh_->cell_zb[uc] + h2;
+            cacheClosure(uc, g, h2);
+        }
+        // Same cutoff as updateCells: a flagged cell whose area collapsed
+        // before its column-separation exit must not divide by ~zero area.
+        if ((!tpa_cell && h_new <= k::kDryDepth) || (tpa_cell && a_new <= k::kDryArea)) {
             state_->cell_q[uc] = 0.0;
             cell_u_[uc] = 0.0;
             return;
@@ -5244,7 +5646,7 @@ void ExplicitFvSolver::fireCells(const std::vector<int>& cells, double dt0,
         q_new = frictionFor(
             g, mesh_->conduit_roughness[static_cast<std::size_t>(mesh_->cell_conduit[uc])],
             mesh_->conduit_rough_factor[static_cast<std::size_t>(mesh_->cell_conduit[uc])], q_new,
-            u, tpa_cell ? g.y_full : h_new, dt, radius);
+            u, a_new, tpa_cell ? g.y_full : h_new, dt, radius);
         if (k_loss > 0.0)
             q_new = k::localLossUpdate(q_new, u, k_loss, dx, dt);
         // Unsteady friction (issue #156): dt here is the tier window span,
@@ -5320,6 +5722,16 @@ void ExplicitFvSolver::fireNodes(const std::vector<int>& nodes, double dt0,
                 water_.node_deficit[un] += v_floor - vol;
             vol = v_floor;
         }
+        if (pond_refused_[un] > 0.0) { // see updateNodes
+            const double refused = pond_refused_[un];
+            pond_refused_[un] = 0.0;
+            const double carry = node_carry_[un] + vol - v_floor;
+            if (vol - refused < v_floor && carry <= node_vfull_[un]) {
+                node_carry_[un] = carry;
+                state_->node_volume[un] = std::max(0.0, carry);
+                continue;
+            }
+        }
 
         double depth = nodeDepthFromVolume(n, vol);
         applyNodeCapacity(n, v_prev, vol, depth);
@@ -5379,9 +5791,10 @@ void ExplicitFvSolver::runMacroCycle(double dt0, int nsub, const FvStepForcing& 
                                      double t_elapsed) {
     perf::GatedTimer _pt(perf::sec_fv_lts_cycle);
     if (tpa_)
-        updateTpaFlags(); // once per macro cycle (#156); the caller's
-                          // saveState precedes this, so rejection
-                          // restores the pre-cycle flags
+        updateTpaFlags(); // every cell at the cycle's start (#156), then each
+                          // cell after it fires; the caller's saveState
+                          // precedes this, so rejection restores the
+                          // pre-cycle flags
     const int K = static_cast<int>(cells_by_tier_.size());
 
     // A tier-k FACE opens its window at s ≡ 0 (mod 2^k); a tier-k VOLUME closes
@@ -5421,6 +5834,13 @@ void ExplicitFvSolver::runMacroCycle(double dt0, int nsub, const FvStepForcing& 
                                static_cast<long>(due_c_upto_[jv].size()),
                                static_cast<long>(due_n_upto_[jv].size()));
 
+        // A cell that fired at the end of the last base step enters or leaves the
+        // TPA regime here, as it does before each global substep (takeSubstep).
+        // Held to the next cycle, a cell past its crown kept the free-surface
+        // closure and a vented one its seal for up to 2^(K-1) base steps.
+        if (tpa_ && s > 0)
+            updateTpaFlags(
+                &due_c_upto_[static_cast<std::size_t>(std::min(trailing_zeros(s), K - 1))]);
         if (opts_.order >= 2)
             reconstructState();
         fireFaces(due_f_upto_[jf], dt0);
@@ -5487,6 +5907,9 @@ void ExplicitFvSolver::settleAccumulators() {
         state_->node_volume[un] = vol;
         state_->node_head[un] = mesh_->node_invert[un] + nodeDepthFromVolume(n, vol);
     }
+    // A draw refused in a window its node did not close is dropped: the next
+    // window tests the pond against the volume settled here (see updateNodes).
+    std::fill(pond_refused_.begin(), pond_refused_.end(), 0.0);
     acc_dirty_ = false; // everything booked has now been drained
     // TPA (#156): re-evaluate the regime BEFORE deriving depths, so the state
     // this cycle exports is regime-consistent. updateTpaFlags otherwise runs
@@ -5645,6 +6068,16 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
     long steps = 0;
     lists_valid_ = false;
     census_count_ = 0;
+    // The post-step census of an accepted substep or macro cycle is the
+    // census of the state the next one starts from, unless something in
+    // between moves what censusDt() reads: a forcing refresh that changes a
+    // pass-through flag, a rebuild of the active lists, a settle or re-tier,
+    // a rollback. `reached_valid` says the bound in `dt_reached` survived to
+    // the top of the loop; each of those sites withdraws it for the pass.
+    // Only bounds taken without the pressurized edit are carried.
+    double dt_reached = 0.0;
+    bool reached_valid = false;
+    bool reached_tiered = false; // dt_reached bounds a macro cycle (no node term)
 
     // With a device marcher attached the whole substep loop of this routing
     // step runs there; the CPU loop below is then skipped.
@@ -5662,6 +6095,17 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
     }
 
     while (!on_device && t < t_target) {
+        bool reuse_census = reached_valid;
+        reached_valid = false;
+        // The same bound and the same argmin count a census here would give,
+        // when the cached one is of the same kind (cycle or global substep).
+        auto census = [&](bool press_edit, bool tiered) {
+            if (!reuse_census || reached_tiered != tiered)
+                return censusDt(press_edit, tiered);
+            recountCensusArgmin();
+            return dt_reached;
+        };
+
         // FV_STRUCTURE_COUPLING SUBSTEP: let the caller re-evaluate the
         // head-dependent boundary flows against where the solver has actually
         // got to. A routing step spans many substeps, across which a pump's
@@ -5684,10 +6128,13 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
                 forcing.refresh(forcing.refresh_user, t - t_current);
             }
             refreshStructFlows(forcing);
+            if (node_pass_changed_)
+                reuse_census = false;
         }
 
         if (!lists_valid_ || since_rebuild_ >= kRebuildInterval) {
             rebuildActiveLists();
+            reuse_census = false;
             // A rebuild rewrites active_faces_ and cell_active_, which are
             // exactly what censusDt() iterates. A cached Courant bound from
             // the old list makes no promise about the new one, so the
@@ -5705,6 +6152,8 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
         // that never pressurizes takes none of these branches and stays
         // bit-identical, option on or off.
         const bool press = anyPressurizedCell();
+        if (press)
+            reuse_census = false;
         if (press && lts_valid_) {
             // The macro cycle may hold booked-but-undrained flux; settle it
             // before stepping globally or that water is double-timed.
@@ -5738,12 +6187,11 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
             // matters just as much — pinning it at an old small value for the
             // whole countdown was measurably slower than not tiering at all.
             // The census is already needed to bound dt₀, so the test is free.
-            const double now = (lts_valid_ && lts_tiers_ > 1) ? censusDt() : 0.0;
+            const double now = (lts_valid_ && lts_tiers_ > 1) ? census(false, true) : 0.0;
             const bool stiffness_moved =
                 lts_valid_ && lts_tiers_ > 1 && (now < 0.9 * lts_dt0_ || now > 2.0 * lts_dt0_);
-            bool retiered = false;
             if (!lts_valid_ || lts_countdown_ <= 0 || stiffness_moved) {
-                retiered = true;
+                reuse_census = false;
                 settleAccumulators();
                 lts_tiers_ = assignTiers(lts_dt0_);
                 lts_valid_ = true;
@@ -5771,10 +6219,12 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
                 // the same post-step rejection applies — with the accumulators
                 // cleared on rollback, since the fluxes that produced them are
                 // being discarded with the state that produced them.
-                if (!stepAdmissible(censusDt(), dt0) || !macroCycleCellsAdmissible(dt0)) {
+                const double dt_cycle = censusDt(false, true);
+                if (!stepAdmissible(dt_cycle, dt0) || !macroCycleCellsAdmissible(dt0)) {
                     ++n_macro_rejected_;
                     perf::count(perf::n_fv_macro_rejected);
                     restoreState();
+                    reuse_census = false;
                     lts_valid_ = false; // the state that produced these
                                         // tiers is being discarded
                     std::fill(acc_a_.begin(), acc_a_.end(), 0.0);
@@ -5800,6 +6250,9 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
                     min_h_ = (min_h_ <= 0.0) ? dt0 : std::min(min_h_, dt0);
                     dt_cache_ = dt0;
                     census_count_ = 0;
+                    dt_reached = dt_cycle;
+                    reached_valid = true;
+                    reached_tiered = true;
                     continue;
                 }
             } else if (K > 1 && lts_fit_ && (t_target - t) >= 2.0 * dt0) {
@@ -5813,6 +6266,7 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
                 int kf = 1 + static_cast<int>(std::floor(std::log2(remaining / dt0)));
                 kf = std::min(kf, K);
                 if (kf >= 2) {
+                    reuse_census = false;
                     settleAccumulators();
                     double dt0f = lts_dt0_;
                     const int Kf = assignTiers(dt0f, kf);
@@ -5826,7 +6280,8 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
                             reconstructState();
                         saveState();
                         runMacroCycle(dt0f, nsubf, forcing, t - t_current);
-                        if (!stepAdmissible(censusDt(), dt0f) || !macroCycleCellsAdmissible(dt0f)) {
+                        if (!stepAdmissible(censusDt(false, true), dt0f) ||
+                            !macroCycleCellsAdmissible(dt0f)) {
                             ++n_macro_rejected_;
                             perf::count(perf::n_fv_macro_rejected);
                             restoreState();
@@ -5852,22 +6307,13 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
                     }
                 }
             }
-            // Fell through to the global path without settling, re-tiering
-            // or moving the state: the census taken above for the stiffness
-            // test read this same state through this same function (press
-            // is false on this path), so it IS the global path's census.
-            // Reusing it removes the second full face sweep every substep
-            // paid on the LTS path — 2.5 censuses per substep against the
-            // global path's 2.0 in the 2026-08-20 verification. A rejected
-            // cycle leaves lts_valid_ false and takes the fresh census.
-            if (!retiered && lts_valid_ && now > 0.0) {
-                dt_census_ = now;
-                census_count_ = std::max(1, opts_.cfl_census_interval);
-            }
+            // Fell through to the global path. The census taken above for the
+            // stiffness test bounds a cycle and leaves the nodes out, so it is
+            // not this substep's bound: the global census below is taken.
         }
 
         if (census_count_ <= 0) {
-            dt_census_ = censusDt(press);
+            dt_census_ = census(press, false);
             census_count_ = std::max(1, opts_.cfl_census_interval);
         }
         --census_count_;
@@ -5942,9 +6388,14 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
             // Post-step census on the state actually reached — membership is
             // memoryless, so re-derive it (a cell may have crossed the crown
             // inside the step, in EITHER direction).
-            const double dt_post = censusDt(anyPressurizedCell());
-            if (stepAdmissible(dt_post, dt))
+            const bool press_post = anyPressurizedCell();
+            const double dt_post = censusDt(press_post);
+            if (stepAdmissible(dt_post, dt)) {
+                dt_reached = dt_post;
+                reached_valid = !press_post;
+                reached_tiered = false;
                 break; // admissible
+            }
             restoreState();
             dt = std::max(0.9 * dt_post, kMinSubstep);
             if (dt > remaining)

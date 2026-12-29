@@ -47,6 +47,7 @@
 #include "../hydraulics/XSectBatch.hpp" // xsect::getWofY
 #include "../hydraulics/Transect.hpp"   // shape / street geometry tables
 #include "../hydraulics/Street.hpp"
+#include "../input/PostParseResolver.hpp"     // conduit_transect — a conduit's transect by name
 #include "../transport/TransportPolicy.hpp"   // E2: Domain x Species matrix block
 #include "../2d/quality/SurfaceQuality2D.hpp" // S7: 2D Surface Washoff Summary
 #include "../2d/data/MeshData.hpp"
@@ -84,7 +85,7 @@ static const char* XsectShapeWords[] = {
     "HORSESHOE",    "GOTHIC",          "CATENARY",    "SEMIELLIPTICAL",  "BASKETHANDLE",
     "SEMICIRCULAR", "RECT_TRIANGULAR", "RECT_ROUND",  "HORIZ_ELLIPSE",   "VERT_ELLIPSE",
     "ARCH",         "IRREGULAR",       "CUSTOM",      "FORCE_MAIN",      "STREET",
-    "DUMMY"};
+    "DUMMY",        "POLYGON"};
 
 // ---------------------------------------------------------------------------
 // Date/time helpers using DateTime.hpp
@@ -318,14 +319,24 @@ static const char* unindented(const std::string& m) {
 
 /** @brief Append not-yet-written input errors with the legacy one-hundred-error cap.
  * @param f Required writable borrowed stream.
- * @param errors Borrowed ordered diagnostics.
+ * @param ctx Borrowed context: its ordered errors, and their input rows. An error raised at an
+ * input row is followed, as in legacy report_writeInputErrorMsg, by "at line N of [SECTION]
+ * section:" and the row as written (E3.3, benchmarks issue #7).
  * @param from First unwritten index; entries at/above one hundred are suppressed.
  * A maximum-count notice prints when total exceeds one hundred and from<=100.
  * Does not update the caller's count or report fprintf failure. */
-static void write_errors(std::FILE* f, const std::vector<std::string>& errors, std::size_t from) {
+static void write_errors(std::FILE* f, const SimulationContext& ctx, std::size_t from) {
     constexpr std::size_t kMaxErrs = 100;
-    for (std::size_t i = from; i < errors.size() && i < kMaxErrs; ++i)
+    const auto& errors = ctx.errors;
+    for (std::size_t i = from; i < errors.size() && i < kMaxErrs; ++i) {
         std::fprintf(f, "\n  %s", unindented(errors[i]));
+        if (i >= ctx.error_locations.size())
+            continue;
+        const auto& loc = ctx.error_locations[i];
+        if (loc.exact && loc.line > 0)
+            std::fprintf(f, " at line %d of [%s] section:\n  %s\n", loc.line, loc.section.c_str(),
+                         loc.row.c_str());
+    }
     if (errors.size() > kMaxErrs && from <= kMaxErrs)
         std::fprintf(f, "\n  \n  Maximum error count exceeded.");
 }
@@ -334,7 +345,7 @@ int DefaultReportPlugin::finalize(const SimulationContext& ctx) {
     // Flush any errors/warnings that accumulated during the simulation.
     // This ensures they are persisted even if write_summary() never runs.
     if (file_) {
-        write_errors(file_, ctx.errors, errors_written_);
+        write_errors(file_, ctx, errors_written_);
         errors_written_ = ctx.errors.size();
 
         for (std::size_t i = warnings_written_; i < ctx.warnings.size(); ++i)
@@ -369,7 +380,7 @@ int DefaultReportPlugin::write_summary(const SimulationContext& ctx) {
         write_preamble(f, ctx);
 
         // Write all errors/warnings
-        write_errors(f, ctx.errors, 0);
+        write_errors(f, ctx, 0);
         for (const auto& warn : ctx.warnings)
             std::fprintf(f, "\n  %s", unindented(warn));
     }
@@ -439,7 +450,7 @@ void DefaultReportPlugin::write_preamble(std::FILE* f, const SimulationContext& 
     }
 
     // Errors — matches legacy report_writeErrorMsg() format
-    write_errors(f, ctx.errors, 0);
+    write_errors(f, ctx, 0);
     errors_written_ = ctx.errors.size();
 
     // Warnings — matches legacy report_writeWarningMsg() format
@@ -720,7 +731,7 @@ void DefaultReportPlugin::write_preamble(std::FILE* f, const SimulationContext& 
                     double n_rep = (cr >= 0) ? CD.roughness[static_cast<size_t>(cr)] : 0.01;
                     if (cr >= 0 &&
                         ctx.links.xsect_shape[static_cast<size_t>(i)] == XsectShape::IRREGULAR) {
-                        const int ti = ctx.links.xsect_curve[static_cast<size_t>(i)];
+                        const int ti = openswmm::input::conduit_transect(ctx, i);
                         if (ti >= 0 && static_cast<size_t>(ti) < ctx.transects.n_channel.size() &&
                             ctx.transects.n_channel[static_cast<size_t>(ti)] > 0.0)
                             n_rep = ctx.transects.n_channel[static_cast<size_t>(ti)];
@@ -775,7 +786,7 @@ void DefaultReportPlugin::write_preamble(std::FILE* f, const SimulationContext& 
 
                     int shape = static_cast<int>(ctx.links.xsect_shape[ui]);
                     const char* shape_str =
-                        (shape >= 0 && shape <= 25) ? XsectShapeWords[shape] : "CIRCULAR";
+                        (shape >= 0 && shape <= 26) ? XsectShapeWords[shape] : "CIRCULAR";
                     // legacy names a CUSTOM / IRREGULAR / STREET section by its
                     // curve, transect or street
                     const auto xs = ctx.links.xsect_shape[ui];
@@ -948,6 +959,36 @@ void DefaultReportPlugin::write_preamble(std::FILE* f, const SimulationContext& 
         // TPA pressure closure (issue #156 Phase 4): FV, non-default only.
         if (rm == 3 && opt.fv.pressure_closure == 1) {
             std::fprintf(f, "\n  Pressure Closure ......... TPA");
+        }
+
+        // Shown only when a compiled section is in play: under EXACT, or when a
+        // POLYGON section compiled under LEGACY. A plain LEGACY run keeps the
+        // report header every existing model had, like the other v6-only
+        // options below.
+        if (opt.xsect_geometry == XsectGeometryMode::EXACT || !ctx.cheb_sections.empty()) {
+            const char* xg_name =
+                (opt.xsect_geometry == XsectGeometryMode::EXACT) ? "EXACT" : "LEGACY";
+            std::fprintf(f, "\n  Cross-Section Geometry ... %s", xg_name);
+        }
+
+        // promptperf.md Phase C diagnostic: a compiled ChebSection is shared
+        // (memoized) across every link with an identical geometric identity
+        // — POLYGON links on the same (curve, scale, open flag), and, under
+        // XSECT_GEOMETRY EXACT, built-in shapes on the same (shape, y_full,
+        // w_max) — see PostParseResolver.cpp. Recomputed here from the
+        // resolved link/section state rather than cached at build time, so
+        // it can never drift from what the run actually used.
+        if (!ctx.cheb_sections.empty()) {
+            int n_compiled = 0;
+            for (std::size_t li = 0; li < ctx.links.xsect_cheb_idx.size(); ++li)
+                if (ctx.links.xsect_cheb_idx[li] >= 0)
+                    ++n_compiled;
+            // Slots released by run-time section changes hold no section in use.
+            const int n_unique =
+                static_cast<int>(ctx.cheb_sections.size() - ctx.cheb_free_slots.size());
+            std::fprintf(f, "\n  Compiled Cross-Sections .. %d link%s -> %d unique section%s",
+                         n_compiled, (n_compiled == 1 ? "" : "s"), n_unique,
+                         (n_unique == 1 ? "" : "s"));
         }
 
         // Unsteady friction (issue #156): applies to DW and FV alike.
@@ -1354,10 +1395,10 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
         double totalIn = mb.gw_infil + mb.gw_init_storage;
         double totalOut = mb.gw_upper_evap + mb.gw_lower_evap + mb.gw_lower_perc +
                           mb.gw_lateral_flow + mb.gw_final_storage;
+        // No absolute cut-off: EPA SWMM 5.2.4 printed an imbalance under 1 ft3 as zero
+        // whatever the totals (#284).
         double pctError = 0.0;
-        if (std::fabs(totalIn - totalOut) < 1.0)
-            pctError = 0.0;
-        else if (totalIn > 0.0)
+        if (totalIn > 0.0)
             pctError = 100.0 * (1.0 - totalOut / totalIn);
         else if (totalOut > 0.0)
             pctError = 100.0 * (totalIn / totalOut - 1.0);
@@ -1622,12 +1663,29 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
                                          static_cast<double>(total));
                 }
             }
+            // AMR DYNAMIC: how the run mesh moved (populated only for a dynamic run).
+            if (mb2.amr_adapts >= 0) {
+                srow("AMR Adapts ...............", mb2.amr_adapts);
+                srow("AMR Families Joined ......", mb2.amr_families_joined);
+                srow("AMR Leaves Split .........", mb2.amr_families_split);
+                srow("AMR Marks Refused ........", mb2.amr_refused);
+                std::fprintf(f, "\n  AMR Run Cells min/max ....%7d /%6d", mb2.amr_cells_min,
+                             mb2.amr_cells_max);
+            }
         }
 
 #ifdef OPENSWMM_HAS_2D
         if (const auto* router = ctx.twod_io.surface_router) {
             const auto& gw = router->subsurface();
-            if (const auto* clock = gw.clockState()) {
+            if (const auto* step = gw.implicitState()) {
+                std::fprintf(f,
+                             "\n\n  2D Aquifer Implicit Step (GW_SOLVER IMPLICIT)\n"
+                             "  Steps solved: %llu; passes per step: %.2f; steps halved: %llu\n"
+                             "  Largest flow mismatch carried forward (m): %.3g\n",
+                             static_cast<unsigned long long>(step->solves),
+                             step->solves ? double(step->passes) / double(step->solves) : 0.,
+                             static_cast<unsigned long long>(step->halvings), step->largest_miss);
+            } else if (const auto* clock = gw.clockState()) {
                 std::set<int> rungs;
                 for (int i : clock->cells)
                     rungs.insert(gw.clockRung(i));
@@ -1653,6 +1711,12 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
                     clock->budget_firings[0] + clock->budget_firings[1] + clock->budget_firings[2];
                 std::fprintf(f, "\n  Budget-triggered firings (%%)  %.6g\n",
                              total ? 100. * early / total : 0.);
+                if (gw.options().split_zones)
+                    std::fprintf(f,
+                                 "  Saturated-zone-only updates    %llu\n"
+                                 "  Unsaturated-zone-only updates  %llu\n",
+                                 static_cast<unsigned long long>(clock->saturated_updates),
+                                 static_cast<unsigned long long>(clock->column_updates));
                 for (int k = 0; k < 3; ++k) {
                     std::fprintf(f, "  %s max budget exceedance in/out (m3): %.9g %.9g; bins:",
                                  names[k], clock->excess_in[k], clock->excess_out[k]);
@@ -2745,6 +2809,43 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
         WRITE(f, "");
     }
 
+    // Coupled Node Spill Cap Summary (#357): each 2D-coupled node whose 1D -> 2D spill the
+    // per-routing-step pond budget cut (hydraulics reference eq. 9-30b): what the exchange law
+    // asked for, what the budget withheld, the routing steps it bound and the first of them.
+    if (std::any_of(ctx.coupled_spill_withheld.begin(), ctx.coupled_spill_withheld.end(),
+                    [](double w) { return w > 0.0; })) {
+        WRITE(f, "******************************");
+        WRITE(f, "Coupled Node Spill Cap Summary");
+        WRITE(f, "******************************");
+        std::fprintf(f, "\n");
+        std::fprintf(
+            f,
+            "\n  ------------------------------------------------------------------------------");
+        std::fprintf(f, "\n  %-20s %10s %10s %10s %10s   %s", "", "Volume", "Volume", "Share",
+                     "Steps", "First Capped");
+        std::fprintf(f, "\n  %-20s %10s %10s %10s %10s   %s", "Node", "Asked", "Withheld",
+                     "Withheld", "Capped", "days hr:min");
+        std::fprintf(f, "\n  %-20s %10s %10s %10s", "", "m3", "m3", "%");
+        std::fprintf(
+            f,
+            "\n  ------------------------------------------------------------------------------");
+        for (std::size_t i = 0; i < ctx.coupled_spill_withheld.size(); ++i) {
+            const double withheld = ctx.coupled_spill_withheld[i];
+            if (!(withheld > 0.0))
+                continue;
+            int days, hrs, mins;
+            elapsedToParts(ctx.coupled_spill_first_capped[i], ctx.options.report_start, days, hrs,
+                           mins);
+            std::fprintf(f, "\n  %-20s %10.3f %10.3f %10.1f %10d   %4d  %02d:%02d",
+                         ctx.node_names.name_of(static_cast<int>(i)).c_str(),
+                         ctx.coupled_spill_asked[i], withheld,
+                         100.0 * withheld / ctx.coupled_spill_asked[i],
+                         ctx.coupled_spill_capped_steps[i], days, hrs, mins);
+        }
+        WRITE(f, "");
+        WRITE(f, "");
+    }
+
 #endif
 
     // =====================================================================
@@ -3336,9 +3437,10 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
     // Summary (Gap #68). Both are gated the same way the inlet table already
     // was: link reporting on, and something street-related in the model.
     //
-    // Street index of a STREET conduit: xsect_curve is the built transect
-    // table, whose name is the street it was built from
-    // (PostParseResolver.cpp:2298-2310).
+    // Street index of a STREET conduit with a built section table: the street
+    // it names in links.pump_curve_name, which swmm_street_rename keeps current,
+    // as the inlet resolver reads it. The table keeps the street's name from
+    // when it was built (#355).
     // =====================================================================
     auto street_of_link = [&ctx](int j) -> int {
         const auto uj = static_cast<std::size_t>(j);
@@ -3347,7 +3449,7 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
         const int tt = ctx.links.xsect_curve[uj];
         if (tt < 0 || tt >= static_cast<int>(ctx.transect_tables.size()))
             return -1;
-        const std::string& sname = ctx.transect_tables[static_cast<std::size_t>(tt)].name;
+        const std::string& sname = ctx.links.pump_curve_name[uj];
         for (int s = 0; s < ctx.streets.count(); ++s) {
             const std::string& a = ctx.streets.names[static_cast<std::size_t>(s)];
             if (a.size() != sname.size())

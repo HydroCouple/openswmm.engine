@@ -41,6 +41,22 @@
 #include <string>
 #include <vector>
 
+namespace {
+
+/// A subcatchment given an outlet, or cleared of one, no longer delivers to 2D cells: drop its
+/// [2D_SUBCATCHMENT_CELL_MAP] rows, which need the outlet `*`.
+void dropCellRows(openswmm::SimulationContext& ctx, int idx) {
+    if (ctx.subcatches.outlet_name[static_cast<std::size_t>(idx)] != "*")
+        return; // only a `*` outlet has rows; searching them all is slow with many roofs
+    if (auto* mesh = ctx.twod_io.mesh)
+        std::erase_if(mesh->subcatch_cells,
+                      [&name = ctx.subcatch_names.name_of(idx)](const auto& row) {
+                          return openswmm::ieq(row.subcatch_name, name);
+                      });
+}
+
+} // namespace
+
 extern "C" {
 
 // ============================================================================
@@ -115,6 +131,7 @@ SWMM_ENGINE_API int swmm_subcatch_set_outlet(SWMM_Engine engine, int idx, int no
         return SWMM_ERR_BADPARAM;
     if (node_idx >= 0 && ctx.subcatch_names.find(ctx.node_names.name_of(node_idx)) >= 0)
         return SWMM_ERR_BADPARAM; // INP outlet tokens cannot distinguish these namespaces.
+    dropCellRows(ctx, idx);
     ctx.subcatches.outlet_node[static_cast<std::size_t>(idx)] = node_idx;
     if (node_idx >= 0)
         ctx.subcatches.outlet_subcatch[static_cast<std::size_t>(idx)] = -1;
@@ -418,6 +435,7 @@ SWMM_ENGINE_API int swmm_subcatch_set_outlet_subcatch(SWMM_Engine engine, int id
             return SWMM_ERR_BADPARAM;
         next = ctx.subcatches.outlet_subcatch[static_cast<std::size_t>(next)];
     }
+    dropCellRows(ctx, idx);
     ctx.subcatches.outlet_subcatch[static_cast<std::size_t>(idx)] = sc_idx;
     if (sc_idx >= 0)
         ctx.subcatches.outlet_node[static_cast<std::size_t>(idx)] = -1;
@@ -1484,20 +1502,22 @@ SWMM_ENGINE_API int swmm_aquifer_add(SWMM_Engine engine, const char* id) {
     if (ctx.aquifer_names.find(id) >= 0)
         return SWMM_ERR_BADPARAM;
 
+    // SWMM 5's editor defaults (the values its saved decks carry), which legacy's
+    // gwater_validateAquifer accepts: an all-zero aquifer is ERROR 109 (owner 2026-12-08).
     auto& aq = ctx.aquifers;
     aq.names.push_back(id);
-    aq.porosity.push_back(0.0);
-    aq.wilting_point.push_back(0.0);
-    aq.field_capacity.push_back(0.0);
-    aq.conductivity.push_back(0.0);
-    aq.conduct_slope.push_back(0.0);
-    aq.tension_slope.push_back(0.0);
-    aq.upper_evap.push_back(0.0);
-    aq.lower_evap.push_back(0.0);
-    aq.lower_loss.push_back(0.0);
+    aq.porosity.push_back(0.5);
+    aq.wilting_point.push_back(0.15);
+    aq.field_capacity.push_back(0.30);
+    aq.conductivity.push_back(5.0);
+    aq.conduct_slope.push_back(10.0);
+    aq.tension_slope.push_back(15.0);
+    aq.upper_evap.push_back(0.35);
+    aq.lower_evap.push_back(14.0);
+    aq.lower_loss.push_back(0.002);
     aq.bottom_elev.push_back(0.0);
-    aq.water_table_elev.push_back(0.0);
-    aq.upper_moist.push_back(0.0);
+    aq.water_table_elev.push_back(10.0);
+    aq.upper_moist.push_back(0.30);
     aq.upper_evap_pat.push_back("");
 
     ctx.aquifer_names.add(id);

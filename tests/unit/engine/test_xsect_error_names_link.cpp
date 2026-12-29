@@ -84,3 +84,29 @@ TEST(XsectErrorNamesLink, EveryRefusalIsErrorCode119LikeLegacy) {
     }
     EXPECT_EQ(refusals, 3) << "one refusal per conduit";
 }
+
+// #290 (SWMM 5 Lean finding 2): a RECT_TRIANGULAR section whose triangle is
+// taller than the section was accepted by both engines and ran with a full
+// area of w * (y_full - y_bot / 2), the triangle cut off at the full depth.
+TEST(XsectErrorNamesLink, TriangleTallerThanTheSectionIsRefusedAs119) {
+    EXPECT_NE(swmm_engine_run("xsect_review/rect_triang_tall.inp",
+                              "xsect_review/_rect_triang_tall.rpt",
+                              "xsect_review/_rect_triang_tall.out", nullptr),
+              0)
+        << "a 1.0 m deep section over a 1.5 m triangle must be rejected";
+    std::ifstream rpt("xsect_review/_rect_triang_tall.rpt");
+    std::string line;
+    bool named = false;
+    while (std::getline(rpt, line))
+        if (line.find("ERROR 119: invalid cross section for Link C1") != std::string::npos)
+            named = true;
+    EXPECT_TRUE(named) << "no ERROR 119 line naming C1 in the report";
+}
+
+TEST(XsectErrorNamesLink, TriangleThatFillsTheSectionIsStillAccepted) {
+    // y_bot == y_full is a plain triangle: the control deck runs.
+    EXPECT_EQ(swmm_engine_run("xsect_review/rect_triang_full.inp",
+                              "xsect_review/_rect_triang_full.rpt",
+                              "xsect_review/_rect_triang_full.out", nullptr),
+              0);
+}

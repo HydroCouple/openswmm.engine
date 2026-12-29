@@ -325,10 +325,26 @@ Chapter 5. Two caveats apply to the newer engines:
   delivered by `[TRANSPORT_SOURCES]`, which addresses reaction species,
   therefore appears in the continuity *error* rather than as a labelled inflow
   term.
+
+The Eulerian and Lagrangian solvers conserve pollutant mass to rounding. The
+hydraulic routers do not balance the water of every node exactly in every step:
+a conduit's volume is computed from its depths and not from its end flows. Each
+of the two solvers therefore keeps its own water and mass at every node and
+carries the pollutants on *balanced flows*. Going through the nodes in flow
+order, the water a node has too much or too little is added to the flow of its
+main outlet, so that the node ends the step at the router's volume and the
+difference leaves at the outfall. The change is the same along the whole
+conduit, whose volume stays as routed. It never reverses the flow, and it never
+sends a conduit more extra water in a step than the conduit holds; an imbalance
+that these limits leave behind stays in the node's store, or is made up with
+clean water. The hydraulic results are not altered. The default solver works on
+the router's own flows, so its continuity error can differ from zero.
+
 All three engines now apply treatment expressions, the multi-species reaction
-system, and the bed zone of §9.3.11; there are no remaining silent bypasses,
-and any configuration an engine cannot honour is refused or warned by name at
-model open rather than quietly ignored.
+system, and the bed zone of §9.3.11, with one exception: the Eulerian engine
+does not apply a node's treatment to the inflow the node receives from a
+conduit, and gives no warning. Any other configuration an engine cannot honour
+is refused or warned by name at model open rather than quietly ignored.
 
 ## 7.7 Implementation
 

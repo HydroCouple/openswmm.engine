@@ -82,8 +82,8 @@ namespace openswmm::input {
  * indexing, control compilation or runtime execution here. Allocation failure can leave prior
  * appended blocks.
  *
- * @param[in,out] ctx Context whose control_rules.rule_text receives owned blocks; existing blocks
- *     retained.
+ * @param[in,out] ctx Context whose control_rules.rule_text receives owned blocks, and
+ *     control_rule_lines the file line of each of their lines; existing blocks retained.
  * @param[in] lines Borrowed raw section rows; tokenizer determines empty rows/first keyword,
  *     retained text is copied as authored.
  */
@@ -92,15 +92,19 @@ void handle_controls(SimulationContext& ctx, const std::vector<std::string>& lin
     // end of section. We accumulate lines into a single text block per rule.
 
     std::string current_block;
+    std::vector<int> block_lines; // the file line of each line of current_block
 
     auto flush_block = [&]() {
         if (!current_block.empty()) {
             ctx.control_rules.rule_text.push_back(current_block);
+            ctx.control_rule_lines.push_back(std::move(block_lines));
             current_block.clear();
+            block_lines.clear();
         }
     };
 
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.empty())
             continue;
@@ -117,6 +121,7 @@ void handle_controls(SimulationContext& ctx, const std::vector<std::string>& lin
             current_block += '\n';
         }
         current_block += line;
+        block_lines.push_back(ctx.input_row_line());
     }
 
     // Flush the last rule block
@@ -156,6 +161,33 @@ static int parse_report_list(const std::vector<std::string>& tok, std::size_t st
     return 2;
 }
 
+/// SERIES family ALL | NONE | names: the optional time series a run writes. Rows of one family
+/// add up; ALL and NONE replace what came before.
+static void parse_series(SimulationContext& ctx, const std::vector<std::string>& tok) {
+    const std::string family = Tokenizer::to_upper(tok[1]);
+    if (!isSeriesFamily(family)) {
+        ctx.errors.push_back(format_error(ERR_KEYWORD, tok[1]));
+        return;
+    }
+    if (tok.size() < 3) {
+        ctx.errors.push_back(format_error(ERR_ITEMS));
+        return;
+    }
+    std::vector<std::string> names;
+    const int mode = parse_report_list(tok, 2, names);
+    auto& asked = ctx.options.rpt_series;
+    if (mode == 0) {
+        asked.erase(family);
+    } else if (mode == 1) {
+        asked[family].clear();
+    } else {
+        const auto [row, fresh] = asked.try_emplace(family);
+        // Names add nothing to an earlier ALL.
+        if (fresh || !row->second.empty())
+            row->second.insert(row->second.end(), names.begin(), names.end());
+    }
+}
+
 // ============================================================================
 // handle_report()
 // ============================================================================
@@ -174,12 +206,13 @@ static int parse_report_list(const std::vector<std::string>& tok, std::size_t st
  */
 void handle_report(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 2)
             continue;
 
-        // This engine's own LINK_STEPS is taken as written (it begins with the legacy LINK); any
-        // other key is read as legacy report_readOptions reads ReportWords, with findmatch, and is
+        // This engine's own LINK_STEPS and SERIES are taken as written (LINK_STEPS begins with the
+        // legacy LINK); any other key is read as legacy report_readOptions reads ReportWords, with findmatch, and is
         // ERROR 205 when it begins with none of them.
         static constexpr std::string_view kReportWords[] = {
             "DISABLED",  "INPUT",   "SUBCATCH", "NODE",      "LINK",       "CONTINUITY",
@@ -188,6 +221,10 @@ void handle_report(SimulationContext& ctx, const std::vector<std::string>& lines
             "DISABLED",  "INPUT",    "SUBCATCHMENTS", "NODES",     "LINKS",      "CONTINUITY",
             "FLOWSTATS", "CONTROLS", "AVERAGES",      "NODESTATS", "STATS_COUNT"};
         std::string keyword = Tokenizer::to_upper(tok[0]);
+        if (keyword == "SERIES") {
+            parse_series(ctx, tok);
+            continue;
+        }
         if (keyword != "LINK_STEPS") {
             const int k = legacy_findmatch(tok[0], kReportWords);
             if (k < 0) {

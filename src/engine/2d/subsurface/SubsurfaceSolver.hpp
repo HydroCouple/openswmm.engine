@@ -79,6 +79,7 @@
 #include "SubsurfaceData.hpp"
 #include "GwClockTelemetry.hpp"
 #include "GwClockState.hpp"
+#include "GwImplicitState.hpp"
 #include "SubsurfaceTransportState.hpp"
 #include "../coupling/RuntimeCoupling.hpp" // T7.1
 
@@ -86,6 +87,7 @@
 #include "../heat/GroundHeat.hpp"
 #include <string>
 #include <limits>
+#include <optional>
 #include <vector>
 
 namespace openswmm::detail {
@@ -879,6 +881,9 @@ public:
      * rates.
      */
     double infiltrationHeadroom(int cell) const noexcept;
+    /// The same room (m3) for a reviewed source interval ending at `end` (s): a cell that solves
+    /// its own intake offers what its column could take by then.
+    double sourceIntakeHeadroom(int cell, double end) const noexcept;
     /**
      * @brief Read-only soil/interface rate (m/s) for the actual donor pond head. Group headroom
      * is allocated separately; no front or held rate advances.
@@ -1171,6 +1176,13 @@ public:
      * and no storage, clock or diagnostic changes occur.
      */
     double specificYieldOf(int cell) const noexcept;
+    /// Head change (m) a cell of the independent clock may see between updates: a share of
+    /// GW_HEAD_TOLERANCE times its saturated height. A table within a centimetre of its bed only
+    /// passes on what drains to it, and may move by that centimetre.
+    double headAllowance(int cell) const noexcept {
+        const double hg = state_.hg[static_cast<std::size_t>(cell)];
+        return hg > .01 ? options_.budget_fraction * options_.head_tolerance * hg : .01;
+    }
     double unreservedDrainableWater(int cell) const noexcept;
     double unreservedDrainableWater(int cell, double specific_yield) const noexcept;
     double pendingSaturatedMassExport(int cell, int species) const noexcept;
@@ -1373,12 +1385,21 @@ public:
     void checkpoint(detail::CompletedSourceArchive&, bool model); // internal accepted-boundary IO
     /// Cell sweeps fired concurrently so far (diagnostic; never saved).
     long parallelCellSweeps() const noexcept { return parallel_cell_sweeps_; }
+    /// Independent-clock budget scans run on several threads so far (diagnostic; never saved).
+    long parallelBudgetScans() const noexcept { return parallel_budget_scans_; }
     /// Diagnostic count of GW_FACE_CAP RATIO face passes run on more than one thread.
     long parallelRatioFacePasses() const noexcept { return parallel_ratio_face_passes_; }
     /// True when this build can fire a cell sweep concurrently (compiled with OpenMP).
     static bool parallelCellSweepAvailable() noexcept;
     bool independentClock() const noexcept { return active() && options_.independent_clock; }
     void prepareClock(double initial_time = 0.0);
+    /// GW_SOLVER IMPLICIT. The surface calls advanceImplicit at the end of each of its advances;
+    /// a groundwater step runs once its planned end is reached (SubsurfaceImplicit.cpp).
+    bool implicitSolver() const noexcept { return active() && options_.implicit_solver; }
+    void advanceImplicit(double end, SurfaceStateData& surface, bool finish);
+    const GwImplicitState* implicitState() const noexcept {
+        return implicit_ ? &*implicit_ : nullptr;
+    }
     void advanceClock(double end, SurfaceStateData& surface, bool gw_only, bool finish = false,
                       const std::function<void()>& publish = {});
     void landClockCells(std::span<const int> mesh_cells, SurfaceStateData& surface);
@@ -1536,9 +1557,23 @@ public:
 private:
     struct IndependentOwner;
     GwClockStateOwner clock_state_;
+    std::optional<GwImplicitState> implicit_;
+    void prepareImplicit(double epoch);
+    void deliverNodeExchange(const NodeData& nodes, double end, bool all);
+    double bedConductance(const GwNodeBed& bed) const;
+    double bedOutflow(int cell, std::size_t bed, double head, double& slope) const;
+    bool solveImplicit(double to, int& passes);
+    void solveHeads();
+    double advanceImplicitCell(std::size_t row, double to);
+    double surfaceDepthAt(int cell, double time) const;
+    void bookImplicit(double to, double end, SurfaceStateData& surface);
     double producer_end_ = 0.0;
     double clock_cutoff_ = -1.0;
     void refreshCellBound(int cell, const MeshData&, const InertialEdges&);
+    /// refreshCellBound's SIGMA column bound, reused while the cell's inputs are unchanged.
+    double columnBound(int cell, const soil::Params&, double L, double Ldot);
+    /// columnBound's last value per cell and the inputs it came from. A cache, not state.
+    std::vector<double> column_bound_, column_bound_key_;
     void fireGwFaceList(std::span<const int>, double dt, std::span<const double> elapsed);
     /**
      * @brief GW_FACE_CAP RATIO face pass (F-5): every face of a donor is scaled by one ratio.
@@ -1559,7 +1594,7 @@ private:
                                const Stencil& stencil, const Coefficient& coefficient);
     void bookClockAmount(int cell, GwSlot slot, std::vector<double>& field, std::size_t index,
                          double amount) {
-        if (clock_state_ && amount != 0 &&
+        if (clock_state_ && !implicit_ && amount != 0 &&
             !(source_owned_[cell] && (slot == GwSlot::surface || slot == GwSlot::surface_mass)))
             recordClockAmount(cell, slot, index, amount, producer_end_);
         field[index] += amount;
@@ -1573,8 +1608,64 @@ private:
     }
     double takeDatedAmount(int cell, GwSlot slot, std::vector<double>& field, std::size_t index,
                            bool peek);
+    double columnStorageDeficit(int cell) const noexcept;
     double infiltrationStorageDeficit(int cell) const noexcept;
+    /// SIGMA_LAYERS GRADED: a cell whose column solve finds its own intake under the pond's
+    /// pressure (sigma::ColumnStep::pond). Cells whose intake a subcatchment source owns keep the
+    /// fixed-flux boundary.
+    bool solvesIntake(int cell) const noexcept;
+    /// For such a cell: most water (m3) its column could take by time t since its last solve, from
+    /// a wetting front at each layer in turn: the room above the layer plus Darcy flow through
+    /// the wetted depth; no faster than the last solve's rate while the soil limited it.
+    double intakeAllowance(int cell, double t) const noexcept;
+    /// A column's state as the allowance reads it, per layer from the ground: room above (m),
+    /// suction (m) and centre depth (m); `front` is the room (m) through the first layer with more
+    /// than 5 % of its span free. Rebuilt when the cell has been updated or its table has moved.
+    struct IntakeRow {
+        double time = -1., head = -1., front = 0.;
+        std::vector<double> room, pull, depth;
+        std::vector<double> full; // s after which each layer has filled (GW_SOLVER IMPLICIT)
+    };
+    const IntakeRow& intakeRow(int cell) const noexcept;
+    // GW_SOLVER IMPLICIT: the line a cell's allowance (m) follows while one layer fills, so that
+    // booking reads the layers only when the front enters the next one.
+    struct IntakeFront {
+        double time = -1., head = -1., until = -1., base = 0., slope = 0., total = 0., pond = 0.;
+    };
+    double frontAllowance(int cell, double t) const noexcept;
+    mutable std::vector<IntakeFront> intake_front_; // each written by its own cell only
+    std::vector<double> intake_rate_; // m/s the last solve took when the soil limited it, else < 0
+    // m/s, how fast each table moved over its last update: soil that has just begun to drain gives
+    // far less water per metre than at rest. Limits the updates of cells with a deep loss.
+    std::vector<double> table_speed_;
+    mutable std::vector<IntakeRow> intake_rows_; // each row written by its own cell only
+    std::vector<double> intake_pond_;            // m, at the last publication
+    // ZONE_CLOCKS SPLIT: a cell with an implicit (SIGMA) bulk column, whose two zones may be
+    // updated at different times. Every other cell updates both together.
+    bool zoneSplit(int cell) const noexcept;
+    enum class Zones : unsigned char { both, saturated, column };
+    void fireColumn(int cell, double dt, SurfaceStateData& surf, double time,
+                    GwFiringOrigin origin);
+    bool fireSaturated(int cell, double dt, SurfaceStateData& surf, double time,
+                       GwFiringOrigin origin, double lateral, double node_out, double link,
+                       double link_out, double reserved, double moment_x, double moment_y);
+    // One zone is updated alone only while the water owed across the table (table_owed) would
+    // move it by less than this. The capillary fringe answers a moving table at once in fine
+    // soils, so it is far below GW_HEAD_TOLERANCE.
+    static constexpr double kSplitOwedHead = 3.0e-4; // m
+    // A thinner column or saturated zone is updated with the other one.
+    static constexpr double kSplitMinThickness = 0.05; // m
+    /// Whether the column can be updated to `end` without the saturated zone.
+    bool columnAlone(int cell, double end) const;
+    double columnStep(int cell);
+    bool split_zones_ = false;             // ZONE_CLOCKS SPLIT applies to this run
+    std::vector<double> column_completed_; // the column's cell_completed_, the saturated zone's
+    std::vector<double> saturated_bound_;  // dt_cell without the column's part
+    std::vector<Zones> firing_zones_;      // what this firing updates
     double infiltrationHeadroom(int cell, double deficit) const noexcept;
+    /// Pass each pending inflow that infiltrationHeadroom() subtracts, the surface intake
+    /// excepted, to `add`, in the order it sums them.
+    template <class Add> void addPendingInflow(int cell, Add&& add) const noexcept;
     /**
      * @brief Test whether a cell passes surface intake straight to its table.
      * @param[in] cell Zero-based mesh cell.
@@ -1761,8 +1852,10 @@ private:
         double lid_in_j = 0.0; ///< accepted LID sensible heat entering this cell
         double et = 0.0;       ///< out of the column
         double deep = 0.0;
-        double dt = 0.0;    ///< T7.2: the firing's own step (s), for decay
-        double dunne = 0.0; ///< saturation excess, out of the saturated zone
+        double dt = 0.0;          ///< T7.2: the firing's own step (s), for decay
+        double column_dt = 0.0;   ///< the same for the column; 0 when it is not updated
+        bool column_only = false; ///< leaves the saturated zone's pending mass for its own update
+        double dunne = 0.0;       ///< saturation excess, out of the saturated zone
         double paired_refund = 0.0;
         const std::vector<double>* refund_mass = nullptr;
         std::vector<double>* dunne_mass = nullptr;
@@ -1798,7 +1891,7 @@ private:
      * reaction commit. Requires exclusive cell and shared workspace access; enclosing
      * multi-cell/RK2 transaction supplies broader rollback.
      */
-    void reactCell(int cell, double dt, double hg);
+    void reactCell(int cell, double dt, double hg, double column_dt);
 
     /**
      * @brief Move the tuple along @p f. Called at the END of `fireCell`, when every volume is
@@ -1939,7 +2032,17 @@ private:
     void clockBudgets(int cell, double through, std::vector<ClockBudget>& result) const;
     double clockAmount(int cell, GwSlot field, const std::vector<double>& values, std::size_t index,
                        double through) const;
-    double clockAccuracyLimit(int cell) const;
+    // `largest`, if given, receives the GwClockTelemetry part of the largest
+    // term on the side that set the head rate. Diagnostic only.
+    double clockAccuracyLimit(int cell, unsigned char* largest = nullptr) const;
+    // True for a node-bed cell whose clock budgets tell the bed's water from surface intake:
+    // an implicit (SIGMA) column without layered transport. Its last budget, the saturated
+    // zone's, is its bed side (GwClock); the column's budgets and the head rate are its
+    // surface side. Every other bed cell keeps one limit under the bed rules.
+    bool clockBedSplit(int cell) const noexcept {
+        return !cell_beds_[cell].empty() && tr_.n_layers == 0 &&
+               state_.closure[cell] == static_cast<int>(GwClosure::SIGMA);
+    }
     std::vector<std::vector<std::size_t>> cell_beds_;
     RuntimeSources runtime_sources_;
     std::vector<GwResolvedBoundary> boundaries_;
@@ -2135,9 +2238,10 @@ private:
         std::vector<int> pending_surface;
         struct Fired {
             int cell;
-            double time, dt; ///< this firing's own interval (source cells split at knots)
+            double time, dt;     ///< this firing's own interval (source cells split at knots)
+            double return_depth; ///< water it sent to the surface, m
         };
-        std::vector<Fired> fired; ///< firings to report to clock telemetry
+        std::vector<Fired> fired; ///< firings to report to countFiring()
         /// Where each list position's entries start, so journals replay in list order.
         struct Mark {
             int position;
@@ -2168,10 +2272,13 @@ private:
     bool fireGwCellsParallel(const std::vector<int>& cells, double dt, SurfaceStateData& surf,
                              double time, double accepted_end, GwFiringOrigin origin,
                              double intake_through);
+    /// Add one finished firing to the independent clock's counters and the telemetry.
+    void countFiring(int cell, double time, double dt, double return_depth, GwFiringOrigin origin);
     /// One cell of fireGwCellList: its exact horizon, then source/boundary knots.
     void fireListedCell(int cell, double dt, SurfaceStateData& surf, double time,
                         double accepted_end, GwFiringOrigin origin, double intake_through);
     long parallel_cell_sweeps_ = 0;       ///< diagnostic count of sweeps fired in parallel
+    long parallel_budget_scans_ = 0;      ///< diagnostic count of budget scans run in parallel
     long parallel_ratio_face_passes_ = 0; ///< RATIO face passes run on more than one thread
     // Per-thread journals; transient within one sweep, never copied or saved.
     struct JournalScratch {

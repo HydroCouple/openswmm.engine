@@ -33,6 +33,7 @@
 #include "../input/PostParseResolver.hpp"
 #include "../core/InpWriter.hpp"
 #include "../core/NodeCoupling2D.hpp"
+#include "../core/Rainfall2D.hpp"
 #include "../core/SimulationContext.hpp"
 
 // Section handler includes
@@ -54,6 +55,7 @@
 #include "../input/handlers/ControlsHandler.hpp"
 #include "../input/handlers/SpatialHandler.hpp"
 #include "../input/handlers/InfraHandler.hpp"
+#include "../input/handlers/Options2DHandler.hpp"
 
 #include "../input/InputReader.hpp"
 #include "../core/SimulationContext.hpp"
@@ -69,9 +71,9 @@
 namespace openswmm {
 
 void DefaultInputPlugin::registerContextSections(SimulationContext& ctx) {
+    const auto& io = ctx.twod_io;
 #ifdef OPENSWMM_HAS_2D
     auto* r = ctx.twod_io.surface_router;
-    const auto& io = ctx.twod_io;
     if (r) {
         twoD::register2DSections(r->mesh(), r->options(), r->pendingBCRows(),
                                  r->pendingEdgeConveyanceRows(), r->pendingInitialQualityRows(),
@@ -83,24 +85,26 @@ void DefaultInputPlugin::registerContextSections(SimulationContext& ctx) {
                                          r->aquiferLinkNames(), registry_);
         return;
     }
+#endif
     if (io.options) {
-        // Detached persistence contexts carry authored storage without a running router.
+        // Detached persistence contexts, and engines built without the 2D module (#318), carry
+        // authored storage without a running router.
         registry_.register_custom(
             "2D_OPTIONS", [options = io.options](SimulationContext& model,
                                                  const std::vector<std::string>& lines) {
+                // Each refused row listed at its line (benchmarks #10 P9b), as the router's.
                 for (const auto& line : lines) {
+                    model.input_row(lines, line);
                     const auto tokens = input::Tokenizer::tokenize(line);
                     if (tokens.empty())
                         continue;
-                    const auto error = twoD::parse2DOptionsLine(tokens, *options, &model.warnings);
-                    if (!error.empty()) {
-                        model.error_code = 5; // SWMM_ERR_PARSE
-                        model.error_message = "[2D] " + error + " — line: " + line;
-                        return;
-                    }
+                    auto error = twoD::parse2DOptionsLine(tokens, *options, &model.warnings);
+                    if (!error.empty())
+                        model.errors.push_back(std::move(error));
                 }
             });
     }
+#ifdef OPENSWMM_HAS_2D
     if (io.gw)
         twoD::registerGwTransportSections(*io.gw, registry_);
     if (io.surface_quality)
@@ -108,8 +112,6 @@ void DefaultInputPlugin::registerContextSections(SimulationContext& ctx) {
     if (io.aquifer && io.aquifer_nodes && io.aquifer_links)
         twoD::registerSubsurfaceSections(*io.aquifer, *io.aquifer_nodes, *io.aquifer_links,
                                          registry_);
-#else
-    (void)ctx;
 #endif
 }
 
@@ -184,6 +186,8 @@ void DefaultInputPlugin::register_builtin_handlers() {
     registry_.register_builtin("2D_SNOW", input::handle_mesh_snow_cells);
     // Per-node 1D↔2D coupling type: node data, read with or without a mesh.
     registry_.register_builtin("2D_NODE_COUPLING", nodecoupling2d::readSection);
+    // Gage and factor per mesh region tag: names a gage, read with or without a mesh.
+    registry_.register_builtin("2D_RAINFALL", rainfall2d::readSection);
 
     // Inflows / loading
     registry_.register_builtin("INFLOWS", input::handle_inflows);
@@ -263,6 +267,10 @@ void DefaultInputPlugin::register_builtin_handlers() {
         registry_.register_builtin(
             tag, [tag](SimulationContext& ctx, const std::vector<std::string>& lines) {
                 ctx.embedded_component_sections.emplace_back(tag, lines);
+                // Each row's .inp line, for its error (benchmarks #10 P9b slice d2).
+                ctx.embedded_component_lines.resize(ctx.embedded_component_sections.size() - 1);
+                ctx.embedded_component_lines.emplace_back(
+                    ctx.input_cursor.lines ? *ctx.input_cursor.lines : std::vector<int>{});
             });
     }
 }

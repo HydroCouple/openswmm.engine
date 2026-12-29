@@ -9,6 +9,7 @@
 
 #include "ThreadInfo.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -228,6 +229,24 @@ int perObjectThreads(int option_threads, int n) noexcept {
     if (n < kMinObjectsPerParallelPass || omp_in_parallel())
         return 1;
     return option_threads > 0 ? option_threads : ompMaxThreads();
+#else
+    (void)option_threads;
+    (void)n;
+    return 1;
+#endif
+}
+
+int sectionCompileThreads(int option_threads, int n) noexcept {
+#if defined(SWMM_USE_OPENMP)
+    if (n < 2 || omp_in_parallel())
+        return 1;
+    int team = ompMaxThreads();
+    if (option_threads > 0) {
+        const int cores = perfCores() > 0 ? perfCores() : logicalCpus();
+        const int half = std::max(1, std::min((cores - hostReservedThreads()) / 2, team));
+        team = std::max(std::min(option_threads, maxExplicitThreads()), half);
+    }
+    return std::min(n, team);
 #else
     (void)option_threads;
     (void)n;

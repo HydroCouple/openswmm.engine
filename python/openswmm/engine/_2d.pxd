@@ -55,6 +55,30 @@ cdef extern from "openswmm_2d.h":
     # Mixed triangle/quad meshes (2D_TRI_QUAD_MESH_PLAN_2026-09-06)
     int swmm_2d_cell_count(void* engine, int* count)
     int swmm_2d_quad_count(void* engine, int* count)
+
+    # [2D_REFINEMENT] rows and the standalone refinement forest (AMR A2')
+    int swmm_2d_refinement_count(void* engine, int* n_base, int* n_split)
+    int swmm_2d_refinement_get(void* engine, int* base, int base_cap, int* split, int split_cap)
+    int swmm_2d_refinement_set(void* engine, const int* base, int n_base, const int* split, int n_split)
+    int swmm_2d_refinement_check(void* engine, int* valid, char* msg, int msg_len)
+    void* swmm_2d_forest_create(int n_vertices, const double* x, const double* y, const double* z, int n_triangles, const int* tri)
+    const char* swmm_2d_forest_last_error()
+    void swmm_2d_forest_destroy(void* forest)
+    int swmm_2d_forest_counts(void* forest, int* vertices, int* nodes, int* leaves)
+    int swmm_2d_forest_leaves(void* forest, int* nodes, int cap)
+    int swmm_2d_forest_node(void* forest, int node, int* v1, int* v2, int* v3, int* level, int* is_leaf)
+    int swmm_2d_forest_refine(void* forest, const int* nodes, int count, int* splits)
+    int swmm_2d_forest_vertex_get_xyz(void* forest, int vertex, double* x, double* y, double* z)
+    int swmm_2d_forest_vertices(void* forest, double* x, double* y, double* z, int cap)
+    int swmm_2d_forest_set_vertex_z(void* forest, int vertex, double z)
+    int swmm_2d_forest_set_vertex_z_bulk(void* forest, const int* vertices, const double* z, int count)
+    int swmm_2d_forest_terrain_error(void* forest, int node, double* error)
+    int swmm_2d_forest_closure_counts(void* forest, int* vertices, int* cells)
+    int swmm_2d_forest_closure_vertices(void* forest, double* x, double* y, double* z, int cap)
+    int swmm_2d_forest_closure_cells(void* forest, int* tri, int* node, int* level, int* green, int cap)
+    int swmm_2d_forest_rows_counts(void* forest, int* n_base, int* n_split)
+    int swmm_2d_forest_rows(void* forest, int* base, int base_cap, int* split, int split_cap)
+    int swmm_2d_forest_section(void* forest, char* buf, int cap, int* needed)
     int swmm_2d_edge_stride(void* engine, int* stride)
     int swmm_2d_cell_vertex_count(void* engine, int idx, int* nv)
     int swmm_2d_cell_get_vertices(void* engine, int idx, int* v, int* nv)
@@ -106,6 +130,7 @@ cdef extern from "openswmm_2d.h":
     int swmm_2d_get_depths_bulk(void* engine, double* depths) nogil
     int swmm_2d_get_heads_bulk(void* engine, double* heads) nogil
     int swmm_2d_get_velocities_bulk(void* engine, double* vx, double* vy) nogil
+    int swmm_2d_get_wind_stress_bulk(void* engine, double* kx, double* ky) nogil
     int swmm_2d_get_coupling_fluxes_bulk(void* engine, double* fluxes) nogil
     int swmm_2d_get_edge_flux_bulk(void* engine, double* flux) nogil
 
@@ -160,6 +185,32 @@ cdef extern from "openswmm_2d.h":
                                 double value, int mode, int persist)
     int swmm_2d_force_rainfall_uniform(void* engine,
                                         double value, int mode, int persist)
+    int swmm_2d_force_rainfall_bulk(void* engine, const int* idx,
+                                     const double* values, int count,
+                                     int mode, int persist) nogil
+    int swmm_2d_force_wind_bulk(void* engine, const int* idx, const double* u10,
+                                const double* v10, int count, int mode,
+                                int persist) nogil
+    int swmm_2d_subcatch_cells_set(void* engine, int subcatch, int count,
+                                    const int* cells, const double* fractions)
+    int swmm_2d_subcatch_cells_clear(void* engine, int subcatch)
+    int swmm_2d_subcatch_cells_count(void* engine, int subcatch, int* count)
+    int swmm_2d_subcatch_cells_rows(void* engine, int* subcatch, int* cells,
+                                    double* fractions, int capacity, int* count)
+    int swmm_2d_subcatch_cells_get(void* engine, int subcatch, int* cells,
+                                    double* fractions, int capacity)
+    int swmm_2d_hole_cells(int n_vertices, const double* vx, const double* vy,
+                            int n_cells, const int* cell_verts, int n_roofs,
+                            const int* ring_ptr, const double* ring_x,
+                            const double* ring_y, int* hole, double* perimeter,
+                            int* roof_ptr, int* cells, double* fractions,
+                            int capacity) nogil
+    int swmm_2d_rainfall_tags_count(void* engine, int* count)
+    int swmm_2d_rainfall_tags_get_tag(void* engine, int row, char* buf, int buflen)
+    int swmm_2d_rainfall_tags_get(void* engine, int row, int* gage_idx, double* factor)
+    int swmm_2d_rainfall_tags_set(void* engine, const char* tag, int gage_idx,
+                                   double factor)
+    int swmm_2d_rainfall_tags_remove(void* engine, const char* tag)
     int swmm_2d_force_evap(void* engine, int idx,
                             double value, int mode, int persist)
     int swmm_2d_force_evap_uniform(void* engine,

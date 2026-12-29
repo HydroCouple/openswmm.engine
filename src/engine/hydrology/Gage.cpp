@@ -255,9 +255,14 @@ bool gageIsUsed(const SimulationContext& ctx, int gage_idx) {
     // subcatchment names kept its seeded first record for the whole run
     // (legacy's "unused gage" rule), so a rain-on-grid deck with no
     // subcatchment rained at its first non-zero intensity forever.
-    if (ctx.twod_io.mesh && ctx.twod_io.options && ctx.twod_io.mesh->n_triangles() > 0 &&
-        ctx.twod_io.options->rainfall_mode != twoD::RainfallMode::NONE)
-        return true;
+    // Under NONE it still reads the gages [2D_RAINFALL] assigns to its tags.
+    if (ctx.twod_io.mesh && ctx.twod_io.options && ctx.twod_io.mesh->n_triangles() > 0) {
+        if (ctx.twod_io.options->rainfall_mode != twoD::RainfallMode::NONE)
+            return true;
+        for (const auto& row : ctx.rainfall_2d)
+            if (row.gage == gage_idx)
+                return true;
+    }
     return false;
 }
 

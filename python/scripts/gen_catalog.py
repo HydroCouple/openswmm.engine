@@ -33,11 +33,14 @@ consumer can separate reading from changing without a list of its own:
 * ``structural`` adds, removes or converts elements, so the model is rebuilt;
 * ``file``       reads or writes a file at a path the caller supplies.
 
-``read`` is derived only when the method's name and every C symbol it wraps both
-say so, or it is listed under ``effects`` in the overrides after a review of its
-source. Anything no rule places is ``write``, so an unreviewed method is never
-offered as harmless. ``--check`` fails on a method without an effect and on an
-override that names no method.
+``read`` is derived only when every C symbol the method wraps is a getter-like
+call and its name does not say otherwise; ``write`` when its name or any C
+symbol says it changes something; ``structural`` and ``file`` from the name,
+the arguments and the root. A method no rule places (one with no C symbol, or
+whose symbols are bare nouns) must be listed under ``effects`` in the
+overrides after a review of its source: the generator refuses it otherwise, so
+an unreviewed method is never offered as harmless. ``--check`` also fails on a
+method without an effect and on an override that names no method.
 
 Usage::
 
@@ -63,15 +66,35 @@ OUT_JSON = ENGINE_DIR / "catalog.json"
 OVERRIDES = Path(__file__).with_name("catalog_overrides.json")
 SCHEMA = 2                      # 2: every method, item and function carries ``effect``
 EFFECTS = ("read", "write", "structural", "file")
-_READ_NAME = re.compile(r"^(get|is|has|find|count|list|query|effective|capabilities|inspect)(_|$)")
-_READ_C = re.compile(r"_(get|count|index|id|is|has|find|capabilities)(_|$)")
+# A C symbol that only reads: every symbol a method wraps must match for the method to be
+# derived ``read``.
+_READ_C = re.compile(
+    r"_(get|count|index|id|is|has|find|capabilities|known|validate|preview|check|lookup|status"
+    r"|serialize|supported|eligible|configured|default|estimate|encode|decode|copy|name|text|mask"
+    r"|description|stride|last_error)(_|$)")
+# A C symbol that changes the model, the engine state or a file. ``init``, ``step``, ``start``,
+# ``end``, ``run``, ``stride`` and ``free`` are not tokens here because getters carry them too
+# (swmm_2d_triangle_get_init_depth, swmm_get_routing_step, swmm_2d_edge_stride, the *_free of a
+# result the same method fetched); the engine lifecycle calls that do change state are named
+# in _LIFECYCLE_C.
 _WRITE_C = re.compile(
-    r"_(set|add|remove|delete|clear|split|fuse|init|rename|apply|write|save|create|destroy|open"
-    r"|close|restore|replace|convert|reset|start|end|step|stride|run|enable|disable|commit|define"
-    r"|free|prepare|read|load|insert|append|update|advance|register)(_|$)")
-_WRITE_NAME = re.compile(r"^(set|clear|reset)(_|$)")
-# The same two patterns openswmm.mcp uses for structural edits and file arguments.
-_STRUCTURAL_NAME = re.compile(r"^(add|delete|remove|split|fuse|convert|pop)(_|$)")
+    r"_(set|add|remove|delete|clear|split|fuse|rename|apply|write|save|create|destroy|open"
+    r"|close|restore|replace|convert|reset|enable|disable|commit|define|undefine|prepare|load"
+    r"|insert|append|update|advance|register|initialize|configure|force|forcing|bind|refine"
+    r"|reload|finalize|adopt|switch|revert|edit|capture|cancel|start_session)(_|$)")
+_LIFECYCLE_C = re.compile(r"^swmm_engine_(start|end|step|stride|run|report|advance_to)(_|$)")
+# A method name that says it changes something: ``write`` without a review, and never derived
+# ``read`` whatever its C symbols say.
+_WRITE_NAME = re.compile(
+    r"^(set|add|delete|remove|clear|apply|write|save|open|close|reset|restore|insert|append|rename"
+    r"|replace|pop|convert|split|fuse|force|enable|disable|define|undefine|configure|bind|assign"
+    r"|prepare|finalize|refine|reload|create|destroy|start|end|step|stride|advance|run|steps|until"
+    r"|initialize|report|commit|switch|revert|adopt|edit|update|load|read|register|capture"
+    r"|request)(_|$)")
+# Structural edits change which elements exist or what they are called, so views are rebuilt.
+# openswmm.mcp takes its structural flag from the catalog ``effect``; its path-argument pattern
+# is this _PATH_PARAM.
+_STRUCTURAL_NAME = re.compile(r"^(add|delete|remove|split|fuse|convert|pop|rename)(_|$)")
 _PATH_PARAM = re.compile(r"(^|_)(path|file|filename|inp|rpt|out|dir)$")
 
 
@@ -692,10 +715,11 @@ class Builder:
             return "structural"
         if m["form"] == "item":
             return "read" if name in ("items", "get_item") else "write"
-        if _READ_NAME.match(name) and m["c"] \
-                and all(_READ_C.search(s) and not _WRITE_C.search(s) for s in m["c"]):
+        writes = [s for s in m["c"] if _WRITE_C.search(s) or _LIFECYCLE_C.match(s)]
+        if m["c"] and not writes and not _WRITE_NAME.match(name) \
+                and all(_READ_C.search(s) for s in m["c"]):
             return "read"
-        if not _WRITE_NAME.match(name):
+        if not writes and not _WRITE_NAME.match(name):
             self.unreviewed.append(m["path"])
         return "write"
 
@@ -904,6 +928,9 @@ def main(argv: list[str]) -> int:
     print("method effects: " + " ".join(f"{e}={n}" for e, n in counts.items())
           + f"; write by default, not yet reviewed={len(b.unreviewed)}")
     problems = effect_problems(catalog, b.overrides["effects"])
+    if b.unreviewed:
+        problems.append("methods whose effect no rule derives; read each one's source and list it "
+                        "under 'effects' in catalog_overrides.json: " + ", ".join(sorted(b.unreviewed)))
     if missing:
         problems.append("classes neither reachable nor excluded: " + ", ".join(missing))
     if unitless:

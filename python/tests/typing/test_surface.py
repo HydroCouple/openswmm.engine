@@ -87,6 +87,8 @@ from openswmm.engine import (
     WeirType,
     XSectShape,
     abi_tag,
+    compatibility_key,
+    plugin_search_path_add,
     datetime_to_oadate,
     oadate_to_datetime,
     run,
@@ -96,6 +98,15 @@ from openswmm.engine import (
 
 def check_engine_identity() -> str:
     return abi_tag()
+
+
+def check_engine_compatibility_key() -> str:
+    return compatibility_key()
+
+
+def check_plugin_search_path(folder: Path) -> None:
+    plugin_search_path_add(folder)
+    plugin_search_path_add(str(folder))
 
 
 def check_solver_lifecycle() -> None:

@@ -149,6 +149,7 @@ void step(SimulationContext& ctx, Block& b, double dt_runoff, double old_runoff_
                 // /1000 for µg, 1.0 for counts.
                 const double mcf_p = (*b.mcf)[static_cast<std::size_t>(p)];
                 double total_washoff_load = 0.0; // concen. mass units / sec
+                double other_load = 0.0;         // of it, from no land use
                 // legacy landuse_getAvgBmpEffic(j, p): the coverage-weighted
                 // BMP removal fraction, which findPondedLoads applies to the
                 // ponded outflow load.
@@ -488,6 +489,8 @@ void step(SimulationContext& ctx, Block& b, double dt_runoff, double old_runoff_
                         }
 
                         total_washoff_load += load;
+                        if (b.washoff_part)
+                            (*b.washoff_part)[bu] = load;
                     }
                 } // end land use loop
 
@@ -620,8 +623,10 @@ void step(SimulationContext& ctx, Block& b, double dt_runoff, double old_runoff_
                         }
 
                         // Add ponded outflow to total washoff load (mass/sec)
-                        if (w_outflow_pq > 0.0 && dt_runoff > 0.0)
+                        if (w_outflow_pq > 0.0 && dt_runoff > 0.0) {
                             total_washoff_load += w_outflow_pq / dt_runoff;
+                            other_load += w_outflow_pq / dt_runoff;
+                        }
 
                         // legacy closes by RE-DERIVING the ponded store from
                         // the mixed concentration and the depth the step
@@ -671,6 +676,7 @@ void step(SimulationContext& ctx, Block& b, double dt_runoff, double old_runoff_
                         double w_lid_rain = c_rain37 * ucf::FT3_TO_L * v_lid_rain; // mg
                         if (w_lid_rain > 0.0) {
                             total_washoff_load += w_lid_rain / dt_runoff;
+                            other_load += w_lid_rain / dt_runoff;
                             // legacy books the LID footprint's share of the
                             // wet deposition too (surfqual.c:496). Only the
                             // ponded stage booked it here, so the ledger was
@@ -691,8 +697,10 @@ void step(SimulationContext& ctx, Block& b, double dt_runoff, double old_runoff_
                             double w_lid_runon = (sq_idx < (*b.runon_qual_rate).size())
                                                      ? (*b.runon_qual_rate)[sq_idx] * dt_runoff
                                                      : 0.0; // mg
-                            if (w_lid_runon > 0.0)
+                            if (w_lid_runon > 0.0) {
                                 total_washoff_load += w_lid_runon / dt_runoff;
+                                other_load += w_lid_runon / dt_runoff;
+                            }
                         }
                     }
                 }
@@ -704,6 +712,8 @@ void step(SimulationContext& ctx, Block& b, double dt_runoff, double old_runoff_
                 // old form skipped LperFT3 in both load and conc, cancelling);
                 // for EXPON and RATING it is a real correction — their
                 // concentrations were in incompatible units before this.
+                if (b.ponded_part)
+                    (*b.ponded_part)[sq_idx] = other_load;
                 double conc = 0.0;
                 if (q_out1 > 0.0 && total_washoff_load > 0.0)
                     conc = total_washoff_load / q_out1 / ucf::FT3_TO_L;
@@ -765,6 +775,12 @@ void step(SimulationContext& ctx, Block& b, double dt_runoff, double old_runoff_
                     if (add <= 0.0)
                         continue;
                     (*b.conc)[ip] += add;
+                    if (b.washoff_part)
+                        for (int lu = 0; lu < b.nlu; ++lu)
+                            (*b.washoff_part)[b.bu_idx(i, lu, p)] +=
+                                frac * (*b.washoff_part)[b.bu_idx(i, lu, k)];
+                    if (b.ponded_part)
+                        (*b.ponded_part)[ip] += frac * (*b.ponded_part)[ik];
 
                     // legacy books the co-pollutant's share as BUILDUP_LOAD so
                     // the ledger balances — this mass was never on the ground.

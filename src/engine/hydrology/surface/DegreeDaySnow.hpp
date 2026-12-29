@@ -107,8 +107,10 @@ struct SnowSoA {
     std::vector<double>
         ueb_transfer_energy;            // pending DD-to-UEB plow heat, kJ/m2 of receiving subarea
     std::vector<unsigned char> enabled; // driver ownership mask, true by default
-    bool conservative_plowing =
-        false; // completed source footprints use actual donor/receiver areas
+    /// Set by completed snow sources. Since #286 every plow transfer to another
+    /// subcatchment carries the donor/receiver area ratio, so this flag gates
+    /// nothing; it stays because it is part of the snow checkpoint layout.
+    bool conservative_plowing = false;
     /// S2b — age of the water this step PUBLISHED as `imelt` (seconds).
     ///
     /// Not the same as `age`, and the difference is the whole reason this

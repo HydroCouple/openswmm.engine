@@ -1,6 +1,6 @@
 cff-version: 1.2.0
 type: software
-title: "OpenSWMM Engine"
+title: "Open-Source SWMM6: The Next Generation Stormwater Management Model"
 message: "If you use OpenSWMM Engine, developed by HydroCouple, please cite the version you used as below."
 abstract: >-
   OpenSWMM Engine, developed by HydroCouple, is an open-source hydrology,
@@ -12,7 +12,9 @@ authors:
   - family-names: Buahin
     given-names: Caleb
     orcid: "https://orcid.org/0000-0002-9859-2264"
-  - name: HydroCouple Developers
+  - family-names: Wiesner-Friedman
+    given-names: Corinne
+    orcid: "https://orcid.org/0000-0002-5845-1969"
 version: "6.0.0-alpha.4"
 license: Apache-2.0
 repository-code: "https://github.com/HydroCouple/openswmm.engine"

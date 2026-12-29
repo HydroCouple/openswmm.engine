@@ -376,9 +376,14 @@ int evaluateControlRules(DateTime currentDate, double routingStep) {
     for (j = 0; j < Nobjects[LINK]; j++)
         link_setTargetSetting(j);
 
-    // --- evaluate control rules if next evaluation time reached
+    // --- evaluate control rules if next evaluation time reached, over the
+    //     time since the previous evaluation: the rule step when RuleStep > 0
+    //     (an equality time premise fires at the nearer rule evaluation and a
+    //     PID action integrates over the whole interval, #276 #277), else the
+    //     routing step
     if (RuleStep == 0 || fabs(NewRoutingTime - NewRuleTime) < 1.0) {
-        controls_evaluate(currentDate, currentDate - StartDateTime, routingStep / SECperDAY);
+        double ruleInterval = (RuleStep > 0) ? (double)RuleStep : routingStep;
+        controls_evaluate(currentDate, currentDate - StartDateTime, ruleInterval / SECperDAY);
     }
 
     // --- change each link's actual setting if it differs from its target
@@ -1047,6 +1052,12 @@ void removeOutflows(double tStep)
         // --- update mass balance with flow and mass leaving the system
         //     through outfalls and flooded interior nodes
         q = node_getSystemOutflow(i, &isFlooded);
+
+        // --- the conduit storage a stage boundary added at an outfall this step
+        //     came in through it, and what the stage took went out through it
+        //     (issue #304); the node's reported inflow is left as it is
+        if (Node[i].type == OUTFALL && RouteModel == DW)
+            q -= dynwave_takeStageStorage(i) / tStep;
         if (q > 0.0) {
             massbal_addOutflowFlow(q, isFlooded);
             for (p = 0; p < Nobjects[POLLUT]; p++) {

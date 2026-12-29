@@ -75,7 +75,11 @@ inline std::vector<std::pair<std::string, std::string>> fvOptionRows(const Simul
     rows.emplace_back("FV_ORDER", std::to_string(fvo.order));
     rows.emplace_back("FV_LIMITER", sLimiter[static_cast<int>(fvo.limiter)]);
     rows.emplace_back("FV_SCALAR_SCHEME", sScalar[static_cast<int>(fvo.scalar_scheme)]);
-    rows.emplace_back("FV_TIME_INTEGRATION", sTime[static_cast<int>(fvo.time_integration)]);
+    // Written when the model names it or it is not the order's default. Writing the default would
+    // turn it into a choice, and a saved model switched to FV_ORDER 2 would stay on Euler.
+    if (fvo.time_integration_set ||
+        (fvo.time_integration == fv::TimeIntegration::RK2) != (fvo.order >= 2))
+        rows.emplace_back("FV_TIME_INTEGRATION", sTime[static_cast<int>(fvo.time_integration)]);
     rows.emplace_back("FV_SLOT_CELERITY",
                       real(fv::slotCelerityProject(fvo.slot_celerity, ucf::UCF(ucf::LENGTH, o))));
     if (fvo.pressurized_implicit)

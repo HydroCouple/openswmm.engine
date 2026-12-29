@@ -296,6 +296,43 @@ class Spatial:
             h, i, <const double*>xs.data, <const double*>ys.data, n))
 
     # ------------------------------------------------------------------
+    # Storage footprints
+    # ------------------------------------------------------------------
+
+    def storage_polygon(self, node):
+        """Return a storage node's footprint as a flat ``(N, 2)`` array.
+
+        Rings as :meth:`subcatchment_polygon` returns them; empty when the
+        node has none. The returned array is an owned copy.
+        """
+        cdef int i = _resolve_node(self._solver, node)
+        cdef SWMM_Engine h = <SWMM_Engine><size_t>self._solver.handle
+        cdef int n = 0
+        _check(swmm_spatial_get_storage_polygon_count(h, i, &n))
+        cdef np.ndarray[double, ndim=1] xs = np.empty(n, dtype=np.float64)
+        cdef np.ndarray[double, ndim=1] ys = np.empty(n, dtype=np.float64)
+        if n > 0:
+            _check(swmm_spatial_get_storage_polygon(
+                h, i, <double*>xs.data, <double*>ys.data, n))
+        return np.column_stack((xs, ys))
+
+    def set_storage_polygon(self, node, polygon) -> None:
+        """Set a storage node's footprint from an ``(N, 2)`` array.
+
+        Rings as :meth:`set_subcatchment_polygon` takes them; an empty array
+        removes the footprint. A node that is not a storage is refused.
+        """
+        cdef int i = _resolve_node(self._solver, node)
+        cdef SWMM_Engine h = <SWMM_Engine><size_t>self._solver.handle
+        cdef np.ndarray[double, ndim=2] arr = np.ascontiguousarray(
+            polygon, dtype=np.float64).reshape(-1, 2)
+        cdef int n = arr.shape[0]
+        cdef np.ndarray[double, ndim=1] xs = np.ascontiguousarray(arr[:, 0])
+        cdef np.ndarray[double, ndim=1] ys = np.ascontiguousarray(arr[:, 1])
+        _check(swmm_spatial_set_storage_polygon(
+            h, i, <const double*>xs.data, <const double*>ys.data, n))
+
+    # ------------------------------------------------------------------
     # Gage coords
     # ------------------------------------------------------------------
 

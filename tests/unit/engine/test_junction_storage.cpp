@@ -7,6 +7,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <sstream>
 #include <utility>
@@ -34,6 +35,10 @@ std::string deck(double area, double rim = 10, bool pond = false, bool si = fals
     s << "[INFLOWS]\nJ1 FLOW \"\" FLOW 1 1 " << (area < 1 ? 0.001 : 1)
       << "\n[REPORT]\nNODES ALL\nLINKS ALL\n";
     return s.str();
+}
+std::string report(const std::string& path) {
+    std::ifstream in(path);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }
 std::string file(const std::string& name, const std::string& text) {
     std::filesystem::create_directories(work);
@@ -190,14 +195,28 @@ TEST(JunctionStorage, PublicSetterAndInputRoundTripUseProjectAreaUnits) {
         EXPECT_EQ(swmm_close(), 0);
     }
 }
+// Legacy node_validate refuses a junction StorageArea under any routing but DYNWAVE with
+// ERROR 205 when the deck is opened. v6 refused it only at start, with no error code in the
+// report; it reports ERROR 205 at open now, naming FV, which models the area too (owner
+// 2026-12-06).
 TEST(JunctionStorage, NonConservativeRoutingModesRefusePositiveArea) {
     for (const char* mode : {"KINWAVE", "STEADY"}) {
         const auto path = file(mode, deck(100, 10, false, false, mode));
-        openswmm::SWMMEngine e;
-        ASSERT_EQ(e.open(path.c_str(), nullptr, nullptr), 0);
-        EXPECT_NE(e.initialize(), 0);
+        SWMM_Engine e = swmm_engine_create();
+        EXPECT_NE(swmm_engine_open(e, path.c_str(), (path + ".v6.rpt").c_str(), nullptr, nullptr),
+                  0);
+        swmm_engine_destroy(e);
+        EXPECT_NE(
+            report(path + ".v6.rpt")
+                .find("ERROR 205: invalid keyword Junction StorageArea requires DYNWAVE or FV"),
+            std::string::npos)
+            << mode;
         EXPECT_NE(swmm_open(path.c_str(), (path + ".legacy.rpt").c_str(), ""), 0);
         swmm_close();
+        EXPECT_NE(report(path + ".legacy.rpt")
+                      .find("ERROR 205: invalid keyword Junction StorageArea requires DYNWAVE"),
+                  std::string::npos)
+            << mode;
     }
 }
 TEST(JunctionStorage, AlternateDynamicWaveClosuresConservePhysicalInventory) {
@@ -359,10 +378,16 @@ TEST(JunctionStorage, FiniteVolumeUsesPhysicalChambersAndRefusesPressureAllowanc
     auto text = deck(100, 10, false, false, "FV", true);
     const auto pos = text.find("J1 0 10 0 0 0 100");
     text.replace(pos, std::string("J1 0 10 0 0 0 100").size(), "J1 0 10 0 2 0 100");
+    // Refused when the deck is opened, ERROR 205 as legacy words its junction StorageArea rule,
+    // where v6 refused it only at start with no error code in the report (owner 2026-12-06).
     const auto path = file("fv-unsupported-pressure", text);
-    openswmm::SWMMEngine e;
-    ASSERT_EQ(e.open(path.c_str(), nullptr, nullptr), 0);
-    EXPECT_NE(e.initialize(), 0);
+    SWMM_Engine e = swmm_engine_create();
+    EXPECT_NE(swmm_engine_open(e, path.c_str(), (path + ".v6.rpt").c_str(), nullptr, nullptr), 0);
+    swmm_engine_destroy(e);
+    EXPECT_NE(report(path + ".v6.rpt")
+                  .find("ERROR 205: invalid keyword Junction StorageArea with SurDepth requires "
+                        "DYNWAVE"),
+              std::string::npos);
 }
 TEST(JunctionStorage, IsolatedConstantStorageReferenceHasTheSameGeometryAndResponse) {
     auto chamber = deck(100);

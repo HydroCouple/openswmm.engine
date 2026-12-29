@@ -10,8 +10,8 @@ Thank you for your interest in contributing to **openswmm.engine**! This documen
 2. [Repository & Technical Management](#2-repository--technical-management)
 3. [Succession & Delegation](#3-succession--delegation)
 4. [Licensing, Intellectual Property & CLA](#4-licensing-intellectual-property--cla)
-5. [Author Acknowledgment](#5-author-acknowledgment)
-6. [How to Cite openswmm.engine](#6-how-to-cite-openswmm.engine)
+5. [Attribution and Authorship](#5-attribution-and-authorship)
+6. [How to Cite openswmm.engine](#6-how-to-cite-openswmmengine)
 7. [Versioning Strategy](#7-versioning-strategy)
 8. [Deprecation & Backward Compatibility Policy](#8-deprecation--backward-compatibility-policy)
 9. [Branching Model](#9-branching-model)
@@ -89,15 +89,35 @@ The full license text is available in [LICENSE](./LICENSE), and required attribu
 
 ---
 
-## 5. Author Acknowledgment
+## 5. Attribution and Authorship
 
-All contributors whose work is incorporated into openswmm.engine will be recognized in [AUTHORS.md](./AUTHORS.md).
+### AUTHORS.md
 
-- **Name, affiliation (if any), and scope of contribution** will be documented for each contributor.
-- The Technical Manager maintains `AUTHORS.md` and will update it at each release.
-- If you believe your contribution has been omitted or mis-described, please open an issue or contact the Technical Manager directly.
+[AUTHORS.md](./AUTHORS.md) lists everyone whose work has been merged into openswmm.engine, and acknowledges the EPA SWMM work it builds on. It is the attribution that Section 7 of the [CLA](./CLA.md) refers to.
 
-Contributors are encouraged to add themselves to `AUTHORS.md` as part of their pull request, subject to review and formatting consistency.
+- **It is generated, not edited.** At each release, the release manager regenerates its lists with the recognition bot (`python -m recognition authors`, in [HydroCouple/community-recognition](https://github.com/HydroCouple/community-recognition)). Please don't add yourself to it in your pull request: your merged pull request puts you there.
+- **People are listed by GitHub username.** A contributor is the author or a co-author of a merged pull request that is part of the release. No email addresses are recorded.
+- **Co-authors are credited through their commits.** If you adapt someone else's patch, or commit work another person did, end the commit message with a `Co-authored-by: Name <address>` line for them, using an address linked to their GitHub account (their `users.noreply.github.com` address keeps their personal address private). Like any contributor, they need a signed CLA.
+- **Roles** (Architect and Director, Chief Scientist, Maintainers) come from [ROSTER.md](./ROSTER.md). [authors.toml](./authors.toml) records credit for earlier work merged under someone else's commit or outside a pull request.
+- **No one is removed** from AUTHORS.md on leaving the project or a role.
+- **Missing or wrong?** Open an issue, or contact the Technical Manager.
+
+Contributions that aren't commits, such as bug reports, reviews, verification cases, tutorials and discussions, are celebrated with [HydroCouple badges](./BADGES.md) in the [contributors table](https://github.com/HydroCouple/community-recognition/blob/main/CONTRIBUTORS.md). If you file an issue for someone else, put `Reported by: @their-handle` on its own line in the issue, so its badges go to them.
+
+### Publications and authorship
+
+Authorship of a paper about openswmm.engine is decided for that paper, using the criteria below, which follow the ICMJE recommendations and the CRediT contributor-role taxonomy. Being listed in AUTHORS.md, holding a badge or holding a role is neither required nor enough.
+
+An author meets all four:
+
+1. Made a substantial contribution to what the paper reports: designed or implemented a formulation, feature or subsystem the paper describes; built verification or benchmark work the paper presents; or produced findings that changed the engine in ways the paper reports.
+2. Drafted the manuscript or revised it critically.
+3. Approved the submitted version.
+4. Agrees to be accountable for their part of the work.
+
+On their own, reporting issues, reviewing pull requests, a small or build fix, maintaining the project, and funding or supervision don't meet the first criterion. People who helped in these ways are thanked by name in the Acknowledgments, with their permission.
+
+Once a paper's scope is set, the corresponding author lists everyone whose work falls within it, from the commit and issue record, and invites them. Invitees who take part in the writing and approve the manuscript are authors. The invitation states the rule for author order and names a person who is not an author of the paper to hear any question or disagreement about authorship. The paper carries a CRediT statement. Use of AI tools is disclosed in the paper; AI tools are never authors.
 
 ---
 
@@ -107,10 +127,10 @@ If you use openswmm.engine in published research, teaching materials, or enginee
 
 ### Recommended Citation Format
 
-Until a formal publication is available, please cite the software repository directly:
+Until a formal publication is available, please cite the version you used, as [CITATION.cff](./CITATION.cff) describes. GitHub's **Cite this repository** button gives the same citation in APA and BibTeX:
 
 ```
-Buahin, C. (2026). openswmm.engine [Computer software]. GitHub. https://github.com/cbuahin_github/openswmm.engine
+Buahin, C., & Wiesner-Friedman, C. (2026). Open-Source SWMM6: The Next Generation Stormwater Management Model (Version X.Y.Z) [Computer software]. https://github.com/HydroCouple/openswmm.engine
 ```
 
 ### DOI & Archival
@@ -230,7 +250,23 @@ Before requesting review, confirm that your PR:
 - [ ] All existing regression tests pass (or failures are documented and justified)
 - [ ] CI pipeline passes (see Section 12)
 - [ ] Documentation has been updated where applicable (Doxygen comments, README, etc.)
-- [ ] `AUTHORS.md` entry has been added or updated if this is your first contribution
+- [ ] Anyone whose work is in the PR but who isn't a commit author is credited with a `Co-authored-by` line (Section 5); `AUTHORS.md` itself is regenerated at release, so don't edit it
+- [ ] If the PR adds, changes or removes a public C function, struct or enum, the API change checklist below is complete
+
+### API Change Checklist
+
+The public C API (`include/openswmm/engine/*.h`) is consumed by the Python bindings in this repository and, through them, by the WebAssembly package (`openswmm.engine.wasm`), the MCP server (`openswmm.mcp`) and gymnasium. A new C function lands with its Python binding in the same PR: a C function without one fails the `contracts` job and every wheel job. For each new or changed function:
+
+1. **Header.** Declare it with `SWMM_ENGINE_API` and a Doxygen comment (Section 18). The catalog reads the `@brief` as the description, the units from the parameter text (for example "project flow units") and the lifecycle states from the engine parameter, for example `@param[in] engine Engine handle (OPENED or RUNNING state).`
+2. **Cython declaration.** Declare it in the module's `.pxd` (or the `.pyx` extern block). A function deliberately left unbound goes in `KNOWN_UNBOUND` in `python/scripts/api_drift_audit.py`, with the reason.
+3. **Binding and stub.** Wrap it in the `.pyx` and give the Python member a typed signature in the matching `.pyi`. Every stub member must be implemented.
+4. **Enums.** A new `typedef enum SWMM_*` needs its `IntEnum` mirror in `python/openswmm/engine/_enums.py` and `_enums.pyi`.
+5. **Catalog.** Regenerate `python/openswmm/engine/catalog.json` with `python python/scripts/gen_catalog.py`. A new public class must be reachable (a root or a property in `python/scripts/catalog_overrides.json`) or listed under `exclude_classes`. Review the effect of each new method that no rule derives and record it under `effects` (`read`, `write`, `structural` or `file`). A renamed or removed path needs a `renamed` or `removed` entry and a higher `revision`; the generator refuses a silent rename.
+6. **Structs passed by pointer.** A new `SWMM_*` struct that crosses the API by pointer must be added to `STRUCTS_OF_INTEREST` in `openswmm.engine.wasm/tools/gen_bindings.py`, so its layout is checked there. Say so in the PR description.
+7. **Tests.** A C++ unit test under `tests/unit/` and a Python test under `python/tests/`.
+8. **Changelog.** An entry under `[Unreleased]` in `CHANGELOG.md`.
+9. **Run the contract checks.** `python python/scripts/check_all.py` runs every check of the `contracts` job (the API reachability audit, catalog freshness and effect review, engine feature gaps, the stub surface and the contract tests). CI runs the same script. No compiled engine is needed, only `pytest`.
+10. **Downstream.** The `downstream` job runs the MCP, gymnasium and platform contract tests against bindings built from the PR. It also checks the WebAssembly package's `dev` branch against the PR's headers; that check is advisory, and when it fails the PR should say that the WebAssembly raw layer needs a re-sync. The MCP server reaches new catalog members without code changes, but its deny lists and docs may need an update.
 
 ### Merge Policy
 
@@ -351,7 +387,7 @@ Before a major formulation change can be merged into `develop`, the following do
 
 ---
 
-## 16. Conflict of Interest in Reviewscon
+## 16. Conflict of Interest in Reviews
 
 Scientific software reviews can intersect with contributors' professional interests. To protect the integrity of the review process:
 

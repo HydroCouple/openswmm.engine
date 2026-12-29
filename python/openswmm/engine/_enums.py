@@ -64,8 +64,11 @@ class ErrorCode(IntEnum):
     @cvar CRS: Coordinate reference system error.
     @cvar NUMERICAL: Numerical error (e.g., divergence).
     @cvar DEPENDENCY: Object has dependents that block the requested operation.
-    @cvar CANCELLED: A caller cancelled a cancellable read-only operation.
+    @cvar CANCELLED: A caller cancelled a cancellable read, or a simulation
+        step after L{Solver.request_cancel}.
     @cvar BUFSIZE: An output buffer is too small for the value; nothing was written.
+    @cvar GEOMETRY: Cross-section geometry is invalid, or cannot be
+        changed in the current state.
     @cvar INTERNAL: Internal/unspecified error.
     """
 
@@ -87,6 +90,7 @@ class ErrorCode(IntEnum):
     DEPENDENCY = 15
     CANCELLED = 16
     BUFSIZE = 17
+    GEOMETRY = 18
     INTERNAL = 99
 
 
@@ -200,6 +204,39 @@ class FlowUnits(IntEnum):
     CMS = 3
     LPS = 4
     MLD = 5
+
+
+class UnitsChangeMode(IntEnum):
+    """How L{ModelEditor.change_flow_units} treats the stored numbers.
+
+    Mirrors C{SWMM_UnitsChangeMode}.
+
+    @cvar KEEP_VALUES: The numbers were already in the new units and only the
+        option was wrong: keep every stored number and re-read it in the new
+        units (the model changes physically).
+    @cvar CONVERT_VALUES: Restate every number in the new units: the physical
+        model is unchanged.
+    """
+
+    KEEP_VALUES = 0
+    CONVERT_VALUES = 1
+
+
+class UnitsChangeDetailKind(IntEnum):
+    """Kind of a detail row of the last flow-units change.
+
+    Mirrors C{SWMM_UnitsChangeDetailKind}.
+
+    @cvar SECTION: One [SECTION]: the subject names it, the count is its values.
+    @cvar RULE: One control rule with a converted threshold: the subject is
+        the rule name, before/after its text.
+    @cvar REVIEW: One item left unchanged for the user: the subject names it,
+        before holds its text, after the reason.
+    """
+
+    SECTION = 0
+    RULE = 1
+    REVIEW = 2
 
 
 class RouteModel(IntEnum):
@@ -391,6 +428,10 @@ class XSectShape(IntEnum):
     @cvar FORCE_MAIN: Force main (pressurized). geom1=diameter, geom2=roughness.
     @cvar STREET_XSECT: Street cross-section (from ``[STREETS]``). geom1=street index.
     @cvar DUMMY: Dummy — no geometry; all queries return 0.
+    @cvar POLYGON: Arc/line boundary from a ``[CURVES] XPOLYGON`` entry.
+        geom1=scale, geom2=open flag (nonzero: an open channel whose top chord is
+        the free surface; 0: a closed conduit); the boundary itself comes from
+        the curve, named after Barrels on the ``[XSECTIONS]`` row.
     """
 
     CIRCULAR = 0
@@ -419,6 +460,26 @@ class XSectShape(IntEnum):
     FORCE_MAIN = 23
     STREET_XSECT = 24
     DUMMY = 25
+    POLYGON = 26
+
+
+
+class GeomChangePolicy(IntEnum):
+    """How water already in a conduit is reconciled when its section changes.
+
+    Passed to :meth:`XSection.set_polygon`. The two describe opposite physical
+    events and there is deliberately no default — choosing wrongly is silent:
+    the run completes and the numbers are wrong.
+
+    @cvar CONSERVE_DEPTH: Solid material INTRUDES (sediment, a CIPP liner).
+        The free surface elevation stays put and the displaced water leaves the
+        conduit; ``set_polygon`` reports how much.
+    @cvar CONSERVE_VOLUME: Material is REMOVED (corrosion, erosion, cleaning).
+        The water stays and the surface moves. Displaced volume is always 0.
+    """
+
+    CONSERVE_DEPTH = 0
+    CONSERVE_VOLUME = 1
 
 
 # =============================================================================
@@ -640,6 +701,8 @@ class OutNodeVar(IntEnum):
     @cvar TOTAL_INFLOW: Total inflow rate.
     @cvar OVERFLOW: Overflow / flooding rate.
     @cvar POLLUT_BASE: Base index for pollutant concentrations.
+    @cvar RDII_INFLOW: RDII inflow, in runs that asked for C{[REPORT] SERIES RDII}; see
+        L{OutputReader.has_node_variable}.
     """
 
     DEPTH = 0
@@ -649,6 +712,7 @@ class OutNodeVar(IntEnum):
     TOTAL_INFLOW = 4
     OVERFLOW = 5
     POLLUT_BASE = 6
+    RDII_INFLOW = 65536
 
 
 class OutLinkVar(IntEnum):
@@ -1055,6 +1119,7 @@ class RefType(IntEnum):
     INLET_DESIGN = 19
     LANDUSE = 20
     CONTROL_RULE = 21
+    RAINFALL_2D = 22
 
 
 class TableType(IntEnum):
@@ -1075,6 +1140,8 @@ class TableType(IntEnum):
     @cvar CURVE_PUMP3: Pump curve type 3 (volume vs time).
     @cvar CURVE_PUMP4: Pump curve type 4 (depth vs speed).
     @cvar CURVE_PUMP5: Pump curve type 5 (head vs flow, variable speed).
+    @cvar CURVE_WEIR: Weir rating curve.
+    @cvar CURVE_XPOLYGON: POLYGON cross-section boundary: (x, y, bulge) vertices.
     """
 
     TIMESERIES = 0
@@ -1089,6 +1156,72 @@ class TableType(IntEnum):
     CURVE_PUMP3 = 9
     CURVE_PUMP4 = 10
     CURVE_PUMP5 = 11
+    CURVE_WEIR = 12
+    CURVE_XPOLYGON = 13
+
+
+class SeriesQuantity(IntEnum):
+    """What a time series' values are, from C{swmm_timeseries_get_quantity}.
+
+    Read from the inputs that use the series; the same lookup decides how a
+    flow-units change converts it. Mirrors C{SWMM_SeriesQuantity}.
+
+    @cvar UNUSED: No input uses the series.
+    @cvar MIXED: Inputs that read different quantities use it.
+    @cvar NO_PROJECT_UNIT: Read in a unit that does not follow FLOW_UNITS
+        (a concentration or mass inflow, a buildup scale, a control-rule
+        value, a groundwater flow in m3/s).
+    @cvar RAINFALL: Rain intensity, in/hr or mm/hr.
+    @cvar RAIN_DEPTH: Rain volume or cumulative rain, in or mm.
+    @cvar FLOW: Flow in the model's flow units.
+    @cvar LENGTH: Stage or head, ft or m.
+    @cvar EVAPORATION: Evaporation rate, in/day or mm/day.
+    @cvar TEMPERATURE: Air or dew-point temperature, deg F or deg C.
+    @cvar FLOW_PER_LENGTH: 2D boundary flow, flow units per metre of edge.
+    """
+
+    UNUSED = -2
+    MIXED = -1
+    NO_PROJECT_UNIT = 0
+    RAINFALL = 1
+    RAIN_DEPTH = 2
+    FLOW = 3
+    LENGTH = 4
+    EVAPORATION = 5
+    TEMPERATURE = 6
+    FLOW_PER_LENGTH = 7
+
+
+class BoundaryCode(IntEnum):
+    """Verdict of :func:`openswmm.engine.validate_boundary` on a POLYGON boundary.
+
+    Mirrors the codes the engine's boundary builder and section compiler
+    share (C{xsboundary::BoundaryError} and C{chebsec::compile}); the C API
+    names them through C{swmm_xsect_boundary_error_name}.
+
+    @cvar OK: The boundary compiles.
+    @cvar TOO_FEW_POINTS: Fewer than 3 vertices.
+    @cvar SELF_INTERSECTING: Two non-adjacent chords cross.
+    @cvar ZERO_AREA: No enclosed area or no height.
+    @cvar NON_FINITE: A coordinate or bulge is NaN or infinite.
+    @cvar PIECES_EXHAUSTED: The section needs more Chebyshev pieces than the
+        compiler has; fewer vertices or gentler arcs.
+    @cvar NOT_MONOTONE: Area does not grow with depth.
+    @cvar BULGE_TOO_LARGE: A bulge beyond 1, a sweep past a half circle.
+    @cvar MALFORMED_CURVE_ROW: Raised by the [CURVES] parser alone.
+    @cvar POOL_EXHAUSTED: The compiler's coefficient pool is full.
+    """
+
+    OK = 0
+    TOO_FEW_POINTS = 1
+    SELF_INTERSECTING = 2
+    ZERO_AREA = 3
+    NON_FINITE = 4
+    PIECES_EXHAUSTED = 5
+    NOT_MONOTONE = 6
+    BULGE_TOO_LARGE = 7
+    MALFORMED_CURVE_ROW = 8
+    POOL_EXHAUSTED = 9
 
 
 class FilePathRole(IntEnum):
@@ -1896,3 +2029,48 @@ class SummaryObject(IntEnum):
     NODE = 0
     LINK = 1
     SUBCATCHMENT = 2
+
+
+class ParticleDispersion(IntEnum):
+    """Particle tracker dispersion model (native SWMM_PTRACK_DISPERSION_*)."""
+    CONSTANT = 0
+    ELDER = 1
+    EDDY_VISCOSITY = 2
+    FISCHER = 3
+
+
+class ParticleRelease(IntEnum):
+    """Particle release mode (native SWMM_PTRACK_RELEASE_*)."""
+    PULSE = 0
+    CONSTANT = 1
+
+
+class ParticleSourceKind(IntEnum):
+    """Particle release geometry (native SWMM_PTRACK_SOURCE_*)."""
+    POINT = 0
+    SEGMENT = 1
+    TRIANGLE = 2
+    CELL = 3
+    POLYGON = 4
+
+
+class ParticleState(IntEnum):
+    """Stored particle state (native SWMM_PTRACK_STATE_*)."""
+    PENDING = 0
+    ACTIVE = 1
+    STRANDED = 2
+    EXITED_BOUNDARY = 3
+    EXITED_1D = 4
+    EXPIRED = 5
+    UNPLACED = 6
+
+
+class ParticleBalanceTerm(IntEnum):
+    """Columns of the particle mass balance table (native SWMM_PTRACK_BALANCE_*)."""
+    RELEASED = 0
+    ACTIVE = 1
+    STRANDED = 2
+    EXITED_BOUNDARY = 3
+    EXITED_1D = 4
+    DECAYED = 5
+    EXPIRED = 6

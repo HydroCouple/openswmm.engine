@@ -61,6 +61,7 @@ namespace openswmm::input {
  */
 void handle_user_flags(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 2)
             continue; // Need at least Name + Type

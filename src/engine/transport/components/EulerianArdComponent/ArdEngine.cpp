@@ -208,11 +208,6 @@ constexpr int kMaxSubsteps = 512;
 /// Below this store volume (ft3) a node holds no meaningful concentration —
 /// used to decide when a store has emptied rather than merely shrunk.
 constexpr double kMinStoreVol = 1.0e-9;
-/// Relative resync mismatch |v_new/v_old - 1| treated as hydraulic noise
-/// rather than untracked water (see step()). The bit-exact DW kernels leave a
-/// steady chain jittering by up to 5.6e-6 (test_ard_node_store); genuine
-/// untracked gains (the draining-storage deck) are O(0.1).
-constexpr double kResyncNoiseRel = 1.0e-4;
 /// Debt 216's containment band: the temperature row is exempt from the
 /// non-negativity floor (0 degC is an ordinary state, and flooring there
 /// silently pins sub-zero water at freezing) but NOT unbounded — the naked
@@ -690,8 +685,14 @@ void ArdEngine::projectHydraulics(SimulationContext& ctx, double dt) {
         // the conduit axis), gives every cell exactly dV/n of storage change
         // and centres the profile on the solver's link flow. Uniform-field
         // preservation and exact conservation both follow (E1 gates).
-        const double q = ctx.links.flow[ul];
-        const double dv = (dt > 0.0) ? (ctx.links.volume[ul] - ctx.links.old_volume[ul]) / dt : 0.0;
+        const double q = flows_[ul];
+        // Water lost along the conduit enters at its ends too, so it is part of the ramp.
+        // Kinematic wave reports the flow at the downstream end, so its ramp ends there.
+        const quality::LinkLoss loss = quality::linkLoss(ctx, link);
+        const double dv =
+            ((dt > 0.0) ? (ctx.links.volume[ul] - ctx.links.old_volume[ul]) / dt : 0.0) +
+            loss.evap + loss.seep;
+        const double centre = ctx.options.routing_model == RoutingModel::KINWAVE ? 1.0 : 0.5;
 
         for (int i = 0; i <= n; ++i) {
             // The face between cell (b+i-1) and (b+i); ends map through the
@@ -714,7 +715,7 @@ void ArdEngine::projectHydraulics(SimulationContext& ctx, double dt) {
                 continue;
             const auto uf = static_cast<std::size_t>(face);
             const double frac =
-                (n > 0) ? (0.5 - static_cast<double>(i) / static_cast<double>(n)) : 0.0;
+                (n > 0) ? (centre - static_cast<double>(i) / static_cast<double>(n)) : 0.0;
             const double fq = q + dv * frac;
             if (face_set[uf]) {
                 // Splice face shared with the neighbouring conduit (virtual
@@ -894,6 +895,47 @@ void ArdEngine::substep(SimulationContext& ctx, double dt_sub, double load_frac)
     fvk::reconstructScalars(v, dt_sub);
 
     const int nn = static_cast<int>(node_mass_.size() / std::max<std::size_t>(uns, 1));
+
+    // 1a. What leaves a cell is limited by what the cell keeps, before anyone receives it.
+    //     (i) The second-order part of an outgoing face value is scaled by (water kept - water
+    //     received) / water given. That bounds the new concentration by the neighbours'; without
+    //     it a cell losing most of its water at a lower face value is left too strong. Within the
+    //     Courant limit of a filled pipe the factor is 1.
+    //     (ii) No cell hands out more mass than it holds. Flooring the cell afterwards would
+    //     create the difference. Temperature is signed and keeps its own clamp.
+    for (int c = 0; c < nc; ++c) {
+        const auto uc = static_cast<std::size_t>(c);
+        const std::size_t faces[2] = {static_cast<std::size_t>(mesh_.cell_face0[uc]),
+                                      static_cast<std::size_t>(mesh_.cell_face1[uc])};
+        const double sg[2] = {mesh_.cell_side0[uc] == 0 ? -1.0 : 1.0,
+                              mesh_.cell_side1[uc] == 0 ? -1.0 : 1.0};
+        const double w[2] = {dt_sub * sg[0] * f_mass_[faces[0]],
+                             dt_sub * sg[1] * f_mass_[faces[1]]};
+        const double given = std::max(0.0, -w[0]) + std::max(0.0, -w[1]);
+        if (given <= 0.0)
+            continue;
+        const double held = state_.cell_a[uc] * mesh_.cell_dx[uc];
+        const double keep = std::clamp((held - given) / given, 0.0, 1.0);
+        for (int s = 0; s < ns; ++s) {
+            const std::size_t row = static_cast<std::size_t>(s) * unf;
+            const double phi = state_.cell_phi[static_cast<std::size_t>(s) * unc + uc];
+            double out = 0.0;
+            for (int e2 = 0; e2 < 2; ++e2) {
+                if (w[e2] >= 0.0)
+                    continue;
+                double& flux = f_phi_flux_[row + faces[e2]];
+                const double first = f_mass_[faces[e2]] * phi;
+                flux = first + keep * (flux - first);
+                out += dt_sub * std::fabs(flux);
+            }
+            const double mass = held * phi;
+            if (s == temp_row_ || out <= mass)
+                continue;
+            for (int e2 = 0; e2 < 2; ++e2)
+                if (w[e2] < 0.0)
+                    f_phi_flux_[row + faces[e2]] *= std::max(0.0, mass) / out;
+        }
+    }
 
     // 1b. External loads (washoff, DWF, RDII, GW, iface, direct inflows) are
     //     mixed into the store BEFORE the faces read it — "mix, then
@@ -1132,6 +1174,58 @@ void ArdEngine::substep(SimulationContext& ctx, double dt_sub, double load_frac)
         }
     }
 
+    // 1d. The water each node is about to give away, through faces and structures. The routers do
+    //     not balance a node to the last drop, so this can exceed what the store holds. The rest
+    //     is water the hydraulics made: it carries no solute, and age and temperature as held.
+    //     Counting it here keeps the donor concentration at or below mass / water given, so a
+    //     store can never hand out more mass than it has.
+    node_need_.assign(static_cast<std::size_t>(nn), 0.0);
+    for (int nd = 0; nd < nn; ++nd) {
+        const auto und = static_cast<std::size_t>(nd);
+        for (int p = mesh_.node_face_ptr[und]; p < mesh_.node_face_ptr[und + 1]; ++p) {
+            const auto up = static_cast<std::size_t>(p);
+            node_need_[und] +=
+                std::max(0.0, -mesh_.node_face_sign[up] *
+                                  face_q_[static_cast<std::size_t>(mesh_.node_face_idx[up])]) *
+                dt_sub;
+        }
+    }
+    for (std::size_t i = 0; i < mesh_.struct_link.size(); ++i) {
+        const int link = mesh_.struct_link[i];
+        if (link < 0 || link >= ctx.n_links())
+            continue;
+        const double q = flows_[static_cast<std::size_t>(link)];
+        const int donor = (q >= 0.0) ? mesh_.struct_n1[i] : mesh_.struct_n2[i];
+        if (donor >= 0 && donor < nn)
+            node_need_[static_cast<std::size_t>(donor)] += std::fabs(q) * dt_sub;
+    }
+    for (int nd = 0; nd < nn; ++nd) {
+        const auto und = static_cast<std::size_t>(nd);
+        const double extra = node_need_[und] - node_vol_[und];
+        if (extra <= 0.0)
+            continue;
+        for (const int s : {age_row_, temp_row_}) {
+            if (s < 0)
+                continue;
+            double& m = node_mass_[und * uns + static_cast<std::size_t>(s)];
+            const auto& held =
+                s == age_row_ ? ctx.water_age_state.node_age : ctx.heat_state.node_temp;
+            m += extra * (node_vol_[und] > kMinStoreVol ? m / node_vol_[und]
+                          : und < held.size()           ? held[und]
+                                                        : 0.0);
+        }
+        node_vol_[und] = node_need_[und];
+    }
+    // The mixed water is what passes through and what is published: a junction holding next to
+    // nothing gives nearly all of it away below, and the residue says nothing about quality.
+    node_mix_.resize(node_mass_.size());
+    for (int nd = 0; nd < nn; ++nd) {
+        const auto und = static_cast<std::size_t>(nd);
+        const double inv = node_vol_[und] > kMinStoreVol ? 1.0 / node_vol_[und] : 0.0;
+        for (std::size_t s = 0; s < uns; ++s)
+            node_mix_[und * uns + s] = node_mass_[und * uns + s] * inv;
+    }
+
     // 2. Node boundary faces: replace the kernels' zero-gradient ghost with
     //    the node store as the inflow donor (fixes the FV plan's "no node
     //    concentration" gap for this engine). Outflow (cell → node) keeps
@@ -1193,6 +1287,17 @@ void ArdEngine::substep(SimulationContext& ctx, double dt_sub, double load_frac)
         // as the hydraulic solver's cell_qlat_ split does.
         if (has_vj_src_)
             a_new = std::max(0.0, a_new + cell_src_vol_[uc] * inv_dx);
+        // Evaporation and seepage leave after the exchange: seepage takes its solute along,
+        // evaporation leaves it behind.
+        const double a_mixed = a_new;
+        double seep_frac = 0.0;
+        if (!cell_seep_.empty()) {
+            const double seep = dt_sub * cell_seep_[uc];
+            const double evap = dt_sub * cell_evap_[uc];
+            if (a_mixed > 0.0 && seep > 0.0)
+                seep_frac = std::min(1.0, seep / a_mixed);
+            a_new = std::max(0.0, a_mixed - seep - evap);
+        }
         for (int s = 0; s < ns; ++s) {
             const auto sb = static_cast<std::size_t>(s);
             double dm = 0.0;
@@ -1209,11 +1314,27 @@ void ArdEngine::substep(SimulationContext& ctx, double dt_sub, double load_frac)
             // H7b's LARD row made the same call) but CLAMPED to the
             // parser's own band instead: see kTempFloorC. Every genuine
             // species row keeps the floor.
-            const double m_f = (s == temp_row_)
-                                   ? std::clamp(m, kTempFloorC * a_new, kTempCeilC * a_new)
-                                   : std::max(0.0, m);
-            state_.cell_phi[sb * unc + uc] =
-                (a_new > k::kDryArea) ? m_f / a_new : state_.cell_phi[sb * unc + uc];
+            double m_f = (s == temp_row_)
+                             ? std::clamp(m, kTempFloorC * a_mixed, kTempCeilC * a_mixed)
+                             : std::max(0.0, m);
+            if (a_new != a_mixed) {
+                if (s == age_row_ || s == temp_row_) {
+                    m_f = (a_mixed > 0.0) ? m_f * (a_new / a_mixed) : 0.0;
+                } else {
+                    const double lost = m_f * seep_frac;
+                    m_f -= lost;
+                    if (s < ctx.n_pollutants())
+                        ctx.mass_balance.qual_routing_seep[sb] += lost * mesh_.cell_dx[uc];
+                }
+            }
+            if (a_new > k::kDryArea)
+                state_.cell_phi[sb * unc + uc] = m_f / a_new;
+            else if (s < ctx.n_pollutants() && m_f > a_new * state_.cell_phi[sb * unc + uc])
+                // A cell going dry leaves its residue on the pipe wall: stored, as legacy books it.
+                ctx.mass_balance.qual_routing_final_dry[sb] +=
+                    (m_f - a_new * state_.cell_phi[sb * unc + uc]) * mesh_.cell_dx[uc];
+            else
+                state_.cell_phi[sb * unc + uc] = a_new > 0.0 ? m_f / a_new : 0.0;
         }
         state_.cell_a[uc] = a_new;
     }
@@ -1280,7 +1401,7 @@ void ArdEngine::substep(SimulationContext& ctx, double dt_sub, double load_frac)
         const int link = mesh_.struct_link[ui];
         if (link < 0 || link >= ctx.n_links())
             continue;
-        const double q = ctx.links.flow[static_cast<std::size_t>(link)];
+        const double q = flows_[static_cast<std::size_t>(link)];
         if (q == 0.0)
             continue;
         const int donor_n = (q >= 0.0) ? mesh_.struct_n1[ui] : mesh_.struct_n2[ui];
@@ -1317,7 +1438,7 @@ void ArdEngine::substep(SimulationContext& ctx, double dt_sub, double load_frac)
             }
             for (int j = 0; j < n_struct; ++j) {
                 const auto link = mesh_.struct_link[j];
-                const double q = ctx.links.flow[link];
+                const double q = flows_[static_cast<std::size_t>(link)];
                 if ((q >= 0 ? mesh_.struct_n2[j] : mesh_.struct_n1[j]) == nd)
                     arriving += std::abs(q) * dt_sub;
             }
@@ -1394,16 +1515,17 @@ void ArdEngine::substep(SimulationContext& ctx, double dt_sub, double load_frac)
  * sources; updates public current quality, entry old histories, HRT, heat/bed,
  * reaction/clamp/forcing diagnostics.
  * @param[in] dt Positive finite accepted routing seconds; uninitialized/nonpositive returns.
+ * @param[in] flood_loss Water each node loses for good through its rim, ft3/s; may be empty.
  * @note Captures pollutant old histories at entry, projects hydraulics and refreshes rows.
- * Resynchronizes node volume to hydraulic store, scales mass for shrinking/tiny relative-growth
- * corrections only. CFL=.9 chooses up to512 advection/dispersion substeps; cap warns once and
+ * Node stores keep the water and mass their own fluxes leave in them; TransportFlows makes that
+ * water the router's volume. CFL=.9 chooses up to512 advection/dispersion substeps; cap warns once and
  * may exceed stability target. After transport increments age by whole dt, applies
  * atmospheric/bed heat, HRT/kinetics and bed solute, then publishes. Detail writer advances
  * private time and appends CSV when active. Caller applies node treatment separately then
  * absorbs it. No hydraulic/engine clock advance. Allocation/IO/solver errors can leave partial
  * accepted state, histories/ledgers/output without rollback; exclusive phase.
  */
-void ArdEngine::step(SimulationContext& ctx, double dt) {
+void ArdEngine::step(SimulationContext& ctx, double dt, const std::vector<double>& flood_loss) {
     if (!initialized_ || dt <= 0.0)
         return;
 
@@ -1411,54 +1533,40 @@ void ArdEngine::step(SimulationContext& ctx, double dt) {
     ctx.links.conc_old = ctx.links.conc;
     ctx.nodes.conc_old = ctx.nodes.conc;
 
+    flows_.update(ctx, node_vol_, flood_loss, dt, [&](std::size_t n) {
+        return n < mesh_.node_kind.size() && mesh_.node_kind[n] == fv::kNodeVirtual;
+    });
     projectHydraulics(ctx, dt);
     if (disp_active_)
         updateDispersion(ctx);
     if (!bc_node_.empty() || !src_crow_.empty())
         updateTransportRows(ctx);
 
-    // Node volumes resync to the solver's each routing step (the store keeps
-    // its own between substeps only).
-    const int ns = state_.n_species;
-    const int nn = std::min(ctx.n_nodes(), static_cast<int>(node_vol_.size()));
-    const auto uns = static_cast<std::size_t>(ns);
-    for (int nd = 0; nd < nn; ++nd) {
-        const auto und = static_cast<std::size_t>(nd);
-        const double v_old = node_vol_[und];
-        const double v_new =
-            node::storeVolume(ctx.nodes, nd, ctx.nodes.old_depth[und], ctx.nodes.old_volume[und]);
-
-        // Water that leaves the SYSTEM — outfall discharge, flooding — rides no
-        // mesh face, so the store never saw it go. Preserving mass across the
-        // resync (as this did) left every boundary node accumulating mass it
-        // could not shed while its volume snapped back toward zero, and
-        // conc = mass/vol diverged: an outfall manufactured mass quadratically
-        // in time. A well-mixed store discharges at its OWN concentration, so
-        // the mass follows the water down. Scale DOWN only: a store whose
-        // volume the solver reports as larger has gained water the store did
-        // not track, and scaling up would create mass from nothing.
-        // Except within kResyncNoiseRel: scaling down but never up turns
-        // zero-mean solver jitter into one-way dilution (a steady 100 mg/L
-        // arrived 2.5e-5 short), so inside the band concentration is kept.
-        if (v_old > kMinStoreVol) {
-            const double ratio = v_new / v_old;
-            if (ratio < 1.0 || ratio - 1.0 <= kResyncNoiseRel)
-                for (int s = 0; s < ns; ++s)
-                    node_mass_[und * uns + static_cast<std::size_t>(s)] *= ratio;
-        } else if (v_new <= kMinStoreVol) {
-            for (int s = 0; s < ns; ++s)
-                node_mass_[und * uns + static_cast<std::size_t>(s)] = 0.0;
+    // The node stores are NOT reset to the solver's volumes. A store holds what its own fluxes
+    // left in it, so nothing is lost or made between steps. The balanced flows bring it to the
+    // router's volume; stage 1d of substep() covers what they cannot, and withdraw() takes out the
+    // water that leaves the system.
+    cell_seep_.clear();
+    cell_evap_.clear();
+    for (std::size_t r = 0; r < mesh_.conduit_link.size(); ++r) {
+        const int link = mesh_.conduit_link[r];
+        const quality::LinkLoss loss =
+            link >= 0 ? quality::linkLoss(ctx, link) : quality::LinkLoss{};
+        if (loss.evap == 0.0 && loss.seep == 0.0)
+            continue;
+        if (cell_seep_.empty()) {
+            cell_seep_.assign(static_cast<std::size_t>(mesh_.n_cells()), 0.0);
+            cell_evap_.assign(static_cast<std::size_t>(mesh_.n_cells()), 0.0);
         }
-        // A hydraulic resynchronization can introduce water the projected
-        // faces did not represent. Temperature follows the held water state,
-        // including a dry store's configured initial temperature.
-        if (temp_row_ >= 0 && v_new > v_old &&
-            (v_old <= kMinStoreVol || v_new / v_old - 1.0 > kResyncNoiseRel)) {
-            const double held =
-                und < ctx.heat_state.node_temp.size() ? ctx.heat_state.node_temp[und] : 0.0;
-            node_mass_[und * uns + static_cast<std::size_t>(temp_row_)] += (v_new - v_old) * held;
+        const auto b = static_cast<std::size_t>(mesh_.conduit_cell_begin[r]);
+        const auto n = static_cast<std::size_t>(mesh_.conduit_cell_count[r]);
+        double len = 0.0;
+        for (std::size_t c = b; c < b + n; ++c)
+            len += mesh_.cell_dx[c];
+        for (std::size_t c = b; c < b + n; ++c) {
+            cell_seep_[c] = loss.seep / len; // ft3/s per ft
+            cell_evap_[c] = loss.evap / len;
         }
-        node_vol_[und] = v_new;
     }
 
     // CFL subcycling on the projected velocities.
@@ -1469,6 +1577,20 @@ void ArdEngine::step(SimulationContext& ctx, double dt) {
         const double u = std::fabs(cell_u_[uc]);
         if (u > 1.0e-12)
             dt_cfl = std::min(dt_cfl, kCfl * mesh_.cell_dx[uc] / u);
+        // A draining cell gives away more than its mean velocity suggests; what limits it is the
+        // least water it holds during the step.
+        const double out0 = (mesh_.cell_side0[uc] == 0 ? 1.0 : -1.0) *
+                            face_q_[static_cast<std::size_t>(mesh_.cell_face0[uc])];
+        const double out1 = (mesh_.cell_side1[uc] == 0 ? 1.0 : -1.0) *
+                            face_q_[static_cast<std::size_t>(mesh_.cell_face1[uc])];
+        if (out0 + out1 > 0.0) {
+            const double held = state_.cell_a[uc] * mesh_.cell_dx[uc];
+            // One in a hundred of the water stands in for a cell that ends the step dry.
+            const double least = std::max(held - dt * (out0 + out1), 0.01 * held);
+            if (held > k::kDryArea * mesh_.cell_dx[uc])
+                dt_cfl =
+                    std::min(dt_cfl, kCfl * least / (std::max(0.0, out0) + std::max(0.0, out1)));
+        }
     }
     int nsub = static_cast<int>(std::ceil(dt / std::max(dt_cfl, 1.0e-12)));
     if (nsub > kMaxSubsteps) {
@@ -1491,6 +1613,32 @@ void ArdEngine::step(SimulationContext& ctx, double dt) {
 
     for (int i = 0; i < nsub; ++i)
         substep(ctx, dt_sub, load_frac);
+
+    // Storage losses over the step (volumes, not rates), taken from the mixed store.
+    const auto uns = static_cast<std::size_t>(state_.n_species);
+    const auto& st = ctx.node_subtypes.storages;
+    for (int nd = 0; nd < ctx.n_nodes() && nd < static_cast<int>(node_vol_.size()); ++nd) {
+        const int row = ctx.node_subtypes.storage_row(nd);
+        if (row < 0)
+            continue;
+        const auto und = static_cast<std::size_t>(nd);
+        const auto ur = static_cast<std::size_t>(row);
+        const double seeped = std::min(node_vol_[und], std::max(0.0, st.exfil_loss[ur]));
+        if (seeped > 0.0) {
+            for (int p = 0; p < ctx.n_pollutants(); ++p)
+                ctx.mass_balance.qual_routing_seep[static_cast<std::size_t>(p)] +=
+                    node_mass_[und * uns + static_cast<std::size_t>(p)] * (seeped / node_vol_[und]);
+            withdraw(nd, seeped, false);
+        }
+        // Evaporation leaves the solute; the water keeps its age and temperature.
+        const double evap = std::min(node_vol_[und], std::max(0.0, st.evap_loss[ur]));
+        if (evap <= 0.0)
+            continue;
+        for (const int s : {age_row_, temp_row_})
+            if (s >= 0)
+                node_mass_[und * uns + static_cast<std::size_t>(s)] *= 1.0 - evap / node_vol_[und];
+        node_vol_[und] -= evap;
+    }
 
     // A1a: aging — the exact integral of d(age)/dt = 1 over the routing
     // step. Cells carry age as a concentration-like mean (+= dt); stores
@@ -1539,6 +1687,23 @@ void ArdEngine::step(SimulationContext& ctx, double dt) {
 }
 
 // ===========================================================================
+// withdraw — water leaving the system at a node (see the header)
+// ===========================================================================
+
+double ArdEngine::withdraw(int node, double volume, bool all) {
+    const auto und = static_cast<std::size_t>(node);
+    if (!initialized_ || und >= node_vol_.size() || node_vol_[und] <= 0.0)
+        return 0.0;
+    const double held = node_vol_[und];
+    const double taken = all ? held : std::min(held, std::max(0.0, volume));
+    const auto uns = static_cast<std::size_t>(state_.n_species);
+    for (std::size_t s = 0; s < uns; ++s)
+        node_mass_[und * uns + s] *= 1.0 - taken / held;
+    node_vol_[und] = held - taken;
+    return taken;
+}
+
+// ===========================================================================
 // absorbTreatedNodeConc — E5b treatment interop (see the header)
 // ===========================================================================
 
@@ -1568,9 +1733,13 @@ void ArdEngine::absorbTreatedNodeConc(SimulationContext& ctx) {
         const double vol = node_vol_[und];
         if (vol <= kMinStoreVol)
             continue;
-        for (int p = 0; p < np; ++p)
-            node_mass_[und * uns + static_cast<std::size_t>(p)] =
-                ctx.nodes.conc[und * unp + static_cast<std::size_t>(p)] * vol;
+        for (int p = 0; p < np; ++p) {
+            const auto up = static_cast<std::size_t>(p);
+            double& m = node_mass_[und * uns + up];
+            const double treated = ctx.nodes.conc[und * unp + up] * vol;
+            ctx.mass_balance.qual_routing_reacted[up] += m - treated;
+            m = treated;
+        }
     }
 }
 
@@ -2021,6 +2190,9 @@ void ArdEngine::publish(SimulationContext& ctx) {
     for (int nd = 0; nd < nn; ++nd) {
         const auto und = static_cast<std::size_t>(nd);
         const double vol = node_vol_[und];
+        // A store all but emptied by its own outflow publishes the water that passed through.
+        const bool passed = und < node_need_.size() && node_need_[und] > kZeroVolumeFt3 &&
+                            vol < std::max(kZeroVolumeFt3, 1.0e-6 * node_need_[und]);
         int donor = -1;
         if (und < mesh_.node_kind.size() && mesh_.node_kind[und] == fv::kNodeVirtual &&
             und < mesh_.node_vj_face.size()) {
@@ -2030,8 +2202,9 @@ void ArdEngine::publish(SimulationContext& ctx) {
         }
         for (int s = 0; s < ns; ++s) {
             const double conc =
-                donor >= 0
-                    ? state_.cell_phi[static_cast<std::size_t>(s) * unc + donor]
+                donor >= 0 ? state_.cell_phi[static_cast<std::size_t>(s) * unc + donor]
+                : passed
+                    ? node_mix_[und * uns + static_cast<std::size_t>(s)]
                     : ((vol > 1.0e-12) ? node_mass_[und * uns + static_cast<std::size_t>(s)] / vol
                                        : 0.0);
             if (s == age_row_) {
@@ -2040,7 +2213,8 @@ void ArdEngine::publish(SimulationContext& ctx) {
             } else if (s == temp_row_) {
                 // The link loop's ZeroVolume hold, node-store edition — the
                 // same deck read 2.8e+36 degC at an outfall store here.
-                if (und < ctx.heat_state.node_temp.size() && (donor >= 0 || vol > kZeroVolumeFt3))
+                if (und < ctx.heat_state.node_temp.size() &&
+                    (donor >= 0 || passed || vol > kZeroVolumeFt3))
                     ctx.heat_state.node_temp[und] = conc;
             } else if (s < np) {
                 ctx.nodes.conc[und * unp + static_cast<std::size_t>(s)] = conc;

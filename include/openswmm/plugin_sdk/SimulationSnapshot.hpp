@@ -500,8 +500,25 @@ struct SimulationSnapshot {
     // Appended for plugin-ABI compatibility: the sealed lids of the 2D-coupled nodes with
     // SurDepth > 0, in ascending node order; `coupling_lid_node_names` is the parallel name
     // list. Codes: 1 sealed, 2 blown out, 3 closing. Empty (null) without sealed lids.
+    /// The optional series of [REPORT] SERIES, in display units, as SimulationContext::
+    /// result_series lays them out. Empty when the model asks for none.
+    std::vector<double> series;
     std::vector<double> coupling_lid_state;
     const std::vector<std::string>* coupling_lid_node_names = nullptr;
+    // Appended for plugin-ABI compatibility: AMR DYNAMIC. Per authored face, the level of the
+    // run cell that holds it in the [2D_REFINEMENT] tree (0 = a base triangle; the authored
+    // level is the deepest); a green half of a coarse leaf is -(level + 1). Empty when AMR is
+    // OFF, so the output plugin writes Mesh2_face_level only for a dynamic run.
+    std::vector<int8_t> surface_level;
+    // Appended for plugin-ABI compatibility: SIGMA_LAYERS GRADED. Per face, each soil layer's
+    // thickness over that of the layer above it; 1 where the column has equal layers. Static.
+    // Empty under SIGMA_LAYERS EQUAL, so the output plugin writes Mesh2_face_gw_sigma_growth
+    // only for a graded run.
+    std::vector<double> gw2d_sigma_growth;
+    // Appended for plugin-ABI compatibility: SIGMA_LAYERS MOVING. Each soil layer's lower edge as a
+    // share of the unsaturated column, [layer][face] like gw2d_theta_sigma; changes with time.
+    // Empty otherwise, so the output plugin writes Mesh2_face_gw_sigma_edge only for such a run.
+    std::vector<double> gw2d_sigma_edge;
 };
 
 } /* namespace openswmm */

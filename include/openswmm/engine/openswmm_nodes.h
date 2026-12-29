@@ -818,12 +818,12 @@ SWMM_ENGINE_API int swmm_node_get_storage_geometry(SWMM_Engine engine, int idx, 
  * @param[in] engine Engine handle.
  * @param[in] idx Zero-based node index (must be SWMM_NODE_STORAGE).
  * @param[in] rate Seepage rate, in/hr (US) or mm/hr (SI); must be >= 0.
- * @returns SWMM_OK on success; SWMM_ERR_BADPARAM on a negative rate.
+ * @returns SWMM_OK on success; SWMM_ERR_BADPARAM on a negative rate or when the node is not a
+ *     storage unit (the value is not stored).
  *
  *
  * @note Requires BUILDING or OPENED; other states return SWMM_ERR_LIFECYCLE. A null engine returns
- *     SWMM_ERR_BADHANDLE. A failed node/pollutant index check returns SWMM_ERR_BADINDEX. For an
- *     existing node with no matching subtype row, the subtype assignment is a successful no-op.
+ *     SWMM_ERR_BADHANDLE. A failed node/pollutant index check returns SWMM_ERR_BADINDEX.
  */
 SWMM_ENGINE_API int swmm_node_set_storage_seep_rate(SWMM_Engine engine, int idx, double rate);
 

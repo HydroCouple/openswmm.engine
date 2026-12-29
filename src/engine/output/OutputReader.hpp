@@ -441,6 +441,22 @@ public:
      * no resampling or time interpolation is performed. */
     bool get_node_stat_time_flooded(int node_idx, double* value) const;
 
+    /// One optional column of [REPORT] SERIES, as the file's directory names it.
+    struct Column {
+        std::string object_type, object_id, sub_id, variable, units;
+    };
+    /** @brief The optional columns; empty while the file is being written, as their directory is
+     * written last. Column k is system variable SYSTEM_RESULTS + k. */
+    const std::vector<Column>& columns() const noexcept { return columns_; }
+    /** @brief Read every optional column at one period into columns().size() floats. */
+    bool get_column_result(int period, float* values) const;
+    /** @brief Test for a node variable code. @param code SWMM_OutNodeVar or pollutant slot. */
+    bool has_node_variable(int code) const { return nodeColumn(code) >= 0; }
+
+    static constexpr int SYSTEM_RESULTS = 15;       ///< System variables every file has.
+    static constexpr int FIRST_SERIES_CODE = 65536; ///< Code of the first optional column.
+    static constexpr char DIRECTORY_TAG[8] = {'O', 'S', 'W', 'M', 'M', 'E', 'X', 'T'};
+
 private:
     static constexpr int32_t MAGIC_NUMBER = 516114522;
 
@@ -462,6 +478,9 @@ private:
      * @return First column ordinal, or -1 when absent. Does not access the file cursor. */
     int subcatchColumn(int code) const;
     int n_node_vars_ = 0;
+    std::vector<int> node_codes_;
+    /** @brief As subcatchColumn(), for a node variable code. */
+    int nodeColumn(int code) const;
     int n_link_vars_ = 0;
     int n_system_vars_ = 0;
 
@@ -492,6 +511,13 @@ private:
     std::vector<std::string> link_ids_;
     std::vector<std::string> pollut_ids_;
     std::vector<int> pollut_units_;
+    std::vector<Column> columns_;
+
+    /** @brief Read the directory of optional columns after the last period.
+     * @param end Offset of the closing record. @return False when it is damaged. */
+    bool readDirectory(long end);
+    /** @brief Bytes the directory takes at @p offset; 0 when there is none. */
+    long directoryBytes(long offset) const;
 
     // -- Helpers ----------------------------------------------------------
 

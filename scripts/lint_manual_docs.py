@@ -49,7 +49,10 @@ def configure(docs_root, src_root):
     global DOCS, SRC, MANUAL_DIRS, IMAGE_PATHS
     DOCS = Path(docs_root).resolve()
     SRC = Path(src_root).resolve()
-    MANUAL_DIRS = [DOCS / "manuals", DOCS / "authors.md"]
+    # docs/dev is part of the documentation build (docs/Doxyfile lists ./dev
+    # in INPUT), so its @page ids are legitimate @ref targets from the
+    # manuals and the resolver has to see them.
+    MANUAL_DIRS = [DOCS / "manuals", DOCS / "dev", DOCS / "authors.md"]
     IMAGE_PATHS = [
         DOCS / "images",
         DOCS / "figures" / "png",
@@ -279,12 +282,15 @@ def _documented_keys(chapter_text, section):
 OPTIONS_COVERAGE = [
     ("engine/input/handlers/OptionsHandler.cpp", r"^void handle_options\(",
      r'key\s*==\s*"([A-Z][A-Z0-9_]*)"', "[OPTIONS]"),
-    ("engine/2d/input/SectionHandlers2D.cpp", r"^std::span<const char\* const> current2DOptionKeys\(",
+    # IO_ keys pass through handle_options() to the I/O plugin that reads them
+    ("engine/input/geopackage/GeoPackageOutputPlugin.cpp", r"^int GeoPackageOutputPlugin::prepare\(",
+     r'ext_options\.find\("(IO_[A-Z0-9_]+)"\)', "[OPTIONS]"),
+    ("engine/input/handlers/Options2DHandler.cpp", r"^std::span<const char\* const> current2DOptionKeys\(",
      r'"([A-Z][A-Z0-9_]*)"', "[2D_OPTIONS]"),
-    ("engine/2d/input/SectionHandlers2D.cpp", r"^bool is2DRetiredOptionKey\(",
+    ("engine/input/handlers/Options2DHandler.cpp", r"^bool is2DRetiredOptionKey\(",
      r'"([A-Z][A-Z0-9_]*)"', "[2D_OPTIONS]"),
     # the file parser itself: it accepts DISPERSION, which the API allow-list omits
-    ("engine/2d/input/SectionHandlers2D.cpp", r"parse2DOptionsLine\(",
+    ("engine/input/handlers/Options2DHandler.cpp", r"parse2DOptionsLine\(",
      r'iequals\(key,\s*"([A-Z][A-Z0-9_]*)"\)', "[2D_OPTIONS]"),
 ]
 

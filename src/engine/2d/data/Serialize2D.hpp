@@ -48,6 +48,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -185,6 +187,33 @@ collectConveyanceRows(const std::vector<PendingEdgeConveyanceRow>* pending, cons
         }
     }
     return rows;
+}
+
+/**
+ * @brief The [2D_REFINEMENT] section text for the given rows: the header, two comment lines
+ * and one line per row. `base` holds 3 ints per BASE row, `split` 4 per SPLIT row.
+ * Empty rows give the header alone. parse2DRefinementLine reads the lines back.
+ */
+inline std::string format2DRefinementSection(std::span<const int> base,
+                                             std::span<const int> split) {
+    std::string out = "[2D_REFINEMENT]\n";
+    char buf[96];
+    std::snprintf(buf, sizeof buf, ";;%-6s %-8s %-8s %s\n", "BASE", "V1", "V2", "V3");
+    out += buf;
+    std::snprintf(buf, sizeof buf, ";;%-6s %-8s %-8s %-8s %s\n", "SPLIT", "Node", "M12", "M23",
+                  "M31");
+    out += buf;
+    for (std::size_t i = 0; i + 2 < base.size(); i += 3) {
+        std::snprintf(buf, sizeof buf, "%-8s %-8d %-8d %d\n", "BASE", base[i], base[i + 1],
+                      base[i + 2]);
+        out += buf;
+    }
+    for (std::size_t i = 0; i + 3 < split.size(); i += 4) {
+        std::snprintf(buf, sizeof buf, "%-8s %-8d %-8d %-8d %d\n", "SPLIT", split[i], split[i + 1],
+                      split[i + 2], split[i + 3]);
+        out += buf;
+    }
+    return out;
 }
 
 } // namespace openswmm::twoD

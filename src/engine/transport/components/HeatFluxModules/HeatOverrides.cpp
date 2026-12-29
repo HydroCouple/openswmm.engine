@@ -25,10 +25,15 @@
 
 #include "HeatOverrides.hpp"
 
+#include <algorithm>
+#include <climits>
 #include <cstddef>
 #include <charconv>
+#include <utility>
 
+#include "../../../core/ErrorCodes.hpp"
 #include "../../../core/SimulationContext.hpp"
+#include "../../../input/InputParseUtils.hpp"
 #ifdef OPENSWMM_HAS_2D
 #include "../../../2d/data/MeshData.hpp"
 #endif
@@ -127,6 +132,21 @@ void patchSediment(SedimentConfig& c, HeatAttr a, double v) noexcept {
     }
 }
 
+/**
+ * @brief Legacy's error @p code naming @p tok for override row @p r: the row's section, and its
+ *     .heat file and line when it has one (owner D-1, benchmarks #10 P9b slice d3).
+ * @param[in] what v6's words naming the field, after the section tag.
+ */
+std::string rowError(const SimulationContext& ctx, const HeatOverrideRow& r, int code,
+                     const std::string& tok, const std::string& what) {
+    const std::string section = isSedimentAttr(r.attr) ? "SEDIMENT_EXCHANGE" : "RADIATIVE_FLUXES";
+    std::string err = input::token_error(code, tok, "[" + section + "] " + what);
+    const auto& file = ctx.heat_config.config_file;
+    if (r.line > 0 && !file.empty())
+        err = input::file_row_error(std::move(err), section, file, r.line);
+    return err;
+}
+
 } // namespace
 
 /**
@@ -134,8 +154,9 @@ void patchSediment(SedimentConfig& c, HeatAttr a, double v) noexcept {
  * @param[in,out] ctx Fully parsed matching native names/tags and optional mesh, global
  * radiative/ sediment config and retained override rows; receives resolved flag and dense family
  * vectors.
- * @return Owned missing element/tag/invalid one-based CELL2D/no-2D-build diagnostics, empty on
- * these resolution checks succeeding. Does not itself validate every attribute value or runtime
+ * @return Owned missing element/tag/invalid one-based CELL2D/no-2D-build diagnostics in file
+ * order (legacy ERROR 209 or 211 naming the row's name), empty on these resolution checks
+ * succeeding. Does not itself validate every attribute value or runtime
  * heat profile.
  * @note Sets resolved=true before work, even on diagnostic return. Allocates only
  * families/scopes requested by current rows using global base, applies MESH_TAG then CELL2D;
@@ -154,6 +175,12 @@ std::vector<std::string> resolveHeatOverrides(SimulationContext& ctx) {
     ov.resolved = true;
     if (ov.rows.empty())
         return errors; // nothing sized, nothing allocated
+    // Each error with its row's line: the passes below run in specificity order, the errors are
+    // given in file order (rows the API added, line 0, last).
+    std::vector<std::pair<int, std::string>> found;
+    const auto fail = [&](const HeatOverrideRow& r, int code, const std::string& what) {
+        found.emplace_back(r.line > 0 ? r.line : INT_MAX, rowError(ctx, r, code, r.name, what));
+    };
 
     const int nl = ctx.n_links();
     const int nn = ctx.n_nodes();
@@ -209,9 +236,13 @@ std::vector<std::string> resolveHeatOverrides(SimulationContext& ctx) {
                     const auto parsed =
                         std::from_chars(r.name.data(), r.name.data() + r.name.size(), cell);
                     if (parsed.ec != std::errc{} || parsed.ptr != r.name.data() + r.name.size() ||
-                        cell < 1 || cell > nc) {
-                        errors.push_back("model.heat: CELL2D '" + r.name +
-                                         "' is not a valid 1-based mesh cell.");
+                        cell < 1) {
+                        fail(r, ERR_NUMBER, "CELL2D (a 1-based mesh cell)");
+                        continue;
+                    }
+                    if (cell > nc) {
+                        fail(r, ERR_NAME,
+                             "CELL2D (beyond the mesh, " + std::to_string(nc) + " cells)");
                         continue;
                     }
                     --cell;
@@ -229,8 +260,7 @@ std::vector<std::string> resolveHeatOverrides(SimulationContext& ctx) {
                         patchRadiative(ov.rad_cell[i], r.attr, r.value);
                 }
                 if (!hit)
-                    errors.push_back("model.heat: MESH_TAG '" + r.name +
-                                     "' matches no mesh region.");
+                    fail(r, ERR_NAME, "MESH_TAG (matches no mesh region)");
             }
 #else
         errors.push_back("model.heat: mesh overrides require a 2D-enabled engine.");
@@ -281,18 +311,16 @@ std::vector<std::string> resolveHeatOverrides(SimulationContext& ctx) {
                 // consequence as a bad element name — the row silently does
                 // nothing — so it is fatal for the same reason (D-PE5).
                 if (!hit)
-                    errors.push_back("model.heat: TAG '" + r.name +
-                                     "' matches no link or "
-                                     "node, so this override would silently do nothing. "
-                                     "Check [TAGS].");
+                    fail(r, ERR_NAME,
+                         "TAG (matches no link or node, so this override would silently do "
+                         "nothing; check [TAGS])");
                 continue;
             }
 
             if (r.scope == HeatScope::LINK) {
                 const int j = ctx.link_names.find(r.name);
                 if (j < 0) {
-                    errors.push_back("model.heat: unknown link '" + r.name +
-                                     "' in a per-element heat override.");
+                    fail(r, ERR_NAME, "link");
                     continue;
                 }
                 const auto uj = static_cast<std::size_t>(j);
@@ -309,8 +337,7 @@ std::vector<std::string> resolveHeatOverrides(SimulationContext& ctx) {
             // is conduits only), so only radiative rows reach here.
             const int i = ctx.node_names.find(r.name);
             if (i < 0) {
-                errors.push_back("model.heat: unknown node '" + r.name +
-                                 "' in a per-element heat override.");
+                fail(r, ERR_NAME, "node");
                 continue;
             }
             const auto ui = static_cast<std::size_t>(i);
@@ -318,6 +345,10 @@ std::vector<std::string> resolveHeatOverrides(SimulationContext& ctx) {
                 patchRadiative(ov.rad_node[ui], r.attr, r.value);
         }
     }
+    std::stable_sort(found.begin(), found.end(),
+                     [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (auto& f : found)
+        errors.push_back(std::move(f.second));
     return errors;
 }
 

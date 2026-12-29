@@ -28,7 +28,13 @@
 #define OPENSWMM_GEOPACKAGE_OUTPUT_PLUGIN_HPP
 
 #include "GpkgUtils.hpp"
+#include "Hdf5Project.hpp"
+#include "ResultBlocks.hpp"
+#include "core/ControlRecorder.hpp"
 #include <openswmm/plugin_sdk/IOutputPlugin.hpp>
+#include <cstdint>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -41,13 +47,18 @@ namespace openswmm::gpkg {
  * Caller follows initialize/validate/prepare/update/finalize ordering as applicable and serializes
  * all calls. State markers are descriptive; most methods do not enforce ordering. SQLite handles
  * are privately owned; borrowed contexts/snapshots must remain valid during synchronous calls.
+ * As a ControlRecordSink it also keeps what controls did during the run (#399): records arrive on
+ * the routing thread and are written with the result rows.
  */
-class GeoPackageOutputPlugin : public IOutputPlugin {
+class GeoPackageOutputPlugin : public IOutputPlugin, public ControlRecordSink {
 public:
     /**
      * @brief Create an unloaded output adapter with no open database.
+     * @param[in] hdf5 Keep the run's time series in an HDF5 file beside the project
+     *     (RunResultsFile.hpp); everything else about the run stays in the project. Given an .h5
+     *     path instead of a project, write that file alone.
      */
-    GeoPackageOutputPlugin() = default;
+    explicit GeoPackageOutputPlugin(bool hdf5 = false) : hdf5_(hdf5) {}
 
     /**
      * @brief Read the stored adapter lifecycle marker.
@@ -81,7 +92,7 @@ public:
      * @brief Open/create the results database, write model metadata and prepare result insertion.
      *
      * Creates schema, writes the selected model/run, populates variables/species metadata, caches
-     * variable IDs/report flags and prepares an insert statement. Sets PREPARED on success, ERROR on
+     * variable IDs and declares the reported objects. Sets PREPARED on success, ERROR on
      * handled failure. Does not roll back all earlier model/run setup after a later refusal. Connection
      * and statement remain adapter-owned until finalize/destruction.
      *
@@ -92,22 +103,21 @@ public:
      */
     int prepare(const SimulationContext& ctx) override;
     /**
-     * @brief Copy a snapshot's report-selected values into buffered database rows.
+     * @brief Copy a snapshot's report-selected values into the results in memory.
      *
-     * Rows own copied object IDs/values; absent cached variables are skipped. Flushes at >=5000
-     * buffered rows. No PREPARED guard, no rollback of rows buffered before a later exception, and no
-     * state-marker transition on update failure. SQLite bind/step statuses in the flush loop are
-     * discarded, so zero alone does not certify every row was inserted.
+     * Variables missing from the catalog are skipped. Writes to the database when the results are
+     * due (ResultWriter::due()) or >=5000 control records wait. No PREPARED guard and no
+     * state-marker transition on update failure.
      *
      * @param[in] snapshot Borrowed snapshot with valid counts/parallel arrays and reported-species
      *     names. Values are already in display units, sim_time is elapsed seconds; no conversion here.
-     * @return Zero after normal buffering/threshold flush; -1 after caught std::exception.
+     * @return Zero after normal buffering or writing; -1 after caught std::exception.
      */
     int update(const SimulationSnapshot& snapshot) override;
     /**
-     * @brief Flush buffered rows, mark the run completed and release database resources.
+     * @brief Write the remaining results, mark the run completed and release database resources.
      *
-     * Requires a successfully prepared connection. Finalizes insert statement before closing DB and
+     * Requires a successfully prepared connection. Finalizes its statements before closing DB and
      * sets FINALIZED; handled failure sets ERROR and may leave resources/buffer for destruction. SQL
      * step status for run completion is not checked.
      *
@@ -125,36 +135,68 @@ public:
      */
     const char* last_error_message() const noexcept override { return error_msg_.c_str(); }
 
+    /**
+     * @brief Queue one control action for the run's result_control_actions rows.
+     *
+     * Thread-safe against update(); a record that cannot be queued (out of memory) is dropped.
+     * @param[in] record The action; its link indexes the links at prepare.
+     */
+    void controlAction(ControlActionRecord record) noexcept override;
+    /**
+     * @brief Queue one run event for the run's result_run_events rows.
+     *
+     * Thread-safe against update(); a record that cannot be queued (out of memory) is dropped.
+     * @param[in] record The event.
+     */
+    void runEvent(RunEventRecord record) noexcept override;
+
 private:
     PluginState state_ = PluginState::UNLOADED;
     std::string error_msg_;
     std::string db_path_;
     std::string simulation_id_;
+    std::unique_ptr<Hdf5Project> project_; ///< The HDF5 project the run goes to, if it is one.
     DbPtr db_;
-    StmtPtr insert_stmt_;
+    bool hdf5_;          ///< Keep the time series in an HDF5 file.
+    bool alone_ = false; ///< No project: db_ is in memory and db_path_ is the results file.
+    std::unique_ptr<RunResultsBuffer> results_; ///< From prepare() to finalize().
+    /// Where each variable of the optional series is in SimulationSnapshot::series.
+    struct SeriesColumn {
+        std::string type;
+        int variable;
+        std::size_t stride, offset;
+        std::vector<std::size_t> rows; ///< The declared object of each value; empty for all.
+    };
+    std::vector<SeriesColumn> series_;
 
     // Cached variable IDs
     std::unordered_map<std::string, int> variable_ids_;
 
-    // Batch buffer
-    struct ResultRow {
-        std::string object_type;
-        std::string object_id;
-        int variable_id;
-        double elapsed_time;
-        double value;
-    };
-    std::vector<ResultRow> buffer_;
+    // Control records queued before they are written without waiting for the results.
     static constexpr size_t FLUSH_THRESHOLD = 5000;
 
+    // Control records queued from the routing thread; guarded by control_mutex_.
+    std::mutex control_mutex_;
+    std::vector<ControlActionRecord> control_actions_;
+    std::vector<RunEventRecord> run_events_;
+    // Written so far, numbering the next row of each table.
+    std::int64_t action_seq_ = 0;
+    std::int64_t event_seq_ = 0;
+    // Link IDs at prepare, by index.
+    std::vector<std::string> link_ids_;
+    StmtPtr action_stmt_;
+    StmtPtr event_stmt_;
+
     /**
-     * @brief Insert buffered result rows inside an immediate transaction.
+     * @brief Write the results in memory and the queued control records in one transaction.
      *
-     * Requires owned open connection and prepared insert statement. Resets/binds/steps each row,
-     * commits, then clears buffer. Bind/step status is not checked; transaction setup/commit exceptions
-     * propagate and retain buffer, while the guard attempts rollback. Caller serializes updates.
+     * Requires a prepared connection. Takes the queued control records first (a failure loses
+     * them). Database exceptions propagate and the transaction rolls back. Caller serializes
+     * updates.
      */
     void flush_buffer();
+    /// Create the run's store of time series, and note it on the run's row.
+    void open_results(const SimulationContext& ctx, bool doubles);
     /**
      * @brief Resolve a cached exact-byte variable/object-type key.
      *
@@ -183,11 +225,6 @@ private:
 
     // Per-timestep results arrive pre-converted to display units (engine
     // boundary), so no plugin-side unit-conversion factors are required.
-
-    // Per-object report flags, captured during prepare() from SimulationContext
-    std::vector<char> subcatch_rpt_flag_;
-    std::vector<char> node_rpt_flag_;
-    std::vector<char> link_rpt_flag_;
 };
 
 } // namespace openswmm::gpkg

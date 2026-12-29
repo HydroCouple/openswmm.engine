@@ -69,11 +69,12 @@ static void initLinkDepths(void);
 static void initNodeDepths(void);
 static void initNodes(void);
 static void initLinks(int routingModel);
+static double initConduitVolume(int i);
 static void validateTreeLayout(void);
 static void validateGeneralLayout(void);
 static void updateStorageState(int i, int j, int links[], double dt);
 static double getStorageOutflow(int node, int j, int links[], double dt);
-static double getLinkInflow(int link, double dt);
+static double getLinkInflow(int link, double pending, double dt);
 static void setNewNodeState(int node, double dt);
 static void setNewLinkState(int link);
 static void updateNodeDepth(int node, double y);
@@ -182,7 +183,7 @@ int flowrout_execute(int links[], int routingModel, double tStep) {
             updateStorageState(n1, i, links, tStep);
 
         // --- retrieve inflow at upstream end of link
-        qin = getLinkInflow(j, tStep);
+        qin = getLinkInflow(j, 0.0, tStep);
 
         // --- route flow through link
         if (routingModel == SF)
@@ -505,9 +506,65 @@ void initLinks(int routingModel)
             {
                 Link[i].newVolume = Conduit[k].a1 * link_getLength(i) * Conduit[k].barrels;
             }
+
+            // --- under dynamic wave routing the continuity ledger opens with the
+            //     volume the first routing step books: the mean of the end areas
+            //     at the depths the node heads give the conduit (dwflow.c
+            //     findConduitFlow), not the area at the mean depth and not the
+            //     normal depth of a user-assigned initial flow (issues #256, #258).
+            //     A DUMMY conduit is routed as a non-conduit link (dynwave.c
+            //     isTrueConduit) and stores nothing: it keeps the 0 above, where
+            //     its TINY full area would book TINY * length that no step changes
+            if (routingModel == DW && Link[i].xsect.type != DUMMY)
+                Link[i].newVolume = initConduitVolume(i);
             Link[i].oldVolume = Link[i].newVolume;
         }
     }
+}
+
+//=============================================================================
+
+/**
+ * @brief Opening volume of a conduit under dynamic wave routing (ft3).
+ *
+ * The volume dwflow.c findConduitFlow books from the first step on: the mean
+ * of the end areas at the depths the end-node heads give the conduit, capped
+ * at the full depth unless the Preissmann slot is in use, with the slot's
+ * area above the crown and a dry end at a physical chamber holding nothing.
+ * The conduit's own depth and areas (a1, a2) are left as initialized.
+ *
+ * @param[in] i Link index of a conduit.
+ * @return Opening volume (ft3).
+ */
+double initConduitVolume(int i) {
+    int k = Link[i].subIndex;
+    int n1 = Link[i].node1;
+    int n2 = Link[i].node2;
+    TXsect* xsect = &Link[i].xsect;
+    double y1 = Node[n1].newDepth - Link[i].offset1;
+    double y2 = Node[n2].newDepth - Link[i].offset2;
+    double a1, a2;
+
+    y1 = MAX(y1, FUDGE);
+    y2 = MAX(y2, FUDGE);
+    if (SurchargeMethod != SLOT) {
+        y1 = MIN(y1, xsect->yFull);
+        y2 = MIN(y2, xsect->yFull);
+    }
+    a1 = dwflow_getStoredArea(xsect, y1);
+    a2 = dwflow_getStoredArea(xsect, y2);
+
+    // --- a dry end at a physical chamber holds no water (dwflow.c
+    //     chamberVolumeArea)
+    if (Node[n1].storageArea > 0.0 || Node[n2].storageArea > 0.0) {
+        y1 = MAX(0.0, Node[n1].newDepth - Link[i].offset1);
+        y2 = MAX(0.0, Node[n2].newDepth - Link[i].offset2);
+        if (y1 < FUDGE)
+            a1 = xsect_getAofY(xsect, y1);
+        if (y2 < FUDGE)
+            a2 = xsect_getAofY(xsect, y2);
+    }
+    return 0.5 * (a1 + a2) * link_getLength(i) * Conduit[k].barrels;
 }
 
 //=============================================================================
@@ -517,17 +574,21 @@ void initLinks(int routingModel)
  *        routing.
  *
  * @param[in] j Link index.
+ * @param[in] pending Flow of the node's other outlets counted but not yet routed (cfs).
  * @param[in] dt Routing time step (sec).
  * @return Link inflow (cfs).
  */
-double getLinkInflow(int j, double dt) {
+double getLinkInflow(int j, double pending, double dt) {
     int n1 = Link[j].node1;
     double q;
     if (Link[j].type == CONDUIT || Link[j].type == PUMP || Node[n1].type == STORAGE)
         q = link_getInflow(j);
     else
         q = 0.0;
-    return node_getMaxOutflow(n1, q, dt);
+
+    // --- issue #271: Node.outflow holds the node's losses and the links routed
+    //     before this one, so outlets sharing a node draw on it first come, first served
+    return node_getMaxOutflow(n1, q, Node[n1].outflow + pending, dt);
 }
 
 //=============================================================================
@@ -621,7 +682,7 @@ double getStorageOutflow(int i, int j, int links[], double dt) {
         m = links[k];
         if (Link[m].node1 != i)
             break;
-        outflow += getLinkInflow(m, dt);
+        outflow += getLinkInflow(m, outflow, dt);
     }
     return outflow;
 }

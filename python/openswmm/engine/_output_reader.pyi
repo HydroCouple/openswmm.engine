@@ -27,7 +27,7 @@ Type stubs for :mod:`openswmm.engine._output_reader`.
 
 from datetime import datetime, timedelta
 from os import PathLike
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, NamedTuple, Optional, Union
 
 import numpy as np
 from numpy.typing import NDArray
@@ -46,10 +46,30 @@ class _OutputNodeStats:
     time_flooded: float
 
 
+class ReportSeries(NamedTuple):
+    """One optional series of ``[REPORT] SERIES``."""
+    object_type: str
+    object_id: str
+    sub_id: Optional[str]
+    variable: str
+    units: str
+
 class OutputReader:
     """Read a SWMM binary ``.out`` file."""
 
     def has_subcatch_variable(self, code: int) -> bool: ...
+    def has_node_variable(self, code: int) -> bool: ...
+    def report_series(self) -> List[ReportSeries]:
+        """List the optional series this file holds, RDII parts and land-use loads."""
+        ...
+    def report_series_values(
+        self, index: int, *, start: Optional[int] = ..., end: Optional[int] = ...
+    ) -> NDArray[np.float32]:
+        """Return one optional series over the reporting window."""
+        ...
+    def report_series_at(self, period: int) -> NDArray[np.float32]:
+        """Return every optional series at one period."""
+        ...
 
     @property
     def is_live(self) -> bool: ...

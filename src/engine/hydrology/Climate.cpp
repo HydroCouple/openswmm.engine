@@ -108,6 +108,10 @@ double hargreaves(double latitude, int day_of_year, double t_avg, double t_range
     return e; // mm/day
 }
 
+void pushDailyTemperature(ClimateState& state, double tmin, double tmax) {
+    state.temp_ma.push((tmin + tmax) / 2.0, std::fabs(tmax - tmin));
+}
+
 void updateDailyClimate(ClimateState& state, int day_of_year, int month) {
     // NOTE: Temperature source (timeseries/file) sets state.temperature
     // before this function is called. This routine consumes that effective
@@ -129,9 +133,9 @@ void updateDailyClimate(ClimateState& state, int day_of_year, int month) {
         break;
 
     case EvapMethod::TEMPERATURE: {
-        // Push today's values into 7-day moving average
-        state.temp_ma.push(state.temperature, state.temp_range);
-        // Use smoothed values for Hargreaves (matching legacy Tma)
+        // Hargreaves on the 7-day averages of the daily mean and range (legacy Tma). The
+        // averages change once a day (pushDailyTemperature), so the rate holds through the
+        // day, as legacy's FileValue[EVAP] does; pushing every step averaged 7 steps.
         double e_mm = hargreaves(state.latitude, day_of_year, state.temp_ma.avg_temp(),
                                  state.temp_ma.avg_range());
         // mm/day → ft/sec using SI EVAPRATE factor
@@ -148,9 +152,11 @@ void updateDailyClimate(ClimateState& state, int day_of_year, int month) {
     // Apply monthly adjustment — legacy setEvap: Evap.rate += Adjust.evap[mon-1]
     // (the [ADJUSTMENTS] EVAP row is a rate ADDED to the source, not a factor).
     // TIMESERIES and PAN are resolved by the engine's climate step, which
-    // adds the adjustment itself.
+    // adds the adjustment itself. The adjusted rate is floored at zero: a
+    // negative rate would add water as "evaporation" (#292; EPA SWMM 5.2.4
+    // has no floor).
     if (state.evap_method != EvapMethod::TIMESERIES && state.evap_method != EvapMethod::PAN)
-        state.evap_rate += state.adjust_evap[month];
+        state.evap_rate = std::max(0.0, state.evap_rate + state.adjust_evap[month]);
 
     // Saturation vapor pressure (for snowmelt rain-on-snow)
     double ta = state.temperature;

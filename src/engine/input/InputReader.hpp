@@ -139,6 +139,25 @@ public:
     bool read_text(std::string_view text, SimulationContext& ctx);
 
     /**
+     * @brief Find the rows of the errors raised after reading (SimulationContext::push_row_error)
+     *        in the .inp the reader read, then order every error again (E3.3).
+     * @details One pass over @p path, looking only inside the sections those errors name (the
+     *          ranges the read recorded). Meant for an open that is already failing. Errors
+     *          whose row is not found stay unlocated, after the located ones.
+     * @param[in,out] ctx The context the read filled.
+     * @param[in] path The .inp it read; empty to only order the errors.
+     */
+    static void locate_row_errors(SimulationContext& ctx, const std::string& path);
+
+    /**
+     * @brief Keep the text of the row each located error was raised at
+     *        (SimulationContext::InputLocation::row), for the report's legacy context (E3.3).
+     * @param[in,out] ctx The context the read filled.
+     * @param[in] path The .inp it read; empty leaves the rows empty.
+     */
+    static void read_error_rows(SimulationContext& ctx, const std::string& path);
+
+    /**
      * @brief Call `observer` with every line read, untrimmed (a leading BOM removed, a trailing
      * carriage return kept), in input order.
      *
@@ -232,6 +251,25 @@ private:
      *     clear prior objects, errors or error_code and does not roll back partial input.
      */
     void replay_deferred_rows(SimulationContext& ctx);
+
+    /**
+     * @brief Put the errors this read raised in legacy's order (E3.3, benchmarks issue #7).
+     *
+     * If any is a first-pass error (a duplicate ID outside [CONTROLS], or any [OPTIONS] error),
+     * only those are kept and ctx.input_first_pass_failed is set. The rest are stable-sorted by
+     * file line, errors with no row last, and a row keeps only its first error.
+     *
+     * @param[in,out] ctx Its errors from index @p first on are reordered with error_locations.
+     * @param first Number of errors ctx held before this read.
+     */
+    static void order_input_errors(SimulationContext& ctx, std::size_t first);
+
+    /**
+     * @brief Stable-sort the errors @p keep (indices from @p first on) by file line, errors with
+     *        no row last, keep a row's first error only, and put them back from @p first on.
+     */
+    static void order_by_row(SimulationContext& ctx, std::size_t first,
+                             std::vector<std::size_t> keep);
 };
 
 } /* namespace openswmm::input */

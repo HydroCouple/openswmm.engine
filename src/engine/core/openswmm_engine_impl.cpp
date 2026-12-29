@@ -84,6 +84,38 @@ SWMM_ENGINE_API int swmm_engine_start(SWMM_Engine engine, int save_results) {
     return to_engine(engine)->start(save_results);
 }
 
+SWMM_ENGINE_API int swmm_engine_set_run_actor(SWMM_Engine engine, const char* author,
+                                              const char* agent_session, const char* app) {
+    CHECK_HANDLE(engine);
+    auto& ctx = to_engine(engine)->context();
+    CHECK_INITIAL_COND(ctx);
+    const auto text = [](const char* s) { return std::string(s ? s : ""); };
+    ctx.run_actor = {text(author), text(agent_session), text(app)};
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_engine_set_run_controller(SWMM_Engine engine, const char* name,
+                                                   const char* version, const char* digest,
+                                                   const char* uri) {
+    CHECK_HANDLE(engine);
+    auto& ctx = to_engine(engine)->context();
+    CHECK_INITIAL_COND(ctx);
+    const auto text = [](const char* s) { return std::string(s ? s : ""); };
+    ctx.run_controller = {text(name), text(version), text(digest), text(uri)};
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_engine_set_run_series(SWMM_Engine engine, const char* family) {
+    CHECK_HANDLE(engine);
+    return to_engine(engine)->setRunSeries(family);
+}
+
+SWMM_ENGINE_API int swmm_engine_set_run_writers(SWMM_Engine engine, const char* output_writer,
+                                                const char* report_writer, const char* path) {
+    CHECK_HANDLE(engine);
+    return to_engine(engine)->setRunWriters(output_writer, report_writer, path);
+}
+
 SWMM_ENGINE_API int swmm_engine_get_elapsed_seconds(SWMM_Engine engine, double* seconds) {
     auto* eng = reinterpret_cast<openswmm::SWMMEngine*>(engine);
     if (!eng)
@@ -104,6 +136,12 @@ int swmm_engine_advance_to(SWMM_Engine engine, double target, double* actual) {
 int swmm_engine_step(SWMM_Engine engine, double* elapsed_time) {
     CHECK_HANDLE(engine);
     return to_engine(engine)->step(elapsed_time);
+}
+
+SWMM_ENGINE_API int swmm_engine_request_cancel(SWMM_Engine engine) {
+    CHECK_HANDLE(engine);
+    to_engine(engine)->request_cancel();
+    return SWMM_OK;
 }
 
 // Gap #50: swmm_stride equivalent — advance up to n_steps routing steps.
@@ -325,6 +363,23 @@ SWMM_ENGINE_API const char* swmm_get_error_at(SWMM_Engine engine, int index) {
     if (index < 0 || index >= static_cast<int>(errs.size()))
         return "";
     return errs[static_cast<std::size_t>(index)].c_str();
+}
+
+SWMM_ENGINE_API const char* swmm_get_error_location_at(SWMM_Engine engine, int index, int* line) {
+    if (line)
+        *line = 0;
+    if (!engine)
+        return "";
+    const auto& ctx = to_engine(engine)->context();
+    if (index < 0 || index >= static_cast<int>(ctx.errors.size()) ||
+        index >= static_cast<int>(ctx.error_locations.size()))
+        return "";
+    const auto& loc = ctx.error_locations[static_cast<std::size_t>(index)];
+    if (!loc.exact || loc.line <= 0)
+        return "";
+    if (line)
+        *line = loc.line;
+    return loc.section.c_str();
 }
 
 SWMM_ENGINE_API int swmm_get_warning_count(SWMM_Engine engine) {
@@ -648,6 +703,8 @@ SWMM_ENGINE_API const char* swmm_error_message(int code) {
         return "Operation cancelled by caller";
     case SWMM_ERR_BUFSIZE:
         return "Output buffer too small for the value";
+    case SWMM_ERR_GEOMETRY:
+        return "Invalid cross-section geometry, or a change the routing model cannot make";
     case SWMM_ERR_INTERNAL:
         return "Internal engine error";
     // Virtual-junction rule codes (ErrorCodes.hpp ERR_VJ_*)

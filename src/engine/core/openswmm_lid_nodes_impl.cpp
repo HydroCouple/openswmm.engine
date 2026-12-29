@@ -471,7 +471,7 @@ SWMM_ENGINE_API int swmm_storage_lid_replace(SWMM_Engine engine, int node,
     c.node_subtypes.storages.lid[row] = {state->control, state->saturation,
                                          static_cast<openswmm::LidNodeBottom>(state->bottom)};
     c.node_subtypes.storages.lid_state[row] = {};
-    c.nodes.full_depth[node] = state->max_depth_ft;
+    c.nodes.set_full_depth(node, state->max_depth_ft);
     c.nodes.full_volume[node] = 0;
     for (int i = 0; i < count; ++i) {
         const auto& a = anchors[i];

@@ -45,6 +45,7 @@
 #include "../../../include/openswmm/plugin_sdk/SimulationSnapshot.hpp"
 #include "../core/SimulationContext.hpp"
 #include "../core/UnitConversion.hpp"
+#include "../output/OutputReader.hpp"
 
 #include <cctype>
 #include <cstring>
@@ -225,6 +226,7 @@ int DefaultOutputPlugin::update(const SimulationSnapshot& snapshot) {
     // Node results (matching legacy node_getResults field order)
     // depth, head, volume, lateral_inflow, total_inflow, overflow + pollutants
     // -----------------------------------------------------------------------
+    std::size_t node_row = 0;
     for (int j = 0; j < snapshot.node_count; ++j) {
         auto uj = static_cast<std::size_t>(j);
         if (uj < node_rpt_flag_.size() && !node_rpt_flag_[uj])
@@ -249,6 +251,11 @@ int DefaultOutputPlugin::update(const SimulationSnapshot& snapshot) {
             auto qi = uj * static_cast<std::size_t>(n_polluts_) + static_cast<std::size_t>(p);
             writeReal4(static_cast<float>(
                 qi < snapshot.node_quality.size() ? snapshot.node_quality[qi] : 0.0));
+        }
+        if (n_node_series_ > 0) {
+            writeReal4(static_cast<float>(
+                node_row < snapshot.series.size() ? snapshot.series[node_row] : 0.0));
+            ++node_row;
         }
     }
 
@@ -304,6 +311,8 @@ int DefaultOutputPlugin::update(const SimulationSnapshot& snapshot) {
     sys[14] = static_cast<float>(snapshot.sys_pet);        // SYS_PET
 
     std::fwrite(sys, sizeof(float), MAX_SYS_RESULTS, out_file_);
+    for (std::size_t i = n_node_series_; i < n_node_series_ + n_extra_; ++i)
+        writeReal4(static_cast<float>(i < snapshot.series.size() ? snapshot.series[i] : 0.0));
 
     // Push the completed period to disk so a live reader (OutputReader::
     // openLive / swmm_output_open_live) can count it from the file size.
@@ -316,11 +325,14 @@ int DefaultOutputPlugin::update(const SimulationSnapshot& snapshot) {
     return 0;
 }
 
-int DefaultOutputPlugin::finalize(const SimulationContext& /*ctx*/) {
+int DefaultOutputPlugin::finalize(const SimulationContext& ctx) {
     if (!out_file_) {
         state_ = PluginState::FINALIZED;
         return 0;
     }
+
+    if (n_extra_ > 0)
+        writeSeriesDirectory(ctx);
 
     // Write footer
     writeInt4(static_cast<int>(id_start_pos_));
@@ -374,8 +386,14 @@ void DefaultOutputPlugin::writeHeader(const SimulationContext& ctx) {
     n_subcatch_vars_ = 8 + n_polluts_ + (snow_process_ ? SubcatchSnapshot::snow_process_count : 0) +
                        (frozen_ground_ ? SubcatchSnapshot::frozen_ground_count
                                        : 0); // rainfall..soilmoist + pollutants + extensions
-    n_node_vars_ = 6 + n_polluts_;           // depth..overflow + pollutants
-    n_link_vars_ = 5 + n_polluts_;           // flow..capacity + pollutants
+    n_node_series_ = 0;
+    for (const auto& table : ctx.result_series.tables)
+        if (table.object_type == "NODE" && table.rows.empty())
+            n_node_series_ = table.size(); // RDII: the first table, of one variable
+    n_extra_ = ctx.result_series.size - n_node_series_;
+    n_node_vars_ =
+        6 + n_polluts_ + (n_node_series_ > 0 ? 1 : 0); // depth..overflow + pollutants + RDII
+    n_link_vars_ = 5 + n_polluts_;                     // flow..capacity + pollutants
 
     // Magic, version, flow units, counts
     writeInt4(MAGIC_NUMBER);
@@ -520,22 +538,55 @@ void DefaultOutputPlugin::writeHeader(const SimulationContext& ctx) {
             writeInt4(SWMM_OUT_SUBCATCH_FROZEN_FRACTION + v);
 
     writeInt4(n_node_vars_);
-    for (int v = 0; v < n_node_vars_; ++v)
+    for (int v = 0; v < 6 + n_polluts_; ++v)
         writeInt4(v);
+    if (n_node_series_ > 0)
+        writeInt4(SWMM_OUT_NODE_RDII_INFLOW);
 
     writeInt4(n_link_vars_);
     for (int v = 0; v < n_link_vars_; ++v)
         writeInt4(v);
 
-    writeInt4(MAX_SYS_RESULTS);
+    writeInt4(MAX_SYS_RESULTS + static_cast<int>(n_extra_));
     for (int v = 0; v < MAX_SYS_RESULTS; ++v)
         writeInt4(v);
+    for (std::size_t v = 0; v < n_extra_; ++v)
+        writeInt4(OutputReader::FIRST_SERIES_CODE + static_cast<int>(v));
 
     // Report start date and step
     writeReal8(ctx.options.start_date);
     writeInt4(static_cast<int>(ctx.options.report_step));
 
     output_start_pos_ = std::ftell(out_file_);
+}
+
+// Names the columns after the 15 system variables. It stands between the last period and the
+// closing record, where a reader that does not know it never looks.
+void DefaultOutputPlugin::writeSeriesDirectory(const SimulationContext& ctx) {
+    const bool us = flow_units_code_ <= static_cast<int>(FlowUnits::MGD);
+    std::string body;
+    auto put = [&](const std::string& text) {
+        const auto length = static_cast<int32_t>(text.size());
+        body.append(reinterpret_cast<const char*>(&length), sizeof length);
+        body += text;
+    };
+    for (const auto& table : ctx.result_series.tables) {
+        if (table.object_type == "NODE" && table.rows.empty())
+            continue;
+        for (std::size_t i = 0; i < table.ids.size(); ++i)
+            for (const auto& v : table.variables) {
+                put(table.object_type);
+                put(table.ids[i]);
+                put(table.sub_ids.empty() ? std::string() : table.sub_ids[i]);
+                put(v.name);
+                const std::string& units = us ? v.units_us : v.units;
+                put(units == "FLOW_UNITS" ? ucf::flowUnitsName(flow_units_code_) : units);
+            }
+    }
+    std::fwrite(OutputReader::DIRECTORY_TAG, 1, sizeof OutputReader::DIRECTORY_TAG, out_file_);
+    writeInt4(static_cast<int>(body.size()));
+    writeInt4(static_cast<int>(n_extra_));
+    std::fwrite(body.data(), 1, body.size(), out_file_);
 }
 
 // ============================================================================

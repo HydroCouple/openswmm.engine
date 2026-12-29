@@ -470,6 +470,41 @@ class Statistics:
                                        labels[r] if r < len(labels) else ""))
         return ReportTable(SummaryTable(t), title, columns, rows, values)
 
+    def report_series(self) -> list:
+        """List the optional series the run writes, as C{[REPORT] SERIES} asks.
+
+        The list is made when the run starts; before that it is empty.
+
+        @rtype: list[ReportSeries]
+        """
+        from ._output_reader import ReportSeries
+        cdef SWMM_Engine h = <SWMM_Engine><size_t>self._solver.handle
+        cdef SWMM_ResultSeries s
+        cdef int k
+        out = []
+        for k in range(swmm_result_series_count(h)):
+            _check(swmm_result_series_get(h, k, &s))
+            out.append(ReportSeries(
+                s.object_type.decode('utf-8'), s.object_id.decode('utf-8'),
+                None if s.sub_id == NULL else s.sub_id.decode('utf-8'),
+                s.variable.decode('utf-8'), s.units.decode('utf-8')))
+        return out
+
+    def report_series_values(self) -> np.ndarray:
+        """Read the present value of every optional series, in L{report_series} order.
+
+        Values of nodes, links and inlets are those of the latest routing step;
+        those of subcatchments, land uses and LID units those of the latest
+        runoff step, washoff before LID units.
+
+        @rtype: numpy.ndarray
+        """
+        cdef SWMM_Engine h = <SWMM_Engine><size_t>self._solver.handle
+        cdef int n = max(swmm_result_series_count(h), 0)
+        cdef np.ndarray[double, ndim=1] values = np.empty(n, dtype=np.float64)
+        _check(swmm_result_series_values(h, <double*>values.data, n))
+        return values
+
     def summary_tables(self) -> List[ReportTable]:
         """Read every report summary table, in report order (tables without rows included).
 

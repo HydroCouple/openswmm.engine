@@ -48,12 +48,15 @@
  *   downward, so the advective donor is always the layer above.
  * - **Capillary column (`CAPILLARY_DIFF YES`, the default; S2 2026-11-19)**:
  *   the Darcy fluxes advance by backward Euler in mixed form (Celia,
- *   Bouloutas & Zarba 1990), K̄ the arithmetic mean of the two layers. Every
+ *   Bouloutas & Zarba 1990), K̄ the arithmetic mean of the two layers (graded
+ *   layers: the integral mean over suction, plus a share of the upper layer's K
+ *   on the gravity term where it is the wetter). Every
  *   face, the table face included, vanishes on a hydrostatic profile, so a
  *   column at rest stays there; there is no stability bound.
  * - The grid term is upwinded on its own sign and explicit in both: with
  *   `L̇ > 0` (table falling, column growing) the faces sweep downward and the
- *   donor is the layer below; with `L̇ < 0` it is the layer above.
+ *   donor is the layer below; with `L̇ < 0` it is the layer above. Graded layers take the
+ *   content interpolated to the face instead, which is second order.
  *
  * @section sigma_bc Boundaries and the handover
  *
@@ -97,6 +100,25 @@ namespace openswmm::twoD::sigma {
 /// nonlinear table solver requests these only for its final accepted sweep.
 /// Separate phase records retain redistribution through compression/support;
 /// transport never reconstructs gravity or replays rejected table trials.
+/// Layer geometry as fractions of the column, layer 0 at the ground. Each of the first layers is
+/// `growth` times as thick as the one above it, for eight steps; the rest are as thick as the last
+/// of those, but thin again toward the table. 1 gives equal layers (`SIGMA_LAYERS EQUAL`).
+struct Grid {
+    bool equal = true;
+    std::vector<double> d, c, e; ///< thickness, centre, upper edge (m+1)
+};
+/// The geometry of an m-layer column. The reference is to a per-thread value that the next call
+/// with other arguments overwrites. No validation: m > 0, growth >= 1, edges rising to 1.
+const Grid& grid(int m, const Layers& layers);
+/// Top layer's share of the column.
+inline double topLayer(int m, const Layers& layers) {
+    return layers.edge ? layers.edge[0] : grid(m, layers).d[0];
+}
+/// The growth ratio that makes the top layer `top_fraction` of an m-layer column, or 1 (equal
+/// layers) when equal layers are already that thin (`top_fraction * m >= 1`) or the fraction is
+/// not positive.
+double layerGrowth(int m, double top_fraction) noexcept;
+
 struct ColumnTransfers {
     double old_length = 0, new_length = 0, infiltration = 0, evaporation = 0;
     std::vector<double> old_water, new_water, faces, compression, support, grid, contacts;
@@ -120,12 +142,35 @@ struct ColumnStep {
     /// Capillary column: lower bound on the solved table flux (m/s): what the table can supply
     /// upward (0 for an empty table), under every GW_ET mode.
     double q0_min = -1.0e300;
+    Layers layers; ///< how the column is divided; equal layers by default
+    /// Capillary column, >= 0: water depth on the ground (m). The solve then finds the intake:
+    /// all of `q_in`, or what the ground takes at the pond's end-of-step pressure if that is
+    /// less; the rest is `rejected`. < 0 keeps the fixed-flux top boundary.
+    double pond = -1.0;
+    /// With `pond`: >= 0 holds the intake (m/s) at this value and the ground is not solved. A
+    /// caller that solves the same step again for another table height passes back the first
+    /// solve's `f_top`, so its trials differ only through the table.
+    double fixed_intake = -1.0;
+    /// With `pond`, in and out: the step halving the solve starts at, and whether every piece
+    /// uses the lagged-conductivity solve. Passed back like `fixed_intake`, so later trials
+    /// follow the first one's path.
+    int start_level = 0;
+    bool force_lag = false;
+    double ground_rate =
+        -1.0;               ///< out, with `pond`: intake (m/s) when the soil limited it, else < 0
     bool capillary = false; ///< CAPILLARY_DIFF: the implicit capillary (Darcy) column
+    /// false leaves `dt_limit` at its default: the bound costs 2m retention inverses, a third
+    /// of a firing on Bellinge, and the cell kernel does not read it.
+    bool courant_bound = true;
 
     const std::vector<double>* layer_inflow =
         nullptr;                          ///< accepted internal contact water depths (m)
     ColumnTransfers* transfers = nullptr; ///< optional accepted-sweep receipt
 
+    /// Moving layers: the water the saturated zone gains falls by `table_pull` (1/s) times the
+    /// height of the table (m of saturated soil, at the end of each piece) over `table_ref`.
+    double table_pull = 0.0, table_ref = 0.0;
+    double external = 0.0; ///< out, moving layers: water (m) gained that way over the step
     // ---- out ----
     double f_top = 0.0;     ///< accepted top flux (m/s) — `q_in` after rejection
     double rejected = 0.0;  ///< `q_in − f_top` (m/s, ≥ 0) back to the surface
@@ -215,19 +260,21 @@ void advanceColumn(const soil::Params& p, double* theta, int m, int stride, Colu
  * @param[in] L Finite column thickness in m.
  * @param[in] Ldot Finite column-thickness rate in m/s, positive for a falling table.
  * @param[in] c_col Finite Courant factor, numerically floored at 1e-6.
+ * @param[in] layers How the column is divided; equal layers by default.
  * @return Interval in s, with L floored at 1e-3 m; a near-zero total celerity
  * leaves the large 1e30 s sentinel scaled by c_col.
  * @note No bounds/physical validation, allocation, state advancement or stored references.
  */
 double columnDtLimit(const soil::Params& p, const double* theta, int m, int stride, double L,
-                     double Ldot, double c_col) noexcept;
+                     double Ldot, double c_col, const Layers& layers = {}) noexcept;
 
 /**
  * @brief Physical flux across the water table, `q₀_phys` (m/s, positive down).
  *
  * The capillary column's table face at the column's current state: Darcy from the bottom layer
  * center, half a layer above the table, to `ψ = 0`,
- * `q = ½(K(ψ_bot) + K_s)·(1 − ψ_bot/(Δz/2))`, zero on a hydrostatic profile. The column solves this face implicitly; this explicit value is the
+ * `q = ½(K(ψ_bot) + K_s)·(1 − ψ_bot/(Δz/2))` (the integral mean of K with graded layers), zero on
+ * a hydrostatic profile. The column solves this face implicitly; this explicit value is the
  * estimate the caller's availability caps and clock use before the solve. The kinematic column
  * (gravity only) carries information downward only, and its consistent outflow is free drainage
  * `K(ψ_bot)`; a `ψ = 0` condition there piles water onto the bottom layer until the specific
@@ -240,10 +287,11 @@ double columnDtLimit(const soil::Params& p, const double* theta, int m, int stri
  * @param[in] stride Strictly positive distance in doubles between layers.
  * @param[in] L Column thickness, m.
  * @param[in] capillary Whether the column carries capillary diffusion (`CAPILLARY_DIFF`).
+ * @param[in] layers How the column is divided; equal layers by default.
  * @return Flux in m/s, before the caller's availability caps. No allocation or stored state.
  */
 double tableFlux(const soil::Params& p, const double* theta, int m, int stride, double L,
-                 bool capillary) noexcept;
+                 bool capillary, const Layers& layers = {}) noexcept;
 
 /**
  * @brief Seed a column to hydrostatic equilibrium above a table at depth `L`.
@@ -255,11 +303,13 @@ double tableFlux(const soil::Params& p, const double* theta, int m, int stride, 
  * @param[in] stride Strictly positive distance in doubles between layers; 1 packed or n_cells
  * for a layer-major SoA.
  * @param[in] L Finite column thickness in m.
+ * @param[in] layers How the column is divided; equal layers by default.
  * @post Sets each layer's center water content using its height above the table; negative L
  * clamps to zero. Caller owns the array; no allocation or validation, and no other state is
  * updated.
  */
-void seedHydrostatic(const soil::Params& p, double* theta, int m, int stride, double L) noexcept;
+void seedHydrostatic(const soil::Params& p, double* theta, int m, int stride, double L,
+                     const Layers& layers = {}) noexcept;
 
 /**
  * @brief Total water in the column (m of water) — `Σ θ_j·L·Δσ`.
@@ -269,10 +319,12 @@ void seedHydrostatic(const soil::Params& p, double* theta, int m, int stride, do
  * @param[in] m Strictly positive layer count.
  * @param[in] stride Strictly positive distance in doubles between layers.
  * @param[in] L Finite column thickness, m; negative thickness clamps to zero.
+ * @param[in] layers How the column is divided; equal layers by default.
  * @return Summed water storage in metres of water. Read-only, no allocation/validation; contents
  * are not clamped to residual/saturation here.
  */
-double columnStorage(const double* theta, int m, int stride, double L) noexcept;
+double columnStorage(const double* theta, int m, int stride, double L,
+                     const Layers& layers = {}) noexcept;
 
 } // namespace openswmm::twoD::sigma
 

@@ -31,7 +31,9 @@
 #include "../../../include/openswmm/engine/openswmm_infrastructure.h"
 #include "StringCase.hpp"
 #include "ErrorCodes.hpp"
+#include "../edit/ObjectDeleter.hpp"
 #include "../edit/VirtualJunctionOps.hpp"
+#include "../input/PostParseResolver.hpp"
 
 #include <cctype>
 #include <cmath>
@@ -88,6 +90,7 @@ SWMM_ENGINE_API int swmm_transect_set_roughness(SWMM_Engine engine, int idx, dou
     ctx.transects.n_left[ui] = n_left;
     ctx.transects.n_right[ui] = n_right;
     ctx.transects.n_channel[ui] = n_channel;
+    openswmm::input::rebuild_transect_sections(ctx, idx);
     return SWMM_OK;
 }
 
@@ -99,6 +102,7 @@ SWMM_ENGINE_API int swmm_transect_add_station(SWMM_Engine engine, int idx, doubl
     const auto ui = static_cast<std::size_t>(idx);
     ctx.transects.stations[ui].push_back(station);
     ctx.transects.elevations[ui].push_back(elevation);
+    openswmm::input::rebuild_transect_sections(ctx, idx);
     return SWMM_OK;
 }
 
@@ -156,6 +160,7 @@ SWMM_ENGINE_API int swmm_transect_set_bank_stations(SWMM_Engine engine, int idx,
     const auto ui = static_cast<std::size_t>(idx);
     ts.x_left_bank[ui] = x_left;
     ts.x_right_bank[ui] = x_right;
+    openswmm::input::rebuild_transect_sections(to_engine(engine)->context(), idx);
     return SWMM_OK;
 }
 
@@ -205,6 +210,10 @@ SWMM_ENGINE_API int swmm_transect_set_modifiers(SWMM_Engine engine, int idx, dou
     ts.x_factor[ui] = x_factor;
     ts.y_factor[ui] = y_factor;
     ts.length_factor[ui] = length_factor;
+    openswmm::input::rebuild_transect_sections(to_engine(engine)->context(), idx);
+    // The length factor sets the routing length of the transect's conduits, and so their slope
+    // (#354).
+    openswmm::input::refresh_transect_conduit_slopes(to_engine(engine)->context(), idx);
     return SWMM_OK;
 }
 
@@ -279,6 +288,7 @@ SWMM_ENGINE_API int swmm_transect_clear_stations(SWMM_Engine engine, int idx) {
     const auto ui = static_cast<std::size_t>(idx);
     ts.stations[ui].clear();
     ts.elevations[ui].clear();
+    openswmm::input::rebuild_transect_sections(to_engine(engine)->context(), idx);
     return SWMM_OK;
 }
 
@@ -286,7 +296,8 @@ SWMM_ENGINE_API int swmm_transect_rename(SWMM_Engine engine, int idx, const char
     CHECK_HANDLE(engine);
     if (!new_id || new_id[0] == '\0')
         return SWMM_ERR_BADPARAM;
-    auto& ts = to_engine(engine)->context().transects;
+    auto& ctx = to_engine(engine)->context();
+    auto& ts = ctx.transects;
     CHECK_INDEX(idx >= 0 && idx < ts.count());
     const auto ui = static_cast<std::size_t>(idx);
 
@@ -303,33 +314,35 @@ SWMM_ENGINE_API int swmm_transect_rename(SWMM_Engine engine, int idx, const char
             return SWMM_ERR_BADPARAM;
     }
 
+    const std::string prev = ts.names[ui];
     ts.names[ui] = newName;
+
+    // As a street's, a transect is referenced by name after parsing: IRREGULAR links keep it in
+    // links.pump_curve_name, which the writer saves and the section rebuild and roughness lookups
+    // match. The section table the open built for it is matched by name too, by
+    // swmm_link_set_xsect and swmm_transect_delete (#350).
+    for (std::size_t i = 0; i < ctx.links.pump_curve_name.size(); ++i) {
+        if (ctx.links.xsect_shape[i] == openswmm::XsectShape::IRREGULAR &&
+            openswmm::ieq(ctx.links.pump_curve_name[i], prev))
+            ctx.links.pump_curve_name[i] = newName;
+    }
+    if (ui < ctx.transect_tables.size() && ctx.transect_tables[ui].name == prev)
+        ctx.transect_tables[ui].name = newName;
     return SWMM_OK;
 }
 
 SWMM_ENGINE_API int swmm_transect_remove(SWMM_Engine engine, int idx) {
     CHECK_HANDLE(engine);
-    auto& ts = to_engine(engine)->context().transects;
+    auto& ctx = to_engine(engine)->context();
+    CHECK_EDITABLE(ctx);
     // Out-of-range is a no-op SWMM_OK (mirrors pattern mutation API).
-    if (idx < 0 || idx >= ts.count())
+    if (idx < 0 || idx >= ctx.transects.count())
         return SWMM_OK;
-    const auto ui = static_cast<std::size_t>(idx);
-
-    ts.names.erase(ts.names.begin() + ui);
-    ts.comments.erase(ts.comments.begin() + ui);
-    ts.n_left.erase(ts.n_left.begin() + ui);
-    ts.n_right.erase(ts.n_right.begin() + ui);
-    ts.n_channel.erase(ts.n_channel.begin() + ui);
-    ts.x_left_bank.erase(ts.x_left_bank.begin() + ui);
-    ts.x_right_bank.erase(ts.x_right_bank.begin() + ui);
-    ts.x_left_encroachment.erase(ts.x_left_encroachment.begin() + ui);
-    ts.x_right_encroachment.erase(ts.x_right_encroachment.begin() + ui);
-    ts.x_factor.erase(ts.x_factor.begin() + ui);
-    ts.y_factor.erase(ts.y_factor.begin() + ui);
-    ts.length_factor.erase(ts.length_factor.begin() + ui);
-    ts.stations.erase(ts.stations.begin() + ui);
-    ts.elevations.erase(ts.elevations.begin() + ui);
-
+    // A transect a conduit draws stays: the conduit would name a missing transect, and the saved
+    // model would not open (#350). An unused one goes as swmm_transect_delete removes it.
+    if (!openswmm::edit::analyze_transect_impact(ctx, idx).entries.empty())
+        return SWMM_ERR_DEPENDENCY;
+    openswmm::edit::delete_transect(ctx, idx);
     return SWMM_OK;
 }
 
@@ -345,14 +358,16 @@ SWMM_ENGINE_API int swmm_street_add(SWMM_Engine engine, const char* id) {
     auto& ctx = to_engine(engine)->context();
     auto& st = ctx.streets;
 
+    // The SWMM 5 GUI's new street (Uproject.pas DefStreet), which legacy street_readParams
+    // accepts: a street no one edits is written as a row that opens again (benchmarks #10).
     st.names.push_back(id);
-    st.t_crown.push_back(0.0);
-    st.h_curb.push_back(0.0);
-    st.sx.push_back(0.0);
-    st.n_road.push_back(0.0);
+    st.t_crown.push_back(30.0);
+    st.h_curb.push_back(0.5);
+    st.sx.push_back(2.0);
+    st.n_road.push_back(0.016);
     st.gutter_depres.push_back(0.0);
     st.gutter_width.push_back(0.0);
-    st.sides.push_back(1);
+    st.sides.push_back(2);
     st.back_width.push_back(0.0);
     st.back_slope.push_back(0.0);
     st.back_n.push_back(0.0);
@@ -421,6 +436,8 @@ SWMM_ENGINE_API int swmm_street_set_params(SWMM_Engine engine, int idx, double t
     ctx.streets.back_width[ui] = back_width;
     ctx.streets.back_slope[ui] = back_slope;
     ctx.streets.back_n[ui] = back_n;
+    // An opened model's STREET conduits take the new section at once (#319).
+    openswmm::input::rebuild_street_sections(ctx, idx);
 
     return SWMM_OK;
 }
@@ -494,8 +511,28 @@ SWMM_ENGINE_API int swmm_inlet_add(SWMM_Engine engine, const char* id, const cha
     if (!id || !type)
         return SWMM_ERR_BADPARAM;
 
-    auto& ctx = to_engine(engine)->context();
-    ctx.inlets.add_row(id, type);
+    // The SWMM 5 GUI's new design of each type, which legacy inlet_readDesignParams accepts: a
+    // design no one edits is written as rows that open again (benchmarks #10). A CUSTOM design
+    // names a curve, which has no default.
+    auto& inl = to_engine(engine)->context().inlets;
+    const auto u = static_cast<std::size_t>(inl.add_row(id, type));
+    const bool grate = openswmm::ieq(type, "GRATE") || openswmm::ieq(type, "DROP_GRATE");
+    const bool curb = openswmm::ieq(type, "CURB") || openswmm::ieq(type, "DROP_CURB");
+    const bool combo = openswmm::ieq(type, "COMBO");
+    if (grate || combo) {
+        inl.length[u] = 2.0;
+        inl.width[u] = 2.0;
+        inl.grate_type[u] = "P_BAR-50";
+        inl.open_area[u] = 0.8;
+    }
+    if (curb || combo) {
+        inl.curb_length[u] = 2.0;
+        inl.curb_height[u] = 0.5;
+    }
+    if (openswmm::ieq(type, "SLOTTED")) {
+        inl.length[u] = 2.0;
+        inl.width[u] = 0.2;
+    }
     return SWMM_OK;
 }
 

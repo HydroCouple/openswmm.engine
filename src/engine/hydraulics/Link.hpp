@@ -37,7 +37,9 @@
 #include "XSectBatch.hpp"
 #include "Node.hpp"
 #include "Transect.hpp"
+#include "ChebSection.hpp"
 
+#include <deque>
 #include <vector>
 
 namespace openswmm {
@@ -150,10 +152,37 @@ double getHydPower(double flow, double head_upstream, double head_downstream);
  *                   A/R/W table pointers attached so the per-element accessors
  *                   can evaluate tabulated geometry. Pass nullptr when the link
  *                   is known to be a self-contained shape.
+ * @param cheb_sections  Optional compiled-boundary pool (ctx.cheb_sections).
+ *                   When supplied and `links.xsect_cheb_idx[uj] >= 0`,
+ *                   XSectParams::cheb is attached — every POLYGON link
+ *                   always qualifies; any other shape qualifies too once
+ *                   XSECT_GEOMETRY EXACT compiled it. Pass nullptr when the
+ *                   link is known to have no compiled boundary.
  * @returns Populated XSectParams struct.
  */
 XSectParams buildXSectParams(const LinkData& links, std::size_t uj,
-                             const std::vector<transect::TransectData>* transects = nullptr);
+                             const std::vector<transect::TransectData>* transects = nullptr,
+                             const std::deque<chebsec::ChebSection>* cheb_sections = nullptr);
+
+/**
+ * @brief Open-channel test for one link, read from its compiled section when it has one.
+ *
+ * A POLYGON link (or any shape compiled under XSECT_GEOMETRY EXACT) is open or closed by its
+ * boundary, recorded in ChebSection::is_open; its shape code alone cannot say. Every other link
+ * answers through xsect::isOpen(int) on its kernel shape, as before. The one classification the
+ * solver, the conduit losses, the heat modules and the section API share.
+ *
+ * The kernel shape, links.xsect_batch_shape, is filled by SWMMEngine::initialize(). Before that
+ * it is 0 (DUMMY, an open shape), so a caller on an opened model classifies a link without a
+ * compiled section by its authored shape instead.
+ *
+ * @param[in] links          Link storage.
+ * @param[in] uj             Link index.
+ * @param[in] cheb_sections  The compiled-section pool (ctx.cheb_sections).
+ * @return True for an open channel.
+ */
+bool isOpenSection(const LinkData& links, std::size_t uj,
+                   const std::deque<chebsec::ChebSection>& cheb_sections);
 
 // ============================================================================
 // Batch functions (for routing hot loop)

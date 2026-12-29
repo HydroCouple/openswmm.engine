@@ -56,6 +56,19 @@
 
 namespace openswmm::twoD {
 
+namespace sigma {
+/// How a column is divided: by a growth ratio, or by its own lower layer edges (fractions of the
+/// column, `stride` apart; SIGMA_LAYERS MOVING), which then take precedence.
+struct Layers {
+    double growth = 1.0;
+    const double* edge = nullptr;
+    int stride = 1;
+    Layers(double ratio = 1.0) noexcept : growth(ratio) {}
+    Layers(const double* lower_edges, int step) noexcept : edge(lower_edges), stride(step) {}
+    bool equal() const noexcept { return !edge && !(growth > 1.0); }
+};
+} // namespace sigma
+
 /// Soil-characteristic law: how `K(ψ)` and `θ(ψ)` are shaped.
 /// (Draft plan §2.5. Broadbridge–White is verification-only and is not a
 /// production selection — it lives in the test harness, not here.)
@@ -140,9 +153,17 @@ struct GwSubcatchShare {
 
 /// `[2D_AQUIFER_OPTIONS]`. Defaults are the plan's starred values.
 struct GwOptions {
+    /// GW_SOLVER IMPLICIT: every cell advances over one shared step, with the lateral flow solved
+    /// implicitly (SubsurfaceImplicit.cpp). It replaces the clocks: the solver's own copy sets
+    /// independent_clock too, because the surface books its water the same way.
+    bool implicit_solver = false;
+    double tolerance = 1.0e-5; ///< GW_TOLERANCE, m of water a cell's flows may miss
     bool independent_clock = false;
     bool binds_surface_dt = false;             // SHARED always includes groundwater stability
     double base_step = 1.0, max_step = 3600.0; // seconds
+    bool max_step_set = false;                 // GW_MAX_STEP given
+    /// GW_MAX_STEP, or the solver's own default: a shared step beyond 300 s loses node exchange.
+    double maxStep() const noexcept { return implicit_solver && !max_step_set ? 300.0 : max_step; }
     /// False for `GW_BASE_STEP AUTO` (the default): the solver chooses
     /// kNodeBaseStep when a node bed exchanges with the aquifer and
     /// kDefaultBaseStep otherwise. The authored value is kept here; the
@@ -150,10 +171,32 @@ struct GwOptions {
     bool base_step_set = false;
     static constexpr double kDefaultBaseStep = 1.0; ///< s, AUTO without node exchange
     static constexpr double kNodeBaseStep = 0.125;  ///< s, AUTO with an exchanging node bed
+    /// `GW_CHECK_MARGIN`, seconds: how late a check may come after a deadline that the
+    /// accuracy limit set. 0 is AUTO, the surface MAX_TIMESTEP, which is also what a node
+    /// bed's own limit (SubsurfaceSolver::clockBedSplit) and the stability limit always use.
+    double check_margin = 0.0;
+    /// ZONE_CLOCKS SPLIT: under the independent clock, a cell's column and its saturated zone
+    /// each have a clock.
+    bool split_zones = false;
     double budget_fraction = 0.5, head_tolerance = 0.05;
     SoilChar soil_char = SoilChar::RUSSO;
     GwClosure closure = GwClosure::AUTO;
-    int m_layers = 8; ///< σ layers under closure B (global default)
+    int m_layers = 8; ///< σ layers under closure B (global default; see layerCount)
+    bool m_layers_set = false;
+    /// SIGMA_LAYERS GRADED: each SIGMA column's layers grow in thickness from a top layer of
+    /// `top_layer`, and the capillary column solves the ground under the pond's pressure. EQUAL
+    /// (default) keeps equal layers and the fixed-flux top boundary.
+    bool graded_layers = false;
+    /// SIGMA_LAYERS MOVING: graded_layers with layers that follow the water (SigmaMoving.hpp).
+    bool moving_layers = false;
+    /// The σ layers a model gets: M_LAYERS when given, else 8, or 20 for graded layers, which are
+    /// too coarse at the table with fewer.
+    int layerCount() const noexcept {
+        return graded_layers && !moving_layers && !m_layers_set ? 20 : m_layers;
+    }
+    double top_layer =
+        0.01; ///< TOP_LAYER: automatic SI default; authored values are project lengths
+    bool top_layer_set = false;
     /// Closure B: the implicit capillary (Darcy) column, default since 2026-11-19 (S2); NO keeps
     /// the explicit gravity-only (kinematic) column.
     bool capillary_diff = true;
@@ -252,6 +295,16 @@ struct SubsurfaceState {
     /// so a fixed-layer sweep walks contiguous cells and vectorizes ACROSS
     /// columns (the σ pivot's key win over the draft's per-cell MOC column).
     std::vector<double> theta_sigma;
+    /// Closure B: each layer's thickness over that of the layer above it (sigma::Grid), fixed for
+    /// the run. 1 = equal layers.
+    std::vector<double> sigma_growth;
+    /// SIGMA_LAYERS MOVING, else empty; layer-major like theta_sigma: each layer's lower edge as a
+    /// fraction of the column, and its suction range over its thickness.
+    std::vector<double> sigma_edge, sigma_slope;
+    sigma::Layers layers(std::size_t u) const noexcept {
+        return sigma_edge.empty() ? sigma::Layers(sigma_growth[u])
+                                  : sigma::Layers(&sigma_edge[u], n_cells);
+    }
 
     // ---- per-firing diagnostics + transport donors ------------------------
     std::vector<double> q0_last;    ///< recharge (m/s), + down, − capillary rise
@@ -290,6 +343,9 @@ struct SubsurfaceState {
     /// …and the reverse: volume the GW cell owes the surface twin (Dunne,
     /// exfiltration), gathered by the surface cell.
     std::vector<double> xacc_to_surface;
+    /// Water (m3) the column has passed across the table less what the saturated zone has taken;
+    /// negative when that zone is ahead. Zero unless ZONE_CLOCKS SPLIT has updated one alone.
+    std::vector<double> table_owed;
     /// Node-exchange accumulator, per coupled node (m³), booked at tier-0
     /// node-head sampling and gathered at the GW cell's firing.
     std::vector<double> nacc;

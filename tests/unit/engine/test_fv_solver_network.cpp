@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -925,15 +926,19 @@ TEST(FvNetwork, SemiImplicitCouplingConservesMassExactly) {
     s.finalize();
 }
 
-// The point of the exercise: the manhole does not set the substep. Before the
-// coupling knob was retired this compared EXPLICIT against SEMI_IMPLICIT on
+// The manhole sets the substep no further than global stepping lets it. Before
+// the coupling knob was retired this compared EXPLICIT against SEMI_IMPLICIT on
 // this fixture and recorded 2750 vs 2453 substeps (1.12x; the pre-removal
 // evidence record, openswmm.gui/test_artifacts/eastboston_fv_node_options/
-// EVIDENCE.md). The explicit alternative no longer exists, so the ceiling sits
-// between the two recorded counts: a regression that silently reinstates the
-// node's explicit stability limit walks the count back toward 2750 and trips
-// it. If an unrelated census change moves the count, re-measure both sides
-// rather than loosening past 2750.
+// EVIDENCE.md). Re-measured on 2026-12-20, when local stepping stopped
+// dropping the node's limit on the global substeps that end each routing step,
+// the 2453 turned out to be those substeps stepping past it: global stepping
+// (FV_LTS NO) takes 2750 here and local stepping 2749. A macro cycle counts
+// 2^(K-1) substeps of dt0, and dt0 carries the node's accuracy bound by design
+// (assignTiers), so local stepping cannot count fewer than global stepping
+// takes; the node's tier saves conduit cell updates, not substeps. A
+// regression that tightens the node's limit past global stepping's walks the
+// count above 2750 and trips it.
 TEST(FvNetwork, NodeDoesNotOwnTheSubstep) {
     Channel ch = makeNodedChannel(
         circular(3.0), 40, 25.0, [](double x) { return 0.002 * (1000.0 - x); }, 0.013);
@@ -959,10 +964,8 @@ TEST(FvNetwork, NodeDoesNotOwnTheSubstep) {
         n += s.last_num_steps();
     }
     s.finalize();
-    std::printf("[fv-node] substeps %ld (recorded: semi-implicit 2453, "
-                "explicit 2750)\n",
-                n);
-    EXPECT_LT(n, 2600L) << "the node is setting the substep again";
+    std::printf("[fv-node] substeps %ld (global stepping 2750, local 2749 on 2026-12-20)\n", n);
+    EXPECT_LE(n, 2750L) << "the node sets the substep beyond global stepping";
 }
 
 // ===========================================================================
@@ -1209,6 +1212,36 @@ TEST(FvNetwork, FedDryJunctionPortsMatchTheFullSweepUnderCompaction) {
         EXPECT_GT(packed.state.cell_a[0], 0.);
         EXPECT_LT(compact.run_stats().active_frac_max, .9);
     }
+}
+
+// A run-time section change between routing steps reads no forcing. The
+// Router's forcing is a local of its step, so once advance() has returned the
+// solver's pointer to it dangles; refreshConduitGeometry rebuilt the active
+// lists, reading the junction's lateral inflow through that pointer, though
+// every advance rebuilds them from its own forcing. Here the forcing points at
+// unmapped memory while the section changes, as a dead one may: a read faults.
+TEST(FvNetwork, SectionChangeBetweenStepsReadsNoForcing) {
+    auto ch = makeNodedChannel(rectOpen(1., 10.), 256, 1., [](double) { return 0.; }, 0.);
+    ch.state.cell_a[128] = .1;
+    FvOptions options = defaultOptions();
+    options.compaction = true;
+    ExplicitFvSolver s;
+    s.initialize(ch.mesh, ch.state, options);
+    double lateral[2] = {1., 0.};
+    FvStepForcing forcing;
+    forcing.node_lateral = lateral;
+    forcing.n_nodes = 2;
+    ASSERT_EQ(s.advance(0., 2., forcing), 2.);
+
+    forcing.node_lateral = reinterpret_cast<const double*>(std::uintptr_t{8});
+    FvGeometry wider{};
+    buildGeometry(rectOpen(1.5, 10.), true, 100., wider);
+    wider.barrels = 1;
+    s.refreshConduitGeometry(0, wider, 2., GeomChangePolicy::CONSERVE_VOLUME);
+
+    forcing.node_lateral = lateral;
+    ASSERT_EQ(s.advance(2., 4., forcing), 4.);
+    EXPECT_GT(ch.state.cell_a[0], 0.);
 }
 
 // Isolate the two-stage support requirement without any storage or source.

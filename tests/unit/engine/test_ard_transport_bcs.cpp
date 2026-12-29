@@ -495,9 +495,15 @@ TEST(ArdTransportBcsTest, UnknownNamesAreFatal) {
         const char* needle;
     };
     const Case cases[] = {
-        {"_e5_un_n", "[TRANSPORT_BOUNDARIES]\nNOPE X VALUE 8\n", "unknown node 'NOPE'"},
-        {"_e5_un_s", "[TRANSPORT_BOUNDARIES]\nJ0 NOPE VALUE 8\n", "unknown species 'NOPE'"},
-        {"_e5_un_t", "[TRANSPORT_BOUNDARIES]\nJ0 X TIMESERIES NOPE\n", "unknown timeseries 'NOPE'"},
+        {"_e5_un_n", "[TRANSPORT_BOUNDARIES]\nNOPE X VALUE 8\n",
+         "ERROR 209: undefined object NOPE in [TRANSPORT_BOUNDARIES] of _e5_un_n.ard line 2: "
+         "node."},
+        {"_e5_un_s", "[TRANSPORT_BOUNDARIES]\nJ0 NOPE VALUE 8\n",
+         "ERROR 209: undefined object NOPE in [TRANSPORT_BOUNDARIES] of _e5_un_s.ard line 2: "
+         "species"},
+        {"_e5_un_t", "[TRANSPORT_BOUNDARIES]\nJ0 X TIMESERIES NOPE\n",
+         "ERROR 209: undefined object NOPE in [TRANSPORT_BOUNDARIES] of _e5_un_t.ard line 2: "
+         "TIMESERIES"},
     };
     for (const auto& c : cases) {
         write_file((std::string(c.tag) + ".rxn").c_str(), kInertRxn);

@@ -88,13 +88,28 @@ std::string hancockDeck(const std::string& base) {
     const std::string dir = "2d_lake_at_rest_order2/";
     std::ifstream in(dir + base + ".inp");
     std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    const std::string key = "RECONSTRUCTION_ORDER   2\n";
+    const std::string key = "ORDER2_TIME_SCHEME     RK2\n";
     const auto at = text.find(key);
     EXPECT_NE(at, std::string::npos) << base;
     if (at != std::string::npos)
-        text.insert(at + key.size(), "ORDER2_TIME_SCHEME     HANCOCK\n");
+        text.replace(at, key.size(), "ORDER2_TIME_SCHEME     HANCOCK\n");
     std::ofstream(dir + "_hancock_" + base + ".inp") << text;
     return "_hancock_" + base;
+}
+
+/// Write `_lts4_<base>.inp` beside the deck: the same model with LTS_TIERS 4 (`base` is a
+/// HANCOCK deck, which keeps the tiers; RK2 would reduce them to 1).
+std::string tieredDeck(const std::string& base) {
+    const std::string dir = "2d_lake_at_rest_order2/";
+    std::ifstream in(dir + base + ".inp");
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::string key = "LTS_TIERS              1\n";
+    const auto at = text.find(key);
+    EXPECT_NE(at, std::string::npos) << base;
+    if (at != std::string::npos)
+        text.replace(at, key.size(), "LTS_TIERS              4\n");
+    std::ofstream(dir + "_lts4_" + base + ".inp") << text;
+    return "_lts4_" + base;
 }
 
 void expectAtRest(const Drift& d) {
@@ -155,9 +170,45 @@ TEST(LakeAtRestOrder2, HancockEmergedBumpShorelineStaysAtRest) {
     expectAtRest(run(hancockDeck("emerged_bump_50x4")));
 }
 
-TEST(LakeAtRestOrder2, HancockRequestedOnOpenMpRunsOnTheCpuMarcher) {
-    // No accelerator implements HANCOCK (OPENSWMM_GPU_CAP_SWE_HANCOCK): the request is refused
-    // loudly and the CPU marcher serves the model, so it runs (and stays at rest) either way.
+// The Kokkos plugins serve HANCOCK (OPENSWMM_GPU_CAP_SWE_HANCOCK): their predictor has the same
+// zero rates at rest, so the walls and the shoreline keep their balance. Skipped where the plugin
+// is not built; test_2d_order2_hancock.cpp checks that the plugin, not a fallback, served it.
+TEST(LakeAtRestOrder2, KokkosOpenMpBackendKeepsHancockFlatStripAtRest) {
     Backend omp("omp");
-    expectAtRest(run(hancockDeck("emerged_bump_50x4")));
+    const Drift d = run(hancockDeck("flat_strip_25x2"));
+    if (!d.ran)
+        GTEST_SKIP() << "OpenMP surface plugin unavailable: " << d.error;
+    expectAtRest(d);
+}
+
+TEST(LakeAtRestOrder2, KokkosOpenMpBackendKeepsHancockImmersedBumpAtRest) {
+    Backend omp("omp");
+    const Drift d = run(hancockDeck("bump_strip_25x2"));
+    if (!d.ran)
+        GTEST_SKIP() << "OpenMP surface plugin unavailable: " << d.error;
+    expectAtRest(d);
+}
+
+TEST(LakeAtRestOrder2, KokkosOpenMpBackendKeepsHancockEmergedBumpAtRest) {
+    Backend omp("omp");
+    const Drift d = run(hancockDeck("emerged_bump_50x4"));
+    if (!d.ran)
+        GTEST_SKIP() << "OpenMP surface plugin unavailable: " << d.error;
+    expectAtRest(d);
+}
+
+// HANCOCK keeps the LTS tiers: a lake at rest has zero increments in every tier, so a coarser
+// side's scaled increment is zero too and the shoreline keeps its balance across the tier
+// interfaces, on the CPU marcher and on the plugin.
+TEST(LakeAtRestOrder2, HancockEmergedBumpShorelineStaysAtRestUnderTiers) {
+    Backend cpu("cpu");
+    expectAtRest(run(tieredDeck(hancockDeck("emerged_bump_50x4"))));
+}
+
+TEST(LakeAtRestOrder2, KokkosOpenMpBackendKeepsHancockEmergedBumpAtRestUnderTiers) {
+    Backend omp("omp");
+    const Drift d = run(tieredDeck(hancockDeck("emerged_bump_50x4")));
+    if (!d.ran)
+        GTEST_SKIP() << "OpenMP surface plugin unavailable: " << d.error;
+    expectAtRest(d);
 }

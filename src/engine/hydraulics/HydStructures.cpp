@@ -548,6 +548,13 @@ void StructureSolver::computePumpFlowK(SimulationContext& ctx, double dt,
 
         // Limit pump flow to prevent inlet node from going dry
         // (matching legacy getModPumpFlow in dynwave.c lines 445-486)
+        // Issue #271: under dynamic wave a pump gets what its wet well still has, first come,
+        // first served. The node's outflow already holds its losses, its conduits and the links
+        // processed before this pump, so n pumps on one well can no longer each take the whole
+        // inflow. Kinematic wave keeps the per-link cap here and shares the node afterward, in
+        // kinwave::getLinkInflow.
+        const bool dynwave = ctx.options.routing_model == RoutingModel::DYNWAVE;
+        const double drawn = dynwave ? nodes.outflow[un1] : 0.0;
         if (q > 0.0) {
             if (nodes.type[un1] == NodeType::STORAGE || nodes.storage_area[un1] > 0.0 ||
                 pumps_.curve_type[uk] == 1 /* TYPE1 pump, legacy node_getMaxOutflow */) {
@@ -559,17 +566,25 @@ void StructureSolver::computePumpFlowK(SimulationContext& ctx, double dt,
                 // for a junction wet well unless a Type-1 pump gave it the
                 // curve's max volume; the dynamic wave books volume in that
                 // convention (NodeData::rpt_full_volume), FV in full_volume.
-                const double full_vol = (ctx.options.routing_model == RoutingModel::DYNWAVE)
-                                            ? nodes.rpt_full_volume[un1]
-                                            : nodes.full_volume[un1];
+                const double full_vol =
+                    dynwave ? nodes.rpt_full_volume[un1] : nodes.full_volume[un1];
                 if (full_vol > 0.0) {
-                    double max_q = nodes.inflow[un1] + nodes.old_volume[un1] / dt;
+                    double max_q = nodes.inflow[un1] - drawn + nodes.old_volume[un1] / dt;
                     if (q > max_q)
                         q = max_q;
                 }
                 if (q < 0.0)
                     q = 0.0;
-            } else if (ct == 2 || ct == 3 || ct == 4) {
+            } else if ((ct == 2 || ct == 3 || ct == 4) &&
+                       ctx.options.routing_model != RoutingModel::FV) {
+                // Not under FV: the solver pays a pump only what its wet well
+                // holds (ExplicitFvSolver::limitStructureFlows), and this test
+                // reads the dynamic wave's step ledger. FV evaluates the pumps
+                // at every substep and each pass adds its draw to the node's
+                // outflow again, so the test fired and handed every pump the
+                // well's whole inflow: Bellinge's G70F11Pp1 and G70F11Pp2 each
+                // moved 0.52 m3/s against curves of 0.021 and 0.011.
+                //
                 // Non-storage TYPE2/3/4 pump: if pumping would make depth
                 // negative, clamp q to inflow.
                 // PARITY: legacy getModPumpFlow (dynwave.c:477-484) applies
@@ -586,7 +601,7 @@ void StructureSolver::computePumpFlowK(SimulationContext& ctx, double dt,
                                                               : constants::MIN_SURFAREA;
                 double y_new = nodes.old_depth[un1] + net_vol / surf;
                 if (y_new <= 0.0)
-                    q = std::max(nodes.inflow[un1], 0.0);
+                    q = std::max(nodes.inflow[un1] - drawn, 0.0);
             }
         }
 
@@ -613,6 +628,10 @@ void StructureSolver::computePumpFlowK(SimulationContext& ctx, double dt,
 static XSectParams buildXSP(const SimulationContext& ctx, std::size_t uk) {
     const LinkData& links = ctx.links;
     XSectParams xs{};
+    // link::translateShape is the canonical LinkData-enum -> batch-enum
+    // translation (Link.cpp) — POLYGON=26 was appended to both enums at the
+    // same numeric value, breaking the flat +1 offset every earlier shape
+    // follows, so this delegates rather than re-deriving the mapping here.
     auto ls = links.xsect_shape[uk];
     xs.type = link::translateShape(ls);
     xs.y_full = links.xsect_y_full[uk];
@@ -642,6 +661,12 @@ static XSectParams buildXSP(const SimulationContext& ctx, std::size_t uk) {
             xs.area_lut = &td.area_lut;
             xs.transect_tbl_size = transect::N_TRANSECT_TBL;
         }
+    }
+
+    {
+        const int ci = links.xsect_cheb_idx[uk];
+        if (ci >= 0 && static_cast<std::size_t>(ci) < ctx.cheb_sections.size())
+            xs.cheb = &ctx.cheb_sections[static_cast<std::size_t>(ci)];
     }
     return xs;
 }
@@ -945,18 +970,12 @@ void StructureSolver::computeOrificeFlowK(SimulationContext& ctx, double* node_n
                 }
                 const double f_cur = std::min(head_cur / hCrit, 1.0);
                 if (f_cur < 1.0) {
-                    double qb = cWeir * std::pow(f_cur, 1.5);
+                    const double qb = cWeir * std::pow(f_cur, 1.5);
                     out_dqdh = 1.5 * qb / (f_cur * hCrit);
-                    // Under SEMI_IMPLICIT a bottom orifice whose head is already h1 - h2 skips
-                    // Villemonte: legacy corrects it for submergence twice.
-                    if (head_is_diff && !si) {
-                        const double ratio = (h2_cur - hcrest) / (h1_cur - hcrest);
-                        if (ratio >= 1.0) {
-                            out_dqdh = 0.0;
-                            return 0.0;
-                        }
-                        qb *= std::pow(1.0 - std::pow(ratio, 1.5), 0.385);
-                    }
+                    // A bottom orifice whose head is already h1 - h2 carries its tailwater in
+                    // that head; EPA SWMM 5.2.4 also multiplies by Villemonte's factor, counting
+                    // it twice, and its weir-regime flow then jumps by 1/F where the orifice
+                    // regime takes over (470 flow reversals in 6 h on a submerged pan, #282).
                     return qb;
                 }
                 return evalFullOrificeFlow(head_cur, head_is_diff, out_dqdh);
@@ -1384,13 +1403,16 @@ void StructureSolver::computeWeirFlowK(SimulationContext& ctx, double* node_new_
             }
 
             // Villemonte submergence correction — legacy link.c: applied PER
-            // COMPONENT with the weir-type power {1.5, 5/3, 2.5, 1.5} for q1
-            // and the V-notch power 2.5 for q2; the ratio uses the head above
-            // the crest (not the surcharge-capped head).
+            // COMPONENT with the effective weir type's power {1.5, 5/3, 2.5,
+            // 1.5} for q1 and the V-notch power 2.5 for q2; the ratio uses the
+            // head above the crest (not the surcharge-capped head). A partly
+            // open V-notch is routed as a trapezoid, so its center takes the
+            // rectangle's 1.5, not the notch's 2.5 (#288).
             if (hgl2 > hcrest) {
                 static const double weirPower[4] = {1.5, 5.0 / 3.0, 2.5, 1.5};
                 double ratio = (hgl2 - hcrest) / H1;
-                double wp = (wt >= 0 && wt < 4) ? weirPower[wt] : 1.5;
+                const int wt_eff = (wt == 2 && setting < 1.0) ? 3 : wt;
+                double wp = (wt_eff >= 0 && wt_eff < 4) ? weirPower[wt_eff] : 1.5;
                 const double dh_now = h1_abs - hgl2;
                 if (ratio > 1.0 || (si && dh_now < 0.0)) {
                     out_dqdh = 0.0;

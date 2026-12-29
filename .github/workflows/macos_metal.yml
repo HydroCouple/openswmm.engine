@@ -146,10 +146,14 @@ jobs:
             exit 1
           fi
           grep -F 'no Metal GPU available for OpenSWMM face flow' hidden.log
-          if OPENSWMM_2D_METAL_FACES=1 "$cli" groundwater.inp groundwater.rpt groundwater.out >groundwater.log 2>&1; then
+          # A model that needs what Metal face flow lacks (here coupled groundwater) runs on the CPU
+          # marcher, with a message, instead of being refused (14a82c99).
+          if ! OPENSWMM_2D_METAL_FACES=1 "$cli" groundwater.inp groundwater.rpt groundwater.out >groundwater.log 2>&1; then
+            cat groundwater.log
             exit 1
           fi
-          grep -F 'Metal face flow does not support' groundwater.log
+          grep -F 'Metal face flow does not implement coupled groundwater' groundwater.log
+          grep -F 'using the CPU marcher for this model' groundwater.log
           if [ "$REQUIRE_METAL" = 1 ]; then
             OPENSWMM_2D_METAL_FACES=1 "$cli" model.inp metal.rpt metal.out 2>&1 | tee metal.log
             grep -F 'face_operator=metal queue_device=' metal.log

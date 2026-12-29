@@ -217,6 +217,43 @@ TEST(InletKernel, SplashOverReducesFrontalCapture) {
     EXPECT_LT(q_splashes, q_keeps);
 }
 
+TEST(InletKernel, SplashOverCaptureIsFlooredAtZero) {
+    // A 10 % street carries 60 cfs at about 12.6 ft/s. Against a GENERIC grate
+    // with a 0.5 ft/s splash-over velocity, Eq(4-18) gives Rf = 1 - 0.09 * 12.1
+    // < 0 and the grate captured a negative flow (#287). Rf is floored at 0,
+    // so the grate keeps only its side-flow share.
+    Geom g = refStreet();
+    g.sl = 0.10;
+    g.qfactor = (0.56 / 0.016) * std::sqrt(0.10) * std::pow(0.02, 1.67);
+    g.beta = 1.486 * std::sqrt(0.10) / 0.016;
+    g.t_crown = 30.0;
+    Design d = grateP50_2x2();
+    d.grate_type = static_cast<int>(GrateType::GENERIC);
+    d.grate_length = 4.0;
+    d.grate_width = 4.0;
+    d.frac_open_area = 0.5;
+    d.splash_veloc = 0.5;
+    const double Q = 60.0;
+
+    const double T = std::pow(Q / g.qfactor, 0.375); // Eq(4-2)
+    ASSERT_LT(T, g.t_crown);
+    const double A = T * T * g.sx / 2.0;
+    const double V = Q / A;
+    ASSERT_GT(V - d.splash_veloc, 100.0 / 9.0); // Eq(4-18) would be negative
+    const double Eo = 1.0 - std::pow(1.0 - d.grate_width / T, 2.67);
+    const double Rs = 1.0 / (1.0 + 0.15 * std::pow(V, 1.8) / g.sx / std::pow(d.grate_length, 2.3));
+    const double expect = Q * Rs * (1.0 - Eo); // Rf = 0 in Eq(4-21)
+
+    g.t = getFlowSpread(g, Q);
+    const double qc = getGrateInletCapture(d, g, Q);
+    EXPECT_GE(qc, 0.0);
+    EXPECT_NEAR(qc, expect, 1e-10);
+    EXPECT_NEAR(expect, 1.15, 0.05);
+
+    const UsageParams u;
+    EXPECT_GE(getOnGradeCapturedFlow(d, u, g, Q, 0.0), 0.0);
+}
+
 // ============================================================================
 // On-grade curb opening — HEC-22 Eq(4-22a)/(4-23)
 // ============================================================================

@@ -39,7 +39,12 @@
 #ifndef OPENSWMM_ENGINE_2D_I_SURFACE_SOLVER_HPP
 #define OPENSWMM_ENGINE_2D_I_SURFACE_SOLVER_HPP
 
+#include <functional>
 #include <vector>
+
+namespace openswmm {
+struct InfiltrationHistory;
+}
 
 namespace openswmm::twoD {
 
@@ -203,7 +208,9 @@ public:
         kHostMass = 1u << 16,   ///< transport.cell_mass, n_species rows of n_cells
         kHostRunoff = 1u << 17, ///< transport.cell_runoff_vol, where the model sizes it
         kHostTransport = kHostMass | kHostRunoff,
-        kHostAll = kLedgerAll | kHostSurface | kHostTransport
+        /// state.infil_rate, once the backend refreshes the infiltration (refreshInfiltration).
+        kHostInfilRate = 1u << 18,
+        kHostAll = kLedgerAll | kHostSurface | kHostTransport | kHostInfilRate
     };
 
     /// The router's ledgers a backend may hold on the device (bindLedgers). The router owns the
@@ -219,6 +226,8 @@ public:
         std::vector<double>* subcatch_recharge = nullptr;
         /// Cell -> subcatchment, -1 for none.
         const std::vector<int>* cell_subcatch = nullptr;
+        /// Rainfall volume per cell (m³), cumulative; booked by a fold that asks for rainfall.
+        std::vector<double>* rain_cumulative = nullptr;
     };
 
     /// One mass-balance fold (plan S3). The backend adds its pending applied ledgers into the bound
@@ -229,6 +238,25 @@ public:
         double* block_partials = nullptr; ///< 4 doubles per block; the backend writes slots 1 and 2
         int nblocks = 0;                  ///< (cells + kLedgerBlock - 1) / kLedgerBlock
         bool infiltration = false;        ///< the router books infiltration this run
+        double dt = 0.0;                  ///< the accepted batch span (s)
+        /// Also book the held rainfall over dt: slot 0 of every block (m³/s) and the bound
+        /// rain_cumulative. The router asks only when the cell's rate is the whole of its rain.
+        bool rainfall = false;
+    };
+
+    /// One refresh of the held infiltration rates (refreshInfiltration).
+    struct InfiltrationRefresh {
+        /// Copies the kernels' parameters and histories out of the router's bank. The backend
+        /// calls it once, at the refresh that takes them over.
+        std::function<void(InfiltrationHistory&)> export_history;
+        /// The depths the host has offered since its last refresh, at the hand-over; else null.
+        const std::vector<double>* offered_since = nullptr;
+        double dt = 0.0;             ///< the interval the new offer advances the histories by (s)
+        double commit_span = 0.0;    ///< span accounted since the last refresh; 0 commits nothing
+        bool applied_memory = false; ///< INFIL_MEMORY APPLIED
+        double infil_factor = 1.0;   ///< pattern factors of this instant
+        double recovery_factor = 1.0;
+        double feet_per_metre = 0.0, metres_per_foot = 0.0; ///< the bank's own conversions
     };
 
     /**
@@ -248,6 +276,19 @@ public:
      */
     virtual bool foldLedgers(const LedgerFold& fold) {
         (void)fold;
+        return false;
+    }
+
+    /**
+     * @brief Commit and refresh the held infiltration rates where the backend keeps the depths.
+     * @return false when the backend leaves infiltration to the host; the router then runs
+     * Infil2D::commitApplied and updateRates. The answer is the same for the whole run.
+     * @note The same kernels in the same order per cell as those two calls. From the first refresh
+     * that returns true the backend owns the histories, the rates (state.infil_rate is pulled with
+     * kHostInfilRate) and the offered depths, which its foldLedgers accumulates.
+     */
+    virtual bool refreshInfiltration(const InfiltrationRefresh& refresh) {
+        (void)refresh;
         return false;
     }
 
@@ -400,6 +441,27 @@ public:
      */
     virtual double last_coupling_interval() const noexcept { return 0.0; }
 
+    /**
+     * @brief Per 1D node, the 1D-to-2D spill (m3) the exchange law asked for over the advance
+     * last_coupling_exchange() covers and the node's per-step pond budget withheld (hydraulics
+     * reference eq. 9-30b, issue #357): what the law wanted minus what the node gave.
+     *
+     * @return Borrowed solver-owned vector sized to the 1D nodes (the budget is per node, not
+     * per point), at the stage weight of a second-order step; empty when the backend has no
+     * live junction exchange. Values change at the next advance; the router accumulates them
+     * into SimulationContext::coupled_spill_withheld after each advance.
+     * @note Read only between solver mutations.
+     */
+    virtual const std::vector<double>& last_spill_withheld() const noexcept {
+        static const std::vector<double> kEmpty;
+        return kEmpty;
+    }
+    /// The spill (m3) the law asked for per 1D node over the same advance, withheld or not.
+    virtual const std::vector<double>& last_spill_asked() const noexcept {
+        static const std::vector<double> kEmpty;
+        return kEmpty;
+    }
+
     /// Cumulative marcher statistics over the whole run — the throughput
     /// numbers the "2D Solver Statistics" report block reads.
     struct RunStats {
@@ -415,6 +477,10 @@ public:
         double active_frac_max = -1.0;  ///< max active-cell fraction
         long tier_cells[8] = {0};       ///< cumulative rebuild-sampled cells per LTS tier
         int n_tiers = 0;                ///< populated tier count (≤ 8)
+        /// LTS_WINDOW_ALIGN: windows whose refreshed base step no longer fit the aligned
+        /// rebuild's plan (a full cycle fit, or the aligned cycle needed more halvings than the
+        /// rebuild assigned the tiers for). CPU marcher only.
+        long align_cliffs = 0;
     };
 
     /**

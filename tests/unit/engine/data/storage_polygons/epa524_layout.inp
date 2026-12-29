@@ -1,0 +1,96 @@
+[TITLE]
+Storage footprints in [Polygons], laid out as the EPA SWMM 5.2.4 GUI saves them (Uexport.pas):
+the subcatchment rows, then a ";;Storage Node" block. ST1 has a closed footprint; ST2 has the
+one-vertex row the 5.2.4 GUI writes for a storage drawn without one; the storage S1 shares its
+name with the subcatchment S1, whose rows those are (the GUI looks up subcatchments first); J1
+and NOPE rows name no storage and are ignored, as the GUI ignores them.
+
+[OPTIONS]
+FLOW_UNITS           CMS
+INFILTRATION         HORTON
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+END_DATE             01/01/2020
+END_TIME             01:00:00
+REPORT_STEP          00:15:00
+WET_STEP             00:05:00
+DRY_STEP             01:00:00
+ROUTING_STEP         0:00:05
+
+[RAINGAGES]
+G1      INTENSITY  0:05  1.0  TIMESERIES  RAIN
+
+[SUBCATCHMENTS]
+;;Name  Gage  Outlet  Area  %Imperv  Width  %Slope  CurbLen
+S1      G1    J1      1.0   50       100    0.5     0
+
+[SUBAREAS]
+S1      0.01  0.1   0.05  0.05  25  OUTLET
+
+[INFILTRATION]
+S1      3.0   0.5   4.0   7   0
+
+[JUNCTIONS]
+;;Name  Elevation  MaxDepth  InitDepth  SurDepth  Aponded
+J1      12         2         0          0         0
+
+[OUTFALLS]
+;;Name  Elevation  Type  Stage  Gated
+O1      8          FREE        NO
+
+[STORAGE]
+;;Name  Elev  MaxDepth  InitDepth  Shape       Curve/Params
+ST1     10    3         0          FUNCTIONAL  500  0  0
+ST2     9.5   3         0          FUNCTIONAL  200  0  0
+S1      9     3         0          FUNCTIONAL  100  0  0
+
+[CONDUITS]
+;;Name  From  To   Length  Roughness  InOffset  OutOffset
+C1      J1    ST1  50      0.013      0         0
+C2      ST1   ST2  50      0.013      0         0
+C3      ST2   S1   50      0.013      0         0
+C4      S1    O1   50      0.013      0         0
+
+[XSECTIONS]
+;;Link  Shape     Geom1
+C1      CIRCULAR  0.5
+C2      CIRCULAR  0.5
+C3      CIRCULAR  0.5
+C4      CIRCULAR  0.5
+
+[TIMESERIES]
+RAIN    0:00   10
+RAIN    1:00   0
+
+[MAP]
+DIMENSIONS 0 0 400 200
+Units      Meters
+
+[COORDINATES]
+;;Node           X-Coord            Y-Coord
+;;-------------- ------------------ ------------------
+J1               50                 50
+O1               380                25
+ST1              222.5              18.75
+ST2              300                25
+S1               340                25
+
+[Polygons]
+;;Subcatchment   X-Coord            Y-Coord
+;;-------------- ------------------ ------------------
+S1               0                  100
+S1               100                100
+S1               100                200
+S1               0                  200
+
+;;Storage Node   X-Coord            Y-Coord
+;;-------------- ------------------ ------------------
+ST1              200                0
+ST1              240                0
+ST1              250                30
+ST1              220                50
+ST1              200                0
+ST2              300                25
+J1               10                 10
+NOPE             1                  2

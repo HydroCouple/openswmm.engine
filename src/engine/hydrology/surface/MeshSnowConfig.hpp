@@ -21,6 +21,7 @@ namespace openswmm::surface {
 struct MeshSnowRow {
     std::string pack;
     std::optional<double> forest, drift, ground_heat, extinction_depth, slope, aspect;
+    int line = 0; ///< the row's .inp line, 0 when it came from no .inp row
 };
 struct MeshSnowConfig {
     enum class Mode { Auto, Yes, No };
@@ -54,11 +55,12 @@ std::string setMeshSnowOption(MeshSnowConfig& config, const std::vector<std::str
  * Overrides: FC fraction[0,1], F drift>=0, QG signed W/m2, AEP positive metres, SLOPE
  * degrees[0,90), ASPECT degrees[0,360]; all finite and slope/aspect must occur together.
  * @param cell True targets numeric cell map, false exact tag/default map.
+ * @param line The row's .inp line, kept for the snowpack check's error; 0 for no .inp row.
  * @return Empty on success, otherwise syntax/range/duplicate diagnostic retaining
  * maps. Does not check mesh size, tag existence, pack registry or runtime physical
  * compatibility. Allocation exceptions propagate; resolved inheritance is separate. */
 std::string setMeshSnowRow(MeshSnowConfig& config, const std::vector<std::string>& tokens,
-                           bool cell);
+                           bool cell, int line = 0);
 /** @brief Serialize nondefault mesh snow options without validating them.
  * @param config Coherent authored mode/step configuration.
  * @return Independent rows: YES/NO when mode is non-AUTO, positive step seconds with

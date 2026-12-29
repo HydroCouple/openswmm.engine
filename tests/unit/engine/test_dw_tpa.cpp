@@ -77,13 +77,12 @@ std::string outPath(const std::string& name) {
 /**
  * @brief Build the US-unit two-tank high-apex drawdown deck.
  *
- * No token escaping, model validation, file creation or run. Negative withdrawal input would emit a
- * double-minus token rather than a validated positive inflow.
+ * No token escaping, model validation, file creation or run.
  *
  * @param[in] method Raw SURCHARGE_METHOD keyword.
  * @param[in] apex_sealed True gives JS 30 ft surcharge depth; false zero.
- * @param[in] withdraw_cfs Intended nonnegative withdrawal magnitude cfs; emitted after a literal
- *     minus sign.
+ * @param[in] withdraw_cfs Withdrawal in cfs, emitted negated as the baseline: a negative value is
+ *     an inflow (0 is written -0).
  * @param[in] extra Raw additional OPTIONS lines with valid separators.
  * @return Owned fifteen-minute DYNWAVE deck with 100 ft/s TPA celerity, two 100 ft2 tanks and two
  *     60 ft pipes.
@@ -124,8 +123,8 @@ std::string drawdownModel(const std::string& method, bool apex_sealed, double wi
           "C_DN   CIRCULAR 1.0 0  0  0  1\n"
           "W_OVF  RECT_OPEN 3.0 1.0 0 0\n"
           "\n[INFLOWS]\n;;Node Constituent Tseries Type Mfactor Sfactor Baseline\n"
-          "TB     FLOW        \"\"      FLOW 1.0     1.0     -"
-       << withdraw_cfs << "\n";
+          "TB     FLOW        \"\"      FLOW 1.0     1.0     "
+       << -withdraw_cfs << "\n";
     return ss.str();
 }
 

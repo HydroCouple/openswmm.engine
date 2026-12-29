@@ -19,6 +19,7 @@
  *            - Fixed stiffness budget decoupled from VARIABLE_STEP (0.50, 0.75, 1.00, 2.00) and
  *              converging across n in [0.01, 0.10]
  *            - Surcharged node adjoining a submerged orifice (dt-independent regulator dqdh)
+ *            - A chain of slot-sealed junctions taking the Newton step together (#387)
  *            - Street-inlet head-driven exchange (InletTest and Example7-Inlets at 30 s SLOT)
  *            - 2D coupling conductance feeding sumdqdh_reg (when built with 2D support)
  *            - SURCHARGE_METHOD DYNAMIC_SLOT pure-conduit runs staying unshortened
@@ -262,6 +263,49 @@ std::string threePipeSurchargedDeck(const std::string& surcharge_method, double 
           << "QIN     0:10      0.05\n"
           << "QIN     0:11      0.10\n"
           << "QIN     6:00      0.10\n";
+    f << "\n[REPORT]\n"
+      << "NODES ALL\n"
+      << "LINKS ALL\n";
+    return f.str();
+}
+
+// Eight 300 m pipes in series under a fixed outfall stage above their crowns, so every junction
+// stays slot-sealed while a stepped inflow moves the heads (#387).
+std::string sealedChainDeck() {
+    const double q[] = {0.05, 0.3, 0.1, 0.4, 0.05, 0.35, 0.15, 0.4, 0.05};
+    std::ostringstream f;
+    f << "[OPTIONS]\n"
+      << "FLOW_UNITS           CMS\n"
+      << "FLOW_ROUTING         DYNWAVE\n"
+      << "LINK_OFFSETS         DEPTH\n"
+      << "SURCHARGE_METHOD     SLOT\n"
+      << "START_DATE           01/01/2020\n"
+      << "START_TIME           00:00:00\n"
+      << "END_DATE             01/01/2020\n"
+      << "END_TIME             04:00:00\n"
+      << "REPORT_STEP          00:05:00\n"
+      << "ROUTING_STEP         20\n"
+      << "VARIABLE_STEP        0\n"
+      << "LENGTHENING_STEP     0\n"
+      << "MAX_TRIALS           8\n"
+      << "\n[JUNCTIONS]\n";
+    for (int k = 1; k <= 8; ++k)
+        f << "J" << k << "      0     50        2.0\n";
+    f << "\n[OUTFALLS]\n"
+      << "O1      0     FIXED     2.0\n"
+      << "\n[CONDUITS]\n";
+    for (int k = 1; k <= 8; ++k)
+        f << "C" << k << "      J" << k << "    " << (k < 8 ? "J" + std::to_string(k + 1) : "O1")
+          << "  300   0.013  0  0\n";
+    f << "\n[XSECTIONS]\n";
+    for (int k = 1; k <= 8; ++k)
+        f << "C" << k << "      CIRCULAR  1.0  0  0  0\n";
+    f << "\n[INFLOWS]\n"
+      << "J1      FLOW      QIN\n"
+      << "\n[TIMESERIES]\n";
+    for (int k = 0; k < 9; ++k)
+        f << "QIN     " << (k * 30) / 60 << ":" << std::setw(2) << std::setfill('0')
+          << (k * 30) % 60 << std::setfill(' ') << "      " << q[k] << "\n";
     f << "\n[REPORT]\n"
       << "NODES ALL\n"
       << "LINKS ALL\n";
@@ -662,6 +706,29 @@ TEST(SlotVariableStepSurcharged, BudgetDecoupledFromVariableStepAndHighRoughness
         EXPECT_LT(v6.non_conv_pct, 1.0);
         expectSameRoutingSteps(leg, v6, 6.0 * 3600.0);
     }
+}
+
+// Issue #387: each slot-sealed junction's Newton step held its neighbours' heads fixed, so along a
+// run of sealed junctions the trials converged at sqrt(1/2) per trial or slower (this chain: 3.68
+// trials per step, 1.11 % of steps unconverged, -0.060 % continuity). Adjoining sealed junctions
+// now take the step together (2.60 trials, none unconverged), in both engines alike.
+TEST(SlotVariableStepSurcharged, AdjoiningSealedJunctionsConvergeTogether) {
+    CaseDir out_dir("sealed_chain");
+    const std::string deck = sealedChainDeck();
+    const RunMetrics leg = runLegacy(out_dir.dir, "chain", deck);
+    const RunMetrics v6 = runV6(out_dir.dir, "chain", deck);
+    for (const RunMetrics* m : {&leg, &v6}) {
+        const double trials = parseMetricAfter(m->rpt_text, "Routing Time Step Summary",
+                                               "Average Iterations per Step");
+        EXPECT_LT(trials, 3.0);
+        EXPECT_EQ(m->non_conv_pct, 0.0);
+        EXPECT_LT(std::fabs(m->continuity_err_pct), 0.01);
+    }
+    EXPECT_EQ(
+        parseMetricAfter(leg.rpt_text, "Routing Time Step Summary", "Average Iterations per Step"),
+        parseMetricAfter(v6.rpt_text, "Routing Time Step Summary", "Average Iterations per Step"));
+    EXPECT_EQ(leg.continuity_err_pct, v6.continuity_err_pct);
+    expectSameRoutingSteps(leg, v6, 4.0 * 3600.0);
 }
 
 TEST(SlotVariableStepSurcharged, SurchargedOrificeRegulatorDqdhUnscaled) {
@@ -1152,4 +1219,335 @@ TEST(SlotVariableStepSurcharged, PhysicalChambersHoldASurchargedStartAtSmallStep
     EXPECT_EQ(v6.rpt_text.find("Physical junction"), std::string::npos);
     EXPECT_LT(std::fabs(leg.continuity_err_pct), 0.5);
     EXPECT_LT(std::fabs(v6.continuity_err_pct), 0.5);
+}
+
+/// Ten flat 300 m x 1 m pipes under 2 m of tailwater: every node 2.0 m deep, 0.02 m3/s into J1,
+/// conduit InitFlow q0 (the deck of issue #256, after PR #255 by corinne-wf-home).
+static std::string tenPipeInitFlowDeck(const std::string& surcharge_method, double q0) {
+    std::ostringstream f;
+    f << std::fixed << std::setprecision(3);
+    f << "[OPTIONS]\n"
+      << "FLOW_UNITS           CMS\n"
+      << "FLOW_ROUTING         DYNWAVE\n"
+      << "LINK_OFFSETS         DEPTH\n"
+      << "SURCHARGE_METHOD     " << surcharge_method << "\n"
+      << "START_DATE           01/01/2020\n"
+      << "START_TIME           00:00:00\n"
+      << "END_DATE             01/01/2020\n"
+      << "END_TIME             06:00:00\n"
+      << "REPORT_STEP          00:05:00\n"
+      << "ROUTING_STEP         5\n"
+      << "VARIABLE_STEP        0\n"
+      << "LENGTHENING_STEP     0\n"
+      << "MAX_TRIALS           8\n\n"
+      << "[JUNCTIONS]\n";
+    for (int i = 1; i <= 10; ++i)
+        f << "J" << i << "  0  50  2.0\n";
+    f << "\n[OUTFALLS]\nO1  0  FIXED  2.0\n\n[CONDUITS]\n";
+    for (int i = 1; i <= 10; ++i)
+        f << "C" << i << "  J" << i << "  " << (i < 10 ? "J" + std::to_string(i + 1) : "O1")
+          << "  300  0.01  0  0  " << q0 << "\n";
+    f << "\n[XSECTIONS]\n";
+    for (int i = 1; i <= 10; ++i)
+        f << "C" << i << "  CIRCULAR  1.0  0  0  0\n";
+    f << "\n[INFLOWS]\nJ1  FLOW  QIN\n\n[TIMESERIES]\nQIN  0:00  0.02\nQIN  6:00  0.02\n\n"
+      << "[REPORT]\nNODES ALL\nLINKS ALL\n";
+    return f.str();
+}
+
+TEST(SlotVariableStepSurcharged, InitFlowLeavesTheOpeningVolumeAlone) {
+    CaseDir out_dir("initflow_opening");
+    // Issue #256: a conduit InitFlow is a starting guess for the flow, not for the water the pipe
+    // holds. With every node 2 m deep the ten pipes are full from the first step, yet the ledger
+    // opened each q0 pipe at its normal depth: -50.854 % under EXTRAN in both engines, while the
+    // same deck with InitFlow 0 closed at 0.000 %.
+    for (const char* method : {"EXTRAN", "SLOT"}) {
+        SCOPED_TRACE(method);
+        const RunMetrics leg0 =
+            runLegacy(out_dir.dir, std::string("q0_") + method, tenPipeInitFlowDeck(method, 0.0));
+        const RunMetrics leg = runLegacy(out_dir.dir, std::string("q002_") + method,
+                                         tenPipeInitFlowDeck(method, 0.02));
+        const RunMetrics v60 =
+            runV6(out_dir.dir, std::string("q0_") + method, tenPipeInitFlowDeck(method, 0.0));
+        const RunMetrics v6 =
+            runV6(out_dir.dir, std::string("q002_") + method, tenPipeInitFlowDeck(method, 0.02));
+        EXPECT_FALSE(initialStoredRow(v6).empty());
+        EXPECT_EQ(initialStoredRow(leg), initialStoredRow(leg0));
+        EXPECT_EQ(initialStoredRow(v6), initialStoredRow(v60));
+        EXPECT_EQ(initialStoredRow(v6), initialStoredRow(leg));
+        EXPECT_NEAR(leg.continuity_err_pct, leg0.continuity_err_pct, 0.01);
+        EXPECT_NEAR(v6.continuity_err_pct, v60.continuity_err_pct, 0.01);
+        EXPECT_LT(std::fabs(leg.continuity_err_pct), 0.01);
+        EXPECT_LT(std::fabs(v6.continuity_err_pct), 0.01);
+    }
+}
+
+/// One 4500 ft triangular channel (TRAPEZOIDAL 9 / 0 / 3 / 3, A = 3 y^2) from a junction 6 ft deep
+/// to a fixed outfall held at its own invert, 1 s long: the ends start 6 ft apart in depth.
+static std::string triangularChannelDeck(const std::string& surcharge_method) {
+    std::ostringstream f;
+    f << "[OPTIONS]\n"
+      << "FLOW_UNITS           CFS\n"
+      << "FLOW_ROUTING         DYNWAVE\n"
+      << "LINK_OFFSETS         DEPTH\n"
+      << "SURCHARGE_METHOD     " << surcharge_method << "\n"
+      << "START_DATE           01/01/2002\n"
+      << "START_TIME           00:00:00\n"
+      << "END_DATE             01/01/2002\n"
+      << "END_TIME             00:00:01\n"
+      << "REPORT_STEP          00:00:01\n"
+      << "ROUTING_STEP         0.1\n"
+      << "VARIABLE_STEP        0\n"
+      << "LENGTHENING_STEP     0\n"
+      << "INERTIAL_DAMPING     NONE\n"
+      << "MIN_SURFAREA         12.557\n"
+      << "MAX_TRIALS           20\n"
+      << "HEAD_TOLERANCE       0.0001\n\n"
+      << "[JUNCTIONS]\nJ1  101.6  9.4  6  0  0\n\n"
+      << "[OUTFALLS]\nO1  89.9  FIXED  89.9  NO\n\n"
+      << "[CONDUITS]\nC1  J1  O1  4500  0.016  0  0  0  0\n\n"
+      << "[XSECTIONS]\nC1  TRAPEZOIDAL  9  0  3  3  1\n\n"
+      << "[REPORT]\nNODES ALL\nLINKS ALL\n";
+    return f.str();
+}
+
+TEST(SlotVariableStepSurcharged, UnequalEndDepthsOpenTheLedgerAtTheMeanOfTheEndAreas) {
+    CaseDir out_dir("triangle_opening");
+    // Issue #258: the ledger opened a conduit at A(mean end depth) while the dynamic wave books
+    // (A(y1) + A(y2)) / 2 from its first step (dwflow.c newVolume). For this channel A(3 ft) is
+    // 27 ft2 and (A(6 ft) + A(0)) / 2 is 54 ft2: the run then reported half its water as created.
+    // extran3-noinflow's 1030 carried 2.88 of its 3.12 acre-feet gap this way.
+    for (const char* method : {"EXTRAN", "SLOT"}) {
+        SCOPED_TRACE(method);
+        const std::string deck = triangularChannelDeck(method);
+        const RunMetrics leg = runLegacy(out_dir.dir, std::string("tri_") + method, deck);
+        const RunMetrics v6 = runV6(out_dir.dir, std::string("tri_") + method, deck);
+        // (3 * 36 + 0) / 2 ft2 * 4500 ft = 243,000 ft3 = 5.579 acre-feet (2.789 before).
+        const double leg_init =
+            parseMetricAfter(leg.rpt_text, "Flow Routing Continuity", "Initial Stored Volume");
+        const double v6_init =
+            parseMetricAfter(v6.rpt_text, "Flow Routing Continuity", "Initial Stored Volume");
+        EXPECT_NEAR(leg_init, 5.579, 0.002);
+        EXPECT_NEAR(v6_init, 5.579, 0.002);
+        EXPECT_EQ(initialStoredRow(leg), initialStoredRow(v6));
+        // The row is the gate. The error that remains is the first second's transient: the
+        // junction drains on its MIN_SURFAREA floor, which the ledger never books, and the
+        // (A(y1) + A(y2)) / 2 volume moves with the end depths rather than with the water.
+        // Before the fix the run reported about -100 % (every cubic foot above A(3 ft) created);
+        // after it -1.176 %. Since #304 the outfall books its surface-area share of the conduit,
+        // (w_mid + w2) L / 4 per foot of end depth, as a junction there would, and this run, whose
+        // ends start 6 ft apart and move in opposite directions, reads 4.845 %: the second-order
+        // term (3 L / 4) (y1 - y2) (dy1 - dy2) that the two nodes of an interior conduit leave,
+        // which the omitted share used to mask here. The legacy engine books the same share.
+        EXPECT_LT(std::fabs(leg.continuity_err_pct), 6.0) << leg.continuity_err_pct;
+        EXPECT_LT(std::fabs(v6.continuity_err_pct), 6.0) << v6.continuity_err_pct;
+        EXPECT_NEAR(leg.continuity_err_pct, v6.continuity_err_pct, 0.002);
+    }
+}
+
+/// A 500 ft DUMMY conduit from a junction 2 ft deep to a 3 ft pipe that drains to a free outfall.
+static std::string dummyConduitDeck(const std::string& surcharge_method) {
+    std::ostringstream f;
+    f << "[OPTIONS]\n"
+      << "FLOW_UNITS           CFS\n"
+      << "FLOW_ROUTING         DYNWAVE\n"
+      << "SURCHARGE_METHOD     " << surcharge_method << "\n"
+      << "START_DATE           01/01/2002\n"
+      << "START_TIME           00:00:00\n"
+      << "END_DATE             01/01/2002\n"
+      << "END_TIME             00:01:00\n"
+      << "REPORT_STEP          00:00:10\n"
+      << "ROUTING_STEP         1\n"
+      << "VARIABLE_STEP        0\n\n"
+      << "[JUNCTIONS]\nJ1  100  6  2\nJ2  99  6  1\n\n"
+      << "[OUTFALLS]\nO1  98  FREE  NO\n\n"
+      << "[CONDUITS]\nD1  J1  J2  500  0.015  0  0  0\nC1  J2  O1  400  0.015  0  0  0\n\n"
+      << "[XSECTIONS]\nD1  DUMMY  0  0  0  0\nC1  CIRCULAR  3  0  0  0\n\n"
+      << "[INFLOWS]\nJ1  FLOW  \"\"  FLOW  1.0  1.0  2\n\n"
+      << "[REPORT]\nNODES ALL\nLINKS ALL\n";
+    return f.str();
+}
+
+TEST(SlotVariableStepSurcharged, ADummyConduitStoresNothing) {
+    CaseDir out_dir("dummy_conduit");
+    // The #258 opening (initConduitVolume) caps a conduit's end depths at yFull and books
+    // getArea = aFull. A DUMMY section's yFull and aFull are TINY (1e-6), so the legacy engine
+    // opened this 500 ft DUMMY conduit with 0.0005 ft3, and, routing a DUMMY conduit as a
+    // non-conduit link, never changed it: every period of the .out carried it, where 6.0 (and
+    // legacy before #258, from xsect_getAofY(DUMMY) = 0) report 0. Benchmarks parity: 25 decks.
+    for (const char* method : {"EXTRAN", "SLOT"}) {
+        SCOPED_TRACE(method);
+        const std::string deck = dummyConduitDeck(method);
+        const auto inp = out_dir.dir / (std::string("dummy_") + method + ".inp");
+        std::ofstream(inp) << deck;
+        const std::string base = (out_dir.dir / (std::string("dummy_") + method)).string();
+
+        ASSERT_EQ(swmm_open(inp.string().c_str(), (base + "_leg.rpt").c_str(), ""), 0);
+        ASSERT_EQ(swmm_start(0), 0);
+        double elapsed = 0.0;
+        for (int k = 0; k < 5; ++k) {
+            ASSERT_EQ(swmm_step(&elapsed), 0);
+            EXPECT_EQ(swmm_getValue(swmm_LINK_VOLUME, 0), 0.0) << "legacy step " << k;
+        }
+        EXPECT_GT(swmm_getValue(swmm_LINK_VOLUME, 1), 0.0);
+        EXPECT_EQ(swmm_end(), 0);
+        EXPECT_EQ(swmm_close(), 0);
+
+        SWMM_Engine e = swmm_engine_create();
+        ASSERT_EQ(
+            swmm_engine_open(e, inp.string().c_str(), (base + "_v6.rpt").c_str(), "", nullptr),
+            SWMM_OK)
+            << swmm_get_last_error_msg(e);
+        ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK) << swmm_get_last_error_msg(e);
+        ASSERT_EQ(swmm_engine_start(e, 0), SWMM_OK) << swmm_get_last_error_msg(e);
+        for (int k = 0; k < 5; ++k) {
+            ASSERT_EQ(swmm_engine_step(e, &elapsed), SWMM_OK);
+            double volume = -1.0;
+            ASSERT_EQ(swmm_link_get_volume(e, 0, &volume), SWMM_OK);
+            EXPECT_EQ(volume, 0.0) << "6.0 step " << k;
+        }
+        swmm_engine_end(e);
+        swmm_engine_close(e);
+        swmm_engine_destroy(e);
+    }
+}
+
+/// The #258 channel (TRAPEZOIDAL 9 / 0 / 3 / 3, A = 3 y^2, 4500 ft) from a junction @p init_depth
+/// deep to a TIMESERIES outfall whose stage goes from @p stage0 to @p stage4 over 4 h and holds
+/// for 4 h more. No inflow: every change of the conduit's water that no flow carries is the stage
+/// boundary's (issue #304, S6-17; EXAM2_WITH_TIDE's conduit 1030 in miniature).
+static std::string tidalChannelDeck(const std::string& surcharge_method, double init_depth,
+                                    double stage0, double stage4) {
+    std::ostringstream f;
+    f << "[OPTIONS]\n"
+      << "FLOW_UNITS           CFS\n"
+      << "FLOW_ROUTING         DYNWAVE\n"
+      << "LINK_OFFSETS         DEPTH\n"
+      << "SURCHARGE_METHOD     " << surcharge_method << "\n"
+      << "START_DATE           01/01/2002\n"
+      << "START_TIME           00:00:00\n"
+      << "END_DATE             01/01/2002\n"
+      << "END_TIME             08:00:00\n"
+      << "REPORT_STEP          00:10:00\n"
+      << "ROUTING_STEP         10\n"
+      << "VARIABLE_STEP        0\n"
+      << "LENGTHENING_STEP     0\n"
+      << "MIN_SURFAREA         12.566\n"
+      << "MAX_TRIALS           8\n"
+      << "HEAD_TOLERANCE       0.005\n\n"
+      << "[JUNCTIONS]\nJ1  0  20  " << init_depth << "\n\n"
+      << "[OUTFALLS]\nO1  0  TIMESERIES  STAGE  NO\n\n"
+      << "[CONDUITS]\nC1  J1  O1  4500  0.015  0  0  0\n\n"
+      << "[XSECTIONS]\nC1  TRAPEZOIDAL  9  0  3  3\n\n"
+      << "[TIMESERIES]\nSTAGE  0:00  " << stage0 << "\nSTAGE  4:00  " << stage4 << "\nSTAGE  8:00  "
+      << stage4 << "\n\n"
+      << "[REPORT]\nNODES ALL\nLINKS ALL\n";
+    return f.str();
+}
+
+TEST(SlotVariableStepSurcharged, StageBoundaryStorageIsBookedAtTheOutfall) {
+    CaseDir out_dir("triangle_tide");
+    // Issue #304 (S6-17): a conduit's volume is (A(y1) + A(y2)) L / 2 from its end depths, and
+    // each end node books its storage through its share of the conduit's surface area times its
+    // depth change. At an outfall whose stage is prescribed no node update runs, so the
+    // downstream half followed the stage with no flow to carry it. A stage that falls from 8 ft
+    // to 0 takes 3 * 8^2 / 2 * 4500 = 432,000 ft3 (9.917 acre-feet) out of that half; one that
+    // rises from 0 to 8 ft puts it in. From rest (no surge, every step converged) the ledger
+    // reported 50.664 % for the fall and -76.993 % for the rise before the booking, under EXTRAN
+    // and SLOT alike; with the opening of #258 right, EXAM2_WITH_TIDE read 12.1 % over 8 h the
+    // same way. With the outfall's share booked: 0.038 % and 0.069 % at the 10 s step, -0.024 %
+    // and 0.014 % at 2 s, the step-size term that remains. Booking half the end area instead
+    // (w2 L / 2) left 0.688 % and 1.342 % at every step size: the junction's share is
+    // (w1 + w_mid) L / 4, so a sloped water surface leaves (w1 - w_mid) L / 4 per foot unbooked
+    // unless the outfall's share pairs with it. The legacy engine books the same share.
+    struct Case {
+        const char* name;
+        double init_depth, stage0, stage4;
+    };
+    for (const Case& c : {Case{"fall", 8.0, 8.0, 0.0}, Case{"rise", 0.0, 0.0, 8.0}})
+        for (const char* method : {"EXTRAN", "SLOT"}) {
+            SCOPED_TRACE(std::string(c.name) + " " + method);
+            const std::string name = std::string("tide_") + c.name + "_" + method;
+            const std::string deck = tidalChannelDeck(method, c.init_depth, c.stage0, c.stage4);
+            const RunMetrics leg = runLegacy(out_dir.dir, name, deck);
+            const RunMetrics v6 = runV6(out_dir.dir, name, deck);
+            EXPECT_LT(std::fabs(leg.continuity_err_pct), 0.5) << leg.continuity_err_pct;
+            EXPECT_LT(std::fabs(v6.continuity_err_pct), 0.5) << v6.continuity_err_pct;
+            EXPECT_NEAR(leg.continuity_err_pct, v6.continuity_err_pct, 0.002);
+        }
+}
+
+/// A dry junction draining through a 100 ft, 1 ft pipe to a FIXED outfall whose stage, @p stage
+/// ft, the outfall holds from the start (legacy initNodeDepths), under SURCHARGE_METHOD SLOT.
+static std::string stageAtTwiceTheCrownDeck(double stage) {
+    std::ostringstream f;
+    f << "[OPTIONS]\n"
+      << "FLOW_UNITS           CFS\n"
+      << "FLOW_ROUTING         DYNWAVE\n"
+      << "LINK_OFFSETS         DEPTH\n"
+      << "SURCHARGE_METHOD     SLOT\n"
+      << "START_DATE           01/01/2002\n"
+      << "START_TIME           00:00:00\n"
+      << "END_DATE             01/01/2002\n"
+      << "END_TIME             00:01:00\n"
+      << "REPORT_STEP          00:00:10\n"
+      << "ROUTING_STEP         1\n"
+      << "VARIABLE_STEP        0\n\n"
+      << "[JUNCTIONS]\nJ1  0  20  0\n\n"
+      << "[OUTFALLS]\nO1  0  FIXED  " << stage << "  NO\n\n"
+      << "[CONDUITS]\nC1  J1  O1  100  0.01  0  0  0\n\n"
+      << "[XSECTIONS]\nC1  CIRCULAR  1  0  0  0\n\n"
+      << "[REPORT]\nNODES ALL\nLINKS ALL\n";
+    return f.str();
+}
+
+TEST(SlotVariableStepSurcharged, ADryEndAgainstAStageAtTwiceTheCrownSeedsNoSlot) {
+    CaseDir out_dir("stage_twice_crown");
+    // Issues #249, #250: under SLOT a closed conduit whose end depths average above its crown
+    // starts with the slot's area. Legacy initLinks averages the end depths floored at 0; the
+    // 6.0 seed of #258 floored them at FUDGE, so a dry end against a stage of exactly twice the
+    // crown averaged (FUDGE + 2) / 2 ft, above the 1 ft crown, and 6.0 alone started the pipe
+    // surcharged: from the first step its flows and depths left legacy's (benchmarks
+    // backinflow-slot, 2255 node depths over tolerance). At 2.5 ft both engines seed the slot.
+    for (const double stage : {2.0, 2.5}) {
+        SCOPED_TRACE(stage);
+        const auto inp = out_dir.dir / ("stage_" + std::to_string(stage) + ".inp");
+        std::ofstream(inp) << stageAtTwiceTheCrownDeck(stage);
+        const std::string base = (out_dir.dir / ("stage_" + std::to_string(stage))).string();
+
+        std::vector<double> leg_depth, leg_flow;
+        ASSERT_EQ(swmm_open(inp.string().c_str(), (base + "_leg.rpt").c_str(), ""), 0);
+        ASSERT_EQ(swmm_start(0), 0);
+        double elapsed = 0.0;
+        for (int k = 0; k < 10; ++k) {
+            ASSERT_EQ(swmm_step(&elapsed), 0);
+            leg_depth.push_back(swmm_getValue(swmm_NODE_DEPTH, 0));
+            leg_flow.push_back(swmm_getValue(swmm_LINK_FLOW, 0));
+        }
+        EXPECT_EQ(swmm_end(), 0);
+        EXPECT_EQ(swmm_close(), 0);
+
+        SWMM_Engine e = swmm_engine_create();
+        ASSERT_EQ(
+            swmm_engine_open(e, inp.string().c_str(), (base + "_v6.rpt").c_str(), "", nullptr),
+            SWMM_OK)
+            << swmm_get_last_error_msg(e);
+        ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK) << swmm_get_last_error_msg(e);
+        ASSERT_EQ(swmm_engine_start(e, 0), SWMM_OK) << swmm_get_last_error_msg(e);
+        for (int k = 0; k < 10; ++k) {
+            ASSERT_EQ(swmm_engine_step(e, &elapsed), SWMM_OK);
+            double depth = 0.0, flow = 0.0;
+            ASSERT_EQ(swmm_node_get_depth(e, 0, &depth), SWMM_OK);
+            ASSERT_EQ(swmm_link_get_flow(e, 0, &flow), SWMM_OK);
+            EXPECT_NEAR(depth, leg_depth[k], 1e-9 * std::max(1.0, std::fabs(leg_depth[k])))
+                << "step " << k;
+            EXPECT_NEAR(flow, leg_flow[k], 1e-9 * std::max(1.0, std::fabs(leg_flow[k])))
+                << "step " << k;
+        }
+        swmm_engine_end(e);
+        swmm_engine_close(e);
+        swmm_engine_destroy(e);
+        // The outfall fills the pipe backwards in both: water reaches the junction.
+        EXPECT_GT(leg_depth.back(), 0.0);
+    }
 }

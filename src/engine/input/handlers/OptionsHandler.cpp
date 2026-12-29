@@ -272,6 +272,37 @@ static bool legacyNumber(const std::string& val, double& out) {
     return *end == '\0';
 }
 
+/**
+ * @brief Read a v6-only key's number as a legacy key's is read: the whole token, else ERROR 211
+ *        naming it, with @p out kept (benchmarks #10; to_double read a word as 0).
+ */
+static bool v6Number(SimulationContext& ctx, const std::string& val, double& out) {
+    double value = 0.0;
+    if (!parse_double_strict(val, value)) {
+        ctx.errors.push_back(format_error(ERR_NUMBER, val));
+        return false;
+    }
+    out = value;
+    return true;
+}
+
+/**
+ * @brief Read a v6-only yes/no key: YES, TRUE, ON or 1, or NO, FALSE, OFF or 0; any other word is
+ *        ERROR 205 with @p out kept (benchmarks #10; each key read some other word as one of them).
+ */
+static bool v6Flag(SimulationContext& ctx, const std::string& val, bool& out) {
+    const std::string v = norm(val);
+    if (v == "YES" || v == "TRUE" || v == "ON" || v == "1")
+        out = true;
+    else if (v == "NO" || v == "FALSE" || v == "OFF" || v == "0")
+        out = false;
+    else {
+        ctx.errors.push_back(format_error(ERR_KEYWORD, val));
+        return false;
+    }
+    return true;
+}
+
 /** @brief Apply a legacy numeric option's own bounds, preserving the value on refusal. */
 static void readLegacyNumber(SimulationContext& ctx, const std::string& val, double& out,
                              double lower = -std::numeric_limits<double>::infinity(),
@@ -283,33 +314,6 @@ static void readLegacyNumber(SimulationContext& ctx, const std::string& val, dou
         ctx.errors.push_back(format_error(ERR_NUMBER, val));
     else
         out = value;
-}
-
-/** @brief Match datetime_strToDate in the legacy input reader's M/D/Y format. */
-static bool legacyDate(const std::string& val, double& out) {
-    if (val.find_first_of("/-") == std::string::npos)
-        return false;
-    int year = 0, month = 0, day = 0;
-    char sep1 = 0, sep2 = 0, month_text[4] = {};
-    if (std::sscanf(val.c_str(), "%d%c%d%c%d", &month, &sep1, &day, &sep2, &year) < 3) {
-        month = 0;
-        if (std::sscanf(val.c_str(), "%3s%c%d%c%d", month_text, &sep1, &day, &sep2, &year) < 3)
-            return false;
-    }
-    if (month == 0) {
-        static const char* const months[] = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN",
-                                             "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
-        for (int i = 0; i < 12; ++i)
-            if (norm(month_text) == months[i]) {
-                month = i + 1;
-                break;
-            }
-    }
-    const double date = datetime::encodeDate(year, month, day);
-    if (date == -datetime::DateDelta)
-        return false;
-    out = date;
-    return true;
 }
 
 /** @brief Match legacy datetime_strToTime: decimal hours or permissive H[:M[:S]]. */
@@ -350,6 +354,7 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
     bool got_rpt_date = false, got_rpt_time = false;
 
     for (const auto& raw : lines) {
+        ctx.input_row(lines, raw);
         auto tokens = Tokenizer::tokenize(raw);
         if (tokens.size() < 2)
             continue;
@@ -448,8 +453,8 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
         } else if (key == "QUALITY_SOLVER") {
             // Unified Transport suite, master plan D-UT6. LAGRANGIAN selects
             // the LARD dispatch (X1 wiring — a warned no-op until X2 lands
-            // transport; LARD_AGE_EXPEDITE_SUBPLAN_2026-08-23.md). Unknown
-            // values still fall to ext_options for diagnostics.
+            // transport; LARD_AGE_EXPEDITE_SUBPLAN_2026-08-23.md). An unknown
+            // value is ERROR 205 (benchmarks #10; it fell to ext_options).
             const std::string qv = norm(val);
             if (qv == "LEGACY")
                 opt.quality_solver = QualitySolverKind::LEGACY;
@@ -458,11 +463,11 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
             else if (qv == "LAGRANGIAN" || qv == "LARD")
                 opt.quality_solver = QualitySolverKind::LAGRANGIAN;
             else
-                opt.ext_options[key] = val;
+                ctx.errors.push_back(format_error(ERR_KEYWORD, val));
 
         } else if (key == "WATER_AGE") {
             // Water age plan §1 (phase A1a): transported age tracking.
-            opt.water_age = (norm(val) == "ON" || norm(val) == "YES");
+            v6Flag(ctx, val, opt.water_age);
 
         } else if (key == "OUTFALL_BACKFLOW_QUALITY") {
             // Boundary re-entry quality at outfalls. LAST = legacy held
@@ -479,21 +484,20 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
 
         } else if (key == "HEAT_TRANSPORT") {
             // Heat plan §1 (phase H1): transported temperature.
-            opt.heat_transport = (norm(val) == "ON" || norm(val) == "YES");
+            v6Flag(ctx, val, opt.heat_transport);
 
             // Heat plan §1/§2.1 (phase H2) — energy bookkeeping and the
             // SurfaceExchange coefficients, CSH Table 4.1 names and defaults.
         } else if (key == "WATER_DENSITY") {
-            openswmm::from_chars_double(val.data(), val.data() + val.size(), opt.water_density);
+            v6Number(ctx, val, opt.water_density);
         } else if (key == "WATER_SPECIFIC_HEAT_CAPACITY") {
-            openswmm::from_chars_double(val.data(), val.data() + val.size(),
-                                        opt.water_specific_heat);
+            v6Number(ctx, val, opt.water_specific_heat);
         } else if (key == "WIND_FUNC_COEFF_A") {
-            openswmm::from_chars_double(val.data(), val.data() + val.size(), opt.wind_func_coeff_a);
+            v6Number(ctx, val, opt.wind_func_coeff_a);
         } else if (key == "WIND_FUNC_COEFF_B") {
-            openswmm::from_chars_double(val.data(), val.data() + val.size(), opt.wind_func_coeff_b);
+            v6Number(ctx, val, opt.wind_func_coeff_b);
         } else if (key == "PRESSURE_RATIO") {
-            openswmm::from_chars_double(val.data(), val.data() + val.size(), opt.pressure_ratio);
+            v6Number(ctx, val, opt.pressure_ratio);
 
             // -----------------------------------------------------------------
             // Timesteps
@@ -581,34 +585,38 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
                 opt.rule_step = step;
         } else if (key == "QUALITY_STEP") {
             // X3a: LARD transport substep (strategy §4.2). Same time
-            // spelling as the other *_STEP keys.
-            opt.quality_step = parse_time_seconds(val);
+            // spelling as the other *_STEP keys, and ERROR 213 for a token
+            // legacy reads no time from (benchmarks #10; it read 0).
+            if (is_legacy_time(val))
+                opt.quality_step = parse_time_seconds(val);
+            else
+                ctx.errors.push_back(format_error(ERR_DATETIME, val));
         } else if (key == "MAX_SEGMENTS_PER_LINK") {
             // X3a: LARD slab capacity (strategy §4.1, EPANET MAXSEGS).
             double d = 0.0;
-            openswmm::from_chars_double(val.data(), val.data() + val.size(), d);
-            opt.max_segments_per_link = static_cast<int>(d);
+            if (v6Number(ctx, val, d))
+                opt.max_segments_per_link = static_cast<int>(d);
         } else if (key == "DISPERSION") {
             // X3b: LARD RWPT toggle (GUI-plan Lagrangian-group key).
-            // Unknown values fall to ext_options for diagnostics.
+            // An unknown value is ERROR 205 (benchmarks #10; it fell to ext_options).
             const std::string dv = norm(val);
             if (dv == "RWPT")
                 opt.lard_rwpt = true;
             else if (dv == "OFF" || dv == "NONE")
                 opt.lard_rwpt = false;
             else
-                opt.ext_options[key] = val;
+                ctx.errors.push_back(format_error(ERR_KEYWORD, val));
         } else if (key == "RWPT_SEED") {
             // X3b: D-L6 deterministic counter-RNG seed.
             double d = 0.0;
-            openswmm::from_chars_double(val.data(), val.data() + val.size(), d);
-            opt.rwpt_seed = static_cast<int>(d);
+            if (v6Number(ctx, val, d))
+                opt.rwpt_seed = static_cast<int>(d);
 
             // -----------------------------------------------------------------
             // Simulation dates / times
             // -----------------------------------------------------------------
         } else if (key == "START_DATE") {
-            if (legacyDate(val, start_date_part))
+            if (legacy_date(val, start_date_part))
                 got_start_date = true;
             else
                 ctx.errors.push_back(format_error(ERR_DATETIME, val));
@@ -618,7 +626,7 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
             else
                 ctx.errors.push_back(format_error(ERR_DATETIME, val));
         } else if (key == "END_DATE") {
-            if (legacyDate(val, end_date_part))
+            if (legacy_date(val, end_date_part))
                 got_end_date = true;
             else
                 ctx.errors.push_back(format_error(ERR_DATETIME, val));
@@ -628,7 +636,7 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
             else
                 ctx.errors.push_back(format_error(ERR_DATETIME, val));
         } else if (key == "REPORT_START_DATE") {
-            if (legacyDate(val, rpt_date_part))
+            if (legacy_date(val, rpt_date_part))
                 got_rpt_date = true;
             else
                 ctx.errors.push_back(format_error(ERR_DATETIME, val));
@@ -711,7 +719,7 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
             else
                 opt.ext_options[key] = val;
         } else if (key == "IGNORE_2D") {
-            opt.ignore_2d = Tokenizer::parse_boolean(val);
+            v6Flag(ctx, val, opt.ignore_2d);
 
             // -----------------------------------------------------------------
             // CRS (R06)
@@ -733,7 +741,7 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
         } else if (key == "SWEEP_START" || key == "SWEEP_END") {
             // Same non-leap anchor and 24-character input limit as legacy project_readOption.
             double date = 0.0;
-            if (!legacyDate(val.substr(0, 24) + "/1947", date))
+            if (!legacy_date(val.substr(0, 24) + "/1947", date))
                 ctx.errors.push_back(format_error(ERR_DATETIME, val));
             else if (key == "SWEEP_START")
                 opt.sweep_start = datetime::dayOfYear(date);
@@ -806,16 +814,16 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
                 ctx.errors.push_back(format_error(ERR_KEYWORD, val));
 
         } else if (key == "TPA_CELERITY") { // issue #156
-            opt.tpa_celerity = to_double(val);
+            v6Number(ctx, val, opt.tpa_celerity);
 
         } else if (key == "DPS_CELERITY") {
-            opt.dps_target_celerity = to_double(val);
+            v6Number(ctx, val, opt.dps_target_celerity);
 
         } else if (key == "DPS_ALPHA") {
-            opt.dps_alpha = to_double(val);
+            v6Number(ctx, val, opt.dps_alpha);
 
         } else if (key == "DPS_DECAY_TIME") {
-            opt.dps_decay_time = to_double(val);
+            v6Number(ctx, val, opt.dps_decay_time);
 
             // Unsteady friction (issue #156). Accepted-and-INERT, the same
             // posture as the FV block below: nothing downstream reads either key
@@ -828,14 +836,16 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
                 opt.unsteady_friction = 0;
             else if (uv == "VITKOVSKY")
                 opt.unsteady_friction = 1;
+            else
+                ctx.errors.push_back(format_error(ERR_KEYWORD, val));
 
         } else if (key == "UF_K3") {
-            opt.uf_k3 = to_double(val);
+            v6Number(ctx, val, opt.uf_k3);
 
         } else if (key == "REPORT_SIGNED_HEADS") { // issue #156 O-6
-            const std::string sv2 = norm(val);
-            opt.report_signed_heads =
-                (sv2 == "YES" || sv2 == "TRUE" || sv2 == "ON" || sv2 == "1") ? 1 : 0;
+            bool on = false;
+            if (v6Flag(ctx, val, on))
+                opt.report_signed_heads = on ? 1 : 0;
 
             // -----------------------------------------------------------------
             // Explicit finite-volume solver (FLOW_ROUTING FV).
@@ -848,13 +858,15 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
             // HEAD_TOLERANCE.
             // -----------------------------------------------------------------
         } else if (key == "FV_CELL_LENGTH") {
-            opt.fv.cell_length = to_double(val);
+            v6Number(ctx, val, opt.fv.cell_length);
 
         } else if (key == "FV_MIN_CELLS") {
-            opt.fv.min_cells = std::max(1, static_cast<int>(to_double(val)));
+            double d = 0.0;
+            if (v6Number(ctx, val, d))
+                opt.fv.min_cells = std::max(1, static_cast<int>(d));
 
         } else if (key == "FV_CFL") {
-            opt.fv.cfl = to_double(val);
+            v6Number(ctx, val, opt.fv.cfl);
 
         } else if (key == "FV_RIEMANN") {
             const std::string rv2 = norm(val);
@@ -862,9 +874,13 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
                 opt.fv.riemann = fv::RiemannSolver::HLL;
             else if (rv2 == "HLLC")
                 opt.fv.riemann = fv::RiemannSolver::HLLC;
+            else
+                ctx.errors.push_back(format_error(ERR_KEYWORD, val));
 
         } else if (key == "FV_ORDER") {
-            opt.fv.order = static_cast<int>(to_double(val));
+            double d = 0.0;
+            if (v6Number(ctx, val, d))
+                opt.fv.setOrder(static_cast<int>(d));
 
         } else if (key == "FV_LIMITER") {
             const std::string lv = norm(val);
@@ -874,6 +890,8 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
                 opt.fv.limiter = fv::Limiter::VANLEER;
             else if (lv == "SUPERBEE")
                 opt.fv.limiter = fv::Limiter::SUPERBEE;
+            else
+                ctx.errors.push_back(format_error(ERR_KEYWORD, val));
 
         } else if (key == "FV_SCALAR_SCHEME") {
             const std::string sv2 = norm(val);
@@ -883,20 +901,23 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
                 opt.fv.scalar_scheme = fv::ScalarScheme::MUSCL;
             else if (sv2 == "QUICKEST_ULTIMATE" || sv2 == "QUICKEST")
                 opt.fv.scalar_scheme = fv::ScalarScheme::QUICKEST_ULTIMATE;
+            else
+                ctx.errors.push_back(format_error(ERR_KEYWORD, val));
 
         } else if (key == "FV_TIME_INTEGRATION") {
             const std::string tv = norm(val);
             if (tv == "EULER")
-                opt.fv.time_integration = fv::TimeIntegration::EULER;
+                opt.fv.setTimeIntegration(fv::TimeIntegration::EULER);
             else if (tv == "RK2")
-                opt.fv.time_integration = fv::TimeIntegration::RK2;
+                opt.fv.setTimeIntegration(fv::TimeIntegration::RK2);
+            else
+                ctx.errors.push_back(format_error(ERR_KEYWORD, val));
 
         } else if (key == "FV_SLOT_CELERITY") {
-            opt.fv.slot_celerity = to_double(val);
+            v6Number(ctx, val, opt.fv.slot_celerity);
 
         } else if (key == "FV_PRESSURIZED_IMPLICIT") {
-            const std::string pv = norm(val);
-            opt.fv.pressurized_implicit = (pv == "YES" || pv == "TRUE" || pv == "ON" || pv == "1");
+            v6Flag(ctx, val, opt.fv.pressurized_implicit);
 
         } else if (key == "FV_PRESSURE_CLOSURE") { // issue #156 Phase 4
             const std::string pc = norm(val);
@@ -904,9 +925,11 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
                 opt.fv.pressure_closure = 0;
             else if (pc == "TPA")
                 opt.fv.pressure_closure = 1;
+            else
+                ctx.errors.push_back(format_error(ERR_KEYWORD, val));
 
         } else if (key == "FV_DISPERSION") {
-            opt.fv.dispersion = to_double(val);
+            v6Number(ctx, val, opt.fv.dispersion);
 
         } else if (key == "FV_STRUCTURE_COUPLING") {
             const std::string cv = norm(val);
@@ -914,6 +937,8 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
                 opt.fv.structure_coupling = fv::StructureCoupling::SUBSTEP;
             else if (cv == "ROUTING_STEP")
                 opt.fv.structure_coupling = fv::StructureCoupling::ROUTING_STEP;
+            else
+                ctx.errors.push_back(format_error(ERR_KEYWORD, val));
 
         } else if (key == "FV_NODE_COUPLING") {
             // RETIRED 2026-08-29 with FV_NODE_DT and FV_NODE_PICARD below.
@@ -934,8 +959,7 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
             }
 
         } else if (key == "FV_COMPACTION") {
-            const std::string bv = norm(val);
-            opt.fv.compaction = !(bv == "NO" || bv == "FALSE" || bv == "0" || bv == "OFF");
+            v6Flag(ctx, val, opt.fv.compaction);
 
         } else if (key == "FV_BACKEND") {
             const std::string bv = norm(val);
@@ -953,27 +977,32 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
                 opt.fv.backend = fv::Backend::SYCL;
             else if (bv == "METAL")
                 opt.fv.backend = fv::Backend::METAL;
+            else
+                ctx.errors.push_back(format_error(ERR_KEYWORD, val));
 
         } else if (key == "FV_MIN_PARALLEL_CELLS") {
-            opt.fv.min_parallel_cells = static_cast<long>(to_double(val));
+            double d = 0.0;
+            if (v6Number(ctx, val, d))
+                opt.fv.min_parallel_cells = static_cast<long>(d);
 
         } else if (key == "FV_LTS") {
-            const std::string bv = norm(val);
-            opt.fv.lts = !(bv == "NO" || bv == "FALSE" || bv == "0" || bv == "OFF");
+            v6Flag(ctx, val, opt.fv.lts);
 
         } else if (key == "FV_NODE_FEEDBACK_DT") {
-            const std::string bv = norm(val);
-            opt.fv.node_feedback_dt = !(bv == "NO" || bv == "FALSE" || bv == "0" || bv == "OFF");
+            v6Flag(ctx, val, opt.fv.node_feedback_dt);
 
         } else if (key == "FV_LTS_MAX_TIERS") {
-            opt.fv.lts_max_tiers = std::max(1, static_cast<int>(to_double(val)));
+            double d = 0.0;
+            if (v6Number(ctx, val, d))
+                opt.fv.lts_max_tiers = std::max(1, static_cast<int>(d));
 
         } else if (key == "FV_LTS_CROWN_TIER") {
-            const std::string bv = norm(val);
-            opt.fv.lts_crown_tier = !(bv == "NO" || bv == "FALSE" || bv == "0" || bv == "OFF");
+            v6Flag(ctx, val, opt.fv.lts_crown_tier);
 
         } else if (key == "FV_CFL_CENSUS_INTERVAL") {
-            opt.fv.cfl_census_interval = std::max(1, static_cast<int>(to_double(val)));
+            double d = 0.0;
+            if (v6Number(ctx, val, d))
+                opt.fv.cfl_census_interval = std::max(1, static_cast<int>(d));
 
         } else if (key == "FV_NODE_DT") {
             // RETIRED 2026-08-29 -- see FV_NODE_COUPLING above.
@@ -1009,6 +1038,17 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
                 opt.node_continuity = NodeContinuity::EXPLICIT;
             else if (nc == "SEMI_IMPLICIT")
                 opt.node_continuity = NodeContinuity::SEMI_IMPLICIT;
+            else
+                ctx.errors.push_back(format_error(ERR_KEYWORD, val));
+
+        } else if (key == "XSECT_GEOMETRY") {
+            const std::string xg = norm(val);
+            if (xg == "LEGACY")
+                opt.xsect_geometry = XsectGeometryMode::LEGACY;
+            else if (xg == "EXACT")
+                opt.xsect_geometry = XsectGeometryMode::EXACT;
+            else
+                ctx.errors.push_back(format_error(ERR_KEYWORD, val));
 
         } else if (key == "VIRTUAL_JUNCTION_MOMENTUM") {
             // RETIRED 2026-08-14. FULL is accepted and warned for one release,
@@ -1035,8 +1075,19 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
             }
 
         } else if (key == "ANDERSON_ACCEL") {
-            const std::string av = norm(val);
-            opt.anderson_accel = (av == "YES" || av == "TRUE" || av == "1");
+            v6Flag(ctx, val, opt.anderson_accel);
+
+        } else if (key == "RECORD_MODULATED_CONTROLS") {
+            v6Flag(ctx, val, opt.record_modulated_controls);
+
+        } else if (key == "MODULATED_CONTROL_TOLERANCE") {
+            double d = 0.0;
+            if (v6Number(ctx, val, d)) {
+                if (d < 0.0)
+                    ctx.errors.push_back(format_error(ERR_NUMBER, val));
+                else
+                    opt.modulated_control_tolerance = d;
+            }
 
         } else if (key == "LINK_OFFSETS") {
             const std::string lv = norm(val);
@@ -1073,7 +1124,7 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
 
         } else if (key == "WRITE_ABSOLUTE_PATHS") {
             // Slice IO-4 portability opt-out — see SimulationOptions.hpp.
-            opt.write_absolute_paths = Tokenizer::parse_boolean(val);
+            v6Flag(ctx, val, opt.write_absolute_paths);
 
         } else if (key.starts_with("IO_")) {
             opt.ext_options[key] = val;

@@ -16,6 +16,7 @@
 
 #pragma once
 #include <cstdint>
+#include <iterator>
 #include <string>
 #include "GpuPluginAbi.h"
 #include "../data/SolverOptions2D.hpp"
@@ -32,7 +33,7 @@ inline constexpr std::uint64_t kKokkosSurfaceCapabilities =
     OPENSWMM_GPU_CAP_LOCAL_INERTIAL | OPENSWMM_GPU_CAP_DIFFUSIVE_WAVE | OPENSWMM_GPU_CAP_FULL_SWE |
     OPENSWMM_GPU_CAP_QUADS | OPENSWMM_GPU_CAP_SWE_ORDER2 | OPENSWMM_GPU_CAP_MOMENTUM_PHYSICS |
     OPENSWMM_GPU_CAP_TRANSPORT_LI | OPENSWMM_GPU_CAP_TRANSPORT_DW | OPENSWMM_GPU_CAP_TRANSPORT_SWE |
-    OPENSWMM_GPU_CAP_SEALED_LIDS;
+    OPENSWMM_GPU_CAP_SEALED_LIDS | OPENSWMM_GPU_CAP_SWE_HANCOCK | OPENSWMM_GPU_CAP_WINDOW_ALIGN;
 
 /**
  * @brief Capabilities a model requires of a plugin surface solver.
@@ -73,6 +74,12 @@ inline std::uint64_t requiredSurfaceCapabilities(const SolverOptions2D& opts, bo
     // FRONT_REBUILD AUTO is on for FULL_SWE only, where it is part of the scheme.
     if (opts.front_rebuild == 1 && opts.momentum != Momentum2D::FULL_SWE)
         need |= OPENSWMM_GPU_CAP_FRONT_REBUILD;
+    // LTS_WINDOW_ALIGN applies where the CPU marcher applies it (ExplicitInertialSolver); a
+    // groundwater model is excluded there too, and never reaches a plugin.
+    if (opts.lts_window_align != 0 && opts.lts_tiers > 1 &&
+        !(opts.momentum == Momentum2D::FULL_SWE && opts.reconstruction_order == 2) &&
+        !opts.momentumPhysics())
+        need |= OPENSWMM_GPU_CAP_WINDOW_ALIGN;
     if (has_quads)
         need |= OPENSWMM_GPU_CAP_QUADS;
     if (opts.momentumPhysics())
@@ -83,6 +90,8 @@ inline std::uint64_t requiredSurfaceCapabilities(const SolverOptions2D& opts, bo
         need |= OPENSWMM_GPU_CAP_POROUS_HEAT;
     if (surface_heat)
         need |= OPENSWMM_GPU_CAP_SURFACE_HEAT;
+    if (opts.amr != 0)
+        need |= OPENSWMM_GPU_CAP_AMR_DYNAMIC;
     return need;
 }
 
@@ -107,14 +116,17 @@ inline std::string surfaceCapabilityNames(std::uint64_t mask) {
                                             "surface heat exchange",
                                             "Metal face worker",
                                             "sealed lids (SurDepth on a coupled node)",
-                                            "ORDER2_TIME_SCHEME HANCOCK"};
+                                            "ORDER2_TIME_SCHEME HANCOCK",
+                                            "LTS_WINDOW_ALIGN YES",
+                                            "AMR DYNAMIC"};
     std::string out;
     for (int bit = 0; bit < 64; ++bit) {
         if (!(mask & (1ull << bit)))
             continue;
         if (!out.empty())
             out += ", ";
-        out += bit < 16 ? names[bit] : "capability bit " + std::to_string(bit);
+        out += bit < static_cast<int>(std::size(names)) ? names[bit]
+                                                        : "capability bit " + std::to_string(bit);
     }
     return out.empty() ? "none" : out;
 }

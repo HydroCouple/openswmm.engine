@@ -1493,3 +1493,27 @@ TEST(XSectAccel, TransectSortKeepsEveryParallelArrayWithItsLink) {
             << "link " << k << " got another link's geometry";
     }
 }
+
+// #289 (SWMM 5 Lean finding 3): the circular family's section-factor cap is
+// the circle table's peak, 1.08208 * sFull, in both engines (it was 1.08, below
+// the rebuilt table's peak, so section factors between the two were unreachable
+// by the normal-depth and kinematic-wave inversions).
+TEST(XSectSectionFactorCapParity, CircularFamilyCapIsTheTablePeakInBothEngines) {
+    const struct {
+        XSectShape shape;
+        double second_param;
+    } cases[] = {{XSectShape::CIRCULAR, 0.0},
+                 {XSectShape::FORCE_MAIN, 120.0},
+                 {XSectShape::FILLED_CIRCULAR, 1.0}};
+    for (const auto& c : cases) {
+        SCOPED_TRACE(static_cast<int>(c.shape));
+        LegacyTXsect legacy{};
+        XSectParams xs{};
+        double p[4] = {4.0, c.second_param, 0.0, 0.0};
+        ASSERT_TRUE(xsect_setParams(&legacy, static_cast<int>(c.shape), p, 1.0));
+        double q[4] = {4.0, c.second_param, 0.0, 0.0};
+        ASSERT_EQ(xsect::setParams(xs, static_cast<int>(c.shape), q, 1.0), 0);
+        EXPECT_DOUBLE_EQ(legacy.sMax, xs.s_max);
+        EXPECT_NEAR(legacy.sMax / legacy.sFull, 1.08208, 1e-12);
+    }
+}

@@ -151,20 +151,19 @@ class ResolveTests(unittest.TestCase):
 
 class StampTests(unittest.TestCase):
     def packages(self, root):
-        """The two package versions and the companion's pin (the manual's fallback is not
-        stamped)."""
+        """The package version (the manual's fallback is not stamped)."""
         return [value for name, form, value in values(root)
                 if form == "python" and name != "python/docs/conf.py"]
 
-    def test_stamp_writes_both_packages_and_the_pin(self):
+    def test_stamp_writes_the_package(self):
         root = tree("stamp_dev", "6.2.0-rc.3")
         release.stamp("6.2.0rc3.dev355", root)
-        self.assertEqual(self.packages(root), ["6.2.0rc3.dev355"] * 3)
+        self.assertEqual(self.packages(root), ["6.2.0rc3.dev355"])
 
     def test_stamp_takes_a_post_release(self):
         root = tree("stamp_post", "6.2.0-rc.3")
         release.stamp("6.2.0rc3.post1", root)
-        self.assertEqual(self.packages(root), ["6.2.0rc3.post1"] * 3)
+        self.assertEqual(self.packages(root), ["6.2.0rc3.post1"])
 
     def test_stamp_refuses_another_release_and_writes_nothing(self):
         root = tree("stamp_refused", "6.2.0-rc.3")

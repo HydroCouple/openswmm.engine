@@ -824,6 +824,31 @@ TEST(Output2DWriter, DefaultIsFloat32AndDropsDiagnostics) {
     EXPECT_EQ(f.dims("time")[0], 2u);
 }
 
+// Deflate is an optional filter: an HDF5 built without zlib stores the chunk uncompressed and
+// reports no error, so the dataset's filter list alone proves nothing. Each chunk's mask has a
+// bit set for every filter that was skipped.
+TEST(Output2DWriter, CompressedOutputPassesThroughDeflate) {
+    EXPECT_GT(H5Zfilter_avail(H5Z_FILTER_DEFLATE), 0) << "HDF5 was built without zlib";
+    SolverOptions2D o; // default level 4
+    const fs::path p = writeFile("deflate", o, 300.0, 2, 300.0 / 86400.0);
+    H5File f(p);
+    ASSERT_GE(f.id, 0);
+    const hid_t ds = H5Dopen2(f.id, "Mesh2_face_depth", H5P_DEFAULT);
+    ASSERT_GE(ds, 0);
+    const hid_t space = H5Dget_space(ds);
+    hsize_t chunks = 0;
+    EXPECT_GE(H5Dget_num_chunks(ds, space, &chunks), 0);
+    EXPECT_GT(chunks, 0u);
+    for (hsize_t i = 0; i < chunks; ++i) {
+        hsize_t offset[2] = {};
+        unsigned skipped = 0;
+        EXPECT_GE(H5Dget_chunk_info(ds, space, i, offset, &skipped, nullptr, nullptr), 0);
+        EXPECT_EQ(skipped, 0u) << "chunk " << i << " skipped a filter";
+    }
+    H5Sclose(space);
+    H5Dclose(ds);
+}
+
 TEST(Output2DWriter, Float64AllWritesEverythingExactly) {
     SolverOptions2D o;
     o.output_precision = OutputPrecision2D::FLOAT64;
@@ -2681,7 +2706,7 @@ TEST(Output2DWriter, RuntimeRk2RainExpiryPreservesAcceptedMassBalanceAndCellHdfH
         std::ofstream f(inp);
         f << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nSTART_DATE 01/01/2026\nSTART_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 00:00:03\nREPORT_START_TIME 00:00:01\nREPORT_STEP 00:00:01\nROUTING_STEP .4\nVARIABLE_STEP 0\n"
              "[POLLUTANTS]\nTSS MG/L 0 0 0 0\n[JUNCTIONS]\nJ1 -2 4 0 0 0\n[OUTFALLS]\nO1 -2.5 FREE NO\n[CONDUITS]\nC1 J1 O1 30 .013 0 0 0\n[XSECTIONS]\nC1 CIRCULAR .5 0 0 0 1\n"
-             "[2D_OPTIONS]\nMOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER 2\nLTS_TIERS 1\nMAX_TIMESTEP .1\nREPORT_2D YES\nREPORT_2D_STEP 00:00:01\nOUTPUT_PRECISION FLOAT64\nOUTPUT_FILE runtime_rk2_rain.h5\n"
+             "[2D_OPTIONS]\nMOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER 2\nORDER2_TIME_SCHEME RK2\nLTS_TIERS 1\nMAX_TIMESTEP .1\nREPORT_2D YES\nREPORT_2D_STEP 00:00:01\nOUTPUT_PRECISION FLOAT64\nOUTPUT_FILE runtime_rk2_rain.h5\n"
              "[2D_VERTICES]\n0 0 0\n10 0 0\n10 10 0\n0 10 0\n[2D_TRIANGLES]\n0 1 2 .03 .1\n0 2 3 .03 .1\n"
              "[2D_AQUIFER_OPTIONS]\nCLOSURE SIGMA\nM_LAYERS 4\nNODE_ENROLMENT ROWS\nLINK_SEEPAGE NONE\nGW_ET NONE\n[2D_AQUIFER]\n* 1e-15 2 .45 .1 2 HG0 .6 C_LOSS 0\n"
              "[GW_TRANSPORT_OPTIONS]\nUNSAT_TRANSPORT LAYERED\nTRANSPORT_POLLUTANTS YES\nDISPERSION NO\n[REPORT]\nINPUT NO\n";

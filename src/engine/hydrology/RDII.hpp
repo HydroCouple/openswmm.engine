@@ -147,40 +147,52 @@ double updateIA_exp(const UnitHydParams& uh, UHResponseData& rd, const ExpDecayP
                     int month, int response, double rainDepth, double dt_sec,
                     const SimulationContext& ctx);
 
+/// One entry per [RDII] assignment (node, unit hydrograph, sewer area). Every
+/// assignment of one unit hydrograph has the same gage, rain interval and
+/// rain/abstraction history, so only its `lead` (the first assignment of that
+/// unit hydrograph) carries that state and convolves; each assignment scales
+/// the lead's result by its own area, as legacy UHGroup does.
 struct RDIIGroupSoA {
     int count = 0;
     std::vector<int> node_idx; ///< Target node index
     std::vector<int> uh_idx;   ///< Unit hydrograph parameter index
     std::vector<int> gage_idx; ///< Rain gage index per UH group (legacy: UnitHyd[j].rainGage)
     std::vector<double> area;  ///< Contributing area, project land-area units (acres/ha)
+    std::vector<int> lead;     ///< Assignment holding this unit hydrograph's shared state
 
-    /// Per-response data: [group * 3 + response]
+    /// Per-response data: [group * 3 + response]; allocated for leads only
     std::vector<UHResponseData> uh_data;
+
+    std::vector<std::vector<double>> tick_depths; ///< Lead: rain depth of each chunk this tick
+    std::vector<double> tick_rdii;                ///< Lead: convolved RDII this tick (rain units)
+    std::vector<std::array<double, 3>> tick_response; ///< Lead: tick_rdii by response
 
     std::vector<int> rain_interval; ///< Rain processing interval (sec) per group
 
-    /// A gage rate recorded for the chunk starting at `start_sec`.
-    struct ChunkRate {
-        double start_sec; ///< Chunk start (elapsed sec, a multiple of rain_interval)
-        double rate;      ///< Gage rate current at that start (project depth/hr)
+    /// A run of constant gage rate from `start_sec` to the next segment's
+    /// start (the last segment runs to rate_recorded_until).
+    struct RateSegment {
+        double start_sec; ///< Segment start (elapsed sec)
+        double rate;      ///< Gage rate over the segment (project depth/hr)
     };
 
     // Strict-grid driver state (legacy createRdiiFile embedded at runtime).
-    // Chunk starts advance in rain_interval steps from simulation start;
-    // rates are recorded per chunk while the runoff substep containing the
-    // chunk's start is current (the substep never crosses a gage entry
-    // boundary, so the current gage rate IS the rate at the chunk start).
-    // The cursor that decides WHICH chunks a tick processes is the legacy
-    // DateTime `gage_date` (UHGroup.gageDate), not the exact seconds: see
-    // RDIISolver::emitTick for the 8192-day rounding it reproduces.
-    std::vector<double> gage_elapsed;                  ///< Next chunk start (exact sec)
-    std::vector<double> gage_date;                     ///< Next chunk start as a legacy DateTime
-    std::vector<double> rate_recorded_until;           ///< Chunk starts with recorded rates (sec)
-    std::vector<std::vector<ChunkRate>> pending_rates; ///< FIFO of recorded chunk rates
+    // Chunk starts advance in rain_interval steps from simulation start; the
+    // gage rate of every runoff substep is recorded as a segment (the substep
+    // never crosses a gage entry boundary, so its rate is constant) and each
+    // chunk's rain integrates the segments it overlaps (#279).
+    // The exact seconds `gage_elapsed` decide WHICH chunks a tick processes
+    // (#344); the legacy DateTime `gage_date` (UHGroup.gageDate) sets each
+    // chunk's month.
+    std::vector<double> gage_elapsed;                    ///< Next chunk start (exact sec)
+    std::vector<double> gage_date;                       ///< Next chunk start as a legacy DateTime
+    std::vector<double> rate_recorded_until;             ///< Rates recorded up to here (sec)
+    std::vector<std::vector<RateSegment>> pending_rates; ///< FIFO of recorded rate segments
 
     /** @brief Reset group metadata/queues and resize response objects.
      * @param n Nonnegative assignment count with 3*n and allocations representable.
-     * Sets indices -1, areas/clocks zero, interval 300 s and empty queues. Existing
+     * Sets indices -1 (each assignment its own lead), areas/clocks zero, interval 300 s
+     * and empty queues/tick scratch. Existing
      * UHResponseData entries survive resize (their buffers/IA/SWE are not reset here);
      * init allocates active responses separately. Allocation failure can leave a prefix. */
     void resize(int n);
@@ -236,10 +248,10 @@ public:
      * climate temperature must match each processed chunk's intended forcing. Accumulates
      * RDII rainfall/produced volumes in ft3; does not mutate node inflow arrays.
      * @param new_elapsed_sec Finite nonnegative, monotonically nondecreasing END seconds
-     * of a runoff substep capped at every gage boundary. Current gage rate is recorded
-     * for chunk starts strictly before this endpoint. Caller guarantees bounded run size.
-     * No-op for zero groups/nonpositive grid step. Emits inclusive grid ticks starting at
-     * zero; legacy sampling uses the first pending chunk rate for every chunk of a tick.
+     * of a runoff substep capped at every gage boundary. The current gage rate is
+     * recorded as the rate segment ending at this endpoint. Caller guarantees bounded run
+     * size. No-op for zero groups/nonpositive grid step. Emits inclusive grid ticks starting
+     * at zero; each processed chunk's rain integrates the recorded segments over the chunk.
      * Retains all float32 rows and latest node flow. Does not advance global simulation
      * clocks, rescan historical gages, validate time ordering or roll back partial queues/
      * balances on allocation/error; repeated same time ordinarily emits nothing new. */
@@ -254,6 +266,19 @@ public:
      * write nodes.lat_flow, advance clocks or update RDII continuity; caller assembles
      * lateral totals afterward. Serial read relative to advance/init is required. */
     void applyRdiiInflows(SimulationContext& ctx, double elapsed_sec) const;
+
+    /** @brief Keep each asked assignment's flow by response, for [REPORT] SERIES RDII.
+     * Call after init() and before the first tick; init() turns it off.
+     * @param rows Row of each assignment, -1 to leave it out; assignments may share a row.
+     * @param n_rows Number of rows; 0 keeps nothing. */
+    void keepParts(std::vector<int> rows, int n_rows);
+
+    /** @brief Take the parts at the routing time applyRdiiInflows() uses, and drop older ticks.
+     * @param elapsed_sec Nondecreasing routing START seconds. */
+    void selectParts(double elapsed_sec);
+
+    /** @brief The parts taken last: cfs, [row * 3 + response]. */
+    const std::vector<double>& parts() const { return parts_; }
 
     std::vector<UnitHydParams> uh_params;
 
@@ -287,8 +312,11 @@ public:
      * @param uh Qualified monthly peak/base seconds; values must fit integer conversions.
      * @param wet_step Finite wet-step seconds fitting int; truncated, nonpositive falls
      * back to 300 before comparing positive truncated rise/fall limbs.
-     * @return Minimum positive whole-second wet-step/limb duration, at least one second.
-     * Scans all months/responses, skipping nonpositive limbs; no model mutation. */
+     * @return A divisor of the wet step not above the minimum positive whole-second
+     * wet-step/limb duration ri, so whole chunks tile every wet step (#279): their greatest
+     * common divisor, or the largest divisor of the wet step not above ri when that is
+     * under ri / 4; at least one second. Scans all months/responses, skipping nonpositive
+     * limbs; no model mutation. */
     static int getRainInterval(const UnitHydParams& uh, double wet_step);
 
     /** @brief Size one response rainfall ring to its longest monthly base duration.
@@ -309,16 +337,23 @@ private:
     double next_tick_ = 0.0;        ///< Next un-emitted tick (elapsed sec)
     std::vector<int> grid_node_;    ///< Column → node index (sorted unique)
     std::vector<float> grid_flows_; ///< Emitted rows × grid_node_.size(), REAL4
+    std::vector<int> part_row_;     ///< Assignment → row of parts_, -1 for none
+    std::vector<int> part_node_;    ///< Row of parts_ → node
+    std::vector<double> parts_;     ///< The parts at the routing time (cfs)
+    std::vector<float> grid_parts_; ///< Ticks from grid_parts_first_ on × parts_.size()
+    std::size_t grid_parts_first_ = 0;
     rdii_iface::RdiiInterfaceFile* save_file_ = nullptr; ///< [FILES] SAVE RDII sink, not owned
 
     /** @brief Consume queued rain chunks and append one generated strict-grid row.
      * @param[in,out] ctx Compatible model/units/start date/current climate and ft3 RDII
      * rainfall/produced totals; queues/rings and latest/grid flow buffers also mutate.
      * @param T Finite tick elapsed seconds matching the next_tick_ schedule.
-     * Each group's chunks use its first pending rate for this tick (missing is zero),
-     * stamp IA with chunk month and ring with tick month, then convolve triangular
-     * ordinates at mid-chunk lags. Converts project rainfall/land area to cfs, sums per
-     * node, zeroes q<0.0001 cfs and stores float32. Produced ft3 uses thresholded unrounded
+     * Each lead processes the chunks up to the tick, each chunk's rain integrated over
+     * the recorded rate segments and stamped with the chunk's month for IA and ring, then
+     * convolves triangular ordinates at mid-chunk lags once. Every assignment then books
+     * the lead's chunk rain times its own area, in assignment order, and converts the
+     * lead's RDII and its project land area to cfs; sums per node, zeroes q<0.0001 cfs
+     * and stores float32. Produced ft3 uses thresholded unrounded
      * q*grid_step, including final tick. A row with any flow is also written to the
      * save file when one is set. Requires prevalidated in-range node assignments,
      * positive steps and aligned arrays. Does not update next_tick_ itself or route flows;

@@ -549,7 +549,11 @@ void stats_updateNodeStats(int j, double tStep, DateTime aDate) {
 
     // --- update flooding, ponding, and surcharge statistics
     if (Node[j].type != OUTFALL) {
-        if (newVolume > Node[j].fullVolume || Node[j].overflow > 0.0) {
+        // --- a junction an open channel joins holds water above the channel's
+        //     crown as volume; it is ponded only above its full depth (#272)
+        int ponded = Node[j].openCrown ? canPond && newDepth > Node[j].fullDepth
+                                       : newVolume > Node[j].fullVolume;
+        if (ponded || Node[j].overflow > 0.0) {
             NodeStats[j].timeFlooded += tStep;
             NodeStats[j].volFlooded += Node[j].overflow * tStep;
             if (canPond)

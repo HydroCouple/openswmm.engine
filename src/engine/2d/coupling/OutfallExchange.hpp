@@ -26,8 +26,9 @@ public:
     void initialize(const MeshData&, const std::vector<CouplingPoint>&, SimulationContext&);
     void prepare(const MeshData&, const SurfaceStateData&, const SolverOptions2D&,
                  SimulationContext&, double dt);
-    /// With defer_mass, a discharge's water lands now and its species wait in discharge_ for
-    /// SurfaceRouter2D::applyOutfallQuality, after the 1D quality step has mixed the outfall.
+    /// With defer_mass, a discharge's water and its species at the published node values land
+    /// now; discharge_ records them for SurfaceRouter2D::applyOutfallQuality, which brings the
+    /// species to the values the 1D quality step mixes for the outfall.
     bool apply(const MeshData&, SurfaceStateData&, const SolverOptions2D&, SimulationContext&,
                double dt, std::vector<double>& accumulated,
                const std::vector<double>* node_conc = nullptr,
@@ -91,6 +92,9 @@ private:
         double volume; // m3
     };
     std::vector<Discharge> discharge_;
+    /// [d * n_species + s] the species apply() landed with discharge_[d] at the published node
+    /// values (concentration x m3); cleared with discharge_.
+    std::vector<double> discharge_credit_;
     double prepared_dt_ = 0;
     bool prepared_ = false; // false after consumption; unused reservations expire
 };

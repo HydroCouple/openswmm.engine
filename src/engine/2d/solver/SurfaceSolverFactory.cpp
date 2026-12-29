@@ -48,6 +48,7 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -616,6 +617,16 @@ std::unique_ptr<ISurfaceSolver> makeSurfaceSolver(const SolverOptions2D& opts, s
             *chosen = label;
         return std::make_unique<ExplicitInertialSolver>();
     };
+    // WIND_STRESS lives in the CPU marcher only (Hydraulics Reference §9.2.5): serve it there
+    // rather than let a GPU backend run the model without its forcing.
+    if (opts.wind_stress) {
+        if (opts.momentum == Momentum2D::DIFFUSIVE_WAVE)
+            throw std::invalid_argument(
+                "WIND_STRESS needs MOMENTUM_EQUATION FULL_SWE or LOCAL_INERTIAL.");
+        if (notes)
+            notes->push_back("WIND_STRESS: 2D surface runs on the CPU marcher.");
+        return serial_marcher();
+    }
 
     // Policy: the environment variable (operator/CI override) wins; otherwise
     // the model's own [2D_OPTIONS] BACKEND — same precedence as the FV
@@ -710,11 +721,26 @@ std::unique_ptr<ISurfaceSolver> makeSurfaceSolver(const SolverOptions2D& opts, s
         return serial_marcher("cpu (explicit marcher; plugin not applicable)");
     }
 
+    auto floor_for = [](const char* var, long dflt) -> long {
+        if (const char* s = std::getenv(var))
+            return std::atol(s);
+        return dflt;
+    };
+    const long dev_floor = floor_for("OPENSWMM_2D_MIN_PARALLEL_CELLS_DEVICE", 10000);
+
     // Explicit backend request bypasses every mesh-size gate — the operator
     // asked for it by name (OPENSWMM_2D_BACKEND / BACKEND = omp|cuda|hip|sycl).
     if (mode == "omp" || mode == "cuda" || mode == "hip" || mode == "sycl") {
-        if (auto s = try_plugin(mode, chosen, opts.requested_threads, required, notes))
+        if (auto s = try_plugin(mode, chosen, opts.requested_threads, required, notes)) {
+            // AUTO keeps a mesh this small on the CPU; a named device runs, but say so.
+            if (mode != "omp" && n_cells > 0 && n_cells < dev_floor)
+                std::fprintf(stderr,
+                             "[openswmm 2D] backend '%s' was named for a mesh of %d cells. Below "
+                             "about %ld cells the CPU marcher is usually faster: each routing step "
+                             "has a fixed device cost. BACKEND AUTO makes this choice by size.\n",
+                             mode.c_str(), n_cells, dev_floor);
             return s;
+        }
         std::fprintf(stderr,
                      "[openswmm 2D] backend '%s' requested but no usable plugin/device "
                      "found; falling back to the CPU marcher.\n",
@@ -730,15 +756,13 @@ std::unique_ptr<ISurfaceSolver> makeSurfaceSolver(const SolverOptions2D& opts, s
     //     Previously they shared the omp floor below and so a discrete GPU sat
     //     idle for every sub-200k mesh (the reported "CUDA not utilized").
     //   * The OMP host plugin competes with the already-OMP-threaded serial
-    //     marcher (measured 15-20x SLOWER at 25k cells on Bellinge), so it
-    //     keeps a high floor.
-    auto floor_for = [](const char* var, long dflt) -> long {
-        if (const char* s = std::getenv(var))
-            return std::atol(s);
-        return dflt;
-    };
-    const long dev_floor = floor_for("OPENSWMM_2D_MIN_PARALLEL_CELLS_DEVICE", 10000);
-    const long omp_floor = floor_for("OPENSWMM_2D_MIN_PARALLEL_CELLS", 50000);
+    //     marcher: 15-20x SLOWER at 25k cells on Bellinge, and 1.4-1.9x slower
+    //     at 80k, 320k and 1.28M cells on synthetic order-1 meshes at 8 threads
+    //     (K, 2026-12-15), so AUTO has no default floor for it. The variable
+    //     names the cell count from which AUTO selects it; BACKEND OMP loads it
+    //     outright.
+    const long omp_floor =
+        floor_for("OPENSWMM_2D_MIN_PARALLEL_CELLS", (std::numeric_limits<long>::max)());
 
 #ifdef OPENSWMM_ENABLE_METAL_FACES
     // Apple silicon: the Metal surface window, faster than the OpenMP plugin for a model in its

@@ -25,7 +25,11 @@
 #include <openswmm/engine/openswmm_2d.h>
 #include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_model.h>
+#include "core/SWMMEngine.hpp"
 #include <atomic>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <future>
 #include <set>
 #include <stdexcept>
@@ -293,20 +297,28 @@ TEST(BackendSafety, DevicesAreListedAndTheChosenOneAnswersForTheBackend) {
 TEST(BackendSafety, RequiredCapabilitiesFollowTheModel) {
     SolverOptions2D o;
     o.momentum = Momentum2D::LOCAL_INERTIAL;
-    EXPECT_EQ(requiredSurfaceCapabilities(o, false, false), OPENSWMM_GPU_CAP_LOCAL_INERTIAL);
-    EXPECT_EQ(requiredSurfaceCapabilities(o, true, true), OPENSWMM_GPU_CAP_LOCAL_INERTIAL |
-                                                              OPENSWMM_GPU_CAP_QUADS |
-                                                              OPENSWMM_GPU_CAP_TRANSPORT_LI);
+    // LTS_TIERS 4 and LTS_WINDOW_ALIGN YES by default (2026-12-16): every tiered first-order
+    // model needs the aligned cycle.
+    const std::uint64_t align = OPENSWMM_GPU_CAP_WINDOW_ALIGN;
+    EXPECT_EQ(requiredSurfaceCapabilities(o, false, false),
+              OPENSWMM_GPU_CAP_LOCAL_INERTIAL | align);
+    EXPECT_EQ(requiredSurfaceCapabilities(o, true, true),
+              OPENSWMM_GPU_CAP_LOCAL_INERTIAL | OPENSWMM_GPU_CAP_QUADS |
+                  OPENSWMM_GPU_CAP_TRANSPORT_LI | align);
     o.front_rebuild = 1;
     EXPECT_EQ(requiredSurfaceCapabilities(o, false, false),
-              OPENSWMM_GPU_CAP_LOCAL_INERTIAL | OPENSWMM_GPU_CAP_FRONT_REBUILD);
+              OPENSWMM_GPU_CAP_LOCAL_INERTIAL | OPENSWMM_GPU_CAP_FRONT_REBUILD | align);
     o.momentum = Momentum2D::DIFFUSIVE_WAVE;
     o.front_rebuild = -1;
+    EXPECT_EQ(requiredSurfaceCapabilities(o, false, true),
+              OPENSWMM_GPU_CAP_DIFFUSIVE_WAVE | OPENSWMM_GPU_CAP_TRANSPORT_DW | align);
+    o.lts_window_align = 0;
     EXPECT_EQ(requiredSurfaceCapabilities(o, false, true),
               OPENSWMM_GPU_CAP_DIFFUSIVE_WAVE | OPENSWMM_GPU_CAP_TRANSPORT_DW);
     o.momentum = Momentum2D::FULL_SWE;
     o.front_rebuild = 1; // part of the scheme under FULL_SWE, not a separate capability
     o.reconstruction_order = 2;
+    o.order2_time_scheme = 0; // RK2 by request; HANCOCK (the default) adds its own bit
     EXPECT_EQ(requiredSurfaceCapabilities(o, false, true, true, true, true),
               OPENSWMM_GPU_CAP_FULL_SWE | OPENSWMM_GPU_CAP_SWE_ORDER2 |
                   OPENSWMM_GPU_CAP_TRANSPORT_SWE | OPENSWMM_GPU_CAP_GROUNDWATER |
@@ -572,6 +584,261 @@ TEST(BackendSafety, ConcurrentRealPluginModelsRetainSeparateState) {
         }));
     for (auto& task : tasks)
         EXPECT_NO_THROW(task.get());
+}
+TEST(BackendSafety, AutoSelectsTheOpenMpPluginOnlyFromTheFloorVariable) {
+    // The OpenMP host plugin measured 1.4-1.9x slower than the CPU marcher at 80k, 320k and
+    // 1.28M cells (K, 2026-12-15), so AUTO has no default OpenMP floor: a 1.28M-cell model runs
+    // the CPU marcher with the plugin installed, and OPENSWMM_2D_MIN_PARALLEL_CELLS opens it.
+    // The device floor is raised out of reach so neither a device plugin nor the Metal window
+    // answers first.
+    Env backend("OPENSWMM_2D_BACKEND", nullptr), floor("OPENSWMM_2D_MIN_PARALLEL_CELLS", nullptr),
+        device("OPENSWMM_2D_MIN_PARALLEL_CELLS_DEVICE", "2000000000"),
+        path("OPENSWMM_GPU_PLUGIN_PATH", OPENSWMM_TEST_OMP_DIRECTORY);
+    SolverOptions2D o;
+    o.momentum = Momentum2D::LOCAL_INERTIAL;
+    std::string label;
+    auto s = makeSurfaceSolver(o, &label, 1280000);
+    ASSERT_TRUE(s);
+    EXPECT_EQ(label.substr(0, 3), "cpu") << label;
+    Env opened("OPENSWMM_2D_MIN_PARALLEL_CELLS", "1000000");
+    s = makeSurfaceSolver(o, &label, 1280000);
+    ASSERT_TRUE(s);
+    EXPECT_EQ(label.substr(0, 3), "omp") << label;
+    s.reset();
+    Env above("OPENSWMM_2D_MIN_PARALLEL_CELLS", "1280001");
+    s = makeSurfaceSolver(o, &label, 1280000);
+    ASSERT_TRUE(s);
+    EXPECT_EQ(label.substr(0, 3), "cpu") << label;
+}
+TEST(BackendSafety, CounterGettersDoNotPullTheDeviceArrays) {
+    // The step counters and the run statistics are scalars the router keeps on the host, so
+    // reading them between advances must not copy the device arrays back: a caller polling them
+    // paid a whole-array pull per poll, and the pull hid a stale host array from the identity
+    // gates. Under OPENSWMM_2D_POISON_STALE the plugin fills the host arrays with NaN at every
+    // publication, so a pull shows as finite water.
+    Env backend("OPENSWMM_2D_BACKEND", "omp"),
+        path("OPENSWMM_GPU_PLUGIN_PATH", OPENSWMM_TEST_OMP_DIRECTORY),
+        poison("OPENSWMM_2D_POISON_STALE", "1");
+    const std::filesystem::path dir = "2d_counter_getters_no_pull";
+    std::filesystem::create_directories(dir);
+    const std::string inp = (dir / "basin.inp").string(), rpt = (dir / "basin.rpt").string();
+    std::ofstream(inp) << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nIGNORE_QUALITY YES\n"
+                          "START_DATE 01/01/2026\nSTART_TIME 00:00:00\nEND_DATE 01/01/2026\n"
+                          "END_TIME 00:00:05\nREPORT_START_DATE 01/01/2026\n"
+                          "REPORT_START_TIME 00:00:00\nROUTING_STEP 1\nREPORT_STEP 00:01:00\n"
+                          "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nREPORT_2D NO\n"
+                          "MAX_TIMESTEP .05\nLTS_TIERS 1\nEVAPORATION NO\n"
+                          "[2D_VERTICES]\n0 0 0\n4 0 0\n0 2 0\n4 2 0\n"
+                          "[2D_TRIANGLES]\n0 1 2 .03 .04\n1 3 2 .03 .01\n";
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(e, inp.c_str(), rpt.c_str(), "", nullptr), SWMM_OK)
+        << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK) << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_start(e, 0), SWMM_OK) << swmm_get_last_error_msg(e);
+    SWMM_2DRunStats stats{};
+    ASSERT_EQ(swmm_2d_get_run_stats(e, &stats), SWMM_OK);
+    if (std::string(stats.backend).rfind("omp", 0) != 0) {
+        swmm_engine_end(e);
+        swmm_engine_close(e);
+        swmm_engine_destroy(e);
+        GTEST_SKIP() << "Kokkos OpenMP plugin unavailable; the run fell back to " << stats.backend;
+    }
+    double elapsed = 0.0;
+    ASSERT_EQ(swmm_engine_step(e, &elapsed), SWMM_OK) << swmm_get_last_error_msg(e);
+    const auto& host = reinterpret_cast<openswmm::SWMMEngine*>(e)->surfaceRouter2D().state().volume;
+    ASSERT_EQ(host.size(), 2u);
+    ASSERT_TRUE(std::isnan(host[0]))
+        << "the step itself pulled the arrays: the fixture cannot tell a pull from none";
+    long steps = 0;
+    double last = 0.0;
+    EXPECT_EQ(swmm_2d_get_solver_steps(e, &steps), SWMM_OK);
+    EXPECT_GT(steps, 0);
+    EXPECT_EQ(swmm_2d_get_solver_last_step(e, &last), SWMM_OK);
+    EXPECT_GT(last, 0.0);
+    EXPECT_EQ(swmm_2d_get_run_stats(e, &stats), SWMM_OK);
+    EXPECT_TRUE(std::isnan(host[0])) << "a counter getter pulled the device arrays";
+    std::vector<double> depths(2);
+    EXPECT_EQ(swmm_2d_get_depths_bulk(e, depths.data()), SWMM_OK);
+    EXPECT_TRUE(std::isfinite(host[0])) << "the depth reader did not pull";
+    swmm_engine_end(e);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+}
+namespace {
+struct InfiltrationRun {
+    std::string backend;
+    bool host_rate_stale = false; ///< a step left state.infil_rate unpublished
+    std::vector<double> rate, infiltrated, rained, depth;
+};
+/// A closed 8 x 6 quad basin under rain that stops and returns, its cells cycling through every
+/// infiltration method and none.
+InfiltrationRun runInfiltrationBasin(const char* backend, const char* memory) {
+    Env mode("OPENSWMM_2D_BACKEND", backend),
+        path("OPENSWMM_GPU_PLUGIN_PATH", OPENSWMM_TEST_OMP_DIRECTORY),
+        poison("OPENSWMM_2D_POISON_STALE", "1");
+    const int nx = 8, ny = 6;
+    const std::filesystem::path dir = "2d_device_infiltration";
+    std::filesystem::create_directories(dir);
+    const std::string stem = (dir / (std::string(backend) + "_" + memory)).string();
+    {
+        std::ofstream f(stem + ".inp");
+        f << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nSTART_DATE 01/01/2026\n"
+             "START_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 00:40:00\nROUTING_STEP 5\n"
+             "REPORT_STEP 00:10:00\nWET_STEP 00:01:00\nDRY_STEP 00:01:00\n"
+             "[RAINGAGES]\nG1 INTENSITY 0:05 1.0 TIMESERIES R\n[TIMESERIES]\n"
+             "R 0:00 80\nR 0:05 60\nR 0:10 0\nR 0:15 0\nR 0:20 0\nR 0:25 90\nR 0:30 5\nR 0:35 0\n"
+             "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nRAINFALL_MODE SYSTEM\nINFIL_MEMORY "
+          << memory << "\n[2D_VERTICES]\n";
+        for (int j = 0; j <= ny; ++j)
+            for (int i = 0; i <= nx; ++i)
+                f << 4 * i << " " << 4 * j << " " << 0.02 * i << "\n";
+        f << "[2D_QUADS]\n";
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+                const int v = j * (nx + 1) + i;
+                f << v << " " << v + 1 << " " << v + nx + 2 << " " << v + nx + 1 << " 0.03\n";
+            }
+        f << "[2D_INFILTRATION_OPTIONS]\nINFIL_STEP 00:00:10\n"
+             "[2D_INFILTRATION_DEFAULTS]\n* HORTON 60 3 4 0.02 12\n[2D_INFILTRATION]\n";
+        const char* rows[] = {"HORTON 60 3 4 0.02 12",
+                              "MODIFIED_HORTON 60 3 4 0.02 12",
+                              "GREEN_AMPT 90 8 0.3",
+                              "MODIFIED_GREEN_AMPT 90 8 0.3",
+                              "CURVE_NUMBER 80 0 0.02",
+                              "CONSTANT 8",
+                              "NONE"};
+        for (int c = 0; c < nx * ny; ++c)
+            f << c + 1 << " " << rows[c % 7] << "\n";
+    }
+    InfiltrationRun run;
+    SWMM_Engine e = swmm_engine_create();
+    EXPECT_EQ(swmm_engine_open(e, (stem + ".inp").c_str(), (stem + ".rpt").c_str(), "", nullptr),
+              SWMM_OK)
+        << swmm_get_last_error_msg(e);
+    EXPECT_EQ(swmm_engine_initialize(e), SWMM_OK) << swmm_get_last_error_msg(e);
+    EXPECT_EQ(swmm_engine_start(e, 0), SWMM_OK) << swmm_get_last_error_msg(e);
+    SWMM_2DRunStats stats{};
+    EXPECT_EQ(swmm_2d_get_run_stats(e, &stats), SWMM_OK);
+    run.backend = stats.backend;
+    auto& router = reinterpret_cast<openswmm::SWMMEngine*>(e)->surfaceRouter2D();
+    double elapsed = 0.0;
+    int code = SWMM_OK;
+    do {
+        code = swmm_engine_step(e, &elapsed);
+        run.host_rate_stale = run.host_rate_stale || std::isnan(router.state().infil_rate.front());
+    } while (code == SWMM_OK && elapsed > 0.0);
+    EXPECT_EQ(code, SWMM_OK) << swmm_get_last_error_msg(e);
+    router.ensureHostSurface(ISurfaceSolver::kHostAll);
+    run.rate = router.state().infil_rate;
+    run.depth = router.state().depth;
+    run.infiltrated = router.infilCumulative();
+    run.rained = router.rainCumulative();
+    swmm_engine_end(e);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+    return run;
+}
+} // namespace
+TEST(BackendSafety, DeviceInfiltrationMatchesTheHostForEveryMethod) {
+    // The plugin takes the infiltration histories over at the first refresh and books rain,
+    // offers and applied depths in its own fold. The OpenMP plugin runs the kernels the CPU
+    // runs, so every cell must agree to the bit, whatever its method and with either memory.
+    for (const char* memory : {"APPLIED", "OFFER"}) {
+        SCOPED_TRACE(memory);
+        const InfiltrationRun cpu = runInfiltrationBasin("cpu", memory);
+        const InfiltrationRun omp = runInfiltrationBasin("omp", memory);
+        if (omp.backend.rfind("omp", 0) != 0)
+            GTEST_SKIP() << "Kokkos OpenMP plugin unavailable; the run fell back to "
+                         << omp.backend;
+        EXPECT_TRUE(omp.host_rate_stale) << "the host refreshed the rates: nothing was tested";
+        EXPECT_FALSE(cpu.host_rate_stale);
+        ASSERT_EQ(cpu.rate.size(), 48u);
+        double infiltrated = 0.0, rained = 0.0;
+        for (std::size_t i = 0; i < cpu.rate.size(); ++i) {
+            EXPECT_EQ(cpu.rate[i], omp.rate[i]) << "cell " << i;
+            EXPECT_EQ(cpu.depth[i], omp.depth[i]) << "cell " << i;
+            EXPECT_EQ(cpu.infiltrated[i], omp.infiltrated[i]) << "cell " << i;
+            EXPECT_EQ(cpu.rained[i], omp.rained[i]) << "cell " << i;
+            infiltrated += cpu.infiltrated[i];
+            rained += cpu.rained[i];
+        }
+        EXPECT_GT(infiltrated, 0.0);
+        EXPECT_GT(rained, 0.0);
+    }
+}
+namespace {
+struct PrecisionRun {
+    std::string backend;
+    double water = 0.0, fastest = 0.0;
+    std::vector<double> depth;
+};
+/// 200 advances of a closed 12 x 4 quad basin, first-order FULL_SWE, on the OpenMP plugin.
+PrecisionRun runPrecisionBasin(int flux_precision, double datum, bool level) {
+    const int nx = 12, ny = 4;
+    MeshData mesh;
+    mesh.resize_vertices((nx + 1) * (ny + 1));
+    for (int j = 0; j <= ny; ++j)
+        for (int i = 0; i <= nx; ++i) {
+            const auto v = static_cast<std::size_t>(j * (nx + 1) + i);
+            mesh.vx[v] = 2.0 * i;
+            mesh.vy[v] = 2.0 * j;
+            mesh.vz[v] = datum + 0.03 * ((i * 7 + j * 3) % 5);
+        }
+    mesh.resize_triangles(2 * nx * ny);
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            const int v = j * (nx + 1) + i, c = 2 * (j * nx + i);
+            mesh.set_triangle(c, v, v + 1, v + nx + 2);
+            mesh.set_triangle(c + 1, v, v + nx + 2, v + nx + 1);
+        }
+    mesh.mannings_n.assign(static_cast<std::size_t>(2 * nx * ny), 0.03);
+    buildMeshTopology(mesh);
+    SurfaceStateData state;
+    state.resize(2 * nx * ny, (nx + 1) * (ny + 1));
+    for (std::size_t c = 0; c < state.volume.size(); ++c) {
+        const double surface = datum + ((level || mesh.tri_cx[c] < 8.0) ? 1.0 : 0.4);
+        state.volume[c] = (surface - mesh.tri_cz[c]) * mesh.tri_area[c];
+    }
+    SolverOptions2D options;
+    options.momentum = Momentum2D::FULL_SWE;
+    options.flux_precision = flux_precision;
+    options.num_threads = 1;
+    PrecisionRun run;
+    auto solver = makeSurfaceSolver(options, &run.backend, 2 * nx * ny);
+    solver->initialize(mesh, state, options);
+    for (int i = 0; i < 200; ++i)
+        solver->advance(i * 0.05, (i + 1) * 0.05);
+    solver->ensureHost(ISurfaceSolver::kHostAll);
+    run.depth = state.depth;
+    for (const double v : state.volume)
+        run.water += v;
+    if (solver->publishMomentumVelocity())
+        for (std::size_t c = 0; c < state.face_vx.size(); ++c)
+            run.fastest = std::max(run.fastest, std::hypot(state.face_vx[c], state.face_vy[c]));
+    solver->finalize();
+    return run;
+}
+} // namespace
+TEST(BackendSafety, SingleFluxPrecisionConservesWaterAndStaysCloseToDouble) {
+    Env mode("OPENSWMM_2D_BACKEND", "omp"),
+        path("OPENSWMM_GPU_PLUGIN_PATH", OPENSWMM_TEST_OMP_DIRECTORY);
+    const PrecisionRun wide = runPrecisionBasin(0, 1500.0, false);
+    if (wide.backend.rfind("omp", 0) != 0)
+        GTEST_SKIP() << "Kokkos OpenMP plugin unavailable: " << wide.backend;
+    const PrecisionRun narrow = runPrecisionBasin(1, 1500.0, false);
+    EXPECT_NEAR(narrow.water, wide.water, 1.0e-12 * wide.water);
+    ASSERT_EQ(narrow.depth.size(), wide.depth.size());
+    double worst = 0.0;
+    for (std::size_t i = 0; i < wide.depth.size(); ++i)
+        worst = std::max(worst, std::abs(narrow.depth[i] - wide.depth[i]));
+    EXPECT_GT(worst, 0.0) << "the option changed nothing: the single path did not run";
+    EXPECT_LT(worst, 1.0e-4);
+    // Still water over an uneven bed at a high elevation stays still.
+    const PrecisionRun still = runPrecisionBasin(1, 1500.0, true);
+    EXPECT_LT(still.fastest, 1.0e-4);
+    EXPECT_NEAR(still.water, runPrecisionBasin(0, 1500.0, true).water, 1.0e-12 * still.water);
+    std::printf("[ measured ] depth difference %.3g m, still-water speed %.3g m/s\n", worst,
+                still.fastest);
 }
 #endif
 

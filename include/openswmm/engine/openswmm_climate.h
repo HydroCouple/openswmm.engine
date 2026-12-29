@@ -289,7 +289,8 @@ SWMM_ENGINE_API int swmm_climate_set_elevation(SWMM_Engine engine, double elev);
  *
  * @param[in] engine Non-null live engine with exclusive caller access; getters read stored
  *     configuration without changing lifecycle state.
- * @param[out] latitude Optional destination: degrees north in [-90,90].
+ * @param[out] latitude Optional destination: degrees north in [-90,90]; 40, SWMM 5's default,
+ *     when no [TEMPERATURE] SNOWMELT row sets it.
  * @return SWMM_OK (including a NULL optional scalar output), or SWMM_ERR_BADHANDLE for null engine.
  */
 SWMM_ENGINE_API int swmm_climate_get_latitude(SWMM_Engine engine, double* latitude);

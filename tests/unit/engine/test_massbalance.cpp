@@ -29,6 +29,7 @@
 #include <string>
 #include <cstdlib>
 #include <sstream>
+#include <vector>
 
 #include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_forcing.h>
@@ -602,6 +603,183 @@ double runOnceAndGetRunoffTotal(const std::string& base, const char* sa_outlet,
 }
 
 } // namespace
+
+namespace {
+
+/// One 1 ha pervious subcatchment under 5 mm/day of evaporation: 10 mm of rain
+/// over two hours, then three dry days while the pond drains by infiltration
+/// (Green-Ampt) and evaporation together (#285).
+const char* kDryingPondDeck = "[OPTIONS]\n"
+                              "FLOW_UNITS LPS\n"
+                              "INFILTRATION GREEN_AMPT\n"
+                              "FLOW_ROUTING KINWAVE\n"
+                              "START_DATE 06/01/2020\nSTART_TIME 00:00:00\n"
+                              "REPORT_START_DATE 06/01/2020\nREPORT_START_TIME 00:00:00\n"
+                              "END_DATE 06/04/2020\nEND_TIME 00:00:00\n"
+                              "REPORT_STEP 00:15:00\nWET_STEP 00:05:00\nDRY_STEP 00:15:00\n"
+                              "ROUTING_STEP 0:00:30\nALLOW_PONDING NO\n"
+                              "[EVAPORATION]\nCONSTANT 5\nDRY_ONLY NO\n"
+                              "[RAINGAGES]\nG1 VOLUME 1:00 1.0 TIMESERIES R1\n"
+                              "[SUBCATCHMENTS]\nS1 G1 O1 1 0 100 0.5 0\n"
+                              "[SUBAREAS]\nS1 0.01 0.2 1.5 10 25 OUTLET\n"
+                              "[INFILTRATION]\nS1 90 1 0.3\n"
+                              "[OUTFALLS]\nO1 0 FREE NO\n"
+                              "[TIMESERIES]\nR1 06/01/2020 00:00 5\nR1 06/01/2020 01:00 5\n"
+                              "R1 06/01/2020 02:00 0\n"
+                              "[REPORT]\nINPUT NO\nCONTINUITY YES\n";
+
+} // namespace
+
+TEST(RunoffLedgerDryingPondTest, EvaporationAndInfiltrationDoNotChargeTheSameWater) {
+    // Surface evaporation is limited to the ponded depth; infiltration then
+    // capped itself at the rainfall plus the FULL ponded depth, so as the pond
+    // drained the same last water was booked twice. EPA SWMM 5.2.4 and the
+    // engine before #285 closed this deck at -0.52 % runoff continuity.
+    const std::string inp = forcedOutPath("drying_pond_285.inp");
+    std::ofstream(inp) << kDryingPondDeck;
+
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_NE(e, nullptr);
+    ASSERT_EQ(swmm_engine_open(e, inp.c_str(), forcedOutPath("drying_pond_285.rpt").c_str(),
+                               forcedOutPath("drying_pond_285.out").c_str(), nullptr),
+              0)
+        << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_initialize(e), 0) << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_start(e, 1), 0) << swmm_get_last_error_msg(e);
+    double elapsed = 0.0;
+    int guard = 0;
+    do {
+        ASSERT_EQ(swmm_engine_step(e, &elapsed), 0) << swmm_get_last_error_msg(e);
+    } while (elapsed > 0.0 && ++guard < 100000);
+    ASSERT_EQ(swmm_engine_end(e), 0) << swmm_get_last_error_msg(e);
+
+    double error = 1.0, rain = 0.0, infil = 0.0, evap = 0.0;
+    EXPECT_EQ(swmm_get_runoff_continuity_error(e, &error), SWMM_OK);
+    EXPECT_EQ(swmm_get_runoff_total(e, SWMM_RUNOFF_RAINFALL, &rain), SWMM_OK);
+    EXPECT_EQ(swmm_get_runoff_total(e, SWMM_RUNOFF_INFIL, &infil), SWMM_OK);
+    EXPECT_EQ(swmm_get_runoff_total(e, SWMM_RUNOFF_EVAP, &evap), SWMM_OK);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+
+    ASSERT_GT(rain, 0.0) << "the deck produced no rainfall at all";
+    EXPECT_GT(infil, 0.0);
+    EXPECT_GT(evap, 0.0);
+    // Both losses act on the draining pond, and together they must not exceed
+    // what fell: the ledger closes to the printed precision (fraction, not %).
+    EXPECT_LT(std::fabs(error), 1.0e-4) << "runoff continuity error " << error * 100.0 << " %";
+}
+
+namespace {
+
+/// One 10 ac pervious subcatchment over a thin aquifer (3 ft to the surface,
+/// water table at 1.5 ft) under 0.5 in/day of evaporation and a lateral
+/// groundwater flow to J1: sixty dry days at a 1 h dry step (#274).
+const char* kThinAquiferDeck = "[OPTIONS]\n"
+                               "FLOW_UNITS CFS\n"
+                               "INFILTRATION HORTON\n"
+                               "FLOW_ROUTING KINWAVE\n"
+                               "LINK_OFFSETS DEPTH\n"
+                               "MIN_SLOPE 0\n"
+                               "ALLOW_PONDING NO\n"
+                               "SKIP_STEADY_STATE NO\n"
+                               "START_DATE 01/01/2020\n"
+                               "START_TIME 00:00:00\n"
+                               "REPORT_START_DATE 01/01/2020\n"
+                               "REPORT_START_TIME 00:00:00\n"
+                               "END_DATE 03/01/2020\n"
+                               "END_TIME 00:00:00\n"
+                               "SWEEP_START 01/01\n"
+                               "SWEEP_END 12/31\n"
+                               "DRY_DAYS 0\n"
+                               "REPORT_STEP 01:00:00\n"
+                               "WET_STEP 00:05:00\n"
+                               "DRY_STEP 01:00:00\n"
+                               "ROUTING_STEP 60\n"
+                               "RULE_STEP 00:00:00\n"
+                               "IGNORE_SNOWMELT YES\n"
+                               "IGNORE_QUALITY YES\n"
+                               "[EVAPORATION]\n"
+                               "CONSTANT 0.5\n"
+                               "DRY_ONLY NO\n"
+                               "[RAINGAGES]\n"
+                               "RG1 INTENSITY 1:00 1.0 TIMESERIES TS1\n"
+                               "[SUBCATCHMENTS]\n"
+                               "S1 RG1 J1 10 0 1000 0.5 0\n"
+                               "[SUBAREAS]\n"
+                               "S1 0.01 0.1 0.05 0.05 25 OUTLET\n"
+                               "[INFILTRATION]\n"
+                               "S1 3.0 0.5 4 7 0\n"
+                               "[AQUIFERS]\n"
+                               "A1 0.5 0.15 0.30 5.0 10 15 0.35 2.5 0.002 0 1.5 0.30\n"
+                               "[GROUNDWATER]\n"
+                               "S1 A1 J1 3 0.02 1.5 0 0 0 0 * * * *\n"
+                               "[JUNCTIONS]\n"
+                               "J1 0.5 10 0 0 0\n"
+                               "[OUTFALLS]\n"
+                               "O1 0 FREE NO\n"
+                               "[CONDUITS]\n"
+                               "C1 J1 O1 400 0.01 0 0 0\n"
+                               "[XSECTIONS]\n"
+                               "C1 CIRCULAR 1 0 0 0 1\n"
+                               "[TIMESERIES]\n"
+                               "TS1 01/01/2020 00:00 0.0\n"
+                               "TS1 03/01/2020 00:00 0.0\n"
+                               "[REPORT]\n"
+                               "INPUT NO\n"
+                               "CONTROLS NO\n"
+                               "SUBCATCHMENTS ALL\n"
+                               "NODES ALL\n"
+                               "LINKS ALL\n";
+
+/// The "Continuity Error (%)" line of the report's Groundwater Continuity block.
+double groundwaterContinuityErrorPercent(const std::string& rpt_path) {
+    std::ifstream in(rpt_path);
+    std::string line;
+    bool in_block = false;
+    while (std::getline(in, line)) {
+        if (line.find("Groundwater Continuity") != std::string::npos)
+            in_block = true;
+        if (in_block && line.find("Continuity Error") != std::string::npos) {
+            return std::stod(line.substr(line.find_last_of(' ') + 1));
+        }
+    }
+    return 1.0e9;
+}
+
+} // namespace
+
+TEST(GroundwaterLedgerTest, BooksTheFluxesTheStepIntegrated) {
+    // EPA SWMM 5.2.4 charged the groundwater ledger with the END-of-step
+    // evaporation and deep-loss rates and the trapezoid of the old and new
+    // lateral flow, not what the adaptive integration removed: this deck
+    // closed at 0.107 % with a 1 h dry step (0.008 % at 1 min). The ledger
+    // now books the integrals carried as passive ODE components.
+    const std::string inp = forcedOutPath("thin_aquifer_274.inp");
+    const std::string rpt = forcedOutPath("thin_aquifer_274.rpt");
+    std::ofstream(inp) << kThinAquiferDeck;
+
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_NE(e, nullptr);
+    ASSERT_EQ(swmm_engine_open(e, inp.c_str(), rpt.c_str(),
+                               forcedOutPath("thin_aquifer_274.out").c_str(), nullptr),
+              0)
+        << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_initialize(e), 0) << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_start(e, 1), 0) << swmm_get_last_error_msg(e);
+    double elapsed = 0.0;
+    int guard = 0;
+    do {
+        ASSERT_EQ(swmm_engine_step(e, &elapsed), 0) << swmm_get_last_error_msg(e);
+    } while (elapsed > 0.0 && ++guard < 100000);
+    ASSERT_EQ(swmm_engine_end(e), 0) << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_report(e), 0) << swmm_get_last_error_msg(e);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+
+    const double error_pct = groundwaterContinuityErrorPercent(rpt);
+    ASSERT_LT(std::fabs(error_pct), 1.0e8) << "no Groundwater Continuity block in " << rpt;
+    EXPECT_LT(std::fabs(error_pct), 0.02) << "groundwater continuity error " << error_pct << " %";
+}
 
 TEST(RunoffLedgerCascadeTest, RunOnIsNotBookedAsASystemOutput) {
     double rain_direct = -1.0, rain_cascade = -1.0;
@@ -1539,4 +1717,203 @@ TEST(ClosedStorageBandTest, SlotTankBetweenPipesConservesWater) {
         EXPECT_GT(led->flooding_acft, 1.2);
     }
     EXPECT_NEAR(r.v6.continuity_pct, r.legacy.continuity_pct, 0.05);
+}
+
+// ---------------------------------------------------------------------------
+// Issue #271 (SWMM5 Lean finding 6). The pump limiter capped each pump on its
+// own. At a storage wet well every pump could take the well's whole inflow plus
+// its stored volume; at a junction wet well the pump that would run the well dry
+// took the node's whole inflow. Two pumps on one well pumped out twice what came
+// in: -99.95 % routing continuity at a junction, -55.7 % at a storage unit, in
+// both engines; kinematic wave did the same at a storage unit (-100 %). A pump
+// now gets what the well still holds after the links before it, so the result
+// no longer depends on pump order.
+// ---------------------------------------------------------------------------
+namespace {
+
+// 0.05 m3/s flows from IN into wet well WW, a 5 m junction or a 10 m2 storage
+// unit. Always-on pumps run from WW to J_OUT, with TYPE4 curves flat in depth at
+// the flows in `pumps_cms`, listed in that order. Together they can move more
+// than the inflow, so the well runs dry and the limiter decides every step.
+// Kinematic wave allows a junction one outlet only, so it takes storage wells.
+std::string pumpWellDeck(bool storage, const std::vector<double>& pumps_cms, bool kinwave = false) {
+    std::ostringstream s;
+    s << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING " << (kinwave ? "KINWAVE" : "DYNWAVE")
+      << "\nSTART_DATE 01/01/2020\n"
+         "END_DATE 01/01/2020\nEND_TIME 06:00:00\nREPORT_STEP 00:05:00\nROUTING_STEP 5\n"
+         "VARIABLE_STEP 0\n\n[JUNCTIONS]\nIN     10  2\nJ_OUT  12  2\n";
+    if (!storage)
+        s << "WW     0   5\n";
+    s << "\n[OUTFALLS]\nOF  11  FREE\n\n";
+    if (storage)
+        s << "[STORAGE]\nWW  0  5  0  FUNCTIONAL  0  0  10\n\n";
+    s << "[CONDUITS]\nC1  IN     WW  100  0.013  0  0\nC2  J_OUT  OF  100  0.013  0  0\n\n"
+         "[PUMPS]\n";
+    for (std::size_t i = 1; i <= pumps_cms.size(); ++i)
+        s << "P" << i << "  WW  J_OUT  K" << i << "  ON  0  0\n";
+    s << "\n[XSECTIONS]\nC1  CIRCULAR  0.5  0  0  0\nC2  CIRCULAR  0.5  0  0  0\n\n"
+         "[INFLOWS]\nIN  FLOW  \"\"  FLOW  1.0  1.0  0.05\n\n[CURVES]\n";
+    for (std::size_t i = 1; i <= pumps_cms.size(); ++i)
+        s << "K" << i << "  Pump4  0  " << pumps_cms[i - 1] << "\nK" << i << "  5  "
+          << pumps_cms[i - 1] << "\n";
+    return s.str();
+}
+
+} // namespace
+
+TEST(PumpWetWellTest, PumpsSharingAWetWellPumpOnlyWhatComesIn) {
+    std::filesystem::create_directories("massbalance_out");
+    const struct {
+        const char* tag;
+        bool storage;
+        std::vector<double> pumps;
+    } cases[] = {
+        {"pumps271_junction_one", false, {0.08}},
+        {"pumps271_junction_two", false, {0.08, 0.08}},
+        {"pumps271_junction_three", false, {0.08, 0.08, 0.08}},
+        {"pumps271_junction_big_first", false, {0.08, 0.02}},
+        {"pumps271_junction_small_first", false, {0.02, 0.08}},
+        {"pumps271_storage_one", true, {0.08}},
+        {"pumps271_storage_two", true, {0.08, 0.08}},
+        {"pumps271_storage_three", true, {0.08, 0.08, 0.08}},
+        {"pumps271_storage_big_first", true, {0.08, 0.02}},
+        {"pumps271_storage_small_first", true, {0.02, 0.08}},
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.tag);
+        const std::string deck = std::string("massbalance_out/") + c.tag + ".inp";
+        std::ofstream(deck) << pumpWellDeck(c.storage, c.pumps);
+        const auto r = runBothEngines(deck, c.tag);
+        for (const auto* led : {&r.legacy, &r.v6}) {
+            SCOPED_TRACE(led == &r.legacy ? "legacy 5.3.0" : "6.0");
+            ASSERT_TRUE(led->found);
+            EXPECT_LT(std::fabs(led->continuity_pct), 1.0) << led->continuity_pct;
+        }
+        EXPECT_NEAR(r.v6.continuity_pct, r.legacy.continuity_pct, 0.05);
+    }
+}
+
+TEST(PumpWetWellTest, KinematicWaveStorageWellPumpsOnlyWhatComesIn) {
+    std::filesystem::create_directories("massbalance_out");
+    const struct {
+        const char* tag;
+        std::vector<double> pumps;
+    } cases[] = {
+        {"pumps271_kw_storage_one", {0.08}},
+        {"pumps271_kw_storage_two", {0.08, 0.08}},
+        {"pumps271_kw_storage_three", {0.08, 0.08, 0.08}},
+        {"pumps271_kw_storage_big_first", {0.08, 0.02}},
+        {"pumps271_kw_storage_small_first", {0.02, 0.08}},
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.tag);
+        const std::string deck = std::string("massbalance_out/") + c.tag + ".inp";
+        std::ofstream(deck) << pumpWellDeck(true, c.pumps, true);
+        const auto r = runBothEngines(deck, c.tag);
+        for (const auto* led : {&r.legacy, &r.v6}) {
+            SCOPED_TRACE(led == &r.legacy ? "legacy 5.3.0" : "6.0");
+            ASSERT_TRUE(led->found);
+            EXPECT_LT(std::fabs(led->continuity_pct), 1.0) << led->continuity_pct;
+        }
+        EXPECT_NEAR(r.v6.continuity_pct, r.legacy.continuity_pct, 0.05);
+    }
+}
+
+// Two isolated junctions that pond 1 cfs each for an hour (issue #239): J1 has MaxDepth 0, so no
+// link sets its full depth from a crown and it stays 0; J3 has MaxDepth 1. v6 computed J1's depth
+// but reported its volume as 0, so its pond left Final Stored Volume and read as a 50 % error.
+TEST(PondedJunctionVolumeTest, ZeroDepthJunctionKeepsItsPondInFinalStorage) {
+    std::filesystem::create_directories("massbalance_out");
+    const std::string inp = "massbalance_out/ponded_zero_depth.inp";
+    {
+        std::ofstream f(inp, std::ios::trunc);
+        f << "[OPTIONS]\nFLOW_UNITS CFS\nFLOW_ROUTING DYNWAVE\nALLOW_PONDING YES\n"
+             "START_DATE 01/01/2026\nSTART_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 01:00:00\n"
+             "REPORT_STEP 00:15:00\nROUTING_STEP 0:00:30\n\n"
+             "[JUNCTIONS]\nJ1 10 0 0 0 1000\nJ2 10 5 0 0 0\nJ3 10 1 0 0 1000\n\n"
+             "[OUTFALLS]\nO1 0 FREE\n\n"
+             "[CONDUITS]\nC1 J2 O1 100 0.013 0 0 0 0\n\n"
+             "[XSECTIONS]\nC1 CIRCULAR 1 0 0 0 1\n\n"
+             "[DWF]\nJ1 FLOW 1.0\nJ3 FLOW 1.0\n\n"
+             "[REPORT]\nINPUT NO\nCONTINUITY YES\n";
+    }
+    const auto r = runBothEngines(inp, "ponded_zero_depth");
+    for (const auto* led : {&r.legacy, &r.v6}) {
+        SCOPED_TRACE(led == &r.legacy ? "legacy 5.3.0" : "6.0");
+        ASSERT_TRUE(led->found);
+        EXPECT_LT(std::fabs(led->continuity_pct), 0.1) << led->continuity_pct;
+        EXPECT_NEAR(led->final_acft, 7200.0 / kAcreFt, 0.002); // both ponds, 2 x 3,600 ft3
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Steady Flow routing closes both ledgers without its conduits (benchmarks #11).
+// Legacy massbal_getStorage leaves link volume out of the final stored volume under SF, though
+// massbal_open counts it in the initial one; massbal_getStoredMass leaves link mass out of both
+// stored masses. 6.0 counted the conduits at the close, so their water read as lost: -2.765 %
+// against legacy's -0.179 % on benchmarks lew-chi-swmm5-2/control-rules-test.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct QualityLedger {
+    double final_mass = 0.0, continuity_pct = 0.0;
+    bool found = false;
+};
+
+// The Quality Routing Continuity table of a report whose deck has one pollutant.
+QualityLedger readQualityLedger(const std::string& rpt_path) {
+    QualityLedger r;
+    std::ifstream in(rpt_path);
+    std::string line;
+    auto last_number = [](const std::string& l) { return std::stod(l.substr(l.rfind(' ') + 1)); };
+    while (std::getline(in, line)) {
+        if (line.find("Quality Routing Continuity") != std::string::npos)
+            r.found = true;
+        else if (!r.found)
+            continue;
+        else if (line.find("Final Stored Mass") != std::string::npos)
+            r.final_mass = last_number(line);
+        else if (line.find("Continuity Error (%)") != std::string::npos) {
+            r.continuity_pct = last_number(line);
+            break;
+        }
+    }
+    return r;
+}
+
+} // namespace
+
+// 20 cfs at 100 mg/L through two 5,000 ft, 4 ft pipes (about 0.99 ac-ft and 268 lbs of conduit
+// contents at the close) for 3 h (4.96 ac-ft in).
+TEST(SteadyFlowLedgerTest, ConduitsAreNotInTheFinalStorage) {
+    std::filesystem::create_directories("massbalance_out");
+    const std::string inp = "massbalance_out/steady_final_storage.inp";
+    std::ofstream(inp, std::ios::trunc)
+        << "[OPTIONS]\nFLOW_UNITS CFS\nFLOW_ROUTING STEADY\n"
+           "START_DATE 01/01/2026\nSTART_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 03:00:00\n"
+           "REPORT_STEP 00:15:00\nROUTING_STEP 0:00:30\n\n"
+           "[JUNCTIONS]\nJ1 100 6\nJ2 90 6\n\n[OUTFALLS]\nO1 80 FREE\n\n"
+           "[CONDUITS]\nC1 J1 J2 5000 0.013 0 0\nC2 J2 O1 5000 0.013 0 0\n\n"
+           "[XSECTIONS]\nC1 CIRCULAR 4 0 0 0\nC2 CIRCULAR 4 0 0 0\n\n"
+           "[POLLUTANTS]\nTSS MG/L 0 0 0 0\n\n"
+           "[INFLOWS]\nJ1 FLOW \"\" FLOW 1.0 1.0 20\nJ1 TSS \"\" CONCEN 1.0 1.0 100\n\n"
+           "[REPORT]\nINPUT NO\nCONTINUITY YES\n";
+    const auto r = runBothEngines(inp, "steady_final_storage");
+    const auto ql = readQualityLedger("massbalance_out/steady_final_storage.legacy.rpt");
+    const auto qv = readQualityLedger("massbalance_out/steady_final_storage.rpt");
+    ASSERT_TRUE(r.legacy.found && r.v6.found && ql.found && qv.found);
+    for (const auto* led : {&r.legacy, &r.v6}) {
+        SCOPED_TRACE(led == &r.legacy ? "legacy 5.3.0" : "6.0");
+        EXPECT_LT(led->final_acft, 0.01) << led->final_acft;
+        EXPECT_LT(std::fabs(led->continuity_pct), 0.1) << led->continuity_pct;
+    }
+    // The quality ledger reads 0.556 % in legacy here (1345.587 lbs in, 1338.101 out); the bar is
+    // that 6.0 reads the same, where 268 lbs of conduit mass at the close would read about 20 %.
+    for (const auto* led : {&ql, &qv}) {
+        SCOPED_TRACE(led == &ql ? "legacy 5.3.0" : "6.0");
+        EXPECT_LT(led->final_mass, 1.0) << led->final_mass;
+        EXPECT_LT(std::fabs(led->continuity_pct), 1.0) << led->continuity_pct;
+    }
+    EXPECT_NEAR(r.v6.continuity_pct, r.legacy.continuity_pct, 0.01);
+    EXPECT_NEAR(qv.continuity_pct, ql.continuity_pct, 0.01);
 }

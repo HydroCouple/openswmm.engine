@@ -202,20 +202,30 @@ struct ClimateState {
  * result to internal units as needed. */
 double hargreaves(double latitude, int day_of_year, double t_avg, double t_range);
 
+/** @brief Add a day's temperatures to the Hargreaves moving average, as legacy's
+ * updateTempMoveAve does once a day (climate.c): the mean (tmin + tmax) / 2 and the
+ * range |tmax - tmin|, in F after the monthly adjustment.
+ * @param[in,out] state Climate state whose temp_ma receives one daily sample.
+ * @param tmin The day's minimum temperature (F).
+ * @param tmax The day's maximum temperature (F).
+ * Call once per day, on the day's first climate step, before updateDailyClimate. */
+void pushDailyTemperature(ClimateState& state, double tmin, double tmax);
+
 /** @brief Update scalar evaporation and snow-related atmospheric coefficients.
  * @param[in,out] state Initialized climate state with effective temperature/range
  * already resolved in F, finite site latitude/elevation (feet), compatible moving
  * history, positive evaprate_ucf and monthly project evaporation inputs. CONSTANT/
- * MONTHLY recompute native ft/s, TEMPERATURE pushes one history sample and computes
- * Hargreaves; TIMESERIES/PAN rates are retained for external resolution. Adds monthly
- * adjust_evap only for the first three modes. Updates saturation pressure ea and
- * elevation-based psychrometric gamma. Temperature/wind and source clocks are not
- * resolved or adjusted by this routine.
+ * MONTHLY recompute native ft/s, TEMPERATURE computes Hargreaves from the moving
+ * average of daily temperatures (pushDailyTemperature), so the rate holds through the
+ * day as legacy's does; TIMESERIES/PAN rates are retained for external resolution.
+ * Adds monthly adjust_evap only for the first three modes. Updates saturation pressure
+ * ea and elevation-based psychrometric gamma. Temperature/wind and source clocks are
+ * not resolved or adjusted by this routine.
  * @param day_of_year Valid ordinal [1,366] used by temperature-derived ET.
  * @param month Zero-based [0,11], unchecked monthly array index.
- * Call once per desired daily sample for TEMPERATURE to avoid duplicate history;
- * negative adjusted evaporation is not clamped and numeric failure has no status.
- * Caller serializes state mutation; no rollback is supplied. */
+ * Safe to call every climate step; negative adjusted evaporation is not clamped and
+ * numeric failure has no status. Caller serializes state mutation; no rollback is
+ * supplied. */
 void updateDailyClimate(ClimateState& state, int day_of_year, int month);
 
 /** @brief Derive daily sinusoidal temperature timing from latitude and season.

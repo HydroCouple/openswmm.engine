@@ -126,10 +126,13 @@ double getPondedArea(const NodeData& nodes, int idx, double depth, TableData* ta
  * @param[in] nodes Initialized node arrays; all accessed arrays must contain idx.
  * @param[in] idx Valid nonnegative global node index, unchecked.
  * @param[in] q Proposed flow in ft3/s; negative input is returned as zero.
+ * @param[in] drawn Flow in ft3/s already leaving the node this step (issue #271: outlets that
+ *     share a node draw on it first come, first served).
  * @param[in] dt Positive timestep in seconds when rpt_full_volume is positive; unchecked.
- * @return max(0,min(q,inflow+old_volume/dt)) for positive rpt_full_volume, otherwise max(0,q).
+ * @return max(0,min(q,inflow-drawn+old_volume/dt)) for positive rpt_full_volume, otherwise
+ *     max(0,q).
  */
-double getMaxOutflow(const NodeData& nodes, int idx, double q, double dt);
+double getMaxOutflow(const NodeData& nodes, int idx, double q, double drawn, double dt);
 
 /**
  * @brief Convert excess node water volume into a timestep overflow rate.

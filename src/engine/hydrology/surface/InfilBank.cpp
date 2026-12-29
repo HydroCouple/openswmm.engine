@@ -15,6 +15,7 @@
 #include "../../core/SimulationContext.hpp"
 #include "../../core/DateTime.hpp"
 #include "../../core/UnitConversion.hpp"
+#include "../InfiltrationKernels.hpp"
 #include <algorithm>
 
 namespace openswmm::surface {
@@ -135,17 +136,8 @@ double InfilBank::evaluate(int i, double precip, double runon, double depth, dou
     switch (im) {
     case InfilModel::HORTON:
     case InfilModel::MOD_HORTON: {
-        auto& hs = horton_[ui];
-        double save_f0 = hs.f0, save_fmin = hs.fmin, save_regen = hs.regen;
-        hs.f0 *= factors.infiltration;
-        hs.fmin *= factors.infiltration;
-        hs.regen *= factors.recovery;
-        infil = (im == InfilModel::HORTON)
-                    ? infil::horton_getInfil(hs, precip + runon, depth, dt)
-                    : infil::modHorton_getInfil(hs, precip + runon, depth, dt);
-        hs.f0 = save_f0;
-        hs.fmin = save_fmin;
-        hs.regen = save_regen;
+        infil = infil::kernel::hortonStep(horton_[ui], im == InfilModel::MOD_HORTON, precip, runon,
+                                          depth, dt, factors.infiltration, factors.recovery);
         break;
     }
     case InfilModel::GREEN_AMPT:
@@ -263,6 +255,81 @@ void InfilBank::unpack(int i, int model, const double state[6]) noexcept {
     }
     case InfilModel::CONSTANT:
         break; // 2D-only, stateless — nothing to restore
+    }
+}
+
+void InfilBank::exportHistory(InfiltrationHistory& out) const {
+    const std::size_t n = methods_.size();
+    out = InfiltrationHistory{};
+    out.n = static_cast<int>(n);
+    out.method.assign(n, -1);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (owners_[i] == Owner::EXTERNAL)
+            continue;
+        out.method[i] = static_cast<int>(methods_[i]);
+        int slots = 0;
+        switch (methods_[i]) {
+        case InfilModel::HORTON:
+        case InfilModel::MOD_HORTON:
+            slots = 3;
+            break;
+        case InfilModel::GREEN_AMPT:
+        case InfilModel::MOD_GREEN_AMPT:
+            slots = 5;
+            break;
+        case InfilModel::CURVE_NUM:
+            slots = 6;
+            break;
+        case InfilModel::CONSTANT:
+            break;
+        }
+        out.slots = std::max(out.slots, slots);
+    }
+    const auto rows = static_cast<std::size_t>(out.slots);
+    out.params.assign(InfiltrationHistory::kParams * n, 0.0);
+    out.state.assign(rows * n, 0.0);
+    out.cumulative = cumulative_;
+    out.saved.assign((rows + 1) * n, 0.0);
+    out.saved_valid.assign(n, 0);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (out.method[i] < 0)
+            continue;
+        double p[InfiltrationHistory::kParams] = {0.0, 0.0, 0.0, 0.0, 0.0};
+        switch (methods_[i]) {
+        case InfilModel::HORTON:
+        case InfilModel::MOD_HORTON: {
+            const auto& h = horton_[i];
+            p[0] = h.f0, p[1] = h.fmin, p[2] = h.decay, p[3] = h.regen, p[4] = h.Fmax;
+            break;
+        }
+        case InfilModel::GREEN_AMPT:
+        case InfilModel::MOD_GREEN_AMPT: {
+            const auto& g = grnampt_[i];
+            p[0] = g.S, p[1] = g.Ks, p[2] = g.IMDmax, p[3] = g.Lu;
+            break;
+        }
+        case InfilModel::CURVE_NUM: {
+            const auto& c = curvenum_[i];
+            p[0] = c.Smax, p[1] = c.regen, p[2] = c.Tmax;
+            break;
+        }
+        case InfilModel::CONSTANT:
+            p[0] = constant_[i];
+            break;
+        }
+        for (std::size_t r = 0; r < InfiltrationHistory::kParams; ++r)
+            out.params[r * n + i] = p[r];
+        int model = 0;
+        double state[6];
+        pack(static_cast<int>(i), model, state);
+        for (std::size_t r = 0; r < rows; ++r)
+            out.state[r * n + i] = state[r];
+        if (hasSnapshot(static_cast<int>(i))) {
+            out.saved_valid[i] = 1;
+            for (std::size_t r = 0; r < rows; ++r)
+                out.saved[r * n + i] = saved_[7 * i + r];
+            out.saved[rows * n + i] = saved_[7 * i + 6];
+        }
     }
 }
 

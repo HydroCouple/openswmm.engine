@@ -14,6 +14,7 @@
 #include "2d/solver/InertialEdges.hpp"
 #include "2d/subsurface/SubsurfaceSolver.hpp"
 #include "2d/subsurface/SigmaColumn.hpp"
+#include "2d/subsurface/SigmaMoving.hpp"
 #include "2d/data/SurfaceStateData.hpp"
 #include "2d/data/SolverOptions2D.hpp"
 #include <cmath>
@@ -816,13 +817,15 @@ TEST(SigmaImplicitColumn, MovingColumnsConserveWaterAndBalanceTheirReceipts) {
                 st.q0_min = trial % 3 == 1 ? 0. : (trial % 3 == 2 ? -1e-7 : -1e300);
                 st.layer_inflow = &contacts;
                 st.capillary = true;
+                st.layers = trial % 4 == 3 ? 1.6 : 1.; // equal and graded layers
+                const std::vector<double> share = sigma::grid(m, st.layers).d;
                 sigma::ColumnTransfers r;
                 st.transfers = &r;
                 const auto before = theta;
                 sigma::advanceColumn(p, theta.data(), m, 1, st);
-                const double dz0 = st.L_old / m, dz1 = st.L_new / m;
                 double old_water = 0, new_water = 0, contact = 0;
                 for (int j = 0; j < m; ++j) {
+                    const double dz0 = st.L_old * share[j], dz1 = st.L_new * share[j];
                     old_water += before[j] * dz0;
                     new_water += dz1 > 0 ? theta[j] * dz1 : 0;
                     contact += contacts[j];
@@ -864,6 +867,43 @@ TEST(SigmaImplicitColumn, MovingColumnsConserveWaterAndBalanceTheirReceipts) {
 // top. With a table face that could only pass water down (GW_ET without capillary rise) the
 // column could not be wetted from below, the water balance had no slope, and the settlement put
 // the table a fringe higher (0.28 m in one firing on the mixed clock fixture).
+TEST(SigmaImplicitColumn, GradedLayersFollowAMovingTableToSecondOrder) {
+    // Nothing flows (Ks is nil), so the water at each elevation stays where it is while the table
+    // and the layers move 0.1 mm. Handing the donor layer's mean across the moving faces instead of
+    // the content at the face halves this error per doubling of the layers, not quarters it, and
+    // lowered a drained table 5 to 27 % too far with 16 layers.
+    soil::Params p;
+    p.Ks = 1e-20;
+    for (double shift : {1e-4, -1e-4}) {
+        const auto error = [&](int m) {
+            sigma::ColumnStep st;
+            st.L_old = 2.;
+            st.L_new = 2. + shift;
+            st.dt = 60.;
+            st.capillary = true;
+            st.layers = sigma::layerGrowth(m, .16 / m);
+            const auto g = sigma::grid(m, st.layers);
+            EXPECT_FALSE(g.equal);
+            const auto mean = [&](double L, int j) { // of the resting profile, over layer j
+                double sum = 0;
+                for (int k = 0; k < 200; ++k)
+                    sum += soil::waterContent(p, 2. - L * (g.e[j] + g.d[j] * (k + .5) / 200));
+                return sum / 200;
+            };
+            std::vector<double> theta(m);
+            for (int j = 0; j < m; ++j)
+                theta[j] = mean(2., j);
+            sigma::advanceColumn(p, theta.data(), m, 1, st);
+            double sum = 0;
+            for (int j = 0; j + 1 < m; ++j) // the last layer takes the table's own handover
+                sum += std::abs(theta[j] - mean(st.L_new, j)) * g.d[j];
+            return sum;
+        };
+        const double coarse = error(32), fine = error(64);
+        EXPECT_LT(fine, coarse / 3) << shift << ": " << coarse << " -> " << fine;
+    }
+}
+
 TEST(SigmaImplicitColumn, FringeColumnGainingTableWaterRisesByItsYieldUnderEveryEtMode) {
     for (const char* et : {"NONE", "BOUNDARY_ET", "CAPILLARY_RISE", "BOTH"}) {
         SCOPED_TRACE(et);
@@ -887,6 +927,268 @@ TEST(SigmaImplicitColumn, FringeColumnGainingTableWaterRisesByItsYieldUnderEvery
         EXPECT_GT(s.led_source_in, 0);
     }
 }
+// SIGMA_LAYERS MOVING, one column over a table 2 m down in 5 m of soil.
+struct MovingColumn {
+    soil::Params p;
+    double zs = 5., L = 2.;
+    std::vector<double> theta, edge, slope;
+    MovingColumn(const soil::Params& law, int m) : p(law), theta(m), edge(m), slope(m) {
+        sigma::seedMoving(p, theta.data(), edge.data(), slope.data(), m, L);
+    }
+    double water() const {
+        sigma::Layers layers;
+        layers.edge = edge.data();
+        layers.stride = 1;
+        return sigma::columnStorage(theta.data(), static_cast<int>(theta.size()), 1, L, layers) +
+               p.theta_s * (zs - L);
+    }
+    // One update; `external` metres of water reach the table from elsewhere. Checks the balance.
+    sigma::ColumnStep advance(double dt, double rain, double external, double pond = 0.) {
+        const double before = water();
+        double table = 0., deep = 0.;
+        sigma::ColumnStep st;
+        st.L_old = L;
+        st.dt = dt;
+        st.q_in = rain;
+        st.pond = pond;
+        EXPECT_TRUE(sigma::advanceMoving(p, theta.data(), edge.data(), slope.data(),
+                                         static_cast<int>(theta.size()), zs, external, deep, st,
+                                         table));
+        L = zs - table;
+        EXPECT_NEAR(water() - before, st.f_top * dt + external, 1e-13 * before);
+        return st;
+    }
+};
+soil::Params bellingeSoil() {
+    soil::Params p;
+    p.law = SoilChar::VAN_GENUCHTEN;
+    p.Ks = 2.6 / 3.6e6;
+    p.theta_s = .41;
+    p.theta_r = .095;
+    p.alpha = 1.9;
+    p.vg_n = 1.31;
+    return p;
+}
+
+TEST(SigmaMovingColumn, HydrostaticColumnStaysAtRestForEveryLaw) {
+    for (const SoilChar law :
+         {SoilChar::GARDNER, SoilChar::RUSSO, SoilChar::BROOKS_COREY, SoilChar::VAN_GENUCHTEN}) {
+        auto p = bellingeSoil();
+        p.law = law;
+        p.psi_b = .2;
+        p.lambda = .5;
+        MovingColumn c(p, 8);
+        for (int k = 0; k < 200; ++k)
+            c.advance(300., 0., 0.);
+        EXPECT_NEAR(c.L, 2., .01) << static_cast<int>(law);
+        const auto edge = c.edge;
+        c.advance(300., 0., 0.);
+        for (std::size_t j = 0; j < edge.size(); ++j)
+            EXPECT_NEAR(c.edge[j], edge[j], .01) << static_cast<int>(law) << " layer " << j;
+    }
+}
+
+TEST(SigmaMovingColumn, WaterReachingTheTableUnderAThickBottomLayerMovesItByItsYield) {
+    // Rain draws the layers to the ground and leaves a bottom layer of decimetres. A little water
+    // from the side must then raise the table a little, not by what carries it through that layer.
+    MovingColumn c(bellingeSoil(), 8);
+    for (int k = 0; k < 60; ++k)
+        c.advance(60., 3. / 3.6e6, 0.);
+    ASSERT_GT(1. - c.edge[6], .15);
+    const double L = c.L;
+    c.advance(80., 0., 7e-6);
+    EXPECT_LT(c.L, L);
+    EXPECT_NEAR(c.L, L, .01);
+}
+
+TEST(SigmaMovingColumn, ABurstOfRainEntersInLongUpdatesAsInShortOnes) {
+    // 5.2 mm in 34 minutes, more than the soil takes. A solve that did not converge under the
+    // pond once counted as a full soil and let nothing in.
+    for (const int m : {8, 16, 32}) {
+        const auto taken = [&](int updates) {
+            MovingColumn c(bellingeSoil(), m);
+            const double before = c.water();
+            double pond = 0.;
+            for (int k = 0; k < updates; ++k) {
+                const double dt = 2040. / updates;
+                pond += c.advance(dt, 5.2e-3 / 2040., 0., pond).rejected * dt;
+            }
+            return c.water() - before;
+        };
+        const double fine = taken(340);
+        for (const int updates : {1, 2, 3, 5, 34})
+            EXPECT_NEAR(taken(updates), fine, .1 * fine) << m << " layers, " << updates;
+    }
+}
+
+TEST(SigmaMovingColumn, WaterStandingOnTheGroundDoesNotGatherTheLayersThere) {
+    // Short updates offer little of the water that stands on the ground. Placing the layers for all
+    // of it left none for the wetting front, and the soil took in too much.
+    const auto taken = [](int m) {
+        MovingColumn c(bellingeSoil(), m);
+        for (int k = 0; k < 90; ++k)
+            c.advance(20., .4e-3 / 3600., 0.);
+        const double before = c.water();
+        for (int k = 0; k < 360; ++k)
+            c.advance(10., 2.5e-6, 0., 5e-3); // 0.025 mm of a 5 mm pond
+        return c.water() - before;
+    };
+    const double fine = taken(64);
+    EXPECT_NEAR(taken(8), fine, .03 * fine);
+}
+
+TEST(SigmaMovingColumn, LayersReachTheGroundWithinTheUpdateThatBringsTheRain) {
+    // A column of the Bellinge model before a burst: dry weather has left its layers a centimetre
+    // thick 1.5 m down and 22 cm at the ground. Stopping them on the way let in a third of this.
+    MovingColumn c(bellingeSoil(), 16);
+    c.L = 2.;
+    c.theta = {.29846, .30803, .32554, .34487, .3558,  .36042, .36338, .36563,
+               .36754, .37026, .37415, .37833, .38535, .39625, .4046,  .40868};
+    c.edge = {.10782, .30805, .54917, .67417, .71393, .73624, .75182, .76406,
+              .77494, .79616, .81911, .84188, .89212, .95036, .97676, 1.};
+    c.slope.assign(16, 1.);
+    const double before = c.water();
+    c.advance(2040., 5.6e-3 / 2040., 0.);
+    EXPECT_LT(c.edge[0] * c.L, .05);
+    EXPECT_NEAR(c.water() - before, 4.2e-3, .4e-3); // 340 updates of 6 s: 4.2 mm
+}
+
+TEST(SigmaMovingColumn, RainAfterADryTimeEntersInOneLongUpdateAsInManyShortOnes) {
+    // Dry weather leaves a top layer of decimetres. When the rain starts depends on the clock, so
+    // one update over all of it must take in what many short ones do.
+    const auto taken = [](int updates) {
+        MovingColumn c(bellingeSoil(), 8);
+        for (int k = 0; k < 8; ++k)
+            c.advance(2048., 0., 0.);
+        EXPECT_GT(c.edge[0] * c.L, .3);
+        double in = 0., pond = 0.;
+        for (int k = 0; k < updates; ++k) {
+            const double dt = 2048. / updates;
+            const auto st = c.advance(dt, 7e-3 / 2048., 0., pond);
+            in += st.f_top * dt;
+            pond += st.rejected * dt;
+        }
+        return in;
+    };
+    const double fine = taken(256);
+    for (const int updates : {1, 2, 4, 16})
+        EXPECT_NEAR(taken(updates), fine, .06 * fine) << updates;
+}
+
+TEST(SigmaMovingColumn, ATableThatGoesDownAndUpAgainCarriesNoWaterDown) {
+    // 0.1 mm taken from the table and given back moves it by about 10 cm, across several of its
+    // thin layers. However many there are, it comes back to where it was.
+    for (const int m : {8, 16, 32}) {
+        MovingColumn c(bellingeSoil(), m);
+        for (int k = 0; k < 200; ++k)
+            c.advance(300., 0., k % 2 ? 1e-4 : -1e-4);
+        EXPECT_NEAR(c.L, 2., .05) << m << " layers";
+    }
+}
+
+TEST(SigmaMovingColumn, ATableDrawnFastAtAManholeFallsAsFineRichardsSays) {
+    // No rain and a pipe under the table that draws Ks (table - pipe) / 2.5 m, held over each
+    // update: the table falls more than a metre on millimetres of water. A fixed-grid Richards
+    // solver gives the table and the water drained after 4 h.
+    struct Pipe {
+        double height, table, drained;
+    };
+    for (const Pipe& pipe : {Pipe{.624, 1.675, 5.31e-3}, Pipe{1.5, 2.330, 4.19e-3}})
+        for (const int m : {8, 16})
+            for (const double dt : {512., 128., 32., 8.}) {
+                MovingColumn c(bellingeSoil(), m);
+                double drained = 0.;
+                for (double t = 0.; t < 14400. - 1e-6 && !HasFatalFailure(); t += dt) {
+                    const double h = std::min(dt, 14400. - t);
+                    const double out = c.p.Ks * std::max(0., c.zs - c.L - pipe.height) / 2.5 * h;
+                    c.advance(h, 0., -out);
+                    drained += out;
+                }
+                EXPECT_NEAR(c.zs - c.L, pipe.table, .07) << m << " layers, " << dt << " s";
+                EXPECT_NEAR(drained, pipe.drained, .11 * pipe.drained)
+                    << m << " layers, " << dt << " s";
+            }
+}
+
+TEST(SigmaMovingColumn, ALongPieceKeepsADrainingTableMoving) {
+    // A column ten minutes into a deep loss of 4 mm/h, its lower layers full. Solved in one piece
+    // of 300 s, the table once fell by 3 cm where shorter pieces give 14 to 22 cm.
+    const soil::Params p = bellingeSoil();
+    constexpr double zs = 5., length = 2.286951820901142, dt = 300.;
+    const auto fall = [&](int parts) {
+        std::vector<double> theta{0.3076581603839476,  0.3481126140471872, 0.3894821349716257,
+                                  0.4005161381726577,  0.4069849891329389, 0.4098326704828455,
+                                  0.40998897999041534, 0.40997962291510714},
+            edge{0.34329327330158893, 0.7447454168440628, 0.810466899286256,  0.8489819235364572,
+                 0.8877764462839027,  0.9256885761446667, 0.9583961767680813, 1.0},
+            slope{0.9996935704175417,
+                  0.9976433574546111,
+                  0.9842925306274211,
+                  0.899160025288322,
+                  0.7532872544385131,
+                  0.3623331714537236,
+                  0.05,
+                  0.05};
+        double table = zs - length;
+        for (int k = 0; k < parts; ++k) {
+            sigma::ColumnStep st;
+            st.L_old = zs - table;
+            st.dt = dt / parts;
+            double deep = 4e-3 / 3600. * table / zs;
+            EXPECT_TRUE(sigma::advanceMoving(p, theta.data(), edge.data(), slope.data(), 8, zs, 0.,
+                                             deep, st, table));
+        }
+        return zs - length - table;
+    };
+    const double once = fall(1), fine = fall(30);
+    EXPECT_GT(once, .12);
+    EXPECT_NEAR(once, fine, .06);
+}
+
+TEST(SigmaMovingColumn, ALittlePipeWaterDoesNotLiftTheTableAcrossAThickLayer) {
+    // A column over a manhole that has been draining it and turns round: 0.19 mm come in below
+    // in five minutes while a pond infiltrates. The soil above the table needs about that much to
+    // fill 5 cm; the table once went up by 0.36 m, as if the rise took no water.
+    const soil::Params p = bellingeSoil();
+    constexpr double zs = 5., length = 2.2906343431099305, dt = 293.887;
+    const auto rise = [&](int parts) {
+        std::vector<double> theta{.40992553745186827, .39409100449215478, .37268599542838193,
+                                  .35023215514289507, .3117807291496843,  .30282835015056819,
+                                  .32186304018929074, .3713692463675054},
+            edge{.019652689478410375, .026642986566883336, .030289136507398898, .033950333507314835,
+                 .047734736248301275, .12210653772961283,  .4397664607564547,   1.},
+            slope{1., 1., 1., 1., 1., .47451289551941417, .90767886330005798, .80537251562635315};
+        const auto water = [&](double L) {
+            double sum = p.theta_s * (zs - L), above = 0.;
+            for (int j = 0; j < 8; ++j)
+                sum += theta[j] * (edge[j] - std::exchange(above, edge[j])) * L;
+            return sum;
+        };
+        const double before = water(length);
+        double L = length, table = zs - L, in = 0.;
+        for (int k = 0; k < parts; ++k) {
+            sigma::ColumnStep st;
+            st.L_old = L;
+            st.dt = dt / parts;
+            st.q_in = 1.6736136523303368e-06;
+            st.pond = .0078394844498125924;
+            st.table_pull = 3.1135119715632352e-07;
+            st.table_ref = 2.7109888556783268;
+            double deep = 0.;
+            EXPECT_TRUE(sigma::advanceMoving(p, theta.data(), edge.data(), slope.data(), 8, zs,
+                                             .00018587182955643271 / parts, deep, st, table));
+            L = zs - table;
+            in += st.external + st.f_top * st.dt;
+        }
+        EXPECT_NEAR(water(L) - before, in, 1e-9);
+        return length - L;
+    };
+    const double once = rise(1), fine = rise(30);
+    EXPECT_GT(once, 0.);
+    EXPECT_LT(once, .06);
+    EXPECT_NEAR(once, fine, .04);
+}
+
 TEST(SigmaLayerTransport, ReusedWorkspaceRetainsFreshPartialOutputsAfterRefusal) {
     LayerTransportScratch scratch;
     const auto same = [](const LayerTransportResult& a, const LayerTransportResult& b) {

@@ -406,6 +406,60 @@ TEST_F(ControlsParityTest, FailedAndStopsBeforeLaterOrCanStartPump) {
     EXPECT_DOUBLE_EQ(ctx.links.target_setting[0], 0.0);
 }
 
+// A model hands its rules over one parseRuleText() call each; the premise index is built once,
+// by the next evaluate().
+TEST_F(ControlsParityTest, RulesAppendedOneAtATimeAreAllEvaluated) {
+    ctx.nodes.depth[0] = 2.0;
+    ctx.nodes.depth[1] = 1.0;
+    ControlEngine eng;
+    ASSERT_EQ(eng.parseRuleText("RULE R1\nIF NODE J1 DEPTH > 1\nTHEN PUMP P1 SETTING = 0.5\n", ctx),
+              1);
+    ASSERT_EQ(eng.parseRuleText("RULE R2\nIF LINK P1 SETTING > 0\nAND NODE J2 DEPTH > 5\n"
+                                "THEN PUMP P1 SETTING = 0.25\nELSE CONDUIT C1 STATUS = CLOSED\n"
+                                "PRIORITY 2\n",
+                                ctx),
+              1);
+    ctx.links.setting[1] = ctx.links.target_setting[1] = 1.0;
+    eng.evaluate(ctx, ctx.current_date, 60.0);
+    EXPECT_DOUBLE_EQ(ctx.links.target_setting[0], 0.5);
+    EXPECT_DOUBLE_EQ(ctx.links.target_setting[1], 0.0);
+    ASSERT_EQ(eng.rules().size(), 2u);
+    EXPECT_EQ(eng.rules()[0].then_actions[0].rule_idx, 0);
+    EXPECT_EQ(eng.rules()[1].then_actions[0].rule_idx, 1);
+    EXPECT_EQ(eng.rules()[1].else_actions[0].rule_idx, 1);
+
+    // A rule added to a running model takes effect at the next evaluation.
+    ASSERT_EQ(eng.parseRuleText("RULE R3\nIF NODE J2 DEPTH < 5\nTHEN PUMP P1 SETTING = 0.75\n"
+                                "PRIORITY 3\n",
+                                ctx),
+              1);
+    eng.evaluate(ctx, ctx.current_date, 60.0);
+    EXPECT_DOUBLE_EQ(ctx.links.target_setting[0], 0.75);
+
+    // Cleared rules leave nothing behind.
+    eng.clearRules();
+    ctx.links.target_setting[0] = 1.0;
+    eng.evaluate(ctx, ctx.current_date, 60.0);
+    EXPECT_DOUBLE_EQ(ctx.links.target_setting[0], 1.0);
+}
+
+// A rejected append keeps the rules completed before the bad line; evaluating them must not read
+// past an index built for fewer rules.
+TEST_F(ControlsParityTest, RulesBeforeARejectedLineAreEvaluated) {
+    ctx.nodes.depth[0] = 2.0;
+    ControlEngine eng;
+    ASSERT_EQ(eng.parseRuleText("RULE R1\nIF NODE J1 DEPTH > 9\nTHEN PUMP P1 SETTING = 0.5\n", ctx),
+              1);
+    eng.evaluate(ctx, ctx.current_date, 60.0);
+    ASSERT_EQ(eng.parseRuleText("RULE R2\nIF NODE J1 DEPTH > 1\nTHEN PUMP P1 SETTING = 0.25\n"
+                                "RULE R3\nIF NODE Missing DEPTH > 1\n",
+                                ctx),
+              -1);
+    ASSERT_EQ(eng.rules().size(), 2u);
+    eng.evaluate(ctx, ctx.current_date, 60.0);
+    EXPECT_DOUBLE_EQ(ctx.links.target_setting[0], 0.25);
+}
+
 // ============================================================================
 // P0-C05 — expression-vs-direct premises reduce in declaration order
 // ============================================================================
@@ -566,4 +620,120 @@ TEST_F(ControlsParityTest, MalformedRuleReturnsError) {
                        "IF NODE NotARealNode DEPTH > 1\n"
                        "THEN PUMP P1 STATUS = OFF\n";
     EXPECT_LT(eng.parseRuleText(rule, ctx), 0);
+}
+
+// ============================================================================
+// #278 (SWMM 5 Lean finding 24) — CLOCKTIME equality wraps round midnight
+// ============================================================================
+
+// The time of day lives on a circle. With a 7 s step the half-step window of
+// CLOCKTIME = 00:00:00 is [-3.5 s, 3.5 s); the evaluation at 23:59:58 lies in
+// its pre-midnight half and must fire, the one at 00:00:05 must not. Legacy
+// 5.2.4 never wrapped the window, so neither fired and the rule missed the day.
+TEST_F(ControlsParityTest, ClockTimeEqualityWindowWrapsRoundMidnight) {
+    ControlEngine eng;
+    const char* rule = "RULE Midnight\n"
+                       "IF SIMULATION CLOCKTIME = 00:00:00\n"
+                       "THEN PUMP P1 STATUS = OFF\n"
+                       "ELSE PUMP P1 STATUS = ON\n";
+    ASSERT_EQ(eng.parseRuleText(rule, ctx), 1);
+
+    ctx.current_date = ctx.options.start_date + openswmm::datetime::encodeTime(23, 59, 58);
+    eng.evaluate(ctx, ctx.current_date, 7.0);
+    EXPECT_DOUBLE_EQ(ctx.links.target_setting[0], 0.0);
+
+    ctx.current_date = ctx.options.start_date + 1.0 + openswmm::datetime::encodeTime(0, 0, 5);
+    eng.evaluate(ctx, ctx.current_date, 7.0);
+    EXPECT_DOUBLE_EQ(ctx.links.target_setting[0], 1.0);
+}
+
+// <> is the window's complement, on the circle too.
+TEST_F(ControlsParityTest, ClockTimeInequalityIsTheWrappedComplement) {
+    ControlEngine eng;
+    const char* rule = "RULE NotMidnight\n"
+                       "IF SIMULATION CLOCKTIME <> 00:00:00\n"
+                       "THEN PUMP P1 STATUS = ON\n"
+                       "ELSE PUMP P1 STATUS = OFF\n";
+    ASSERT_EQ(eng.parseRuleText(rule, ctx), 1);
+
+    // 23:59:58 is inside the wrapped window: the premise is false.
+    ctx.current_date = ctx.options.start_date + openswmm::datetime::encodeTime(23, 59, 58);
+    eng.evaluate(ctx, ctx.current_date, 7.0);
+    EXPECT_DOUBLE_EQ(ctx.links.target_setting[0], 0.0);
+
+    ctx.current_date = ctx.options.start_date + openswmm::datetime::encodeTime(23, 59, 50);
+    eng.evaluate(ctx, ctx.current_date, 7.0);
+    EXPECT_DOUBLE_EQ(ctx.links.target_setting[0], 1.0);
+}
+
+// Away from midnight the window is what it was: a noon rule fires at
+// 11:59:58, not at 12:00:05 and not at 23:59:58.
+TEST_F(ControlsParityTest, ClockTimeEqualityAwayFromMidnightIsUnchanged) {
+    ControlEngine eng;
+    const char* rule = "RULE Noon\n"
+                       "IF SIMULATION CLOCKTIME = 12:00:00\n"
+                       "THEN PUMP P1 STATUS = OFF\n"
+                       "ELSE PUMP P1 STATUS = ON\n";
+    ASSERT_EQ(eng.parseRuleText(rule, ctx), 1);
+
+    ctx.current_date = ctx.options.start_date + openswmm::datetime::encodeTime(11, 59, 58);
+    eng.evaluate(ctx, ctx.current_date, 7.0);
+    EXPECT_DOUBLE_EQ(ctx.links.target_setting[0], 0.0);
+
+    ctx.current_date = ctx.options.start_date + openswmm::datetime::encodeTime(12, 0, 5);
+    eng.evaluate(ctx, ctx.current_date, 7.0);
+    EXPECT_DOUBLE_EQ(ctx.links.target_setting[0], 1.0);
+
+    ctx.current_date = ctx.options.start_date + openswmm::datetime::encodeTime(23, 59, 58);
+    eng.evaluate(ctx, ctx.current_date, 7.0);
+    EXPECT_DOUBLE_EQ(ctx.links.target_setting[0], 1.0);
+}
+
+// ============================================================================
+// #277 (SWMM 5 Lean finding 15) — under RULE_STEP an equality time premise
+// fires at the nearer rule evaluation
+// ============================================================================
+
+// Rules every 5 min, routing every 60 s, target 0:06:00. The window is half
+// a rule step either side of the evaluation, so 360 s lies in the one at
+// 300 s. Legacy 5.2.4 kept half a routing step (30 s) and never fired.
+TEST_F(ControlsParityTest, TimeEqualityBetweenRuleEvaluationsFiresAtTheNearerOne) {
+    ControlEngine eng;
+    const char* rule = "RULE SixMin\n"
+                       "IF SIMULATION TIME = 0:06:00\n"
+                       "THEN PUMP P1 STATUS = OFF\n";
+    ASSERT_EQ(eng.parseRuleText(rule, ctx), 1);
+    ctx.options.rule_step = 300.0;
+
+    double fired_at = -1.0;
+    for (int t_sec = 0; t_sec <= 600; t_sec += 60) {
+        ctx.current_time = static_cast<double>(t_sec);
+        ctx.current_date = openswmm::datetime::addSeconds(ctx.options.start_date, ctx.current_time);
+        const bool on_grid = (t_sec % 300) == 0;
+        eng.evaluate(ctx, ctx.current_date, 60.0, on_grid);
+        if (fired_at < 0.0 && ctx.links.target_setting[0] == 0.0)
+            fired_at = ctx.current_time;
+    }
+    EXPECT_DOUBLE_EQ(fired_at, 300.0);
+}
+
+// ============================================================================
+// #276 (SWMM 5 Lean finding 17) — a PID action integrates over the rule step
+// ============================================================================
+
+// kp 1, integral time 1 min, no derivative: the first update is
+// kp * (e0 + e0 * dt_min / ki) with e0 = (setpoint - depth) / setpoint = 0.5.
+// Over the 5 min rule step that is 0.5 + 2.5 = 3.0 on top of the setting 1.0;
+// over the 60 s routing step it was 1.0.
+TEST_F(ControlsParityTest, PidIntegratesOverTheRuleStep) {
+    ControlEngine eng;
+    const char* rule = "RULE Hold\n"
+                       "IF NODE J1 DEPTH <> 1\n"
+                       "THEN PUMP P1 SETTING = PID 1 1 0\n";
+    ASSERT_EQ(eng.parseRuleText(rule, ctx), 1);
+    ctx.nodes.depth[0] = 0.5;
+    ctx.options.rule_step = 300.0;
+
+    eng.evaluate(ctx, ctx.options.start_date, 60.0, true);
+    EXPECT_NEAR(ctx.links.target_setting[0], 4.0, 1e-9);
 }

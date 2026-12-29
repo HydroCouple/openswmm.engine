@@ -280,6 +280,9 @@ double getYcrit(const XSectParams& xs, double q) {
 bool isOpen(int type) {
     return hostEval().isOpen(type);
 }
+bool isOpen(const XSectParams& xs) {
+    return hostEval().isOpen(xs);
+}
 
 // ============================================================================
 // setParams — compute full-depth properties from raw geometry inputs.
@@ -305,7 +308,7 @@ int setParams(XSectParams& xs, int type, const double p[], double ucf) {
         xs.a_full = PI / 4.0 * d * d;
         xs.r_full = d / 4.0;
         xs.s_full = xs.a_full * std::pow(xs.r_full, 2.0 / 3.0);
-        xs.s_max = 1.08 * xs.s_full;
+        xs.s_max = 1.08208 * xs.s_full;
         return 0;
     }
     case XSectShape::FORCE_MAIN: {
@@ -316,11 +319,13 @@ int setParams(XSectParams& xs, int type, const double p[], double ucf) {
         xs.a_full = PI / 4.0 * d * d;
         xs.r_full = d / 4.0;
         xs.s_full = xs.a_full * std::pow(xs.r_full, 2.0 / 3.0); // Manning, as CIRCULAR
-        xs.s_max = 1.08 * xs.s_full;
+        xs.s_max = 1.08208 * xs.s_full;
         xs.r_bot = p[1]; // C-factor / roughness stored in rBot
         return 0;
     }
     case XSectShape::RECT_CLOSED: {
+        if (p[1] <= 0.0)
+            return -1;
         double y = p[0] / ucf;
         double w = p[1] / ucf;
         xs.y_full = y;
@@ -334,6 +339,10 @@ int setParams(XSectParams& xs, int type, const double p[], double ucf) {
         return 0;
     }
     case XSectShape::RECT_OPEN: {
+        if (p[1] <= 0.0)
+            return -1;
+        if (p[2] < 0.0 || p[2] > 2.0)
+            return -1; // # of sides to ignore
         double y = p[0] / ucf;
         double w = p[1] / ucf;
         xs.y_full = y;
@@ -347,6 +356,8 @@ int setParams(XSectParams& xs, int type, const double p[], double ucf) {
         return 0;
     }
     case XSectShape::TRAPEZOIDAL: {
+        if (p[1] < 0.0 || p[2] < 0.0 || p[3] < 0.0)
+            return -1;
         double y = p[0] / ucf;
         double yb = p[1] / ucf;      // bottom width
         double m1 = p[2], m2 = p[3]; // side slopes
@@ -354,6 +365,8 @@ int setParams(XSectParams& xs, int type, const double p[], double ucf) {
         xs.yw_max = y;
         xs.y_bot = yb;
         xs.s_bot = (m1 + m2) / 2.0;
+        if (xs.y_bot == 0.0 && xs.s_bot == 0.0)
+            return -1;
         xs.r_bot = std::sqrt(1.0 + m1 * m1) + std::sqrt(1.0 + m2 * m2);
         xs.w_max = yb + y * (m1 + m2);
         xs.a_full = (yb + xs.s_bot * y) * y;
@@ -363,6 +376,8 @@ int setParams(XSectParams& xs, int type, const double p[], double ucf) {
         return 0;
     }
     case XSectShape::TRIANGULAR: {
+        if (p[1] <= 0.0)
+            return -1;
         double y = p[0] / ucf;
         double w = p[1] / ucf;
         xs.y_full = y;
@@ -377,6 +392,8 @@ int setParams(XSectParams& xs, int type, const double p[], double ucf) {
         return 0;
     }
     case XSectShape::PARABOLIC: {
+        if (p[1] <= 0.0)
+            return -1;
         double y = p[0] / ucf;
         double w = p[1] / ucf;
         xs.y_full = y;
@@ -390,6 +407,8 @@ int setParams(XSectParams& xs, int type, const double p[], double ucf) {
         return 0;
     }
     case XSectShape::POWERFUNC: {
+        if (p[1] <= 0.0 || p[2] <= 0.0)
+            return -1;
         double y = p[0] / ucf;
         double w = p[1] / ucf;
         xs.y_full = y;
@@ -418,7 +437,7 @@ int setParams(XSectParams& xs, int type, const double p[], double ucf) {
         xs.a_full -= xs.a_bot;
         xs.r_full = xs.a_full / (PI * xs.y_full - xs.r_bot + xs.s_bot);
         xs.s_full = xs.a_full * std::pow(xs.r_full, 2.0 / 3.0);
-        xs.s_max = 1.08 * xs.s_full;
+        xs.s_max = 1.08208 * xs.s_full;
         xs.y_full -= xs.y_bot;
         xs.yw_max = 0.5 * xs.y_full;
         return 0;
@@ -490,7 +509,10 @@ int setParams(XSectParams& xs, int type, const double p[], double ucf) {
         return 0;
 
     case XSectShape::RECT_TRIANG: {
-        if (p[1] <= 0.0 || p[2] <= 0.0)
+        // A triangle taller than the section has no rectangle above it and
+        // a negative "rectangular" depth everywhere (#290); EPA SWMM 5.2.4
+        // accepts it with a full area of w * (y_full - y_bot / 2).
+        if (p[1] <= 0.0 || p[2] <= 0.0 || p[2] > p[0])
             return -1;
         xs.y_full = p[0] / ucf;
         xs.w_max = p[1] / ucf;
@@ -624,8 +646,9 @@ int setParams(XSectParams& xs, int type, const double p[], double ucf) {
     }
 
     default:
-        // IRREGULAR / CUSTOM / STREET_XSECT / DUMMY — geometry comes from
-        // transect/curve/street tables resolved externally; leave fields.
+        // IRREGULAR / CUSTOM / STREET_XSECT / DUMMY / POLYGON — geometry
+        // comes from transect/curve/street/boundary tables resolved
+        // externally (PostParseResolver); leave fields untouched.
         break;
     }
     return 0;

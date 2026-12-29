@@ -906,8 +906,9 @@ TEST(MomentumModes, RitterDryDamBreakFullSwe) {
 // RECONSTRUCTION_ORDER 2 (MUSCL + SSP-RK2, global dt): the Stoker rarefaction
 // and bore sharpen — L1 below 1 % where first order sits near 0.7–1 %; the
 // rest state stays exact and mass is conserved through the two-stage update.
-// ORDER2_TIME_SCHEME HANCOCK (run 3) meets the same bounds while solving each
-// face once per step instead of twice.
+// ORDER2_TIME_SCHEME HANCOCK (run 3, at the same global step) meets the same
+// bounds while solving each face once per step instead of twice; its tiered
+// cycle is test_2d_order2_hancock_lts's subject.
 TEST(MomentumModes, StokerSecondOrderSharper) {
     const int nx = 200, ny = 2;
     const double dx = 0.05;
@@ -922,6 +923,10 @@ TEST(MomentumModes, StokerSecondOrderSharper) {
         opts.momentum = Momentum2D::FULL_SWE;
         opts.reconstruction_order = order;
         opts.order2_time_scheme = run == 3 ? 1 : 0;
+        // HANCOCK keeps the LTS tiers; RK2 reduces them to 1. The face count below compares
+        // one stage with two at the same global step, so run 3 asks for one tier itself.
+        if (run == 3)
+            opts.lts_tiers = 1;
         opts.dry_depth = 1e-4;
         opts.h_move = 1e-4;
         opts.cfl_number = 0.5;

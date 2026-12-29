@@ -48,7 +48,7 @@ independently of any running engine.
 
 import os
 from datetime import datetime, timedelta
-from typing import Dict, List
+from typing import Dict, List, NamedTuple, Optional
 
 import numpy as np
 cimport numpy as np
@@ -67,6 +67,33 @@ from ._enums import (
 cdef extern from "openswmm/engine/openswmm_output.h":
     int swmm_output_has_subcatch_variable(SWMM_Output,int)
     int swmm_output_get_pollut_units(SWMM_Output, int)
+    ctypedef struct SWMM_OutputColumn:
+        const char* object_type
+        const char* object_id
+        const char* sub_id
+        const char* variable
+        const char* units
+    int swmm_output_has_node_variable(SWMM_Output, int)
+    int swmm_output_column_count(SWMM_Output)
+    int swmm_output_get_column(SWMM_Output, int, SWMM_OutputColumn*)
+    int swmm_output_get_column_series(SWMM_Output, int, int, int, float*) nogil
+    int swmm_output_get_column_result(SWMM_Output, int, float*) nogil
+
+
+class ReportSeries(NamedTuple):
+    """One optional series of ``[REPORT] SERIES``."""
+    object_type: str
+    """``NODE``, ``LINK``, ``SUBCATCH``, ``RDII``, ``COVERAGE``, ``LID`` or ``INLET``."""
+    object_id: str
+    """The node, link or subcatchment."""
+    sub_id: Optional[str]
+    """Its unit hydrograph group, land use, LID unit (such as ``RG#1``) or inlet;
+    ``None`` for the whole object."""
+    variable: str
+    """For example ``rdii_flow`` or ``washoff:TSS``."""
+    units: str
+    """Units of the values."""
+
 
 cdef class OutputReader:
     """Read a SWMM binary ``.out`` file.
@@ -125,6 +152,29 @@ cdef class OutputReader:
     def has_subcatch_variable(self, int code):
         """Whether this file contains a core/optional subcatchment variable."""
         return bool(swmm_output_has_subcatch_variable(self._h(),code))
+
+    def has_node_variable(self, code):
+        """Whether this file contains a core/optional node variable."""
+        return bool(swmm_output_has_node_variable(self._h(), int(code)))
+
+    def report_series(self) -> List[ReportSeries]:
+        """List the optional series this file holds, RDII parts and land-use loads.
+
+        Empty for a run that asked for none, and while the file is live: its
+        writer names them when the run ends. The RDII inflow of a whole node
+        is not listed; read it with ``node_series(node, OutNodeVar.RDII_INFLOW)``.
+        """
+        cdef SWMM_Output h = self._h()
+        cdef SWMM_OutputColumn c
+        cdef int k
+        out = []
+        for k in range(swmm_output_column_count(h)):
+            swmm_output_get_column(h, k, &c)
+            out.append(ReportSeries(
+                c.object_type.decode('utf-8'), c.object_id.decode('utf-8'),
+                None if c.sub_id == NULL else c.sub_id.decode('utf-8'),
+                c.variable.decode('utf-8'), c.units.decode('utf-8')))
+        return out
 
     @property
     def is_live(self):
@@ -517,6 +567,46 @@ cdef class OutputReader:
         with self._lock:
             with nogil:
                 rc = swmm_output_get_system_series(h, v, s, e, p)
+        if rc != 0:
+            from ._exceptions import raise_for_code
+            raise_for_code(rc)
+        return buf
+
+    def report_series_values(self, int index, *, start=None, end=None) -> np.ndarray:
+        """Return one optional series over the reporting window.
+
+        :param index: Its position in :meth:`report_series`.
+        """
+        cdef SWMM_Output h = self._h()
+        if index < 0 or index >= swmm_output_column_count(h):
+            raise IndexError(f"no optional series {index} in this file")
+        cdef int s, e
+        s, e = self._series_range(swmm_output_get_period_count(h), start, end)
+        cdef np.ndarray[float, ndim=1] buf = np.empty(e - s + 1, dtype=np.float32)
+        cdef float* p = <float*>buf.data
+        cdef int rc
+        with self._lock:
+            with nogil:
+                rc = swmm_output_get_column_series(h, index, s, e, p)
+        if rc != 0:
+            from ._exceptions import raise_for_code
+            raise_for_code(rc)
+        return buf
+
+    def report_series_at(self, int period) -> np.ndarray:
+        """Return every optional series at one period, in :meth:`report_series` order."""
+        cdef SWMM_Output h = self._h()
+        cdef int n = swmm_output_column_count(h)
+        cdef np.ndarray[float, ndim=1] buf = np.empty(n, dtype=np.float32)
+        if n == 0:
+            return buf
+        if period < 0 or period >= swmm_output_get_period_count(h):
+            raise IndexError(f"period {period} out of range")
+        cdef float* p = <float*>buf.data
+        cdef int rc
+        with self._lock:
+            with nogil:
+                rc = swmm_output_get_column_result(h, period, p)
         if rc != 0:
             from ._exceptions import raise_for_code
             raise_for_code(rc)

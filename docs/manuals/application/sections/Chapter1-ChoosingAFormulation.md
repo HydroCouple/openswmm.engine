@@ -225,7 +225,7 @@ graph TD
     G -- thin or unknown --> H[CLOSURE AUTO chooses at initialisation]
     G -- deep, with profile memory --> I[CLOSURE SIGMA integrates the column]
     D --> J{Where does mesh infiltration go}
-    J -- to this aquifer --> K[INFIL_DESTINATION AQUIFER_2D]
+    J -- to this aquifer --> K[Nothing to set, the aquifer computes the intake of the cells it covers]
 </pre>
 <div class="workflow-links" data-workflow="app_groundwater">
 <span data-node="C">@ref hydrology_ref_ch5_groundwater "Hydrology 5: the two-zone aquifer"</span>

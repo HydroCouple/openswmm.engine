@@ -139,20 +139,29 @@ void exfil_initState(int k) {
             break;
 
         // --- functional storage shape curve
+        //     (its coefficients are in user units and storage_getSurfArea
+        //     returns ft2, so the bottom area is converted to ft2 too: in an
+        //     SI deck the floor was 10.76 times too small and the rest of it
+        //     seeped as bank at half the depth, #280)
         case FUNCTIONAL:
             exfil->btmArea = Storage[k].a0;
             if (Storage[k].a2 == 0.0)
                 exfil->btmArea += Storage[k].a1;
+            exfil->btmArea /= UCF(LENGTH) * UCF(LENGTH);
             exfil->bankMinDepth = 0.0;
             exfil->bankMaxDepth = BIG;
             exfil->bankMaxArea = BIG;
             break;
 
-        // --- cylindrical, conical & prismatic shapes
+        // --- cylindrical, conical, paraboloid & prismatic shapes
+        //     (a paraboloid had no case, so its bottom and bank fields were
+        //     never set and it seeped nothing; its a0 is 0, so its whole
+        //     wetted area seeps as bank, as in the 6.0 engine, #280)
         case CYLINDRICAL:
         case CONICAL:
+        case PARABOLOID:
         case PYRAMIDAL:
-            exfil->btmArea = Storage[k].a0;
+            exfil->btmArea = Storage[k].a0 / (UCF(LENGTH) * UCF(LENGTH));
             exfil->bankMinDepth = 0.0;
             exfil->bankMaxDepth = BIG;
             exfil->bankMaxArea = BIG;

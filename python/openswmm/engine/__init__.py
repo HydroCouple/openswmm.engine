@@ -178,7 +178,11 @@ Advanced forcing
 # =============================================================================
 # Engine lifecycle & errors
 # =============================================================================
-from ._solver import Solver, run, run_with_callback, GEOPACKAGE_PLUGIN_ID, abi_tag, backend_info
+from ._solver import (
+    Solver, run, run_with_callback, GEOPACKAGE_PLUGIN_ID, abi_tag, compatibility_key, backend_info,
+    BackendInfo, plugin_search_path_add,
+    InputError, GpuDevice, gpu_set_device, gpu_device, gpu_devices, gpu_active_device,
+)
 from ._exceptions import (
     EngineError,
     BadHandleError,
@@ -192,6 +196,7 @@ from ._exceptions import (
     NumericalError,
     CRSError,
     DependencyError,
+    GeometryError,
     GeoPackageError,
     StaleObjectError,
 )
@@ -200,9 +205,9 @@ from ._exceptions import (
 # Programmatic model building & editing
 # =============================================================================
 from ._model import ModelBuilder
-from ._edit import ModelEditor, ImpactEntry, ConversionResult, DeleteRecord, TypeChange
-from ._geometry import CrossSection
-from ._xsect import XSectionGeometry, shape_name
+from ._edit import ModelEditor, ImpactEntry, ConversionResult, DeleteRecord, TypeChange, UnitsChange
+from ._geometry import BoundaryCheck, CrossSection, SectionBoundary
+from ._xsect import XSectionGeometry, boundary_error_name, shape_name, validate_boundary
 from ._report import (
     get_report_snapshot,
     ReportSnapshot,
@@ -230,9 +235,9 @@ from ._gages import Gages
 from ._hotstart import HotStart, RestartSettings, inspect_restart_file, probe_restart_file
 from ._massbalance import MassBalance
 from ._statistics import Statistics
-from ._output_reader import OutputReader
+from ._output_reader import OutputReader, ReportSeries
 from ._output2d import Output2DReader
-from ._results import Results, ResultField, SeriesField, SurfaceField, SurfaceResults, ResultMesh
+from ._results import Results, ResultField, SeriesField, PartCollection, SurfaceField, SurfaceResults, ResultMesh
 from ._capabilities import capabilities
 
 # =============================================================================
@@ -277,7 +282,9 @@ from ._spatial import Spatial
 # =============================================================================
 try:
     from ._2d import (Surface2D, Infiltration2DView, Infil2DDefaults,
-                      Infil2DRow, Infil2DCell, InitialQuality2D, BoundaryQuality2D)
+                      Rainfall2DRow, Rainfall2DTags, HoleCells2D,
+                      Infil2DRow, Infil2DCell, InitialQuality2D, BoundaryQuality2D,
+                      RefinementForest, ForestNode, ForestClosure)
     from ._snow2d import MeshSnow
     HAS_2D = True
 except ModuleNotFoundError as error:
@@ -286,7 +293,14 @@ except ModuleNotFoundError as error:
     HAS_2D = False
 
 try:
-    from ._geopackage import GeoPackage
+    from ._geopackage import (
+        GeoPackage, History, HistoryError, apply_patch_to_inp, inspect_patch,
+        HistoryStatus, HistoryRef, HistoryChange, DirtyObject, Revision, JournalEntry, PatchInfo,
+        PatchChange, PatchReport, SeriesPatch, SeriesReport, MergeConflict, MergeResult,
+        MatchCandidate, UpdateChange, UpdateScenario, UpdateResult, ControlAction, RunEvent, Attachment,
+        ResultObject, ResultVariable, RunFacts,
+        PrunedRevision, PruneRun, PruneReport, ExportFile, ExportReport,
+    )
     HAS_GEOPACKAGE = True
 except ModuleNotFoundError as error:
     if error.name != __name__ + "._geopackage":
@@ -306,8 +320,9 @@ from ._enums import (
     # Lifecycle / errors
     ErrorCode, EngineState, WarnCode, ObjectType,
     # Hydraulics
-    FlowUnits, RouteModel, NodeType, LinkType, OutfallType, StorageShape,
-    XSectShape, OrificeType, WeirType, OutletRatingType,
+    FlowUnits, UnitsChangeMode, UnitsChangeDetailKind, RouteModel, NodeType, LinkType,
+    OutfallType, StorageShape,
+    XSectShape, OrificeType, WeirType, OutletRatingType, GeomChangePolicy,
     # Hydrology
     InfilModel, GageDataSource, GageRainType,
     # Water quality / LID
@@ -324,7 +339,7 @@ from ._enums import (
     # Nodes / editing
     DividerType, RefType,
     # Tables / model files
-    TableType, FilePathRole, UserFlagType,
+    TableType, SeriesQuantity, BoundaryCode, FilePathRole, UserFlagType,
     # Transport processes — heat, water age, reactions
     HeatFluxModule, HeatShortwaveMode, HeatRadiativeParam, HeatSolarParam,
     HeatCloudParam, HeatSourceKind, HeatSedimentParam, HeatAttr, HeatOverrideScope,
@@ -339,8 +354,9 @@ from ._enums import (
 )
 
 __all__ = [
-    "abi_tag",
-    "backend_info",
+    "abi_tag", "compatibility_key", "plugin_search_path_add",
+    "backend_info", "BackendInfo", "InputError",
+    "GpuDevice", "gpu_set_device", "gpu_device", "gpu_devices", "gpu_active_device",
     # --- DateTime conversion (SWMM DateTime <-> Python datetime) ---
     "oadate_to_datetime", "datetime_to_oadate", "datetime_api",
     # --- Engine lifecycle & errors ---
@@ -349,13 +365,18 @@ __all__ = [
     "BadHandleError", "BadIndexError", "BadParamError",
     "LifecycleError", "HotStartError", "PluginError",
     "FileError", "ParseError", "NumericalError",
-    "CRSError", "DependencyError", "GeoPackageError", "StaleObjectError",
+    "CRSError", "DependencyError", "GeometryError", "GeoPackageError",
+    "StaleObjectError",
     # --- Programmatic model building & editing ---
-    "ModelBuilder", "ModelEditor", "ImpactEntry", "ConversionResult", "DeleteRecord", "TypeChange",
+    "ModelBuilder", "ModelEditor", "ImpactEntry", "ConversionResult", "DeleteRecord", "TypeChange", "UnitsChange",
     # --- Geometry helpers ---
     "CrossSection",
+    "SectionBoundary",
+    "BoundaryCheck",
     "XSectionGeometry",
     "shape_name",
+    "validate_boundary",
+    "boundary_error_name",
     # --- Report snapshot ---
     "get_report_snapshot",
     "ReportSnapshot", "RoutingDiagnostics",
@@ -365,8 +386,8 @@ __all__ = [
     "Nodes", "Links", "Subcatchments", "Gages",
     "Aquifers", "Snowpacks",
     # --- Simulation state & I/O ---
-    "HotStart", "RestartSettings", "inspect_restart_file", "probe_restart_file", "MassBalance", "Statistics", "OutputReader", "Output2DReader",
-    "Results", "ResultField", "SeriesField", "SurfaceField", "SurfaceResults", "ResultMesh",
+    "HotStart", "RestartSettings", "inspect_restart_file", "probe_restart_file", "MassBalance", "Statistics", "OutputReader", "ReportSeries", "Output2DReader",
+    "Results", "ResultField", "SeriesField", "PartCollection", "SurfaceField", "SurfaceResults", "ResultMesh",
     "capabilities",
     # --- Hydrology, water quality, and time-varying inputs ---
     "Pollutants", "Quality", "Tables", "Patterns", "Inflows", "Controls", "Forcing",
@@ -380,16 +401,17 @@ __all__ = [
     "ProcessComponents", "ProcessComponent",
     # --- Spatial / infrastructure / 2D ---
     "Infrastructure", "Spatial",
-    "Surface2D", "HAS_2D",
+    "Surface2D", "HAS_2D", "RefinementForest", "ForestNode", "ForestClosure",
     "Infiltration2DView", "Infil2DDefaults", "Infil2DRow", "Infil2DCell",
+    "Rainfall2DRow", "Rainfall2DTags", "HoleCells2D",
     # --- Optional extensions ---
     "HAS_GEOPACKAGE",
     # --- Enumerations: lifecycle / errors ---
     "ErrorCode", "EngineState", "WarnCode", "ObjectType",
     # --- Enumerations: hydraulics ---
-    "FlowUnits", "RouteModel", "NodeType", "LinkType",
+    "FlowUnits", "UnitsChangeMode", "UnitsChangeDetailKind", "RouteModel", "NodeType", "LinkType",
     "OutfallType", "StorageShape", "XSectShape",
-    "OrificeType", "WeirType", "OutletRatingType",
+    "OrificeType", "WeirType", "OutletRatingType", "GeomChangePolicy",
     # --- Enumerations: hydrology ---
     "InfilModel", "GageDataSource", "GageRainType",
     # --- Enumerations: water quality / LID ---
@@ -404,7 +426,7 @@ __all__ = [
     "SurfaceForcingMode", "SurfaceBoundaryType",
     "SurfaceInfilMethod", "SurfaceInfilDest", "NodeCoupling2DType",
     "DividerType", "RefType",
-    "TableType", "FilePathRole", "UserFlagType",
+    "TableType", "SeriesQuantity", "BoundaryCode", "FilePathRole", "UserFlagType",
     # --- Enumerations: transport processes ---
     "HeatFluxModule", "HeatShortwaveMode", "HeatRadiativeParam", "HeatSolarParam",
     "HeatCloudParam", "HeatSourceKind", "HeatSedimentParam", "HeatAttr",
@@ -432,9 +454,19 @@ __all__ += ['Transport', 'ThreadInfo', 'EffectiveThreads', 'TransportCell', 'Tra
 
 if not HAS_2D:
     __all__ = [name for name in __all__ if name not in {
-        "Surface2D", "Infiltration2DView", "Infil2DDefaults", "Infil2DRow", "Infil2DCell", "MeshSnow"}]
+        "Surface2D", "Infiltration2DView", "Infil2DDefaults", "Infil2DRow", "Infil2DCell", "MeshSnow",
+        "Rainfall2DRow", "Rainfall2DTags", "HoleCells2D",
+        "RefinementForest", "ForestNode", "ForestClosure"}]
 if HAS_GEOPACKAGE:
-    __all__.append("GeoPackage")
+    __all__ += ["GeoPackage", "History", "HistoryError", "apply_patch_to_inp", "inspect_patch",
+                "HistoryStatus", "HistoryRef", "HistoryChange", "DirtyObject", "Revision",
+                "JournalEntry",
+                "PatchInfo", "PatchChange", "PatchReport", "SeriesPatch", "SeriesReport",
+                "MergeConflict", "MergeResult", "MatchCandidate",
+                "UpdateChange", "UpdateScenario", "UpdateResult", "ControlAction", "RunEvent",
+                "ResultObject", "ResultVariable", "RunFacts",
+                "Attachment", "PrunedRevision", "PruneRun", "PruneReport",
+                "ExportFile", "ExportReport"]
 
 from ._process_components import KnownProcessComponent as KnownProcessComponent
 from ._process_components import ComponentLibrary as ComponentLibrary
@@ -478,6 +510,32 @@ from ._enums import (
     TraceTerminal as TraceTerminal,
 )
 __all__ += ['FlowTracer', 'TraceNode', 'TraceLink', 'TraceOptions', 'TraceInfo', 'TraceNodeAverage', 'TraceLinkAverage', 'TraceValue', 'TraceSummary', 'TraceResult', 'TraceError', 'TraceStatus', 'TraceDirection', 'TraceNodeFlags', 'TraceFlags', 'TraceTerminal']
+
+# Particle tracking on saved 2D results (post-processor over a results file).
+from ._particle_tracking import (
+    ParticleTracker as ParticleTracker,
+    ParticleTrace as ParticleTrace,
+    ParticleSettings as ParticleSettings,
+    ParticleSchedule as ParticleSchedule,
+    ParticleSource as ParticleSource,
+    ArrivalTarget as ArrivalTarget,
+    ParticleResultsInfo as ParticleResultsInfo,
+    ParticleBalance as ParticleBalance,
+    ReleaseTotal as ReleaseTotal,
+    BoundaryExit as BoundaryExit,
+    CouplingExit as CouplingExit,
+    ParticleRunInfo as ParticleRunInfo,
+    ParticleTraceInfo as ParticleTraceInfo,
+    ParticleFrame as ParticleFrame,
+)
+from ._enums import (
+    ParticleDispersion as ParticleDispersion,
+    ParticleRelease as ParticleRelease,
+    ParticleSourceKind as ParticleSourceKind,
+    ParticleState as ParticleState,
+    ParticleBalanceTerm as ParticleBalanceTerm,
+)
+__all__ += ['ParticleTracker', 'ParticleTrace', 'ParticleSettings', 'ParticleSchedule', 'ParticleSource', 'ArrivalTarget', 'ParticleResultsInfo', 'ParticleBalance', 'ReleaseTotal', 'BoundaryExit', 'CouplingExit', 'ParticleRunInfo', 'ParticleTraceInfo', 'ParticleFrame', 'ParticleDispersion', 'ParticleRelease', 'ParticleSourceKind', 'ParticleState', 'ParticleBalanceTerm']
 
 from ._lid_nodes import LidNodeLayer as LidNodeLayer, LidNodeLayerKind as LidNodeLayerKind, LidLayerTreatment as LidLayerTreatment
 

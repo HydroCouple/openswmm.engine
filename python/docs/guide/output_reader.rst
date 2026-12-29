@@ -43,6 +43,26 @@ Quickstart
 
 ----
 
+Optional series
+===============
+
+A model whose ``[REPORT]`` has ``SERIES RDII`` or ``SERIES LANDUSES`` writes extra series after the
+usual ones. :meth:`OutputReader.report_series` lists them as :class:`ReportSeries` records:
+
+.. code-block:: python
+
+    with OutputReader("model.out") as out:
+        if out.has_node_variable(OutNodeVar.RDII_INFLOW):
+            rdii = out.node_series("J1", OutNodeVar.RDII_INFLOW)
+        for k, s in enumerate(out.report_series()):
+            if s.object_type == "COVERAGE" and s.variable == "washoff:TSS":
+                ax.plot(out.period_times, out.report_series_values(k), label=s.sub_id)
+
+The file names them when its run ends, so a live reader lists none until then; during a run,
+:meth:`Statistics.report_series` and :meth:`Statistics.report_series_values` give the engine's own.
+
+----
+
 Lifecycle
 =========
 

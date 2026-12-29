@@ -35,6 +35,8 @@
 
 #include "../data/MeshData.hpp"
 #include "../data/SurfaceStateData.hpp"
+#include <span>
+#include <vector>
 
 namespace openswmm::twoD {
 
@@ -56,6 +58,18 @@ namespace openswmm::twoD {
  * access. No references are retained.
  */
 void buildVertexStencils(MeshData& mesh);
+
+/**
+ * @brief The pseudo-Laplacian weights of one vertex over the cells incident to it, as
+ * buildVertexStencils() computes them: the same expressions, so a row computed alone is
+ * bit-identical to the full build's.
+ * @param[in] mesh Mesh with XY cell centroids built.
+ * @param[in] b The vertex.
+ * @param[in] tris The cells incident to b, in increasing order; at least one.
+ * @param[out] weights One weight per cell of `tris`; resized.
+ */
+void vertexStencilWeights(const MeshData& mesh, int b, std::span<const int> tris,
+                          std::vector<double>& weights);
 
 /**
  * @brief Reconstruct head values at vertices from cell-centred heads.

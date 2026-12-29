@@ -12,6 +12,7 @@
 #include "GeoPackageSchema.hpp"
 #include "core/RunId.hpp"
 #include "GeoPackageWriter.hpp"
+#include "ResultBlocks.hpp"
 #include <version.h>
 
 #include "core/SimulationContext.hpp"
@@ -25,6 +26,10 @@ int GeoPackageReportPlugin::initialize(const std::vector<std::string>& init_args
                                        const IPluginComponentInfo* /*info*/) {
     if (init_args.size() < 1) {
         error_msg_ = "GeoPackageReportPlugin requires at least 1 argument: db path";
+        return -1;
+    }
+    if (init_args[0].ends_with(".h5") && !isHdf5Project(init_args[0])) {
+        error_msg_ = "a GeoPackage cannot have the name of an HDF5 file: " + init_args[0];
         return -1;
     }
     db_path_ = init_args[0];
@@ -43,6 +48,10 @@ int GeoPackageReportPlugin::prepare(const SimulationContext& ctx) {
         // The results writer of the same execution uses the same run ID.
         if (simulation_id_.empty())
             simulation_id_ = ctx.run_id.empty() ? newRunId() : ctx.run_id;
+        if (isHdf5Project(db_path_)) {
+            project_ = openHdf5Project(db_path_);
+            db_path_ = project_->workingFile();
+        }
         db_ = open_database(db_path_);
         auto schema = gpkg::prepare(
             db_.get(), "SELECT 1 FROM sqlite_master WHERE type='table' AND name='variables'");
@@ -69,6 +78,8 @@ int GeoPackageReportPlugin::prepare(const SimulationContext& ctx) {
             if (sqlite3_step(insert.get()) != SQLITE_DONE)
                 throw GpkgError(sqlite3_errmsg(db_.get()));
         }
+
+        registerSeriesVariables(db_.get(), ctx.result_series);
 
         // Cache variable IDs
         auto stmt =
@@ -130,6 +141,8 @@ int GeoPackageReportPlugin::write_summary(const SimulationContext& ctx) {
                 insert("NODE", name, "max_overflow", ctx.nodes.stat_max_overflow[i]);
             if (i < (int)ctx.nodes.stat_time_flooded.size())
                 insert("NODE", name, "time_flooded", ctx.nodes.stat_time_flooded[i]);
+            if (i < (int)ctx.nodes.stat_vol_flooded.size())
+                insert("NODE", name, "volume_flooded", ctx.nodes.stat_vol_flooded[i]);
         }
 
         // Link statistics
@@ -158,6 +171,25 @@ int GeoPackageReportPlugin::write_summary(const SimulationContext& ctx) {
                 insert("SUBCATCH", name, "runoff_volume", ctx.subcatches.stat_runoff_vol[i]);
         }
 
+        // Totals and peaks of the optional series
+        auto part = gpkg::prepare(
+            db_.get(), "INSERT OR REPLACE INTO result_part_summary (simulation_id, object_type, "
+                       "object_id, sub_id, variable_id, value) VALUES (?, ?, ?, ?, ?, ?)");
+        for (const auto& s : ctx.result_series.summaries) {
+            if (s.sub_id.empty()) {
+                insert(s.object_type, s.id, s.variable, s.value);
+                continue;
+            }
+            sqlite3_reset(part.get());
+            bind_text(part.get(), 1, simulation_id_);
+            bind_text(part.get(), 2, s.object_type);
+            bind_text(part.get(), 3, s.id);
+            bind_text(part.get(), 4, s.sub_id);
+            bind_int(part.get(), 5, lookup_variable(s.variable, s.object_type));
+            bind_double(part.get(), 6, s.value);
+            checked_model_step(db_.get(), part.get());
+        }
+
         // Update simulation continuity errors
         auto upd =
             gpkg::prepare(db_.get(), "UPDATE simulations SET "
@@ -173,6 +205,8 @@ int GeoPackageReportPlugin::write_summary(const SimulationContext& ctx) {
             throw GpkgError(sqlite3_errmsg(db_.get()));
 
         txn.commit();
+        if (project_)
+            project_->store();
         return 0;
     } catch (const std::exception& e) {
         error_msg_ = e.what();

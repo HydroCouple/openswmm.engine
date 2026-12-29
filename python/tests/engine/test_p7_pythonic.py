@@ -20,10 +20,12 @@ except ImportError as _exc:  # pragma: no cover - environment dependent
     raise unittest.SkipTest(f"requires compiled engine: {_exc}")
 
 from openswmm.engine import (  # noqa: E402
+    BadParamError,
     ConcentrationUnits,
     EngineState,
     ForcingMode,
     ForcingTarget,
+    GeometryError,
     LifecycleError,
     PatternType,
     TableType,
@@ -154,6 +156,43 @@ class TestTables(EngineSolverCase):
         c.add_point(0.0, 0.0)
         c.add_point(1.0, 100.0)
         self.assertEqual(len(s.tables), n0 + 1)
+
+    def test_xpolygon_curve_carries_bulges(self):
+        s = self.opened_solver()
+        c = s.tables.add_curve("regr_xpoly", TableType.CURVE_XPOLYGON)
+        self.assertEqual(s.tables.get_type(c.index), TableType.CURVE_XPOLYGON)
+        c.add_vertex(0.0, 0.0)
+        c.add_vertex(3.0, 0.0, 0.25)
+        c.add_vertex(3.0, 2.0)
+        c.add_vertex(0.0, 2.0, -0.25)
+        np.testing.assert_allclose(
+            c.vertices,
+            [[0.0, 0.0, 0.0], [3.0, 0.0, 0.25], [3.0, 2.0, 0.0], [0.0, 2.0, -0.25]])
+        # points is the same chain without its bulge column.
+        np.testing.assert_allclose(c.points, c.vertices[:, :2])
+
+        # set_vertices takes (x, y) or (x, y, bulge) rows and replaces the chain.
+        c.set_vertices([(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)])
+        self.assertEqual(c.vertices.shape, (4, 3))
+        np.testing.assert_array_equal(c.vertices[:, 2], 0.0)
+        with self.assertRaises(ValueError):          # rows of mixed width
+            c.set_vertices([(0.0, 0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), (1.0, 1.0, 0.0, 0.0)])
+
+        # A chain that cannot form a section is refused and the curve is kept.
+        with self.assertRaises(GeometryError):
+            c.set_vertices([(0.0, 0.0), (2.0, 2.0), (0.0, 2.0), (2.0, 0.0)])
+        np.testing.assert_allclose(c.vertices[:, 0], [0.0, 4.0, 4.0, 0.0])
+        with self.assertRaises(BadParamError):       # a bulge past 1
+            c.add_vertex(1.0, 1.0, 1.5)
+
+        # Bulges belong to XPOLYGON curves alone.
+        storage = s.tables.add_curve("regr_storage")
+        with self.assertRaises(BadParamError):
+            storage.add_vertex(0.0, 0.0, 0.0)
+        with self.assertRaises(BadParamError):
+            storage.set_vertices([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)])
+        storage.add_point(0.0, 1.0)
+        np.testing.assert_allclose(storage.vertices, [[0.0, 1.0, 0.0]])
 
     def test_add_timeseries_after_start_raises_friendly(self):
         """Creating a table after start() raises a state-aware LifecycleError."""

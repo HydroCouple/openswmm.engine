@@ -116,7 +116,13 @@ extern "C" {
 /* v22: the 1D finite volume marcher runs the TPA pressure closure. fv::substep::Arrays gains the
  * tpa option, the cell_tpa flags and the flag pass's tpa_prev / tpa_eta_prev snapshots;
  * FvDeviceAdvance gains refresh_cells. */
-#define OPENSWMM_GPU_ABI_VERSION 22
+/* v23: SurfaceStateData adds the forcing change epochs (rain_epoch, coupling_epoch, evap_epoch,
+ * infil_epoch) and MeshData adds edge_conveyance_epoch (the WebGPU host's prep epochs), so both
+ * layouts change. Rebuild surface plugins. */
+/* v24: ISurfaceSolver adds refreshInfiltration (the infiltration kernels on the device), and
+ * LedgerBindings and LedgerFold gain the rainfall share, so the vtable and both layouts change.
+ * Rebuild surface plugins. */
+#define OPENSWMM_GPU_ABI_VERSION 24
 
 /**
  * @name Surface solver capabilities (OpenSwmmGpuProbe::capabilities)
@@ -141,6 +147,9 @@ extern "C" {
 #define OPENSWMM_GPU_CAP_METAL_FACES (1ull << 13)     /**< Apple silicon Metal face worker */
 #define OPENSWMM_GPU_CAP_SEALED_LIDS (1ull << 14)     /**< coupled nodes with a sealed lid */
 #define OPENSWMM_GPU_CAP_SWE_HANCOCK (1ull << 15)     /**< ORDER2_TIME_SCHEME HANCOCK */
+#define OPENSWMM_GPU_CAP_WINDOW_ALIGN (1ull << 16)    /**< LTS_WINDOW_ALIGN YES */
+#define OPENSWMM_GPU_CAP_AMR_DYNAMIC                                                               \
+    (1ull << 17) /**< AMR DYNAMIC: the run mesh changes between advances */
 /** @} */
 
 /** GPU vendor / backend identifier reported by a plugin. */

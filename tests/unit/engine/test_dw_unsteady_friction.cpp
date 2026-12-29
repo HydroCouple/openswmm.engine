@@ -75,7 +75,8 @@ std::string outPath(const std::string& name) {
 // 13 ft on a 1-ft pipe, so the EXTRAN dQ/dH (or slot) surcharge machinery is
 // exercised on every step — dqdh consistency is structural to this fixture.
 /**
- * @brief Construct a pressurized four-pipe chain with a rapidly closing downstream valve.
+ * @brief Construct a pressurized four-pipe chain of 12.566 ft2 manholes with a rapidly closing
+ *        downstream valve.
  *
  * Seeds heads/flows and multiple pipe segments to expose cross-link velocity gradients; text
  * construction does not run hydraulics or validate overrides.
@@ -106,15 +107,19 @@ std::string valveModel(const std::string& surcharge, const std::string& extra,
           "NORMAL_FLOW_LIMITED  NEITHER\n"
           "MAX_TRIALS           8\n"
        << extra
-       << "\n[JUNCTIONS]\n;;Name Elev MaxDepth InitDepth\n"
-          // The pipe is split into 4 conduits through simple degree-2
-          // junctions so the cross-link ∂V/∂x stencil is live — a single
-          // full conduit has no internal velocity gradient and UF would be
-          // pure added inertia (the measured anti-damping case).
-          "J1     0.0  40.0     13.5\n"
-          "J2     0.0  40.0     13.3\n"
-          "J3     0.0  40.0     13.1\n"
-          "JV     0.0  40.0     13.0\n"
+       << "\n[STORAGE]\n;;Name Elev MaxDepth InitDepth Shape      A1 A2 A0     SurDepth Fevap\n"
+          // The pipe is split into 4 conduits through degree-2 manholes so
+          // the cross-link ∂V/∂x stencil is live — a single full conduit has
+          // no internal velocity gradient and UF would be pure added inertia
+          // (the measured anti-damping case). Each manhole declares the
+          // 12.566 ft2 chamber (a 4 ft shaft) that the MIN_SURFAREA floor
+          // once lent a simple junction: since the Newton step for
+          // slot-sealed junctions (#264) a bare junction is rigid under
+          // SLOT, and the chain's compliance that k3 damps must be real.
+          "J1     0.0  40.0     13.5      FUNCTIONAL 0  0  12.566 0        0\n"
+          "J2     0.0  40.0     13.3      FUNCTIONAL 0  0  12.566 0        0\n"
+          "J3     0.0  40.0     13.1      FUNCTIONAL 0  0  12.566 0        0\n"
+          "JV     0.0  40.0     13.0      FUNCTIONAL 0  0  12.566 0        0\n"
           "\n[OUTFALLS]\n;;Name Elev Type  StageData Gated\n"
           "UP     0.0  FIXED 15.0      NO\n"
           "DN     0.0  FREE            NO\n"
@@ -465,9 +470,12 @@ TEST(DwUnsteadyFriction, ValveClosureK3EngagesAndStaysBoundedUnderExtran) {
         << "k3=0.02 must engage the EXTRAN (frozen-width) celerity arm";
     EXPECT_TRUE(std::isfinite(damped.late_amp));
     EXPECT_LT(damped.max_q, 500.0) << "no blowup under EXTRAN";
-    // Sign-flip restarts measured <= 0.026 ft across k3 in {0, 0.005..0.045}
-    // and ROUTING_STEP {0.2, 0.25, 0.3}; 0.1 ft still catches sustained growth.
-    EXPECT_LT(damped.late_amp, 0.1) << "base=" << base.late_amp << " damped=" << damped.late_amp;
+    // With bare junctions the sign-flip restarts measured <= 0.026 ft across
+    // k3 in {0, 0.005..0.045} and ROUTING_STEP {0.2, 0.25, 0.3}. The 12.566 ft2
+    // chambers give the chain real compliance under EXTRAN too: late_amp is
+    // 0.123 ft (k3 0) and 0.119 ft (k3 0.02) on a 13 ft head; 0.2 ft still
+    // catches sustained growth.
+    EXPECT_LT(damped.late_amp, 0.2) << "base=" << base.late_amp << " damped=" << damped.late_amp;
 }
 
 TEST(DwUnsteadyFriction, DampingMonotoneInK3) {

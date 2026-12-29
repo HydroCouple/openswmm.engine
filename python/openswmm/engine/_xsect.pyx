@@ -56,8 +56,9 @@ import numpy as np
 cimport numpy as np
 
 from ._common cimport *
-from ._enums import XSectShape
+from ._enums import BoundaryCode, XSectShape
 from ._exceptions import StaleObjectError
+from ._geometry import BoundaryCheck
 
 np.import_array()
 
@@ -119,6 +120,30 @@ cdef int _units_code(object units) except -1:
     if u == "SI":
         return 1
     raise ValueError(f"units must be 'US' or 'SI', got {units!r}")
+
+
+cdef tuple _boundary_arrays(object x, object y, object bulge):
+    """Contiguous float64 vertex arrays, lengths agreeing; bulge may be None.
+
+    Non-finite values pass through: the engine names the vertex that carries
+    one, which is what :func:`validate_boundary` is for.
+    """
+    xs = np.ascontiguousarray(x, dtype=np.float64)
+    ys = np.ascontiguousarray(y, dtype=np.float64)
+    if xs.ndim != 1 or ys.ndim != 1:
+        raise ValueError("x and y must be 1-D")
+    if xs.shape[0] != ys.shape[0]:
+        raise ValueError(
+            f"x and y must be the same length (got {xs.shape[0]} and {ys.shape[0]})"
+        )
+    bs = None
+    if bulge is not None:
+        bs = np.ascontiguousarray(bulge, dtype=np.float64)
+        if bs.ndim != 1 or bs.shape[0] != xs.shape[0]:
+            raise ValueError(
+                f"bulge must have one value per vertex (got {bs.shape[0]} for {xs.shape[0]})"
+            )
+    return xs, ys, bs
 
 
 cdef object _as_f64_array(object values, str name):
@@ -338,6 +363,55 @@ cdef class XSectionGeometry:
         return _wrap(h)
 
     @classmethod
+    def from_boundary(cls, x, y, bulge=None, *, scale=1.0, is_open=False, units):
+        """Build a POLYGON section from a boundary of lines and arcs.
+
+        Mirrors an ``[XSECTIONS] POLYGON`` row with its ``[CURVES] XPOLYGON``
+        entry: vertex *i* joins vertex *(i+1) mod n* by a straight segment when
+        ``bulge[i]`` is 0 and by a circular arc of sweep ``4*atan(bulge[i])``
+        otherwise (a positive bulge turns counter-clockwise, as in DXF). The
+        chain is scaled by *scale*, normalized and compiled to the section the
+        engine routes with.
+
+        @param x: Vertex x-coordinates; at least 3, either winding.
+        @param y: Vertex y-coordinates, same length as *x*.
+        @param bulge: Bulge per vertex, each in [-1, 1]; ``None`` for an
+            all-straight boundary.
+        @keyword scale: Factor applied to every coordinate (> 0).
+        @keyword is_open: ``True`` for an open channel, ``False`` for a closed
+            conduit with a crown.
+        @keyword units: ``'US'`` or ``'SI'``.
+        @return: A new :class:`XSectionGeometry` of shape ``POLYGON``.
+        @raise ValueError: The arrays disagree in length, fewer than 3 vertices
+            were given, *scale* is not positive, or the chain is not a valid
+            boundary; the message carries the verdict of
+            :func:`validate_boundary`.
+        """
+        cdef int us = _units_code(units)
+        xs, ys, bs = _boundary_arrays(x, y, bulge)
+        if xs.shape[0] < 3:
+            raise ValueError(f"a boundary needs at least 3 vertices (got {xs.shape[0]})")
+        if not (float(scale) > 0.0):
+            raise ValueError(f"scale must be > 0 (got {scale})")
+        cdef np.ndarray[double, ndim=1] xv = xs
+        cdef np.ndarray[double, ndim=1] yv = ys
+        cdef np.ndarray[double, ndim=1] bv
+        cdef const double* bp = NULL
+        if bs is not None:
+            bv = bs
+            bp = <const double*>bv.data
+        cdef SWMM_XSect h = NULL
+        cdef int rc = swmm_xsect_create_polygon(
+            <const double*>xv.data, <const double*>yv.data, bp, <int>xv.shape[0],
+            float(scale), 1 if is_open else 0, us, &h)
+        if rc != 0:
+            check = validate_boundary(xs, ys, bs, is_open=is_open)
+            raise ValueError(
+                f"cannot build a POLYGON cross-section: {check.describe()}"
+            )
+        return _wrap(h)
+
+    @classmethod
     def from_link(cls, link):
         """Build a section from a :class:`Link` of an open model.
 
@@ -524,3 +598,46 @@ def shape_name(shape):
     if nm == NULL:
         raise ValueError(f"{shape!r} is not a valid cross-section shape code")
     return nm.decode("utf-8")
+
+
+def validate_boundary(x, y, bulge=None, *, is_open=False):
+    """Judge a POLYGON boundary the way the engine will, without a model.
+
+    Runs the boundary builder and the section compiler on the chain and
+    returns their verdict as data, for an editor that validates as the user
+    draws: the :class:`BoundaryCode`, the offending vertex or the two chords
+    that cross, and the compiled piece count against the compiler's budget.
+
+    @param x: Vertex x-coordinates. Units do not matter here.
+    @param y: Vertex y-coordinates, same length as *x*.
+    @param bulge: Bulge per vertex; ``None`` for an all-straight boundary.
+    @keyword is_open: ``True`` for an open channel.
+    @return: A :class:`~openswmm.engine.BoundaryCheck`, truthy when the chain
+        compiles.
+    @raise ValueError: *x*, *y* and *bulge* disagree in length or are not 1-D.
+    """
+    xs, ys, bs = _boundary_arrays(x, y, bulge)
+    cdef np.ndarray[double, ndim=1] xv = xs
+    cdef np.ndarray[double, ndim=1] yv = ys
+    cdef np.ndarray[double, ndim=1] bv
+    cdef const double* bp = NULL
+    if bs is not None:
+        bv = bs
+        bp = <const double*>bv.data
+    cdef int code = 0, element = -1, partner = -1, used = 0, pmax = 0
+    _check(swmm_xsect_validate_boundary(
+        <const double*>xv.data, <const double*>yv.data, bp, <int>xv.shape[0],
+        1 if is_open else 0, &code, &element, &partner, &used, &pmax))
+    return BoundaryCheck(BoundaryCode(code), element, partner, used, pmax)
+
+
+def boundary_error_name(code) -> str:
+    """The engine's name for a :class:`BoundaryCode`, e.g. ``'SELF_INTERSECTING'``.
+
+    @param code: A :class:`BoundaryCode` or its integer value.
+    @raise ValueError: *code* is not a boundary code.
+    """
+    cdef const char* name = swmm_xsect_boundary_error_name(int(code))
+    if name == NULL:
+        raise ValueError(f"not a boundary code: {code!r}")
+    return name.decode("ascii")

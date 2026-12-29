@@ -44,6 +44,7 @@ Its sections are:
 | `[REACTION_PIPES]` | Per-species `RATE`, `EQUIL` or `FORMULA` expressions in conduit scope | @ref engine_manual_sect_REACTION_PIPES | \status{Implemented} |
 | `[REACTION_TANKS]` | The same forms in node scope | @ref engine_manual_sect_REACTION_TANKS | \status{Implemented} |
 | `[REACTION_QUALITY]` | Initial concentrations: `GLOBAL`, `NODE` or `LINK` | @ref engine_manual_sect_REACTION_QUALITY | \status{Implemented} |
+| `[REACTION_RAINFALL]` | Rainfall concentration per species, the counterpart of the `[POLLUTANTS]` Crain column | @ref engine_manual_sect_REACTION_RAINFALL | \status{Implemented} |
 | `[REACTION_SOURCES]` | Species sources at nodes | @ref engine_manual_sect_REACTION_SOURCES | \status{Implemented} |
 | `[REACTION_PARAMETERS]` | Per-element overrides of `PARAMETER` coefficients | @ref engine_manual_sect_REACTION_PARAMETERS | \status{Implemented} |
 | `[REACTION_PATTERNS]` | Time patterns for sources | @ref engine_manual_sect_REACTION_PATTERNS | \status{Implemented} |
@@ -199,20 +200,23 @@ Expressions may reference declared species, coefficients, intermediate terms,
 declared pollutants, and a set of hydraulic variables supplied by the engine.
 The available names are enumerated by the engine rather than fixed in
 documentation, so an editor or API can list exactly what the current model
-admits — but the usual set is:
+admits — but the current set is:
 
-| Name | Meaning |
-|---|---|
-| `D` | Hydraulic diameter |
-| `Q` | Flow rate |
-| `U` | Flow velocity |
-| `RE` | Reynolds number |
-| `US` | Shear velocity |
-| `AR` | Surface-area-to-volume ratio |
-| `LEN` | Element length |
-| `T` | Water temperature, when heat transport is on |
+| Name | Meaning | Available in |
+|---|---|---|
+| `DT` | Reaction step (s) | every expression |
+| `TEMP` | Water temperature (°C) | every expression |
+| `HRT` | Hydraulic residence time (s; 0 in pipes) | pipes and tanks |
+| `AV` | Wetted wall area per litre of water, in `AREA_UNITS` per litre | pipes and tanks, with `WALL_GEOMETRY YES` |
+| `GW_THETA`, `GW_POROSITY`, `GW_SE` | Water content, porosity and effective saturation | groundwater |
+| `GW_DEPTH_M` | Depth of the reacting layer's centre below the ground surface (m) | groundwater |
 
-`T` is the connection between Chapters 8 and 9: with `HEAT_TRANSPORT` on,
+The engine also reserves `D` (depth), `Q` (flow), `U` (velocity), `RE`
+(Reynolds number), `US` (shear velocity) and `FF` (Darcy-Weisbach friction
+factor), but no quality solver supplies them yet, so an expression that uses
+one is refused rather than left to read zero.
+
+`TEMP` is the connection between Chapters 8 and 9: with `HEAT_TRANSPORT` on,
 each element's reaction expressions see **that element's own** temperature,
 so an Arrhenius or \f$Q_{10}\f$ term responds to the simulated thermal
 field rather than to a single constant. Without heat transport it falls back

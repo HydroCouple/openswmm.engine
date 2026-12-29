@@ -599,7 +599,7 @@ void ExplicitInertialSolver::checkpointState(Archive& a, bool passive_joint) {
     std::vector<int> cells, faces;
     std::vector<std::vector<int>> cell_tiers(K), face_tiers(K);
     for (int i = 0; i < n; ++i) {
-        if (cell_active_[i] > 1 || tier_[i] >= K || pin_t0_[i] > 1 ||
+        if (cell_active_[i] > 2 || tier_[i] >= K || pin_t0_[i] > 1 ||
             (!frontier_.empty() && frontier_[i] > 1))
             throw std::runtime_error("Invalid CPU checkpoint cell mask/tier.");
         if (cell_active_[i]) {
@@ -612,7 +612,7 @@ void ExplicitInertialSolver::checkpointState(Archive& a, bool passive_joint) {
     for (int e = 0; e < edges_.ne; ++e) {
         if (face_tier_[e] >= K)
             throw std::runtime_error("Invalid CPU checkpoint face tier.");
-        if (cell_active_[edges_.cL[e]] && cell_active_[edges_.cR[e]]) {
+        if (cell_active_[edges_.cL[e]] == 1 && cell_active_[edges_.cR[e]] == 1) {
             const auto tier = std::min(tier_[edges_.cL[e]], tier_[edges_.cR[e]]);
             if (face_tier_[e] != tier)
                 throw std::runtime_error("CPU checkpoint face/cell tiers differ.");
@@ -1496,6 +1496,13 @@ std::string ExplicitInertialSolver::rk2CheckpointModel(const Rk2CheckpointBindin
             std::string length = "depth mixing length v1";
             a(length, o.mixing_length_coefficient);
         }
+    }
+    // Joins the identity only when on, so existing checkpoint identities are unchanged.
+    if (o.wind_stress) {
+        std::string profile = "surface wind stress v1";
+        a(profile, o.wind_speed_series, o.wind_direction_series, o.wind_drag, o.wind_cd,
+          o.wind_cd_max, o.wind_speed_factor, o.wind_min_depth, o.wind_air_density,
+          o.wind_water_density);
     }
     if (o.theta_reference_step > 0.0) {
         std::string profile = "physical-time momentum smoothing v1";

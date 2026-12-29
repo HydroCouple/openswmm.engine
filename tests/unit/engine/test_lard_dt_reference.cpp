@@ -340,7 +340,9 @@ TEST(LardDtReferenceTest, WashoutConvergesUnderQualityStepRefinement) {
     // (b) The coarse answer is already close, on the deck's own scale.
     // MEASURED (X3a round): correct form 19.057; the smallest defective
     // form this band must catch is full-qual_vol_in-per-substep (X3a
-    // falsifier v) at 27.206. Band at the geometric mean, 22.8. The other
+    // falsifier v) at 27.206. Band at the geometric mean, 22.8.
+    // Re-measured 2026-12-25 on the mass-conserving solver: correct form
+    // 10.209, and falsifier v now trips the liveness ASSERT above. The other
     // constituents are caught elsewhere: stale release (X2.ii) rails the
     // liveness ASSERT at 80, a hardwired nsub=1 degenerates the ladder to
     // EXPECT_GT(0,0), and the stale passthrough (X2.vi) is the orifice
@@ -368,14 +370,16 @@ TEST(LardDtReferenceTest, WashoutConvergesUnderQualityStepRefinement) {
     const double od1 = std::abs(ao[0] - ao[1]);
     const double od2 = std::abs(ao[1] - ao[2]);
     EXPECT_GT(od1, od2) << "no contraction: A=" << ao[0] << "," << ao[1] << "," << ao[2];
-    if (od2 > 0.0)
-        std::printf("[ INSTR    ] orifice contraction ratio d1/d2 = %.3f, "
-                    "|a0-a2| = %.3f\n",
-                    od1 / od2, std::abs(ao[0] - ao[2]));
-    // MEASURED (X3a round): correct form 8.178; stale passthrough (X2.vi,
-    // falsifier ii) gives 14.502 with contraction weakening 3.506 -> 1.475.
-    // Band at the geometric mean, 10.9.
-    EXPECT_LT(std::abs(ao[0] - ao[2]), 10.9) << "orifice coarse-step error is large";
+    ASSERT_GT(od2, 0.0);
+    std::printf("[ INSTR    ] orifice contraction ratio d1/d2 = %.3f, "
+                "|a0-a2| = %.3f\n",
+                od1 / od2, std::abs(ao[0] - ao[2]));
+    // The gate is the contraction ratio, re-measured 2026-12-25 on the
+    // mass-conserving solver: correct form 2.122 (first order is 2), stale
+    // passthrough (X2.vi, falsifier ii) 0.630. Band at the geometric mean,
+    // 1.16. The spread |a0-a2| that was gated here (limit 10.9) no longer
+    // discriminates: correct 11.572, defective 7.878.
+    EXPECT_GT(od1 / od2, 1.16) << "orifice ladder converges too slowly";
 }
 
 // ---------------------------------------------------------------------------
@@ -401,14 +405,16 @@ TEST(LardDtReferenceTest, AgeConvergesUnderQualityStepRefinement) {
     const double d1 = std::abs(a[0] - a[1]);
     const double d2 = std::abs(a[1] - a[2]);
     EXPECT_GT(d1, d2) << "no contraction: A=" << a[0] << "," << a[1] << "," << a[2];
-    if (d2 > 0.0)
-        std::printf("[ INSTR    ] age contraction ratio d1/d2 = %.3f, "
-                    "|a0-a2| = %.3f\n",
-                    d1 / d2, std::abs(a[0] - a[2]));
-    // MEASURED (X3a round): correct form 8.031 s; age-after-transport
-    // (X4.ii, falsifier iv) gives 20.552 s with the contraction itself
-    // inverting (2.534 -> 0.393). Band at the geometric mean, 12.8 s.
-    EXPECT_LT(std::abs(a[0] - a[2]), 12.8);
+    ASSERT_GT(d2, 0.0);
+    std::printf("[ INSTR    ] age contraction ratio d1/d2 = %.3f, "
+                "|a0-a2| = %.3f\n",
+                d1 / d2, std::abs(a[0] - a[2]));
+    // The gate is the contraction ratio, re-measured 2026-12-25 on the
+    // mass-conserving solver: correct form 3.651, age-after-transport
+    // (X4.ii, falsifier iv) 0.898. Band at the geometric mean, 1.81. The
+    // spread |a0-a2| that was gated here (limit 12.8 s) no longer
+    // discriminates: correct 17.846 s, defective 10.874 s.
+    EXPECT_GT(d1 / d2, 1.81) << "age ladder converges too slowly";
 }
 
 // ---------------------------------------------------------------------------
@@ -506,11 +512,13 @@ TEST(LardDtReferenceTest, ReverseFlowConservesAndStaysBounded) {
 //     legitimately GROWS as refinement strips the noise: measured
 //     −114 → −129 → −225 → −316 clean.
 //
-// What discriminates is the LEVEL of D where the defect is largest — the
-// coarsest rung, where old-vs-new volume differ most. The gate is
-// therefore a band on D(80), pinned correct-form vs X2.viii-form.
+// D(80) was the gate until 2026-12-25. On the mass-conserving solver it no
+// longer discriminates: the defect moves LARD TOWARDS legacy (|D(80)| 1726
+// correct, 983 defective), because legacy itself makes 1.6 to 2.9 % mass on
+// this deck. What the defect breaks is LARD's own mass balance, at every
+// rung, so that is the gate; D is reported only.
 // ---------------------------------------------------------------------------
-TEST(LardDtReferenceTest, StorageFillLardVsLegacyGapBoundedOnRsLadder) {
+TEST(LardDtReferenceTest, StorageFillConservesMassOnRsLadder) {
     // Instrument design, all of it measured this round rather than assumed:
     //   · The washout deck cannot carry this gate — X2.viii's error term is
     //     the per-step volume change at the mixing node, and junction
@@ -529,7 +537,8 @@ TEST(LardDtReferenceTest, StorageFillLardVsLegacyGapBoundedOnRsLadder) {
     //     transport-scheme gap, which must shrink with rs.
     //   · D is built from an engine-neutral integral (∫ conc·|q| dt on C5,
     //     same formula both engines), not the ledger, whose rows the two
-    //     families do not book identically.
+    //     families do not book identically. The gate reads LARD's ledger
+    //     against itself.
     // 17:20 = 1040 s divides by every rung — a horizon one rung overshoots
     // and another truncates is an artifact the ladder would book as error.
     double dd[4] = {0.0, 0.0, 0.0, 0.0};
@@ -552,6 +561,15 @@ TEST(LardDtReferenceTest, StorageFillLardVsLegacyGapBoundedOnRsLadder) {
         a_leg[i] = c.mass_out;
         dd[i] = r.mass_out - c.mass_out;
         liveness = r.outfall_conc;
+
+        // MEASURED 2026-12-25: correct form closes to rounding at every
+        // rung; X2.viii (nodes.volume for the node's own store in the mix)
+        // gives out/in = 0.986, 0.984, 0.935, 0.815.
+        const double in = r.mb_init + r.mb_ex_in;
+        ASSERT_GT(in, 0.0);
+        EXPECT_NEAR((r.mb_outflow + r.mb_final) / in, 1.0, 1.0e-9)
+            << "mass is not conserved at rs=" << ladder[i]
+            << " — the X2.viii family (wrong mix volume) produces this signature";
     }
     // Liveness: mass must actually be discharging by the horizon and the
     // front must have arrived — a horizon before arrival observes nothing.
@@ -564,18 +582,6 @@ TEST(LardDtReferenceTest, StorageFillLardVsLegacyGapBoundedOnRsLadder) {
                 a_leg[3]);
     std::printf("[ INSTR    ] rs D = %.3f %.3f %.3f %.3f  |D80/D10| = %.3f\n", dd[0], dd[1], dd[2],
                 dd[3], dd[3] != 0.0 ? std::abs(dd[0] / dd[3]) : 0.0);
-    // The razor. MEASURED (closeout P1.1 round): correct form D(80) =
-    // −114.4; X2.viii applied (nodes.volume for old_volume in the node
-    // mix) gives −329.8 — the defect loses arriving mass into the
-    // volume it double-counts, hardest where the per-step volume change
-    // is largest. Band at the geometric mean, 194. The finest rung
-    // (clean −316.3 vs defective −422.5) is reported above but NOT
-    // gated: its ±15% margins are inside plausible cross-platform FP
-    // drift, and a flaky razor is worse than none.
-    EXPECT_LT(std::abs(dd[0]), 194.0)
-        << "the lard-vs-legacy gap at the coarsest step is outside the "
-           "measured band — the X2.viii family (wrong mix volume) "
-           "produces exactly this signature";
 }
 
 } // namespace

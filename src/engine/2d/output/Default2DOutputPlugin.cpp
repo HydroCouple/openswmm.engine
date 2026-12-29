@@ -113,6 +113,20 @@ void Default2DOutputPlugin::extendAndWrite2D(hid_t ds, const double* data, hsize
     H5Sclose(filespace);
 }
 
+void Default2DOutputPlugin::extendAndWrite2DInt8(hid_t ds, const int8_t* data, hsize_t n_cols) {
+    hsize_t new_dims[2] = {n_steps_ + 1, n_cols};
+    checkpointWriteStatus(H5Dset_extent(ds, new_dims));
+    hid_t filespace = H5Dget_space(ds);
+    hsize_t offset[2] = {n_steps_, 0};
+    hsize_t count[2] = {1, n_cols};
+    checkpointWriteStatus(
+        H5Sselect_hyperslab(filespace, H5S_SELECT_SET, offset, nullptr, count, nullptr));
+    hid_t memspace = H5Screate_simple(2, count, nullptr);
+    checkpointWriteStatus(H5Dwrite(ds, H5T_NATIVE_INT8, memspace, filespace, H5P_DEFAULT, data));
+    H5Sclose(memspace);
+    H5Sclose(filespace);
+}
+
 void Default2DOutputPlugin::extendAndWrite3D(hid_t ds, const double* data, hsize_t dim1,
                                              hsize_t dim2) {
     hsize_t new_dims[3] = {n_steps_ + 1, dim1, dim2};
@@ -335,6 +349,7 @@ std::string Default2DOutputPlugin::configureOutput(const SolverOptions2D& opts,
     turbulence_name_ = turbulenceName(opts.turbulence);
     hancock_ = opts.momentum == Momentum2D::FULL_SWE && opts.reconstruction_order == 2 &&
                opts.order2_time_scheme == 1;
+    window_align_ = opts.lts_window_align != 0;
     // Same closure inputs the solver passes: Smagorinsky uses Cs, mixing length uses c.
     mixing_cs_ = opts.turbulence == Turbulence2D::SMAGORINSKY ? opts.smagorinsky_cs : 0.0;
     mixing_depth_coefficient_ =
@@ -687,6 +702,9 @@ void Default2DOutputPlugin::prepareMeshAndDatasets(const MeshData& mesh) {
     // Only HANCOCK is recorded, so RK2 and first-order files keep their layout.
     if (hancock_)
         writeStringAttr(file_id_, "order2_time_scheme", "HANCOCK");
+    // YES is the default (2026-12-16): a file that kept the global tail says so.
+    if (!window_align_)
+        writeStringAttr(file_id_, "lts_window_align", "NO");
     if (mixing_enabled_) {
         if (mixing_depth_coefficient_ > 0) {
             writeDoubleAttr(file_id_, "mixing_length_coefficient", mixing_depth_coefficient_);
@@ -1068,6 +1086,24 @@ int Default2DOutputPlugin::update(const SimulationSnapshot& snap) {
     face(ds_face_vx_, snap.surface_face_vx);
     face(ds_face_vy_, snap.surface_face_vy);
     face(ds_face_continuity_err_, snap.surface_continuity_err);
+    // AMR DYNAMIC: the level of the run cell holding each authored face. prepare() sees the
+    // mesh, not the AMR mode, so the dataset is made at the first frame that carries levels.
+    if (snap.surface_level.size() == static_cast<std::size_t>(n_faces_)) {
+        if (ds_face_level_ == H5I_INVALID_HID && n_steps_ == 0) {
+            const hsize_t zero2[2]{0, n_faces_}, face_chunk[2]{1, n_faces_};
+            ds_face_level_ =
+                createUnlimitedDataset("Mesh2_face_level", 2, zero2, face_chunk, H5T_NATIVE_INT8);
+            attachDimensions(ds_face_level_, {kTimeDim, kFaceDim});
+            writeStringAttr(ds_face_level_, "long_name",
+                            "AMR level of the run cell holding the face; -(level+1) for a "
+                            "green half of a coarse leaf");
+            writeStringAttr(ds_face_level_, "units", "1");
+            writeStringAttr(ds_face_level_, "mesh", "Mesh2");
+            writeStringAttr(ds_face_level_, "location", "face");
+        }
+        if (ds_face_level_ != H5I_INVALID_HID)
+            extendAndWrite2DInt8(ds_face_level_, snap.surface_level.data(), n_faces_);
+    }
 
     // Per-edge fields [nFace, edge_stride] (the snapshot is already packed to
     // the public stride by SWMMEngine::fillSurfaceSnapshot).
@@ -1214,6 +1250,9 @@ int Default2DOutputPlugin::update(const SimulationSnapshot& snap) {
         if (ds_gw_theta_ != H5I_INVALID_HID &&
             snap.gw2d_theta_sigma.size() == static_cast<std::size_t>(n_gw_layers_ * n_faces_))
             extendAndWrite3D(ds_gw_theta_, snap.gw2d_theta_sigma.data(), n_gw_layers_, n_faces_);
+        if (ds_gw_edge_ != H5I_INVALID_HID &&
+            snap.gw2d_sigma_edge.size() == static_cast<std::size_t>(n_gw_layers_ * n_faces_))
+            extendAndWrite3D(ds_gw_edge_, snap.gw2d_sigma_edge.data(), n_gw_layers_, n_faces_);
     }
 
     // P9: optional thermal fields are created only for an active thermal
@@ -1845,6 +1884,23 @@ void Default2DOutputPlugin::createGroundwaterDatasets(const SimulationSnapshot& 
         H5Dclose(ds);
         H5Sclose(space);
     }
+    // SIGMA_LAYERS GRADED: the layer thicknesses a reader needs for Mesh2_face_gw_theta_sigma.
+    // Layer j of an m-layer column spans growth^j / (1 + growth + ... + growth^(m-1)) of it.
+    if (snap.gw2d_sigma_growth.size() == static_cast<std::size_t>(n_faces_)) {
+        hid_t space = H5Screate_simple(1, &n_faces_, nullptr);
+        hid_t ds = io::createHdf5Dataset(file_id_, "Mesh2_face_gw_sigma_growth", H5T_NATIVE_DOUBLE,
+                                         space, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+        checkpointWriteStatus(H5Dwrite(ds, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT,
+                                       snap.gw2d_sigma_growth.data()));
+        attachDimensions(ds, {kFaceDim});
+        writeStringAttr(ds, "long_name",
+                        "soil layer thickness over that of the layer above it (1 = equal layers)");
+        writeStringAttr(ds, "units", "1");
+        writeStringAttr(ds, "mesh", "Mesh2");
+        writeStringAttr(ds, "location", "face");
+        H5Dclose(ds);
+        H5Sclose(space);
+    }
     // T7.5: the transported tuple. `[time, species, face]` concentrations
     // for each zone, and a per-species ledger — the species twin of the
     // water's `groundwater_ledger`, written to the same cadence.
@@ -2063,6 +2119,16 @@ void Default2DOutputPlugin::createGroundwaterDatasets(const SimulationSnapshot& 
         writeStringAttr(ds_gw_theta_, "layout",
                         "[time, layer, face]; layer 0 at the ground surface; a cell whose "
                         "Mesh2_face_gw_closure is not 2 carries 0 in every layer");
+        // SIGMA_LAYERS MOVING: where the layers are, which changes with time.
+        if (snap.gw2d_sigma_edge.size() == snap.gw2d_theta_sigma.size()) {
+            ds_gw_edge_ = createUnlimitedDataset("Mesh2_face_gw_sigma_edge", 3, zero3, chunk3);
+            attachDimensions(ds_gw_edge_, {kTimeDim, "gw_layer", kFaceDim});
+            writeStringAttr(ds_gw_edge_, "long_name",
+                            "lower edge of each soil layer, as a share of the depth to the table");
+            writeStringAttr(ds_gw_edge_, "units", "1");
+            writeStringAttr(ds_gw_edge_, "mesh", "Mesh2");
+            writeStringAttr(ds_gw_edge_, "location", "face");
+        }
     }
 }
 
@@ -2315,6 +2381,7 @@ std::vector<hid_t*> Default2DOutputPlugin::checkpointDatasets() {
                             &ds_gw_ledger_,
                             &ds_gw_bed_exchange_,
                             &ds_gw_theta_,
+                            &ds_gw_edge_,
                             &ds_heat_water_temp_,
                             &ds_heat_bed_temp_,
                             &ds_heat_bed_energy_,
@@ -2343,6 +2410,7 @@ std::vector<hid_t*> Default2DOutputPlugin::checkpointDatasets() {
                             &ds_face_vx_,
                             &ds_face_vy_,
                             &ds_face_continuity_err_,
+                            &ds_face_level_,
                             &ds_edge_flux_,
                             &ds_node_head_,
                             &ds_node_depth_,
@@ -2408,6 +2476,7 @@ void Default2DOutputPlugin::closeDatasets() noexcept {
     closeDS(ds_gw_bed_exchange_);
     closeDS(ds_coupling_lid_state_);
     closeDS(ds_gw_theta_);
+    closeDS(ds_gw_edge_);
     closeDS(ds_gw_layer_mass_);
     closeDS(ds_gw_layer_conc_);
     closeDS(ds_gw_boundary_water_);
@@ -2444,6 +2513,7 @@ void Default2DOutputPlugin::closeDatasets() noexcept {
     closeDS(ds_face_vx_);
     closeDS(ds_face_vy_);
     closeDS(ds_face_continuity_err_);
+    closeDS(ds_face_level_);
     closeDS(ds_edge_flux_);
     closeDS(ds_node_head_);
     closeDS(ds_node_depth_);
