@@ -51,7 +51,9 @@ constexpr double kShortest = 0.1;  ///< s, shortest piece of an update
 constexpr double kFills = 1.0;     ///< s, shortest piece whose rise has to be solved with storage
 constexpr double kStanding = 60.0; ///< s, longest piece solveStanding may take
 constexpr double kFirst = 60.0;    ///< s, first piece of an update that brings water to the ground
-constexpr double kStill = 0.02;    ///< layers this close to their place (of a thickness) stay
+constexpr double kRest = 4.01;     ///< a rest this many times the last piece is taken in one
+constexpr double kMissMoving = 1e-6, kMissMoved = 1e-8; ///< saturation the head search may miss
+constexpr double kStill = 0.02; ///< layers this close to their place (of a thickness) stay
 
 /// The integrals from 0 to a suction of the effective saturation and of the relative conductivity,
 /// over the law's own length, by cubic interpolation; with their derivatives. The nodes divide
@@ -250,9 +252,10 @@ struct Soil {
     }
     /// head() of every layer above the bottom one and footHead() of that, with `reach` the head
     /// range of each layer. The searches are those of find(), a step of each in turn, so that the
-    /// processor works on all of them at once. `near` may be `u`.
+    /// processor works on all of them at once. `near` may be `u`; `close` is what a layer's
+    /// saturation may be missed by.
     void heads(int m, const double* se, const double* reach, const double* near, const double* rest,
-               double* u) const {
+               double* u, double close) const {
         static thread_local std::vector<double> wet, dry;
         static thread_local std::vector<int> open;
         wet.resize(m);
@@ -282,7 +285,7 @@ struct Soil {
                     held = at.mean, rise = at.slope;
                 }
                 const double miss = held - se[j];
-                if (std::fabs(miss) < 1.0e-11)
+                if (std::fabs(miss) < close)
                     continue;
                 (miss > 0.0 ? wet[j] : dry[j]) = u[j];
                 const double top = 0.5 * reach[j] - entry;
@@ -401,7 +404,7 @@ static void moveLayers(const soil::Params& p, double* theta, double* edge, doubl
     k.flow.resize(m);
     for (auto* v : {&k.se, &k.reach, &k.rest, &k.guess})
         v->resize(m);
-    const auto heads = [&](bool first) {
+    const auto heads = [&](bool first, double close) {
         for (int j = 0; j < m; ++j) {
             const double d = k.z[j + 1] - k.z[j];
             k.se[j] = std::clamp((k.water[j] / d - s.low) / s.span, 1.0e-6, 1.0);
@@ -414,13 +417,13 @@ static void moveLayers(const soil::Params& p, double* theta, double* edge, doubl
                 k.guess[j] = -k.guess[j];
         }
         s.heads(m, k.se.data(), k.reach.data(), first ? k.guess.data() : k.u.data(), k.rest.data(),
-                k.u.data());
+                k.u.data(), close);
     };
     for (int j = 0; j < m; ++j) {
         k.z[j + 1] = edge[j] * L;
         k.water[j] = theta[j] * (k.z[j + 1] - k.z[j]);
     }
-    heads(true);
+    heads(true, kMissMoved);
     const auto c = [&](int j) { return 0.5 * (k.z[j] + k.z[j + 1]); };
     // Where the layers should be: a density with a part for the share of the flux change in a
     // layer, one for the change of water content across it, and one each for ground and table.
@@ -506,7 +509,7 @@ static void moveLayers(const soil::Params& p, double* theta, double* edge, doubl
                 k.z[j] += share * (k.goal[j] - k.z[j]);
             k.water = k.moved;
             holdFull(k.water, k.z, p.theta_s);
-            heads(false);
+            heads(false, share == 1.0 ? kMissMoved : kMissMoving);
             if (share == 1.0)
                 break;
         }
@@ -1094,7 +1097,7 @@ bool advanceMoving(const soil::Params& p, double* theta, double* edge, double* s
             k.reach[j] = slope[j] * d;
             k.rest[j] = edge[j] * c.L - 0.5 * d - c.L;
         }
-        s.heads(m, k.se.data(), k.reach.data(), k.u.data(), k.rest.data(), k.u.data());
+        s.heads(m, k.se.data(), k.reach.data(), k.u.data(), k.rest.data(), k.u.data(), kMissMoved);
         bool ok = solvePiece(s, p.theta_s, edge, slope, m, zs, step, offered, et, below, c, moved);
         for (int j = 0; ok && j < m; ++j) {
             k.z[j + 1] = edge[j] * c.L;
@@ -1129,6 +1132,8 @@ bool advanceMoving(const soil::Params& p, double* theta, double* edge, double* s
         c.lost += loss * step;
         done = last ? st.dt : done + step;
         h = 2.0 * step;
+        if (wets && st.dt - done <= kRest * step)
+            h = st.dt - done;
     }
     st.L_new = c.L;
     st.et_stress = stress;

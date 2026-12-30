@@ -1182,6 +1182,34 @@ TEST(SigmaMovingColumn, RainAfterADryTimeEntersInOneLongUpdateAsInManyShortOnes)
         EXPECT_NEAR(taken(updates), fine, .06 * fine) << updates;
 }
 
+TEST(SigmaMovingColumn, AWetUpdateTakesFewPiecesAndLetsTheSameRainIn) {
+    // 60 s and the rest of 300 s; a longer update needs a piece between them.
+    const auto storm = [](double dt, int& solves) {
+        MovingColumn c(bellingeSoil(), 8);
+        const double start = c.water();
+        for (double t = 0.; t < 3600.; t += dt)
+            solves = c.advance(dt, 2e-7, 0.).implicit_solves;
+        return c.water() - start;
+    };
+    int five = 0, ten = 0;
+    EXPECT_NEAR(storm(300., five), 3600. * 2e-7, 1e-9); // gentle rain all enters
+    EXPECT_NEAR(storm(600., ten), 3600. * 2e-7, 1e-9);
+    EXPECT_EQ(five, 2);
+    EXPECT_EQ(ten, 3);
+    const auto burst = [](double dt) {
+        MovingColumn c(bellingeSoil(), 8);
+        const double start = c.water();
+        double pond = 0.;
+        for (double t = 0.; t < 3600.; t += dt) {
+            const auto st = c.advance(dt, 1e-5 + pond / dt, 0.);
+            pond = st.rejected * dt;
+        }
+        return c.water() - start;
+    };
+    const double fine = burst(10.);
+    EXPECT_NEAR(burst(300.), fine, .03 * fine);
+}
+
 TEST(SigmaMovingColumn, ATableThatGoesDownAndUpAgainCarriesNoWaterDown) {
     // 0.1 mm taken from the table and given back moves it by about 10 cm, across several of its
     // thin layers. However many there are, it comes back to where it was.
