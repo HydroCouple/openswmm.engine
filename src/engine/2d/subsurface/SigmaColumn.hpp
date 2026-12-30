@@ -151,9 +151,9 @@ struct ColumnStep {
     /// caller that solves the same step again for another table height passes back the first
     /// solve's `f_top`, so its trials differ only through the table.
     double fixed_intake = -1.0;
-    /// With `pond`, in and out: the step halving the solve starts at, and whether every piece
-    /// uses the lagged-conductivity solve. Passed back like `fixed_intake`, so later trials
-    /// follow the first one's path.
+    /// Capillary column, in and out: the step halving the solve starts at and, with `pond`, whether
+    /// every piece uses the lagged-conductivity solve. Passed back like `fixed_intake`, so later
+    /// trials follow the first one's path.
     int start_level = 0;
     bool force_lag = false;
     double ground_rate =

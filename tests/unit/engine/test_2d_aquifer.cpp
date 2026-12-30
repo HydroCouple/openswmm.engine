@@ -2881,6 +2881,61 @@ TEST(Aquifer2D, ImplicitSolverHandlesADryCellOverANodeBed) {
     EXPECT_NEAR(gw.state().continuityResidual(), 0., 1e-9);
 }
 
+TEST(Aquifer2D, AFullManholeInClayDoesNotStopTheDefaultSolver) {
+    // A manhole that fills and empties within the hour, under a mound. It lifts the table to within
+    // 2 cm of the ground, under soil that is still dry. The column's solve used to fail there on one
+    // side of a table and not on the other, so no table closed the water balance and the run stopped.
+    for (const char* soil : {"5 5 .41 .095 1.9 N 1.31", "2 5 .38 .068 0.8 N 1.09"}) {
+        SCOPED_TRACE(soil);
+        constexpr int side = 10;
+        std::ostringstream d;
+        d << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nSTART_DATE 01/01/2026\n"
+             "START_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 02:00:00\n"
+             "REPORT_STEP 00:05:00\nWET_STEP 00:05:00\nDRY_STEP 00:05:00\nROUTING_STEP 5\n"
+             "ALLOW_PONDING NO\n[JUNCTIONS]\nJ1 -13 13 0 0 0\n[OUTFALLS]\nO1 -13.2 FREE NO\n"
+             "[CONDUITS]\nC1 J1 O1 30 0.013 0 0 0\n[XSECTIONS]\nC1 CIRCULAR 0.3 0 0 0 1\n"
+             "[INFLOWS]\nJ1 FLOW TS1 FLOW 1.0 1.0\n[TIMESERIES]\nTS1 0:00 0\nTS1 0:20 0\n"
+             "TS1 0:30 0.6\nTS1 0:50 0.6\nTS1 1:00 0\nTS1 9:00 0\n"
+             "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nINTEGRATOR EXPLICIT\n"
+             "LTS_TIERS 1\nMAX_TIMESTEP 5\nDRY_DEPTH 0.001\n[2D_VERTICES]\n";
+        for (int j = 0; j <= side; ++j)
+            for (int i = 0; i <= side; ++i)
+                d << 1.5 * i << ' ' << 1.5 * j << " -10\n";
+        d << "[2D_TRIANGLES]\n";
+        std::ostringstream heads;
+        for (int j = 0, cell = 1; j < side; ++j)
+            for (int i = 0; i < side; ++i) {
+                const int p = j * (side + 1) + i;
+                d << p << ' ' << p + 1 << ' ' << p + side + 2 << " 0.03 0\n"
+                  << p << ' ' << p + side + 2 << ' ' << p + side + 1 << " 0.03 0\n";
+                const bool mound = i >= 3 && i < 7 && j >= 3 && j < 7;
+                for (int k = 0; k < 2; ++k)
+                    heads << "CELL " << cell++ << ' ' << soil << " HG0 " << (mound ? 3.5 : 3.0)
+                          << "\n";
+            }
+        d << "[2D_INFILTRATION_DEFAULTS]\n* CONSTANT 50 - - - -\n"
+             "[2D_AQUIFER_OPTIONS]\nCLOSURE SIGMA\nSOIL_CHAR VAN_GENUCHTEN\nM_LAYERS 8\n"
+             "NODE_ENROLMENT ROWS\n[2D_AQUIFER]\n"
+          << heads.str() << "[2D_AQUIFER_NODE]\nJ1 " << side * side + side
+          << " KC 36 DC 0.3 AREA 1\n";
+        auto r = openDeck("full-manhole-in-clay", d.str());
+        r.started = r.opened && swmm_engine_initialize(r.e) == SWMM_OK &&
+                    swmm_engine_start(r.e, 0) == SWMM_OK;
+        EXPECT_TRUE(r.started) << swmm_get_last_error_msg(r.e);
+        if (r.started) {
+            double elapsed = 0.;
+            int rc = SWMM_OK;
+            while ((rc = swmm_engine_step(r.e, &elapsed)) == SWMM_OK && elapsed > 0) {
+            }
+            EXPECT_EQ(rc, SWMM_OK) << swmm_get_last_error_msg(r.e);
+            const auto& gw = r.eng->surfaceRouter2D().subsurface();
+            EXPECT_NEAR(gw.state().continuityResidual(), 0., 1e-9);
+            EXPECT_LT(gw.state().led_node, 0.); // the manhole feeds the ground
+        }
+        finish(r);
+    }
+}
+
 TEST(Aquifer2D, ImplicitSolverKeepsTheNodeExchangeWhenItsStepIsHalved) {
     // A mound under 1.5 m cells over a manhole that fills and empties within the hour. The long
     // step does not converge and is halved. The second half used to take back the exchange of the

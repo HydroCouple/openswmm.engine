@@ -508,15 +508,19 @@ bool implicitSolve(const soil::Params& p, int m, const double* dz, const double*
             s.face_k[j] = p.Ks * k + share * (j > 0 ? k_start[j - 1] - p.Ks * k : 0.0);
         }
     }
+    // The hydrostatic profile as the trial state.
+    const auto atRest = [&]() {
+        for (int j = 0; j < m; ++j)
+            s.trial_psi[j] = rest_height[j];
+        lawBatch(s.trial_psi, s.trial_k, s.trial_dk, s.trial_dse, s.trial_sat);
+        return evaluate(s.trial_sat, s.trial_psi, s.trial_k, s.trial_dk);
+    };
     double merit = evaluate(s.sat, s.psi, s.k, s.dk);
     if (!converged && dz[0] < kThinLayer) {
         // In a column squeezed to a sliver the stored contents carry suction differences far
         // larger than its layers, and the faces would carry them as huge fluxes; the solution
         // there is near rest, so start from rest when that fits better.
-        for (int j = 0; j < m; ++j)
-            s.trial_psi[j] = rest_height[j];
-        lawBatch(s.trial_psi, s.trial_k, s.trial_dk, s.trial_dse, s.trial_sat);
-        const double rest = evaluate(s.trial_sat, s.trial_psi, s.trial_k, s.trial_dk);
+        const double rest = atRest();
         if (rest < merit) {
             accept();
             merit = rest;
@@ -528,7 +532,7 @@ bool implicitSolve(const soil::Params& p, int m, const double* dz, const double*
         clamped = true;
         merit = evaluate(s.sat, s.psi, s.k, s.dk);
     }
-    bool ok = std::isfinite(merit);
+    bool ok = std::isfinite(merit), restarted = false;
     for (int pass = 0; ok && pass < 2; ++pass) {
         int polished = 0;
         for (int it = 0; ok && it < kNewtonIterations; ++it) {
@@ -562,6 +566,19 @@ bool implicitSolve(const soil::Params& p, int m, const double* dz, const double*
             }
         }
         ok = ok && converged;
+        if (!ok && !restarted) {
+            // Newton stalled: in dry soil over a table that rose fast, or because the face's bound
+            // is more water than the column has room for. Try once more from rest with the face on
+            // its own flux. Halving the step instead gives another answer, so the settlement would
+            // meet a jump between the tables that need it and those that do not.
+            restarted = true;
+            clamped = false;
+            merit = atRest();
+            accept();
+            ok = std::isfinite(merit);
+            --pass;
+            continue;
+        }
         const double margin = 1.0e-12 * p.Ks;
         const bool consistent = clamped ? darcy <= f.q0_min + margin : darcy >= f.q0_min - margin;
         if (!ok || consistent)
@@ -929,8 +946,8 @@ static void advanceImplicitColumn(const soil::Params& p, double* theta, int m, i
         int prof_level = -1; // the halving level that converged; -1 = none did
 #endif
         int used_level = kSubstepHalvings;
-        for (int level = solve_top ? std::min(st.start_level, kSubstepHalvings) : 0;
-             level <= kSubstepHalvings; ++level) {
+        for (int level = std::min(st.start_level, kSubstepHalvings); level <= kSubstepHalvings;
+             ++level) {
             const int pieces = 1 << level;
             const double h = st.dt / static_cast<double>(pieces);
             w_end = w_start;
@@ -979,10 +996,11 @@ static void advanceImplicitColumn(const soil::Params& p, double* theta, int m, i
     if (solve_top) {
         st.f_top = std::min(std::max(0.0, faces[0] / st.dt + st.et_taken), std::max(st.q_in, 0.0));
         st.rejected = std::max(0.0, std::max(st.q_in, 0.0) - (faces[0] / st.dt + st.et_taken));
-        st.start_level = dz1 > 0.0 ? used_level_out : st.start_level;
         st.force_lag = st.force_lag || totals.lagged;
         st.ground_rate = totals.limited ? std::max(0.0, totals.flux0 + st.et_taken) : -1.0;
     }
+    if (dz1 > 0.0)
+        st.start_level = used_level_out;
     st.table_flux = faces[n] / st.dt;
     st.f_bot = st.table_flux + grid[n];
     st.overflow_to_sat = (overflow + overflow_end) / st.dt;

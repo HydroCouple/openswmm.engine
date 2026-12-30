@@ -17,6 +17,7 @@
 #include "2d/subsurface/SigmaMoving.hpp"
 #include "2d/data/SurfaceStateData.hpp"
 #include "2d/data/SolverOptions2D.hpp"
+#include <algorithm>
 #include <cmath>
 #include <bit>
 #include <cstdint>
@@ -741,6 +742,60 @@ TEST(SigmaImplicitColumn, HydrostaticColumnStaysAtRestForEveryLaw) {
     RecordProperty("max_rest_drift_m", drift.str());
 }
 
+TEST(SigmaImplicitColumn, DrySoilOverATableNearTheGroundIsSolvedInOneStep) {
+    // Two columns a full manhole left in clay: the table rose to within 3 cm of the ground faster
+    // than the soil could wet. Newton stalled for some tables and the step was halved there, which
+    // gave another answer than the full step 1e-6 m lower.
+    const struct {
+        double Ks, theta_s, theta_r, alpha, n, L, dt, supply;
+        std::vector<double> theta;
+    } cases[] = {{1.389e-6,
+                  .41,
+                  .095,
+                  1.9,
+                  1.31,
+                  .0291349,
+                  5.,
+                  .138552,
+                  {.319961, .320068, .320174, .320279, .320394, .320754, .327844, .382309}},
+                 {5.556e-7,
+                  .38,
+                  .068,
+                  .8,
+                  1.09,
+                  .0215595,
+                  1.9179,
+                  .00508635,
+                  {.362745, .362756, .362764, .362779, .362869, .363717, .369629, .379101}}};
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.L);
+        soil::Params p;
+        p.law = SoilChar::VAN_GENUCHTEN;
+        p.Ks = c.Ks;
+        p.theta_s = c.theta_s;
+        p.theta_r = c.theta_r;
+        p.alpha = c.alpha;
+        p.vg_n = c.n;
+        double before = 0.;
+        for (int k = 0; k <= 1000; ++k) { // thinner and thinner, down to 40 % of the old column
+            sigma::ColumnStep st;
+            st.L_old = c.L;
+            st.L_new = c.L * (1. - .0006 * k);
+            st.dt = c.dt;
+            st.q0_min = -c.supply / c.dt;
+            st.handover_theta = c.theta.back();
+            st.capillary = true;
+            auto theta = c.theta;
+            sigma::advanceColumn(p, theta.data(), int(theta.size()), 1, st);
+            ASSERT_EQ(st.implicit_solves, 1) << k;
+            const double taken = -st.table_flux * c.dt; // m, from the table
+            if (k > 0)
+                ASSERT_NEAR(taken, before, 1e-5) << k;
+            before = taken;
+        }
+    }
+}
+
 TEST(SigmaImplicitColumn, GardnerInfiltrationConvergesToSrivastavaYeh) {
     // S2 gate G2: a Gardner column over a fixed table, steady and then wetted at 0.9 Ks, against
     // the analytical solution of the linearized Richards equation (Srivastava & Yeh 1991,
@@ -927,6 +982,58 @@ TEST(SigmaImplicitColumn, FringeColumnGainingTableWaterRisesByItsYieldUnderEvery
         EXPECT_GT(s.led_source_in, 0);
     }
 }
+TEST(SigmaImplicitColumn, DrySoilOverATableThatRoseFastAlwaysSettles) {
+    // What a full manhole leaves in the cell over it: the table within 0.5 m of the ground under
+    // soil that has not wetted yet. Where the column's solve fails it halves its step, and when it
+    // did so for one trial table and not for the next, no table closed the balance.
+    const struct {
+        double Ks, theta_s, theta_r, alpha, n;
+    } soils[] = {{1.389e-6, .41, .095, 1.9, 1.31}, // clay loam, clay, silt loam, sandy loam
+                 {5.556e-7, .38, .068, .8, 1.09},
+                 {1.25e-6, .45, .067, 2., 1.41},
+                 {1.222e-5, .41, .065, 7.5, 1.89}};
+    std::mt19937 draw(7);
+    const auto between = [&](double a, double b) { return a + (b - a) * (draw() / 4294967296.); };
+    const auto scaled = [&](double a, double b) { return a * std::pow(b / a, between(0., 1.)); };
+    int stops = 0;
+    for (int m : {8, 16}) {
+        Rig r;
+        r.init(SoilChar::VAN_GENUCHTEN, 1., .01, {}, true, m, "NONE");
+        auto& s = r.gw.state();
+        for (const auto& soil : soils)
+            for (int k = 0; k < 1500; ++k) {
+                soil::Params p;
+                p.law = SoilChar::VAN_GENUCHTEN;
+                s.Ks[0] = p.Ks = soil.Ks;
+                s.theta_s[0] = p.theta_s = soil.theta_s;
+                s.theta_r[0] = p.theta_r = soil.theta_r;
+                s.alpha[0] = p.alpha = soil.alpha;
+                s.vg_n[0] = p.vg_n = soil.n;
+                const double L = scaled(2e-3, .5), drier = between(0., 1.5), dt = scaled(.1, 60.);
+                for (int j = 0; j < m; ++j) {
+                    const double u = between(0., 1.), rest = (m - j - .5) * L / m;
+                    s.theta_sigma[j] = soil::waterContent(p, rest + drier * (1. - u * u * u * u) *
+                                                                        (j + 1 < m ? 1. : .3));
+                }
+                std::sort(s.theta_sigma.begin(), s.theta_sigma.end());
+                s.hg[0] = s.zs[0] - L;
+                s.hu[0] = sigma::columnStorage(s.theta_sigma.data(), m, 1, L);
+                const double gain = scaled(1e-6, 3e-3); // m, from the manhole
+                s.nacc[0] = -gain * s.area[0];
+                const double held = s.hu[0] + s.theta_s[0] * s.hg[0];
+                try {
+                    r.fire(dt);
+                } catch (const std::exception& e) {
+                    ++stops;
+                    continue;
+                }
+                if (s.hg[0] < s.zs[0])
+                    ASSERT_NEAR(s.hu[0] + s.theta_s[0] * s.hg[0], held + gain, 1e-12) << k;
+            }
+    }
+    EXPECT_EQ(stops, 0);
+}
+
 // SIGMA_LAYERS MOVING, one column over a table 2 m down in 5 m of soil.
 struct MovingColumn {
     soil::Params p;

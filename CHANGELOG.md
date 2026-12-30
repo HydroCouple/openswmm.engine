@@ -342,6 +342,12 @@ retroactive.
   zero with them, for every cell on the shared clock. The step limit now takes the soil above the
   table as at least 0.2 m deep. Results can change slightly where less than that is left: in the test
   case, by 0.5 mm in the water table.
+- **Groundwater runs no longer stop beside a surcharged manhole in clay (#484).** With `CLOSURE SIGMA`
+  and `CAPILLARY_DIFF YES`, a run could end with "SIGMA table/column water settlement did not
+  converge" once the manhole had lifted the water table to within about 2 cm of the ground under dry
+  soil. The soil column's solve failed there and is now started once more from a profile at rest.
+  Results change only where a solve failed: a 7.5-hour Bellinge window is identical with 8 equal
+  layers, and with 16 graded layers it moves closer to a finer run.
 - **Long groundwater runs no longer stop over a rounding-size balance miss (#471).** With the
   default equal layers, a run could end with "SIGMA table/column water settlement did not converge"
   when one cell's water balance was off by a billionth of a metre or less. That miss now goes into

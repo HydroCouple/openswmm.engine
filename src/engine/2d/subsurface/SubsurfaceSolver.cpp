@@ -3715,10 +3715,10 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
             cs.wilting_suction = options_.wilting_suction;
             cs.capillary = options_.capillary_diff;
             cs.layers = state_.layers(u);
+            cs.start_level = column_level;
             if (solvesIntake(i)) {
                 cs.pond = u < surf.depth.size() ? std::max(0.0, surf.depth[u]) : 0.0;
                 cs.fixed_intake = fixed_intake;
-                cs.start_level = column_level;
                 cs.force_lag = column_lag;
             }
             cs.courant_bound = false; // dt_limit is not read here
@@ -3967,10 +3967,13 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
                     // The bracket has closed on a jump no larger than the column solver's own
                     // noise. Keep the side that misses less and put its miss into the table's
                     // storage, as keepShifted does.
+                    int level = 0;
                     if (std::abs(residual) > tolerance && implicit_column) {
                         const double here = hg1, other = residual < 0.0 ? hi : lo;
+                        level = cs.start_level;
                         if (other != here) {
                             const double miss = evaluate(other);
+                            level = std::max(level, cs.start_level);
                             if (std::abs(miss) < std::abs(residual)) {
                                 hg1 = other;
                                 residual = miss;
@@ -3986,9 +3989,17 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
                             residual = 0.0;
                         }
                     }
-                    if (std::abs(residual) > tolerance)
+                    if (std::abs(residual) > tolerance) {
+                        if (level > column_level) {
+                            // The jump is between a column that halved its step and one that did
+                            // not. Settle again with the same halving at every table.
+                            column_level = level;
+                            --reserve_pass;
+                            continue;
+                        }
                         throw std::runtime_error(
                             "SIGMA table/column water settlement did not converge.");
+                    }
                 }
             }
             if (receipts && solved_height < 0.0)

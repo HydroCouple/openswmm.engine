@@ -334,7 +334,8 @@ saturation below 0.5 and its suction above (Forsyth, Wu & Pruess 1995):
 suction alone cannot wet a dry layer, whose retention is flat at its numerical
 floor. The fluxes see suction capped at 1000 m. The new water is taken from the
 final fluxes, so the column conserves water to roundoff whatever the iteration
-left, and a step that does not converge is halved inside the column, up to 64
+left. An iteration that stalls starts once more from the hydrostatic profile,
+and a step that still does not converge is halved inside the column, up to 64
 pieces. The table is a \f$\psi = 0\f$ node with \f$K = K_s\f$, half a layer
 below the bottom layer's center, under the same arithmetic mean, and the top
 boundary is the kinematic column's, fixed before the solve:
