@@ -934,7 +934,12 @@ where \f$S_i\f$ estimates the water the cell takes per metre of head,
 \f$G_{ij}\f$ is the face conductance held at the step's start, \f$Q_{b,i}\f$ is the
 outflow through the cell's beds and \f$P_i\f$ is the water already booked to it.
 The matrix is symmetric and positive definite, and is solved by conjugate
-gradients. Second, each soil column is solved on its own with that inflow,
+gradients with its diagonal as the preconditioner. That takes few iterations
+unless the flow between cells is strong for the step: fast soils, small cells or
+long steps. When the first 20 iterations show that more than about 80 would be
+needed, an algebraic multigrid cycle (smoothed aggregation, with a Chebyshev
+smoother) takes over as the preconditioner for the rest of the step. It changes
+the time a solution takes, not the solution. Second, each soil column is solved on its own with that inflow,
 which weakens as the column's table rises. The columns are independent, so they
 run in parallel. The passes repeat until every column's intake from the
 saturated zone and its lateral inflow agree within `GW_TOLERANCE`. What remains

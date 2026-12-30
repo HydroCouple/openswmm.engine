@@ -2,6 +2,7 @@
 #pragma once
 #include <cstdint>
 #include <vector>
+#include "GwMultigrid.hpp"
 
 namespace openswmm::twoD {
 /// GW_SOLVER IMPLICIT: the shared step's clock, what the surface booked since it began, and the
@@ -43,6 +44,8 @@ struct GwImplicitState {
     std::vector<Cell> result;
     std::vector<double> head, mean, flow, used, fixed, bed_c, bed_h, bed_q, pull, diag, rhs, dx;
     std::vector<double> whole, z, p, q;
+    GwMultigrid grids;    // the preconditioner of slow solves
+    bool gridded = false; // its coarse levels are of the step being solved
     std::uint64_t solves = 0, passes = 0, iterations = 0, halvings = 0;
     double miss = 0, largest_miss = 0; // m: of the last solve; of the steps booked
 };

@@ -1754,6 +1754,7 @@ if(OPENSWMM_BUILD_2D)
     add_gtest_unit(test_engine_source_water_delivery_bridge test_source_water_delivery_bridge.cpp)
     add_gtest_unit(test_engine_common_source_stage test_common_source_stage.cpp)
     add_gtest_unit(test_engine_sigma_conservation test_sigma_conservation.cpp)
+    add_gtest_unit(test_engine_gw_multigrid test_gw_multigrid.cpp)
     add_gtest_unit(test_engine_sigma_porewater_map test_sigma_porewater_map.cpp)
     # Track 4A (2026-11-26): the parallel cell sweep and the ratio face loop
     # equal the serial answers bit for bit; lateral Darcy converges under mesh

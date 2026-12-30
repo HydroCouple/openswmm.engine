@@ -28,6 +28,9 @@ constexpr double kRest = 1.0e-4;     ///< m, inflow and deep loss a column at re
 constexpr double kRestPull = 1.0e-6; ///< 1/s, and the lateral coupling it may have
 constexpr double kRestTime = 2048.;  ///< s, and how long
 constexpr double kLeastStorage = 1.0e-3;
+constexpr double kReduce = 1.0e-18; ///< the residual's square falls to this share
+constexpr int kTry = 20;            ///< steps the diagonal gets before its progress is judged
+constexpr int kMost = 80; ///< and how many it may be heading for; multigrid costs about as much
 
 double harmonic(double a, double b) noexcept {
     return a + b > 0. ? 2. * a * b / (a + b) : 0.;
@@ -299,6 +302,7 @@ bool SubsurfaceSolver::solveImplicit(double to, int& passes) {
     };
     const int threads = opts_ ? std::max(1, opts_->num_threads) : 1;
     double miss = 0.;
+    s.gridded = false;
     for (passes = 0; passes < kPasses; ++passes) {
         if (passes > 0)
             s.head = s.mean;
@@ -370,8 +374,9 @@ bool SubsurfaceSolver::solveImplicit(double to, int& passes) {
     return miss <= tol;
 }
 
-// Conjugate gradients with the diagonal as preconditioner; sums run in row order on one thread, so
-// the result does not depend on THREADS.
+// Conjugate gradients with the diagonal as preconditioner, or with multigrid once the diagonal
+// proves slow, then for the rest of the step. Sums run in row order on one thread, so the result
+// does not depend on THREADS.
 void SubsurfaceSolver::solveHeads() {
     auto& s = *implicit_;
     const std::size_t rows = s.cells.size();
@@ -390,7 +395,44 @@ void SubsurfaceSolver::solveHeads() {
         rz += r[i] * s.z[i];
     }
     const double first = rz;
-    for (int it = 0; it < 2000 && rz > 1e-18 * first; ++it) {
+    double size = rz; // the residual's square over the diagonal, whatever the preconditioner
+    const auto load = [&] {
+        auto& m = s.grids.fine();
+        if (m.rows() != static_cast<int>(rows)) {
+            m.cols = static_cast<int>(rows);
+            m.ptr.assign(1, 0);
+            for (std::size_t i = 0; i < rows; ++i) {
+                m.col.push_back(static_cast<int>(i));
+                m.col.insert(m.col.end(), s.other.begin() + s.ptr[i],
+                             s.other.begin() + s.ptr[i + 1]);
+                m.ptr.push_back(static_cast<int>(m.col.size()));
+            }
+            m.val.resize(m.col.size());
+        }
+        for (std::size_t i = 0; i < rows; ++i) {
+            m.val[m.ptr[i]] = s.whole[i];
+            for (int k = s.ptr[i]; k < s.ptr[i + 1]; ++k)
+                m.val[m.ptr[i] + 1 + k - s.ptr[i]] = -s.conduct[s.face[k]];
+        }
+    };
+    const auto restart = [&] {
+        s.grids.apply(r, s.z);
+        s.p = s.z;
+        rz = 0.;
+        for (std::size_t i = 0; i < rows; ++i)
+            rz += r[i] * s.z[i];
+    };
+    if (s.gridded) {
+        load();
+        restart();
+    }
+    for (int it = 0; it < 2000 && size > kReduce * first; ++it) {
+        if (it == kTry && !s.gridded && std::log(size / first) * kMost > std::log(kReduce) * kTry) {
+            load();
+            s.grids.build();
+            s.gridded = true;
+            restart();
+        }
         double pq = 0.;
         for (std::size_t i = 0; i < rows; ++i) {
             double sum = s.whole[i] * s.p[i];
@@ -406,6 +448,13 @@ void SubsurfaceSolver::solveHeads() {
             r[i] -= a * s.q[i];
             s.z[i] = r[i] / s.whole[i];
             next += r[i] * s.z[i];
+        }
+        size = next;
+        if (s.gridded) {
+            s.grids.apply(r, s.z);
+            next = 0.;
+            for (std::size_t i = 0; i < rows; ++i)
+                next += r[i] * s.z[i];
         }
         for (std::size_t i = 0; i < rows; ++i)
             s.p[i] = s.z[i] + next / rz * s.p[i];

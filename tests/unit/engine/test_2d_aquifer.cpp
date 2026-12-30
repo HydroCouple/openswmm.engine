@@ -2749,6 +2749,59 @@ TEST(Aquifer2D, MovingLayersSpreadAMoundWithoutOvershoot) {
     }
 }
 
+TEST(Aquifer2D, ImplicitSolverUsesMultigridWhereFlowBetweenCellsIsStrong) {
+    // A mound in gravel under 1.5 m cells. As the steps grow the diagonal alone becomes too slow, and
+    // multigrid takes over.
+    constexpr int side = 24;
+    std::ostringstream vertices, triangles, heads;
+    for (int j = 0; j <= side; ++j)
+        for (int i = 0; i <= side; ++i)
+            vertices << 1.5 * i << ' ' << 1.5 * j << " -10\n";
+    for (int j = 0, cell = 1; j < side; ++j)
+        for (int i = 0; i < side; ++i) {
+            const int p = j * (side + 1) + i;
+            triangles << p << ' ' << p + 1 << ' ' << p + side + 2 << " 0.03 0\n"
+                      << p << ' ' << p + side + 2 << ' ' << p + side + 1 << " 0.03 0\n";
+            for (int k = 0; k < 2; ++k)
+                heads << "CELL " << cell++ << " 3600 5 .43 .045 14.5 N 2.68 HG0 "
+                      << (i < side / 2 ? 3.5 : 3.0) << "\n";
+        }
+    std::vector<double> single;
+    for (int threads : {1, 4}) {
+        auto body =
+            deck("[2D_AQUIFER_OPTIONS]\nGW_SOLVER IMPLICIT\nGW_MAX_STEP 3600\nCLOSURE SIGMA\n"
+                 "SOIL_CHAR VAN_GENUCHTEN\nSIGMA_LAYERS MOVING\nM_LAYERS 8\n[2D_AQUIFER]\n" +
+                     heads.str(),
+                 "", 0.0);
+        const auto from = body.find("[2D_VERTICES]"), to = body.find("[2D_INFILTRATION_DEFAULTS]");
+        body.replace(from, to - from,
+                     "[2D_VERTICES]\n" + vertices.str() + "\n[2D_TRIANGLES]\n" + triangles.str() +
+                         "\n");
+        body.insert(body.find("ROUTING_STEP"), "THREADS " + std::to_string(threads) + "\n");
+        auto r = openDeck("implicit-multigrid", body);
+        ASSERT_TRUE(r.opened) << swmm_get_last_error_msg(r.e);
+        ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK) << swmm_get_last_error_msg(r.e);
+        ASSERT_EQ(swmm_engine_start(r.e, 0), SWMM_OK) << swmm_get_last_error_msg(r.e);
+        r.started = true;
+        const auto& gw = r.eng->surfaceRouter2D().subsurface();
+        double elapsed = 0;
+        while (swmm_engine_step(r.e, &elapsed) == SWMM_OK && elapsed > 0) {
+        }
+        const auto& s = gw.state();
+        const auto& step = *gw.implicitState();
+        EXPECT_GT(step.grids.levels(), 1); // it was needed
+        const auto [least, most] = std::minmax_element(s.hg.begin(), s.hg.end());
+        EXPECT_GT(*least, 3.0 - 1e-3);
+        EXPECT_LT(*most, 3.5 + 1e-3);
+        EXPECT_NEAR(s.continuityResidual(), 0., 1e-9);
+        if (threads == 1)
+            single = s.hg;
+        else
+            EXPECT_EQ(single, s.hg);
+        finish(r);
+    }
+}
+
 TEST(Aquifer2D, ImplicitSolverMatchesTheClockWithPondAndNodeBed) {
     // Ponded soil over a table that a manhole drains: infiltration and the manhole's water must
     // agree with the clock's, and no water may be lost.
