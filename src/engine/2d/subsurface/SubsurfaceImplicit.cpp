@@ -107,9 +107,10 @@ void SubsurfaceSolver::prepareImplicit(double epoch) {
 }
 
 // Each bed exchanges with its node as the routing goes: by the pipe's head now and a predicted
-// table, which moves with the flow by the cell's measured response, and never more than the node
-// can spare. What the last step owed the node (nacc) goes with it, evenly until the next step is
-// due; what the node cannot supply of that, the next step takes out of the cell again.
+// table, which moves with the flow by the cell's measured response and with what the neighbours
+// (their tables held) take or give, and never more than the node can spare. What the last step
+// owed the node (nacc) goes with it, evenly until the next step is due; what the node cannot
+// supply of that, the next step takes out of the cell again.
 void SubsurfaceSolver::deliverNodeExchange(const NodeData& nodes, double end, bool all) {
     perf::ProcessTimer timer(perf::ProcessPhase::gw_node_exchange);
     auto& s = *implicit_;
@@ -126,10 +127,23 @@ void SubsurfaceSolver::deliverNodeExchange(const NodeData& nodes, double end, bo
         const auto u = static_cast<std::size_t>(bed.cell);
         const double contact = nodes.invert_elev[ni] * l12 - bed.dC;
         const double pipe = (nodes.invert_elev[ni] + nodes.depth[ni]) * l12;
-        const double cond = bedConductance(bed), holds = s.storage[u] * state_.area[u];
+        const double cond = bedConductance(bed);
         const double bottom = state_.z_bed[u];
         double& table = s.table[u];
         s.contact[b] = contact;
+        double pull = 0., toward = 0.; // m2/s, m3/s
+        const auto r = static_cast<std::size_t>(s.row[u]);
+        for (int k = s.ptr[r]; k < s.ptr[r + 1]; ++k) {
+            const auto v = static_cast<std::size_t>(s.cells[s.other[k]]);
+            const double there = state_.z_bed[v] + state_.hg[v];
+            const double g = s.factor[s.face[k]] * (table > there ? table - bottom : state_.hg[v]);
+            pull += g;
+            toward += g * there;
+        }
+        const double holds = s.storage[u] * state_.area[u] + pull * dt; // m2
+        if (cell_beds_[u].front() == b)
+            table = std::clamp(table + (toward - pull * table) * dt / holds, bottom,
+                               bottom + state_.zs[u]);
         double live = 0.; // m3, + to the node
         bool follows = false;
         if (dt > 0.) {
@@ -482,10 +496,15 @@ double SubsurfaceSolver::advanceImplicitCell(std::size_t r, double to) {
     out.intake = std::max(0., booked - s.taken[u]);
     if (state_.closure[u] != static_cast<int>(GwClosure::SIGMA))
         return gain; // fireCell advances it with these flows
-    const double L = zs - state_.hg[u];
-    if (!(L > sigma::kMovingMinLength) || !(state_.hg[u] > 0.))
+    double L = zs - state_.hg[u];
+    if (!(state_.hg[u] > 0.))
         return gain;
     const double span = to - from;
+    // A full column has no layers to solve. It stays full while the water at the ground covers what
+    // it loses.
+    const bool full = !(L > sigma::kMovingMinLength);
+    if (full && -gain <= std::min(out.intake / A + surfaceDepthAt(i, s.time), state_.Ks[u] * span))
+        return gain;
     const bool wet = out.intake > 0. || surfaceDepthAt(i, s.time) > 0.;
     if (!awake && !wet && cell_beds_[u].empty() && span < kRestTime &&
         std::abs(gain) + state_.c_loss[u] * state_.hg[u] / zs * span < kRest &&
@@ -505,11 +524,20 @@ double SubsurfaceSolver::advanceImplicitCell(std::size_t r, double to) {
         edge[j] = state_.sigma_edge[k];
         slope[j] = state_.sigma_slope[k];
     }
+    if (full) {
+        // The same water as a thin wet layer over a table just below the ground, which can drain.
+        double lacks = 0.;
+        for (int j = 0; j < m; ++j)
+            lacks += (p.theta_s - theta[j]) * (edge[j] - (j ? edge[j - 1] : 0.)) * L;
+        L = 1.01 * sigma::kMovingMinLength;
+        std::fill(theta.begin(), theta.end(), p.theta_s - lacks / L);
+        std::fill(slope.begin(), slope.end(), 0.);
+    }
     const double demand = et_boundary_ ? state_.et_pending[u] * s.share / (A * span) : 0.;
     // A column that rested spans more than the step, but its neighbours pull for the step only.
     const double pull = s.pull[r] * (to - s.time) / span;
-    double table = state_.hg[u], pond = 0., recharge = 0., gained = 0., lost = 0., evaporated = 0.,
-           stress = 1., ground_rate = -1.;
+    double table = full ? zs - L : state_.hg[u], pond = 0., recharge = 0., gained = 0., lost = 0.,
+           evaporated = 0., stress = 1., ground_rate = -1.;
     const auto piece = [&](auto&& self, double length, double water, double external, double depth,
                            int halved) -> bool {
         sigma::ColumnStep st;

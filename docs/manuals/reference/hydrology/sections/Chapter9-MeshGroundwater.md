@@ -946,12 +946,18 @@ saturated zone and its lateral inflow agree within `GW_TOLERANCE`. What remains
 is carried into the next step, so the water balance closes to round-off
 whatever the tolerance.
 
+A column that is full to the ground has no layers to solve. It stays full while
+the water on the ground covers what it loses. Otherwise it starts to drain from
+a 1 cm saturated layer at the ground, which holds the same water.
+
 Node beds exchange with their nodes at every routing step, not once per
 \f$\Delta t\f$: the flow uses the node's head at that moment and a table predicted
-from the exchange so far, and is limited by what the node can supply. Where the
-solved table changes the exchange, the difference is passed to the node during
-the next step. A node that fills and empties well within one step is therefore
-the case in which a long `GW_MAX_STEP` loses accuracy.
+from the exchange so far and from the flow to the neighbouring cells, whose
+tables are held at the step's start. It is limited by what the node can supply
+and by the room left in the soil. Where the solved table changes the exchange,
+the difference is passed to the node during the next step. A node that fills and
+empties well within one step is therefore the case in which a long `GW_MAX_STEP`
+loses accuracy.
 
 The surface books infiltration during the step against an estimate of what the
 column can take, in which a wetting front fills the layers in turn. What the

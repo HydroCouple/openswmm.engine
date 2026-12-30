@@ -2934,129 +2934,105 @@ TEST(Aquifer2D, ImplicitSolverHandlesADryCellOverANodeBed) {
     EXPECT_NEAR(gw.state().continuityResidual(), 0., 1e-9);
 }
 
-TEST(Aquifer2D, AFullManholeInClayDoesNotStopTheDefaultSolver) {
-    // A manhole that fills and empties within the hour, under a mound. It lifts the table to within
-    // 2 cm of the ground, under soil that is still dry. The column's solve used to fail there on one
-    // side of a table and not on the other, so no table closed the water balance and the run stopped.
-    for (const char* soil : {"5 5 .41 .095 1.9 N 1.31", "2 5 .38 .068 0.8 N 1.09"}) {
-        SCOPED_TRACE(soil);
-        constexpr int side = 10;
-        std::ostringstream d;
-        d << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nSTART_DATE 01/01/2026\n"
-             "START_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 02:00:00\n"
-             "REPORT_STEP 00:05:00\nWET_STEP 00:05:00\nDRY_STEP 00:05:00\nROUTING_STEP 5\n"
-             "ALLOW_PONDING NO\n[JUNCTIONS]\nJ1 -13 13 0 0 0\n[OUTFALLS]\nO1 -13.2 FREE NO\n"
-             "[CONDUITS]\nC1 J1 O1 30 0.013 0 0 0\n[XSECTIONS]\nC1 CIRCULAR 0.3 0 0 0 1\n"
-             "[INFLOWS]\nJ1 FLOW TS1 FLOW 1.0 1.0\n[TIMESERIES]\nTS1 0:00 0\nTS1 0:20 0\n"
-             "TS1 0:30 0.6\nTS1 0:50 0.6\nTS1 1:00 0\nTS1 9:00 0\n"
-             "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nINTEGRATOR EXPLICIT\n"
-             "LTS_TIERS 1\nMAX_TIMESTEP 5\nDRY_DEPTH 0.001\n[2D_VERTICES]\n";
-        for (int j = 0; j <= side; ++j)
-            for (int i = 0; i <= side; ++i)
-                d << 1.5 * i << ' ' << 1.5 * j << " -10\n";
-        d << "[2D_TRIANGLES]\n";
-        std::ostringstream heads;
-        for (int j = 0, cell = 1; j < side; ++j)
-            for (int i = 0; i < side; ++i) {
-                const int p = j * (side + 1) + i;
-                d << p << ' ' << p + 1 << ' ' << p + side + 2 << " 0.03 0\n"
-                  << p << ' ' << p + side + 2 << ' ' << p + side + 1 << " 0.03 0\n";
-                const bool mound = i >= 3 && i < 7 && j >= 3 && j < 7;
-                for (int k = 0; k < 2; ++k)
-                    heads << "CELL " << cell++ << ' ' << soil << " HG0 " << (mound ? 3.5 : 3.0)
-                          << "\n";
-            }
-        d << "[2D_INFILTRATION_DEFAULTS]\n* CONSTANT 50 - - - -\n"
-             "[2D_AQUIFER_OPTIONS]\nCLOSURE SIGMA\nSOIL_CHAR VAN_GENUCHTEN\nM_LAYERS 8\n"
-             "NODE_ENROLMENT ROWS\n[2D_AQUIFER]\n"
-          << heads.str() << "[2D_AQUIFER_NODE]\nJ1 " << side * side + side
-          << " KC 36 DC 0.3 AREA 1\n";
-        auto r = openDeck("full-manhole-in-clay", d.str());
-        r.started = r.opened && swmm_engine_initialize(r.e) == SWMM_OK &&
-                    swmm_engine_start(r.e, 0) == SWMM_OK;
-        EXPECT_TRUE(r.started) << swmm_get_last_error_msg(r.e);
-        if (r.started) {
-            double elapsed = 0.;
-            int rc = SWMM_OK;
-            while ((rc = swmm_engine_step(r.e, &elapsed)) == SWMM_OK && elapsed > 0) {
-            }
-            EXPECT_EQ(rc, SWMM_OK) << swmm_get_last_error_msg(r.e);
-            const auto& gw = r.eng->surfaceRouter2D().subsurface();
-            EXPECT_NEAR(gw.state().continuityResidual(), 0., 1e-9);
-            EXPECT_LT(gw.state().led_node, 0.); // the manhole feeds the ground
+// A mound over a manhole that fills and empties within the hour: what the ground gives the manhole, m3.
+// `longest` is the implicit solver's step limit; 0 runs the default solver.
+static double manholeExchange(const std::string& tag, const std::string& soil, int longest,
+                              double width, std::uint64_t& halvings) {
+    constexpr int side = 10;
+    std::ostringstream d;
+    d << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nSTART_DATE 01/01/2026\n"
+         "START_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 02:00:00\n"
+         "REPORT_STEP 00:05:00\nWET_STEP 00:05:00\nDRY_STEP 00:05:00\nROUTING_STEP 5\n"
+         "ALLOW_PONDING NO\n[JUNCTIONS]\nJ1 -13 13 0 0 0\n[OUTFALLS]\nO1 -13.2 FREE NO\n"
+         "[CONDUITS]\nC1 J1 O1 30 0.013 0 0 0\n[XSECTIONS]\nC1 CIRCULAR 0.3 0 0 0 1\n"
+         "[INFLOWS]\nJ1 FLOW TS1 FLOW 1.0 1.0\n[TIMESERIES]\nTS1 0:00 0\nTS1 0:20 0\n"
+         "TS1 0:30 0.6\nTS1 0:50 0.6\nTS1 1:00 0\nTS1 9:00 0\n"
+         "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nINTEGRATOR EXPLICIT\n"
+         "LTS_TIERS 1\nMAX_TIMESTEP 5\nDRY_DEPTH 0.001\n[2D_VERTICES]\n";
+    for (int j = 0; j <= side; ++j)
+        for (int i = 0; i <= side; ++i)
+            d << width * i << ' ' << width * j << " -10\n";
+    d << "[2D_TRIANGLES]\n";
+    std::ostringstream heads;
+    for (int j = 0, cell = 1; j < side; ++j)
+        for (int i = 0; i < side; ++i) {
+            const int p = j * (side + 1) + i;
+            d << p << ' ' << p + 1 << ' ' << p + side + 2 << " 0.03 0\n"
+              << p << ' ' << p + side + 2 << ' ' << p + side + 1 << " 0.03 0\n";
+            const bool mound = i >= 3 && i < 7 && j >= 3 && j < 7;
+            for (int k = 0; k < 2; ++k)
+                heads << "CELL " << cell++ << ' ' << soil << " HG0 " << (mound ? 3.5 : 3.0) << "\n";
         }
+    d << "[2D_INFILTRATION_DEFAULTS]\n* CONSTANT 50 - - - -\n"
+         "[2D_AQUIFER_OPTIONS]\n";
+    if (longest > 0)
+        d << "GW_SOLVER IMPLICIT\nSIGMA_LAYERS MOVING\nGW_MAX_STEP " << longest << "\n";
+    d << "CLOSURE SIGMA\nSOIL_CHAR VAN_GENUCHTEN\nM_LAYERS 8\n"
+         "NODE_ENROLMENT ROWS\n[2D_AQUIFER]\n"
+      << heads.str() << "[2D_AQUIFER_NODE]\nJ1 " << side * side + side << " KC 36 DC 0.3 AREA 1\n";
+    auto r = openDeck(tag, d.str());
+    r.started =
+        r.opened && swmm_engine_initialize(r.e) == SWMM_OK && swmm_engine_start(r.e, 0) == SWMM_OK;
+    EXPECT_TRUE(r.started) << swmm_get_last_error_msg(r.e);
+    if (!r.started) {
         finish(r);
+        return 0.;
     }
+    double elapsed = 0.;
+    int rc = SWMM_OK;
+    while ((rc = swmm_engine_step(r.e, &elapsed)) == SWMM_OK && elapsed > 0) {
+    }
+    EXPECT_EQ(rc, SWMM_OK) << tag << ": " << swmm_get_last_error_msg(r.e);
+    const auto& gw = r.eng->surfaceRouter2D().subsurface();
+    EXPECT_NEAR(gw.state().continuityResidual(), 0., 1e-9) << tag;
+    halvings = longest > 0 ? gw.implicitState()->halvings : 0;
+    const double node = gw.state().led_node;
+    finish(r);
+    return node;
 }
 
 TEST(Aquifer2D, ImplicitSolverKeepsTheNodeExchangeWhenItsStepIsHalved) {
-    // A mound under 1.5 m cells over a manhole that fills and empties within the hour. The long
-    // step does not converge and is halved. The second half used to take back the exchange of the
-    // first, and what the manhole could not supply was asked of a full column, which stopped the
-    // loam run.
-    constexpr int side = 10;
-    const auto exchange = [](const std::string& tag, const std::string& soil, int longest,
-                             std::uint64_t& halvings) {
-        std::ostringstream d;
-        d << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nSTART_DATE 01/01/2026\n"
-             "START_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 02:00:00\n"
-             "REPORT_STEP 00:05:00\nWET_STEP 00:05:00\nDRY_STEP 00:05:00\nROUTING_STEP 5\n"
-             "ALLOW_PONDING NO\n[JUNCTIONS]\nJ1 -13 13 0 0 0\n[OUTFALLS]\nO1 -13.2 FREE NO\n"
-             "[CONDUITS]\nC1 J1 O1 30 0.013 0 0 0\n[XSECTIONS]\nC1 CIRCULAR 0.3 0 0 0 1\n"
-             "[INFLOWS]\nJ1 FLOW TS1 FLOW 1.0 1.0\n[TIMESERIES]\nTS1 0:00 0\nTS1 0:20 0\n"
-             "TS1 0:30 0.6\nTS1 0:50 0.6\nTS1 1:00 0\nTS1 9:00 0\n"
-             "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nINTEGRATOR EXPLICIT\n"
-             "LTS_TIERS 1\nMAX_TIMESTEP 5\nDRY_DEPTH 0.001\n[2D_VERTICES]\n";
-        for (int j = 0; j <= side; ++j)
-            for (int i = 0; i <= side; ++i)
-                d << 1.5 * i << ' ' << 1.5 * j << " -10\n";
-        d << "[2D_TRIANGLES]\n";
-        std::ostringstream heads;
-        for (int j = 0, cell = 1; j < side; ++j)
-            for (int i = 0; i < side; ++i) {
-                const int p = j * (side + 1) + i;
-                d << p << ' ' << p + 1 << ' ' << p + side + 2 << " 0.03 0\n"
-                  << p << ' ' << p + side + 2 << ' ' << p + side + 1 << " 0.03 0\n";
-                const bool mound = i >= 3 && i < 7 && j >= 3 && j < 7;
-                for (int k = 0; k < 2; ++k)
-                    heads << "CELL " << cell++ << ' ' << soil << " HG0 " << (mound ? 3.5 : 3.0)
-                          << "\n";
-            }
-        d << "[2D_INFILTRATION_DEFAULTS]\n* CONSTANT 50 - - - -\n"
-             "[2D_AQUIFER_OPTIONS]\nGW_SOLVER IMPLICIT\nGW_MAX_STEP "
-          << longest
-          << "\nCLOSURE SIGMA\nSOIL_CHAR VAN_GENUCHTEN\nSIGMA_LAYERS MOVING\nM_LAYERS 8\n"
-             "NODE_ENROLMENT ROWS\n[2D_AQUIFER]\n"
-          << heads.str() << "[2D_AQUIFER_NODE]\nJ1 " << side * side + side
-          << " KC 36 DC 0.3 AREA 1\n";
-        auto r = openDeck(tag, d.str());
-        r.started = r.opened && swmm_engine_initialize(r.e) == SWMM_OK &&
-                    swmm_engine_start(r.e, 0) == SWMM_OK;
-        EXPECT_TRUE(r.started) << swmm_get_last_error_msg(r.e);
-        if (!r.started) {
-            finish(r);
-            return 0.;
-        }
-        double elapsed = 0.;
-        int rc = SWMM_OK;
-        while ((rc = swmm_engine_step(r.e, &elapsed)) == SWMM_OK && elapsed > 0) {
-        }
-        EXPECT_EQ(rc, SWMM_OK) << tag << ": " << swmm_get_last_error_msg(r.e);
-        const auto& gw = r.eng->surfaceRouter2D().subsurface();
-        EXPECT_NEAR(gw.state().continuityResidual(), 0., 1e-9) << tag;
-        halvings = gw.implicitState()->halvings;
-        const double node = gw.state().led_node;
-        finish(r);
-        return node;
-    };
+    // The long step does not converge and is halved. The second half used to take back the exchange
+    // of the first, and what the manhole could not supply was asked of a full column, which stopped
+    // the loam run.
     std::uint64_t halved = 0;
     const std::string sand = "250 5 .41 .057 12.4 N 2.28", loam = "10.4 5 .43 .078 3.6 N 1.56";
-    const double fine = exchange("implicit-halved-sand-60", sand, 60, halved);
-    const double coarse = exchange("implicit-halved-sand-900", sand, 900, halved);
+    const double fine = manholeExchange("implicit-halved-sand-60", sand, 60, 1.5, halved);
+    const double coarse = manholeExchange("implicit-halved-sand-900", sand, 900, 1.5, halved);
     EXPECT_GT(halved, 0u);
     EXPECT_LT(fine, -.1); // the manhole feeds the ground
     EXPECT_NEAR(coarse, fine, .05 * std::abs(fine));
-    EXPECT_LT(exchange("implicit-halved-loam-300", loam, 300, halved), -.1);
+    EXPECT_LT(manholeExchange("implicit-halved-loam-300", loam, 300, 1.5, halved), -.1);
+}
+
+TEST(Aquifer2D, ImplicitSolverKeepsTheNodeExchangeOverALongStep) {
+    // Between solves the ground under the manhole must pass water on to its neighbours, or its
+    // table meets the surface and the exchange stops. Once full, it must drain from the surface
+    // down: its table used to fall to the bottom in one step.
+    const std::string sandy = "100 5 .41 .065 7.5 N 1.89", loam = "10.4 5 .43 .078 3.6 N 1.56";
+    const struct {
+        const char* tag;
+        const std::string& soil;
+        int longest;
+        double width;
+    } cases[] = {{"sandy", sandy, 900, 1.5}, {"small", sandy, 300, .75}, {"loam", loam, 300, 1.5}};
+    std::uint64_t halved = 0;
+    for (const auto& c : cases) {
+        const std::string tag = std::string("implicit-long-") + c.tag;
+        const double fine = manholeExchange(tag + "-15", c.soil, 15, c.width, halved);
+        const double coarse = manholeExchange(tag, c.soil, c.longest, c.width, halved);
+        EXPECT_LT(fine, -.1) << tag; // the manhole feeds the ground
+        EXPECT_NEAR(coarse, fine, .05 * std::abs(fine)) << tag;
+    }
+}
+
+TEST(Aquifer2D, AFullManholeInClayDoesNotStopTheDefaultSolver) {
+    // It lifts the table to within 2 cm of the ground, under soil that is still dry. The column's
+    // solve used to fail there on one side of a table and not on the other, so no table closed the
+    // water balance and the run stopped.
+    std::uint64_t halved = 0;
+    for (const char* soil : {"5 5 .41 .095 1.9 N 1.31", "2 5 .38 .068 0.8 N 1.09"})
+        EXPECT_LT(manholeExchange("full-manhole-in-clay", soil, 0, 1.5, halved), 0.) << soil;
 }
 
 TEST(Aquifer2D, ImplicitSolverRefusesWhatItDoesNotCarry) {
