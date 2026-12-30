@@ -459,16 +459,22 @@ TEST_F(ReactionLegacyBindingTest, MsxPipeScopeFormulaTracksLinkPollutant) {
 }
 
 // ---------------------------------------------------------------------------
-// Hydraulic variables — a FORMULA that returns D, Q, U, RE, US or FF must
+// Hydraulic variables — a FORMULA that returns D, Q, U, RE, US, FF or RH must
 // equal the conduit's own hydraulics under every network engine, and the
 // tank scope's D the node depth. The section values are recomputed here from
 // the circular-segment closed form, so the engine's lookup is checked too.
 // ---------------------------------------------------------------------------
 TEST_F(ReactionLegacyBindingTest, HydraulicVariablesEqualTheConduitHydraulics) {
+    // XUSG is the grain shear velocity of the closure library: the Swamee-Jain friction factor
+    // for a roughness length KSG (0.001 ft) at the conduit's RH and RE, in place of Manning's.
     write_rxn("_r4_hyd.rxn", "[REACTION_SPECIES]\nBULK XD MG\nBULK XQ MG\nBULK XU MG\n"
-                             "BULK XRE MG\nBULK XUS MG\nBULK XFF MG\n"
+                             "BULK XRE MG\nBULK XUS MG\nBULK XFF MG\nBULK XRH MG\nBULK XUSG MG\n"
+                             "[REACTION_COEFFICIENTS]\nCONSTANT KSG 0.001\n"
+                             "[REACTION_TERMS]\n"
+                             "FFG 0.25 / LOG10(KSG / (14.8 * RH) + 5.74 / RE^0.9)^2\n"
                              "[REACTION_PIPES]\nFORMULA XD D\nFORMULA XQ Q\nFORMULA XU U\n"
-                             "FORMULA XRE RE\nFORMULA XUS US\nFORMULA XFF FF\n"
+                             "FORMULA XRE RE\nFORMULA XUS US\nFORMULA XFF FF\nFORMULA XRH RH\n"
+                             "FORMULA XUSG U * SQRT(FFG / 8)\n"
                              "[REACTION_TANKS]\nFORMULA XD D\n");
     for (const char* solver : {"LEGACY", "EULERIAN_ARD", "LAGRANGIAN"}) {
         SCOPED_TRACE(solver);
@@ -508,6 +514,14 @@ TEST_F(ReactionLegacyBindingTest, HydraulicVariablesEqualTheConduitHydraulics) {
         // Uniform-flow identity: US = sqrt(g R S_f) with the Manning friction slope.
         const double sf = n * n * x[2] * x[2] / (phi * phi * std::pow(radius, 4.0 / 3.0));
         EXPECT_NEAR(x[4], std::sqrt(g * radius * sf), 0.01 * us);
+        ASSERT_GE(x.size(), 8u);
+        EXPECT_NEAR(x[6], radius, 0.01 * radius);
+        EXPECT_NEAR(x[6], x[3] * nu / (4.0 * x[2]), 1e-9 * x[6]); // RE = 4 RH U / nu
+        const double lg = std::log10(0.001 / (14.8 * x[6]) + 5.74 / std::pow(x[3], 0.9));
+        EXPECT_NEAR(x[7], x[2] * std::sqrt(0.25 / (lg * lg) / 8.0), 1e-9 * x[7]);
+        // A grain roughness smoother than the pipe carries less shear than Manning's total.
+        EXPECT_LT(x[7], x[4]);
+        EXPECT_GT(x[7], 0.0);
         ASSERT_FALSE(ctx.reactions.msx_node_conc.empty());
         EXPECT_NEAR(ctx.reactions.msx_node_conc[0], ctx.nodes.depth[0], 1e-12);
         swmm_engine_end(e);
@@ -518,9 +532,10 @@ TEST_F(ReactionLegacyBindingTest, HydraulicVariablesEqualTheConduitHydraulics) {
 // The same variables in a metric project are in metres and CMS, as treatment expressions are.
 TEST_F(ReactionLegacyBindingTest, HydraulicVariablesAreInProjectUnits) {
     write_rxn("_r4_hyd_si.rxn", "[REACTION_SPECIES]\nBULK XD MG\nBULK XQ MG\nBULK XU MG\n"
-                                "BULK XRE MG\nBULK XUS MG\nBULK XFF MG\n"
+                                "BULK XRE MG\nBULK XUS MG\nBULK XFF MG\nBULK XRH MG\n"
                                 "[REACTION_PIPES]\nFORMULA XD D\nFORMULA XQ Q\nFORMULA XU U\n"
                                 "FORMULA XRE RE\nFORMULA XUS US\nFORMULA XFF FF\n"
+                                "FORMULA XRH RH\n"
                                 "[REACTION_TANKS]\nFORMULA XD D\n");
     write_deck("_r4_hyd_si.inp", "org.hydrocouple.openswmm.reactions  config=\"_r4_hyd_si.rxn\"",
                "FLOW_UNITS CMS\n");
@@ -550,6 +565,8 @@ TEST_F(ReactionLegacyBindingTest, HydraulicVariablesAreInProjectUnits) {
         openswmm::link::buildXSectParams(ctx.links, 0, &ctx.transect_tables, &ctx.cheb_sections);
     EXPECT_NEAR(x[2], q / openswmm::xsect::getAofY(xs, y) * ft, 1e-9 * x[2]);
     EXPECT_NEAR(x[3], 4.0 * openswmm::xsect::getRofY(xs, y) * (x[2] / ft) / 1.1e-5, 1e-9 * x[3]);
+    ASSERT_GE(x.size(), 7u);
+    EXPECT_NEAR(x[6], openswmm::xsect::getRofY(xs, y) * ft, 1e-12);
     ASSERT_FALSE(ctx.reactions.msx_node_conc.empty());
     EXPECT_NEAR(ctx.reactions.msx_node_conc[0], ctx.nodes.depth[0] * ft, 1e-12);
     swmm_engine_end(e);

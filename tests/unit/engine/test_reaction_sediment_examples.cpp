@@ -67,6 +67,8 @@ const Deck kDecks[] = {
       {{"P_free", "P_het", "C_dis", "C_sorb"}, {{"PH_BED", 1.0}, {"S_BED", 1.0}}}}},
     {"sediment_settling_resuspension",
      {{{"C_bg1"}, {{"BED_1", 1.0}}}, {{"C_bg2"}, {{"BED_2", 1.0}}}, {{"C_bg3"}, {{"BED_3", 1.0}}}}},
+    {"sediment_grain_shear",
+     {{{"C_bg1"}, {{"BED_1", 1.0}}}, {{"C_bg2"}, {{"BED_2", 1.0}}}, {{"C_bg3"}, {{"BED_3", 1.0}}}}},
     {"sediment_heteroaggregation",
      {{{"C_bg1"}, {{"BED_1", 1.0}}},
       {{"C_bg2"}, {{"BED_2", 1.0}}},

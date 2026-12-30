@@ -203,7 +203,7 @@ TEST_F(ReactionsApiTest, FunctionVocabularyMatchesTheCompiler) {
     EXPECT_EQ(n_binary, 3);
 
     const int nh = swmm_reaction_hydvar_count();
-    EXPECT_EQ(nh, 15); // Existing IDs retain their order; new variables append.
+    EXPECT_EQ(nh, 16); // Existing IDs retain their order; new variables append.
     char hname[16], hdesc[128];
     ASSERT_EQ(swmm_reaction_hydvar_get(0, hname, 16, hdesc, 128), SWMM_OK);
     EXPECT_STREQ(hname, "D");
@@ -213,6 +213,8 @@ TEST_F(ReactionsApiTest, FunctionVocabularyMatchesTheCompiler) {
     EXPECT_STREQ(hname, "GW_DEPTH_M");
     ASSERT_EQ(swmm_reaction_hydvar_get(14, hname, 16, hdesc, 128), SWMM_OK);
     EXPECT_STREQ(hname, "RAIN");
+    ASSERT_EQ(swmm_reaction_hydvar_get(15, hname, 16, hdesc, 128), SWMM_OK);
+    EXPECT_STREQ(hname, "RH");
     ASSERT_EQ(swmm_reaction_hydvar_get(0, hname, 16, hdesc, 128), SWMM_OK);
     EXPECT_NE(std::string(hdesc).find("Depth"), std::string::npos);
     EXPECT_EQ(swmm_reaction_hydvar_get(nh, hname, 16, hdesc, 128), SWMM_ERR_BADINDEX);

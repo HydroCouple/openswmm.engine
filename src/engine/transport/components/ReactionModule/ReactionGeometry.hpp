@@ -122,7 +122,7 @@ inline void reactionWallScales(const SimulationContext& c, bool link_element, in
             scales[s] = reference > 0 ? std::clamp(active / reference, 0., 1.) : 0.;
 }
 /**
- * @brief Test whether any compiled expression reads D, Q, U, RE, US, FF or RAIN.
+ * @brief Test whether any compiled expression reads D, Q, U, RE, US, FF, RAIN or RH.
  * @param[in] rx Compiled reaction system; scans the whole shared token pool.
  * @return True when a hydraulic variable must be supplied; a system that reads none skips the
  * section lookups entirely. No allocation or mutation.
@@ -130,7 +130,8 @@ inline void reactionWallScales(const SimulationContext& c, bool link_element, in
 inline bool reactionUsesHydraulics(const ReactionData& rx) {
     for (const auto& token : rx.token_pool)
         if (token.op == RxToken::PUSH_HYDVAR &&
-            (token.idx <= int(RxHydVar::FF) || token.idx == int(RxHydVar::RAIN)))
+            (token.idx <= int(RxHydVar::FF) || token.idx == int(RxHydVar::RAIN) ||
+             token.idx == int(RxHydVar::RH)))
             return true;
     return false;
 }
@@ -174,15 +175,15 @@ inline void reactionFrictionVars(double u, double radius, double n, double* hydv
     hydvar[int(RxHydVar::US)] = u * std::sqrt(ff / 8.);
 }
 /**
- * @brief Fill D, Q, U, RE, US and FF for one network element from its current hydraulics.
+ * @brief Fill D, Q, U, RE, US, FF and RH for one network element from its current hydraulics.
  * @param[in] c Stable prepared geometry and current link/node state (ft, cfs); results are in project units.
  * @param[in] link_element True link, false node.
  * @param[in] e Native element ID; invalid leaves all six zero.
- * @param[out] hydvar RxHydVar tuple; the six hydraulic slots are reset, others untouched.
+ * @param[out] hydvar RxHydVar tuple; the six hydraulic slots and RH are reset, others untouched.
  * @note A node supplies D (its water depth) and Q (the magnitude of its total hydraulic inflow,
  * the flow that advances its HRT). A conduit supplies midpoint depth, total
- * flow magnitude, per-barrel mean speed at that depth and the Manning-derived friction
- * variables; a dry conduit and a non-conduit link supply Q only. No allocation or mutation.
+ * flow magnitude, per-barrel mean speed and hydraulic radius at that depth and the
+ * Manning-derived friction variables; a dry conduit and a non-conduit link supply Q only. No allocation or mutation.
  */
 /**
  * @brief Convert a D..FF tuple from internal units (ft, cfs, ft/s) to the project's units.
@@ -201,6 +202,7 @@ inline void reactionHydraulics(const SimulationContext& c, bool link_element, in
                                double* hydvar) {
     for (int i = int(RxHydVar::D); i <= int(RxHydVar::FF); ++i)
         hydvar[i] = 0.;
+    hydvar[int(RxHydVar::RH)] = 0.;
     if (e < 0)
         return;
     if (!link_element) {
@@ -222,9 +224,12 @@ inline void reactionHydraulics(const SimulationContext& c, bool link_element, in
         const auto xs = link::buildXSectParams(c.links, e, &c.transect_tables, &c.cheb_sections);
         const double area = xsect::getAofY(xs, y);
         const auto& conduits = c.link_subtypes.conduits;
-        if (area > 0)
-            reactionFrictionVars(q / (area * std::max(1, conduits.barrels[r])),
-                                 xsect::getRofY(xs, y), conduits.roughness[r], hydvar);
+        if (area > 0) {
+            const double radius = xsect::getRofY(xs, y);
+            reactionFrictionVars(q / (area * std::max(1, conduits.barrels[r])), radius,
+                                 conduits.roughness[r], hydvar);
+            hydvar[int(RxHydVar::RH)] = std::max(radius, 0.) * ucf::UCF(ucf::LENGTH, c.options);
+        }
     }
     reactionHydraulicsToProjectUnits(c.options, hydvar);
 }

@@ -266,6 +266,7 @@ rainfall in in/hr or mm/hr.
 | `US` | Shear velocity from Manning friction (ft/s or m/s) | pipes and mesh cells |
 | `FF` | Darcy-Weisbach friction factor from Manning roughness | pipes and mesh cells |
 | `RAIN` | Rainfall intensity on the element (in/hr or mm/hr, as a rain gage's) | mesh cells; 0 in pipes |
+| `RH` | Hydraulic radius (ft or m); on a mesh cell, the depth | pipes and mesh cells |
 
 Under `EULERIAN_ARD` and `LAGRANGIAN` every cell or parcel of a conduit reads
 that conduit's values. A link that is not a conduit reads `Q` only. In a tank
@@ -274,6 +275,20 @@ routing step from links, lateral inflow and the 2D mesh. It is never negative, a
 water leaving the node does not count. §10.4.1 uses it. An
 expression that reads a variable its scope does not have is refused by name
 rather than left to read zero.
+
+`US` and `FF` are totals from Manning's law: they carry everything the
+conduit's roughness coefficient stands for. A closure that needs the shear on
+the grains of a bed alone can build it from `RH`, `RE` and `U` with a roughness
+length of its own, as the `sediment_grain_shear` example deck does:
+
+\f[
+f' = \frac{0.25}{\left[\log_{10}\!\left(\dfrac{k_s}{14.8\,R_h} +
+\dfrac{5.74}{Re^{0.9}}\right)\right]^{2}}, \qquad
+u_*' = U \sqrt{f'/8}
+\f]
+
+This is the Swamee-Jain form of the Colebrook-White friction factor with
+\f$4 R_h\f$ as the diameter. The engine's own hydraulics do not use it.
 
 `RAIN` is the one exception. The cells of a 2D mesh run the pipe expressions
 (§10.2.6), so a pipe expression may read it, but a conduit receives no rain and

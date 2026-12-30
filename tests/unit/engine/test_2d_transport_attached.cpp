@@ -202,10 +202,10 @@ struct Model {
 
 /// Species that take the value of each hydraulic variable a mesh cell supplies.
 const std::string kProbes = "[REACTION_SPECIES]\nBULK P_D FT\nBULK P_U FT\nBULK P_RE X\n"
-                            "BULK P_US FT\nBULK P_FF X\n\n"
+                            "BULK P_US FT\nBULK P_FF X\nBULK P_RH FT\n\n"
                             "[REACTION_TERMS]\nshear US\n\n"
                             "[REACTION_PIPES]\nFORMULA P_D D\nFORMULA P_U U\nFORMULA P_RE RE\n"
-                            "FORMULA P_US shear\nFORMULA P_FF FF\n\n";
+                            "FORMULA P_US shear\nFORMULA P_FF FF\nFORMULA P_RH RH\n\n";
 
 /// The probes against a cell's own depth and velocity, with friction restated in SI: the
 /// Manning friction slope n^2 u^2 / h^(4/3) gives u* = sqrt(g h S_f) = n u sqrt(g) / h^(1/6).
@@ -224,6 +224,8 @@ void expectProbesMatchCell(const Model& r, int c) {
     // The engine's viscosity is 1.1e-5 ft2/s.
     const double re = 4.0 * h * u / (1.1e-5 * kFt * kFt);
     EXPECT_NEAR(r.conc("P_RE", c), re, 1e-9 * std::max(re, 1.0)) << "cell " << c;
+    // Sheet flow: the hydraulic radius a cell reads is its depth.
+    EXPECT_NEAR(r.conc("P_RH", c), h, 1e-12 * h) << "cell " << c;
 }
 
 } // namespace

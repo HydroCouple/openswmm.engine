@@ -2168,7 +2168,7 @@ private:
      * own friction and velocity. U is the cell speed, brought up to date
      * here because the engine otherwise refreshes it on the statistics cadence only; a wet cell
      * whose velocity cannot be resolved reads U = 0. RE, US and FF follow from Manning's law with
-     * the cell's own roughness and D as the hydraulic radius (sheet flow). Q stays 0: no mesh
+     * the cell's own roughness and D as the hydraulic radius (sheet flow), so RH = D. Q stays 0: no mesh
      * expression can read it (initialize() refuses the model). RAIN is the gross rainfall held over
      * the advance the stage follows (its exact mean over the window, forcings included), before
      * infiltration and evaporation; a snow cell reads only the precipitation that fell on its

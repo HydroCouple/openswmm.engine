@@ -407,7 +407,7 @@ TEST(InletTrap, TankFlowIsTheNodeInflowInProjectUnits) {
 
 // Q is the only pipe variable a tank gained: the rest, and RAIN, are refused by name.
 TEST(InletTrap, OtherPipeVariablesStayRefusedInTanks) {
-    for (const std::string var : {"U", "RE", "US", "FF", "RAIN"}) {
+    for (const std::string var : {"U", "RE", "US", "FF", "RAIN", "RH"}) {
         const std::string rxn =
             edited(shipped(".rxn"), {{"MAX(Q / Q_C_1 - 1, 0)", "MAX(" + var + " / Q_C_1 - 1, 0)"}});
         Model r("refused_" + var, shipped(".inp"), rxn);

@@ -157,7 +157,7 @@ units as everywhere: `D` the mean depth (volume over cell area),
 `U` the cell speed at that stage (0 where a wet cell's velocity cannot be
 resolved), and `US`, `FF` and `RE` from Manning's law with the cell's
 roughness and `D` as the hydraulic radius, so that on a uniform slope
-\f$u_* = \sqrt{g\,D\,S}\f$. `Q` has no meaning in a cell, and an expression that
+\f$u_* = \sqrt{g\,D\,S}\f$. `RH` therefore equals `D` in a cell. `Q` has no meaning in a cell, and an expression that
 reads it is refused at initialisation by species name.
 
 `RAIN` is the rainfall intensity on the cell, in in/hr or mm/hr: the gross
@@ -666,7 +666,7 @@ error; its other rows are complete.
 | Anisotropic dispersion tensor | \status{Planned} | Deferred until a field case shows the difference |
 | Per-cell surface heat fluxes and shading (S5), then a cell-resolved bed layer | \status{Planned} | The `CELL2D` token exists; no flux evaluation on cells |
 | GPU transport kernels (S6) | \status{Planned} | Rows run on the CPU marcher |
-| `WALL` species as a bed inventory per cell; `D`, `U`, `US`, `RE`, `FF`, `RAIN` in cell expressions | \status{Implemented} | §10.2.6 |
+| `WALL` species as a bed inventory per cell; `D`, `U`, `US`, `RE`, `FF`, `RH`, `RAIN` in cell expressions | \status{Implemented} | §10.2.6 |
 | Particle species: infiltration and drying leave them on the bed | \status{Implemented} | §10.2.7 |
 | Bed inventory in the `.h5` results; kinetics in dry cells and in the built-up store | \status{Planned} | §10.2.6 and §10.9 |
 | `Mesh2_face_washoff`, hotstart carry | \status{Planned} | §10.10 |

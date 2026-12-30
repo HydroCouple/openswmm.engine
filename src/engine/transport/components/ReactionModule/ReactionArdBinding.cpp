@@ -322,12 +322,13 @@ void reactArdStage(SimulationContext& ctx, double dt, double* cell_phi, const do
         }
         if (cell_av && rx.wall_geometry) // the caller's own contact area (2D mesh bed)
             hydvar[static_cast<int>(RxHydVar::AV)] = cell_av[ucell];
-        // D, Q, U, RE, US, FF: the caller's own per-cell values (2D mesh), else
+        // D, Q, U, RE, US, FF, RH: the caller's own per-cell values (2D mesh), else
         // the cell's conduit (every cell of a conduit reads the same values).
         if (cell_hydraulics) {
             const double* cell = cell_hydraulics + ucell * kReactionHydraulicVars;
             for (int h = 0; h <= static_cast<int>(RxHydVar::FF); ++h)
                 hydvar[h] = cell[h];
+            hydvar[static_cast<int>(RxHydVar::RH)] = cell[kReactionHydraulicVars - 2];
             hydvar[static_cast<int>(RxHydVar::RAIN)] = cell[kReactionHydraulicVars - 1];
         } else if (hydraulics)
             reactionHydraulics(ctx, true, link, hydvar);

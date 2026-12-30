@@ -171,9 +171,9 @@ const FuncDef* findFunc(const std::string& ident) {
 /// Hydraulic variable names + one-line descriptions (E-C1: also served to
 /// the GUI through reactionHydVarInfo — one copy of the truth). Meanings and
 /// units per ReactionTokens.hpp.
-const char* kHydVarNames[] = {"D",        "Q",           "U",     "RE",         "US",
-                              "FF",       "AV",          "HRT",   "DT",         "TEMP",
-                              "GW_THETA", "GW_POROSITY", "GW_SE", "GW_DEPTH_M", "RAIN"};
+const char* kHydVarNames[] = {"D",     "Q",          "U",    "RE",   "US",       "FF",
+                              "AV",    "HRT",        "DT",   "TEMP", "GW_THETA", "GW_POROSITY",
+                              "GW_SE", "GW_DEPTH_M", "RAIN", "RH"};
 const char* kHydVarDescs[] = {
     "Depth (project length units)",
     "Flow magnitude; in tanks, the node's total inflow (project flow units)",
@@ -190,6 +190,7 @@ const char* kHydVarDescs[] = {
     "Groundwater effective saturation (dimensionless; groundwater only)",
     "Groundwater reactor centre depth (m; groundwater only)",
     "Rainfall intensity (in/hr or mm/hr; 2D mesh cells, 0 in pipes)",
+    "Hydraulic radius (project length units; pipes; the depth on 2D mesh cells)",
 };
 static_assert(sizeof(kHydVarNames) / sizeof(kHydVarNames[0]) ==
                   static_cast<std::size_t>(RxHydVar::COUNT_),
@@ -659,11 +660,11 @@ bool reactionHydVarInfo(int idx, const char** name, const char** description) {
  * @brief Test whether one reactor context supplies a hydraulic variable.
  * @param[in] idx Valid RxHydVar index.
  * @param[in] context Context code of reactionContextDiagnostic.
- * @return True when the context supplies it. RAIN belongs to the pipe expressions, which the 2D
- * mesh cells run; a term may read anything. AV's WALL_GEOMETRY requirement is not checked.
+ * @return True when the context supplies it. RAIN and RH belong to the pipe expressions, which
+ * the 2D mesh cells run; a term may read anything. AV's WALL_GEOMETRY requirement is not checked.
  */
 static bool hydVarAvailable(int idx, int context) {
-    if (idx == int(RxHydVar::RAIN))
+    if (idx == int(RxHydVar::RAIN) || idx == int(RxHydVar::RH))
         return context <= 1;
     const bool ground = idx >= int(RxHydVar::GW_THETA);
     return context == 5   ? (idx <= int(RxHydVar::Q) || idx >= int(RxHydVar::AV)) && !ground

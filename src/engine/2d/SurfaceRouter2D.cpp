@@ -4730,6 +4730,8 @@ void SurfaceRouter2D::fillReactionHydraulics(const SimulationOptions& project) {
         transport::reactionFrictionVars(std::isfinite(speed) ? speed : 0.0, depth,
                                         mesh_.mannings_n[c], hydvar);
         transport::reactionHydraulicsToProjectUnits(project, hydvar);
+        // Sheet flow: the hydraulic radius is the depth, as the friction variables assume.
+        hydvar[transport::kReactionHydraulicVars - 2] = hydvar[static_cast<int>(RxHydVar::D)];
         const int cell = static_cast<int>(c);
         const double rain = state_.snow.owns(cell)
                                 ? state_.snow.outputs()[c].throughfall_m / state_.snow.lastSeconds()
