@@ -38,7 +38,8 @@ namespace openswmm::twoD::sigma {
 namespace {
 
 // Weights of the layer density (see density()), fitted once to fine-grid solutions of eight soils.
-constexpr double kFluxWeight = 5.43, kBendWeight = 0.468, kGroundWeight = 1.2, kTableWeight = 0.63;
+// The flux weight is lower than that fit's 5.43, with which light rain drew the layers from the table.
+constexpr double kFluxWeight = 1.0, kBendWeight = 0.468, kGroundWeight = 1.2, kTableWeight = 0.63;
 constexpr double kCalm = 0.03; ///< of Ks: a column's flux part fades below such a change of flux
 constexpr double kGroundLength = 0.101, kTableLength = 0.0443; ///< m
 constexpr double kEvenWeight = 0.05, kNeighbour = 0.15;

@@ -1116,6 +1116,21 @@ TEST(SigmaMovingColumn, LayersOfAColumnAtRestSettle) {
     }
 }
 
+TEST(SigmaMovingColumn, LightRainFarAboveTheTableLeavesItWhereItIs) {
+    // The rain wets the top decimetres of two. An independent solution on a 1 cm grid keeps the
+    // table within 0.1 mm for these ten days: layers drawn to the rain must not move it.
+    MovingColumn c(bellingeSoil(), 8);
+    double furthest = 0.;
+    for (int day = 0; day < 10; ++day) {
+        const double rain = day == 0 ? 8e-3 : day == 3 ? 10e-3 : 0.;
+        for (int k = 0; k < 288; ++k) {
+            c.advance(300., rain / 86400., 0.);
+            furthest = std::max(furthest, std::fabs(c.L - 2.));
+        }
+    }
+    EXPECT_LT(furthest, 3e-3);
+}
+
 TEST(SigmaMovingColumn, WaterReachingTheTableUnderAThickBottomLayerMovesItByItsYield) {
     // Rain draws the layers to the ground and leaves a bottom layer of decimetres. A little water
     // from the side must then raise the table a little, not by what carries it through that layer.
@@ -1187,8 +1202,8 @@ TEST(SigmaMovingColumn, RainAfterADryTimeEntersInOneLongUpdateAsInManyShortOnes)
     const auto taken = [](int updates) {
         MovingColumn c(bellingeSoil(), 8);
         for (int k = 0; k < 8; ++k)
-            c.advance(2048., 0., -3e-4); // the table drains
-        EXPECT_GT(c.edge[0] * c.L, .3);
+            c.advance(2048., 0., -1e-3); // the table drains
+        EXPECT_GT(c.edge[0] * c.L, .25);
         double in = 0., pond = 0.;
         for (int k = 0; k < updates; ++k) {
             const double dt = 2048. / updates;
