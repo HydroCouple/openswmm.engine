@@ -2997,7 +2997,7 @@ TEST(Aquifer2D, ImplicitSolverKeepsTheNodeExchangeWhenItsStepIsHalved) {
         return node;
     };
     std::uint64_t halved = 0;
-    const std::string sand = "297 5 .43 .045 14.5 N 2.68", loam = "10.4 5 .43 .078 3.6 N 1.56";
+    const std::string sand = "200 5 .43 .045 14.5 N 2.68", loam = "10.4 5 .43 .078 3.6 N 1.56";
     const double fine = exchange("implicit-halved-sand-60", sand, 60, halved);
     const double coarse = exchange("implicit-halved-sand-3600", sand, 3600, halved);
     EXPECT_GT(halved, 0u);

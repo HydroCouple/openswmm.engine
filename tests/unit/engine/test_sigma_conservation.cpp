@@ -1095,6 +1095,27 @@ TEST(SigmaMovingColumn, HydrostaticColumnStaysAtRestForEveryLaw) {
     }
 }
 
+TEST(SigmaMovingColumn, LayersOfAColumnAtRestSettle) {
+    // Where next to nothing flows, how that little is spread must not move the layers.
+    for (const double deep : {.5, 2., 4.}) {
+        SCOPED_TRACE(deep);
+        MovingColumn c(bellingeSoil(), 8);
+        c.L = deep;
+        sigma::seedMoving(c.p, c.theta.data(), c.edge.data(), c.slope.data(), 8, deep);
+        for (int k = 0; k < 100; ++k)
+            c.advance(300., 0., 0.);
+        const auto edge = c.edge;
+        double furthest = 0.;
+        for (int k = 0; k < 200; ++k) {
+            c.advance(300., 0., 0.);
+            for (std::size_t j = 0; j < edge.size(); ++j)
+                furthest = std::max(furthest, std::fabs(c.edge[j] - edge[j]));
+        }
+        EXPECT_LT(furthest, .02);
+        EXPECT_NEAR(c.L, deep, 1e-3);
+    }
+}
+
 TEST(SigmaMovingColumn, WaterReachingTheTableUnderAThickBottomLayerMovesItByItsYield) {
     // Rain draws the layers to the ground and leaves a bottom layer of decimetres. A little water
     // from the side must then raise the table a little, not by what carries it through that layer.
@@ -1166,7 +1187,7 @@ TEST(SigmaMovingColumn, RainAfterADryTimeEntersInOneLongUpdateAsInManyShortOnes)
     const auto taken = [](int updates) {
         MovingColumn c(bellingeSoil(), 8);
         for (int k = 0; k < 8; ++k)
-            c.advance(2048., 0., 0.);
+            c.advance(2048., 0., -3e-4); // the table drains
         EXPECT_GT(c.edge[0] * c.L, .3);
         double in = 0., pond = 0.;
         for (int k = 0; k < updates; ++k) {

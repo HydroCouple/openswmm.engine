@@ -39,6 +39,7 @@ namespace {
 
 // Weights of the layer density (see density()), fitted once to fine-grid solutions of eight soils.
 constexpr double kFluxWeight = 5.43, kBendWeight = 0.468, kGroundWeight = 1.2, kTableWeight = 0.63;
+constexpr double kCalm = 0.03; ///< of Ks: a column's flux part fades below such a change of flux
 constexpr double kGroundLength = 0.101, kTableLength = 0.0443; ///< m
 constexpr double kEvenWeight = 0.05, kNeighbour = 0.15;
 constexpr double kMoveTime = 235.0; ///< s, the time the layers take to follow
@@ -443,6 +444,7 @@ static void moveLayers(const soil::Params& p, double* theta, double* edge, doubl
         change += std::fabs(k.flux[j] - k.flux[j + 1]);
         k.sat[j] = (k.water[j] / (k.z[j + 1] - k.z[j]) - s.low) / s.span;
     }
+    const double flux = kFluxWeight / std::max(change + kCalm * s.Ks, 1.0e-12);
     const double ground = kGroundWeight / std::log((L + kGroundLength) / kGroundLength),
                  foot = kTableWeight / std::log((L + kTableLength) / kTableLength);
     for (int j = 0; j < m; ++j) {
@@ -450,9 +452,7 @@ static void moveLayers(const soil::Params& p, double* theta, double* edge, doubl
         const double bend =
             0.5 * ((j ? std::fabs(k.sat[j] - k.sat[j - 1]) : 0.0) +
                    (j + 1 < m ? std::fabs(k.sat[j + 1] - k.sat[j]) : 2.0 * (1.0 - k.sat[j])));
-        k.rho[j] = ((change > 1.0e-12 ? kFluxWeight * std::fabs(k.flux[j] - k.flux[j + 1]) / change
-                                      : 0.0) +
-                    kBendWeight * bend +
+        k.rho[j] = (flux * std::fabs(k.flux[j] - k.flux[j + 1]) + kBendWeight * bend +
                     ground * std::log((k.z[j + 1] + kGroundLength) / (k.z[j] + kGroundLength)) +
                     foot * std::log((L - k.z[j] + kTableLength) / (L - k.z[j + 1] + kTableLength)) +
                     kEvenWeight * d / L) /
