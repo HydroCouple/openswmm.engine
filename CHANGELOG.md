@@ -231,6 +231,15 @@ retroactive.
   drains it fell by half. On a device an evaluation now waits for the device twice where it
   waited four times; the gain on CUDA has not been measured.
 
+- **Windows builds on GitHub no longer stop on a locked `vcpkg.exe`.** With its usage metrics
+  on, every vcpkg run ends by opening `vcpkg.exe` itself with no sharing. Ninja starts
+  `vcpkg z-applocal` after every link, several at once, and one started in that moment failed
+  the build with only "The process cannot access the file because it is being used by another
+  process" (four Unit Testing builds on Windows, 2026-12-23 to 2026-12-29). The Windows vcpkg
+  bootstrap in the unit test, regression, HydroCouple components and deployment workflows now
+  passes `-disableMetrics`. This is the cause of that message; the DLL copy fix further down
+  addressed the `open_for_read(...): permission denied` failure. Not yet confirmed by a run on
+  Windows, because the failure is intermittent. The engine and the packages are unchanged.
 - **Open edges of a 2D mesh keep still water still under `FULL_SWE`.** The cells along a
   `SPECIFIED_STAGE`, `TS_STAGE`, `SPECIFIED_FLOW`, `TS_FLOW`, `NORMAL_FLOW` or `RATING_CURVE` edge
   now balance the edge together with their other sides, at the state their step began with. Before,

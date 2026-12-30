@@ -89,9 +89,12 @@ jobs:
         working-directory: ${{ env.VCPKG_ROOT }}
         run: |
           # The tool download can fail transiently: retry the bootstrap.
+          #
+          # -disableMetrics: stops a clash over vcpkg.exe between the `vcpkg z-applocal`
+          # runs that follow parallel links (see unit_testing.yml).
           $PSNativeCommandUseErrorActionPreference = $false
           foreach ($attempt in 1..3) {
-            .\bootstrap-vcpkg${{ matrix.shell_ext }}
+            .\bootstrap-vcpkg${{ matrix.shell_ext }} -disableMetrics
             if ($LASTEXITCODE -eq 0 -and (Test-Path vcpkg.exe)) { break }
             if ($attempt -eq 3) { exit 1 }
             Write-Host "attempt $attempt of 3 failed: bootstrap-vcpkg"
