@@ -12631,6 +12631,10 @@ void SWMMEngine::initHydraulics() noexcept {
                 (date_native && !ctx_.files.hotstart_saves.empty());
         }
         surface_router_.initialize(ctx_);
+        surface_router_.setNodeRechargeWithdrawal([this](int node, double volume) {
+            ard_.withdraw(node, volume, false); // the solver not in use does nothing
+            lard_.withdraw(node, volume, false);
+        });
         // Under AMR DYNAMIC the router's mesh() is the authored mesh from here on, while the run
         // mesh changes size at each adapt: the report, the writers and the API read the former.
         ctx_.twod_io.mesh = &surface_router_.mesh();

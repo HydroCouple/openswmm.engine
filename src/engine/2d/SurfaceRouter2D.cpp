@@ -3671,6 +3671,12 @@ void SurfaceRouter2D::flushAquiferNodeSpecies(SimulationContext& ctx) {
             }
         }
     }
+    // The quality solvers with their own node stores must give up what was just booked: the
+    // recharge is no spill, so nothing else tells them this water left.
+    if (ctx.nodes.coupling_gross && withdraw_recharge_)
+        for (std::size_t ni = 0; ni < nv.size() && ni < nn; ++ni)
+            if (nv[ni] < 0.0)
+                withdraw_recharge_(static_cast<int>(ni), -nv[ni] * options_.flow_2d_to_1d);
 
     std::fill(gtr.node_out_mass.begin(), gtr.node_out_mass.end(), 0.0);
 }

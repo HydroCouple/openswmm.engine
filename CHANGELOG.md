@@ -322,6 +322,11 @@ retroactive.
   102.1 mg/L at its cell and 95.2 mg/L at the next one, although the mass balance closed. Both now
   stay within 0.1 mg/L of 100. Models whose outfalls discharge pollutants onto the mesh change; water
   results do not.
+- **`QUALITY_SOLVER EULERIAN_ARD` and `LAGRANGIAN` let go of pollutant a manhole seeps into the 2D aquifer
+  (#487).** They passed it to the aquifer but also kept it in the pipes. On the first 10 h of a coupled
+  2D model the pollutant balance was off by 3.7 % for one pollutant and by 8 % for another; both now
+  close to 0.001 %. Results change for models that use these solvers and have nodes that seep into a mesh
+  aquifer carrying pollutants. The default solver is unchanged.
 - **`QUALITY_SOLVER EULERIAN_ARD` and `LAGRANGIAN` conserve pollutant mass.** They carried mass on
   flows that do not balance the water of every node, and lost or made pollutant where the two
   differed: up to 62 % of the load on the benchmark models, and far more on one green-roof model.

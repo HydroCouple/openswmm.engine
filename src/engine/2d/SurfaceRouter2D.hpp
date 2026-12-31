@@ -432,6 +432,17 @@ public:
     void applySpillQuality(SimulationContext& ctx, double dt);
 
     /**
+     * @brief Set how a node's recharge to the aquifer leaves a 1D quality solver that keeps its own
+     * node stores.
+     * @param[in] withdraw Called with the node and its recharge, 1D ft3, when the batch books it.
+     * @note Not called without the gross queues: the recharge is then in the node's net coupling
+     * outflow, which the solver takes out itself.
+     */
+    void setNodeRechargeWithdrawal(std::function<void(int, double)> withdraw) {
+        withdraw_recharge_ = std::move(withdraw);
+    }
+
+    /**
      * @brief Under FV routing, bring the species of a node's net coupling outflow (junction
      * spills and bed recharge) to what the FV transport booked for it.
      *
@@ -2131,6 +2142,7 @@ private:
     /// True while advancePostRouting runs under the gross queues with the 1D quality step and
     /// applySpillQuality to follow: the spill record below is kept.
     bool spill_correction_ = false;
+    std::function<void(int, double)> withdraw_recharge_; ///< setNodeRechargeWithdrawal
     /// [k] spill water (1D ft3) node coupling point k put in its node's gross spill queue and the
     /// 1D has not removed yet, and [k * n_species + s] the species the marcher credited with it
     /// (concentration x m3) (applySpillQuality).

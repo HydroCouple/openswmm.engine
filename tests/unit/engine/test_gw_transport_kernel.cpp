@@ -1663,6 +1663,48 @@ TEST(GwTransportKernel, RechargingNodeUnderDynamicWaveBooksItsMassOnce) {
         << "); either J1 spilled to the mesh or the recharge was booked as node outflow too";
 }
 
+// The same recharging node under the solvers that keep their own node stores: the recharge must
+// leave the store with its mass, or the pipes keep what the aquifer received and the continuity
+// error is the exfiltration row.
+TEST(GwTransportKernel, RechargingNodeLeavesTheTransportStores) {
+    for (const std::string solver : {"EULERIAN_ARD", "LAGRANGIAN"}) {
+        std::string body = seamDeck(0.5, 0.01, 0.0, 50.0);
+        const std::pair<std::string, std::string> edits[] = {
+            {"FLOW_ROUTING         DYNWAVE",
+             "FLOW_ROUTING         DYNWAVE\nQUALITY_SOLVER       " + solver},
+            {"*  36.0  1.0", "*  3600.0  1.0"},
+            {"CELL 1  36.0  1.0", "CELL 1  3600.0  1.0"},
+            {"HG0 0.95", "HG0 0.5"},
+            {"C1 J1 O1 30.0 0.013 0 0 0", "C1 J1 O1 30.0 0.013 1.9 0 0"}};
+        for (const auto& [from, to] : edits) {
+            const auto at = body.find(from);
+            ASSERT_NE(at, std::string::npos) << from;
+            body.replace(at, from.size(), to);
+        }
+        Deck r = open("seam_node_in_" + solver, body);
+        ASSERT_TRUE(r.opened) << solver;
+        EXPECT_TRUE(run(r)) << solver;
+        swmm_engine_end(r.e);
+        r.started = false;
+        const auto& mb = r.eng->context().mass_balance;
+        const double inflow = mb.qual_routing_ex_in[0];
+        const double seep = mb.qual_routing_seep[0];
+        const double quality = (inflow - mb.qual_routing_outflow[0] - mb.qual_routing_flood[0] -
+                                seep - mb.qual_routing_final[0]) /
+                               inflow;
+        const auto& aquifer = r.eng->surfaceRouter2D().subsurface().transport();
+        const double received =
+            aquifer.gained_node[0] / r.eng->surfaceRouter2D().options().vol_1d_to_2d;
+        finish(r);
+        ASSERT_GT(seep, 1.0e-3 * inflow) << solver << ": the bed did not recharge; deck defect";
+        EXPECT_LT(std::fabs(quality), 1.0e-9)
+            << solver << ": quality continuity " << quality * 100.0 << " %, exfiltration "
+            << seep / inflow * 100.0 << " % of the inflow";
+        EXPECT_NEAR(seep, received, 0.02 * received)
+            << solver << ": the pipes gave up " << seep << ", the aquifer received " << received;
+    }
+}
+
 TEST(GwTransportKernel, DrainingAquiferHandsItsMassToTheNodeQueue) {
     // A high table and no inflow: the aquifer drains into J1 through its
     // bed, and the mass must reach the node's coupling queue — the same
