@@ -25,6 +25,18 @@ def make_model(network, surface, tiers=1, momentum="FULL_SWE", terrace=False):
     # always takes the global tail steps, so the host must take them too or the two runs step
     # differently, which alone moves LOCAL_INERTIAL depths by centimetres.
     terrace_options = "COUPLING_EQUALIZE NO\nLTS_WINDOW_ALIGN NO\n" if terrace else ""
+    if terrace:
+        # For the same reason the chamber J1 gets a floor 1 m lower, with its rim where it was
+        # and its outlet pipe at the same slope. At 1 m deep it peaked 2 mm below its rim; with
+        # the friction-aware mass flux (#481) about 5 % more water drains into it and it fills
+        # at t = 7 s. The cell that drains into it then backs up from 4 to 80 mm and empties
+        # within 2 s, and the FP32 error of that swing was 3.3e-4 m in depth and 0.26 m/s in
+        # velocity on an M1 Max (2.5e-4 m with the CPU control). With the lower floor FULL_SWE
+        # depths agree to 2e-7 m.
+        for old, new in (("J1 0.0 1.0 0 0 0", "J1 -1.0 2.0 0 0 0"),
+                         ("O1 -0.5 FREE NO", "O1 -1.5 FREE NO")):
+            assert deck.count(old) == 1, old
+            deck = deck.replace(old, new)
     deck = deck.replace("MOMENTUM_EQUATION LOCAL_INERTIAL",
                         f"BACKEND {surface}\nLTS_TIERS {tiers}\nRECONSTRUCTION_ORDER 1\n"
                         f"{terrace_options}MOMENTUM_EQUATION {momentum}")
