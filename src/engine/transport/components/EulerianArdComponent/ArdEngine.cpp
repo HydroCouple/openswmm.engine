@@ -1174,6 +1174,10 @@ void ArdEngine::substep(SimulationContext& ctx, double dt_sub, double load_frac)
         }
     }
 
+    // 1c'. [TREATMENT] acts on the mixed store, before stage 1d reads what the node gives away.
+    if (ctx.treatment.hasAny() && ctx.n_pollutants() > 0)
+        treatNodeStores(ctx, dt_sub, load_frac);
+
     // 1d. The water each node is about to give away, through faces and structures. The routers do
     //     not balance a node to the last drop, so this can exceed what the store holds. The rest
     //     is water the hydraulics made: it carries no solute, and age and temperature as held.
@@ -1704,40 +1708,82 @@ double ArdEngine::withdraw(int node, double volume, bool all) {
 }
 
 // ===========================================================================
-// absorbTreatedNodeConc — E5b treatment interop (see the header)
+// treatNodeStores — [TREATMENT] inside the node mix (see the header)
 // ===========================================================================
 
 /**
- * @brief Replace represented pollutant mass only at wet nodes marked for treatment.
- * @param[in] ctx Public post-treatment node concentrations and prepared treatment mask matching
- * owner.
- * @note Uninitialized/no pollutants/no treatment returns; wet node>1e-9ft3 receives
- * c*represented water, untreated/tiny nodes remain bit-identical. Does not alter native/age/heat
- * rows, publish or book removal again; caller treatment already owns ledger. Allocation-free,
- * unchecked parallel extents, exclusive post-treatment phase.
+ * @brief Apply [TREATMENT] to each treated node store, with the node's whole inflow this substep.
+ * @param[in,out] ctx Treatment rows, node process variables and the reacted ledger; nodes.conc of
+ * a treated node is overwritten with its store concentration before and after treatment.
+ * @param[in] dt_sub Positive substep duration s.
+ * @param[in] load_frac Share of the routing step's external inflow volume in this substep.
+ * @note The inflow concentration is mass over volume of everything that reaches the node in this
+ * substep: the external loads (stage 1b), the faces flowing into it (stage 1c) and the structures
+ * discharging into it (stage 5, at their donor's present concentration). Virtual junctions and
+ * stores at or below kMinStoreVol are skipped. Books what the store loses as reacted mass.
  */
-void ArdEngine::absorbTreatedNodeConc(SimulationContext& ctx) {
-    if (!initialized_)
-        return;
+void ArdEngine::treatNodeStores(SimulationContext& ctx, double dt_sub, double load_frac) {
     const int np = ctx.n_pollutants();
-    if (np <= 0 || !ctx.treatment.hasAny())
-        return;
-    const int ns = state_.n_species;
-    const auto uns = static_cast<std::size_t>(ns);
     const auto unp = static_cast<std::size_t>(np);
+    const auto uns = static_cast<std::size_t>(state_.n_species);
+    const auto unf = static_cast<std::size_t>(mesh_.n_faces());
     const int nn = std::min(ctx.n_nodes(), static_cast<int>(node_vol_.size()));
+    const int n_struct = static_cast<int>(mesh_.struct_link.size());
+    treat_cin_.assign(unp, 0.0);
     for (int nd = 0; nd < nn; ++nd) {
         const auto und = static_cast<std::size_t>(nd);
         if (!ctx.treatment.has_treatment[und])
             continue;
+        if (und < mesh_.node_kind.size() && mesh_.node_kind[und] == fv::kNodeVirtual)
+            continue;
         const double vol = node_vol_[und];
         if (vol <= kMinStoreVol)
             continue;
-        for (int p = 0; p < np; ++p) {
-            const auto up = static_cast<std::size_t>(p);
-            double& m = node_mass_[und * uns + up];
-            const double treated = ctx.nodes.conc[und * unp + up] * vol;
-            ctx.mass_balance.qual_routing_reacted[up] += m - treated;
+
+        double v_in = std::max(0.0, load_frac * ctx.nodes.qual_vol_in[und]);
+        for (std::size_t p = 0; p < unp; ++p)
+            treat_cin_[p] = dt_sub * ctx.nodes.qual_mass_in[und * unp + p];
+        for (int k = mesh_.node_face_ptr[und]; k < mesh_.node_face_ptr[und + 1]; ++k) {
+            const auto uf =
+                static_cast<std::size_t>(mesh_.node_face_idx[static_cast<std::size_t>(k)]);
+            const double sign = mesh_.node_face_sign[static_cast<std::size_t>(k)];
+            if (sign * face_q_[uf] <= 0.0)
+                continue;
+            v_in += dt_sub * sign * face_q_[uf];
+            for (std::size_t p = 0; p < unp; ++p)
+                treat_cin_[p] += dt_sub * sign * f_phi_flux_[p * unf + uf];
+        }
+        for (int j = 0; j < n_struct; ++j) {
+            const auto uj = static_cast<std::size_t>(j);
+            const int link = mesh_.struct_link[uj];
+            if (link < 0 || link >= ctx.n_links())
+                continue;
+            const double q = flows_[static_cast<std::size_t>(link)];
+            if (q == 0.0 || ((q >= 0.0) ? mesh_.struct_n2[uj] : mesh_.struct_n1[uj]) != nd)
+                continue;
+            const int donor = (q >= 0.0) ? mesh_.struct_n1[uj] : mesh_.struct_n2[uj];
+            const double dv = std::fabs(q) * dt_sub;
+            v_in += dv;
+            if (donor < 0 || donor >= nn ||
+                node_vol_[static_cast<std::size_t>(donor)] <= kMinStoreVol)
+                continue;
+            const auto ud = static_cast<std::size_t>(donor);
+            for (std::size_t p = 0; p < unp; ++p)
+                treat_cin_[p] += dv * node_mass_[ud * uns + p] / node_vol_[ud];
+        }
+        for (std::size_t p = 0; p < unp; ++p) {
+            treat_cin_[p] = (v_in > 0.0) ? std::max(0.0, treat_cin_[p]) / v_in : 0.0;
+            ctx.nodes.conc[und * unp + p] = node_mass_[und * uns + p] / vol;
+        }
+
+        // The evaluator books removal from the router's volumes; book what the store loses.
+        const auto reacted = ctx.mass_balance.qual_routing_reacted;
+        quality::applyNodeTreatment(ctx, nd, dt_sub, v_in / dt_sub, treat_cin_.data());
+        ctx.mass_balance.qual_routing_reacted = reacted;
+        for (std::size_t p = 0; p < unp; ++p) {
+            double& m = node_mass_[und * uns + p];
+            const double treated = ctx.nodes.conc[und * unp + p] * vol;
+            ctx.mass_balance.qual_routing_reacted[p] += m - treated;
             m = treated;
         }
     }

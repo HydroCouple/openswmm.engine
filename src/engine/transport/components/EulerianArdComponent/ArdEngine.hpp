@@ -116,17 +116,6 @@ public:
      */
     const std::vector<std::string>& warnings() const noexcept { return warnings_; }
 
-    /**
-     * @brief E5b treatment interop: absorb treated node concentrations back into the node
-     * stores.
-     *
-     * @details Called by SWMMEngine AFTER QualitySolver::applyTreatment ran on the PUBLISHED
-     * nodes.conc. Only nodes with treatment defined are touched — untreated nodes keep their
-     * store mass bit-identical (a conc→mass→conc round trip is NOT exact in floating point, so a
-     * blanket absorb would break the no-treatment parity).
-     */
-    void absorbTreatedNodeConc(SimulationContext& ctx);
-
     /// Total species mass currently held (cells + node stores), one entry per
     /// species — the conservation ledger the unit gates check.
     std::vector<double> totalMass(const SimulationContext& ctx) const;
@@ -163,6 +152,10 @@ private:
     // sequential Lie split: one full advection step, then one full
     // dispersion step — NOT Strang, which would halve the advection).
     void substep(SimulationContext& ctx, double dt_sub, double load_frac);
+    /// [TREATMENT] at the treated node stores, inside the substep's node mix: the evaluator of the
+    /// other quality solvers (quality::applyNodeTreatment), given everything that reaches the node
+    /// in the substep. Only treated nodes are touched, so untreated stores stay bit-identical.
+    void treatNodeStores(SimulationContext& ctx, double dt_sub, double load_frac);
 
     // E3: refresh cell_disp_ from the routing step's hydraulics. Per-conduit
     // overrides always win; otherwise VALUE mode broadcasts the global
@@ -184,6 +177,7 @@ private:
     // self-consistent between substeps).
     std::vector<double> node_mass_;
     std::vector<double> node_vol_;
+    std::vector<double> treat_cin_; ///< Scratch: a treated node's inflow concentrations.
     quality::TransportFlows flows_; ///< Link flows that balance the node stores this step.
     std::vector<double> node_mix_;  ///< Concentration of each node's mixed water this substep.
     std::vector<double> node_need_; ///< Water each node gives away this substep, ft3 (scratch).

@@ -342,6 +342,52 @@ TEST(ArdE5bTest, TreatmentAppliesAtArdNodeStores) {
 }
 
 // ---------------------------------------------------------------------------
+// Gate 1b — the removal acts on everything that reaches the node, at any step.
+// ---------------------------------------------------------------------------
+
+/// The Gate 1 chain with a steady 5 cfs at 100 mg/L into J0 and `R = 0.5` at J2; with `lateral`,
+/// J2 also takes 2 cfs at 20 mg/L. Returns the concentration in C5 at the end of two hours.
+double treated_outflow_conc(const std::string& tag, const char* solver, int routing_step,
+                            bool lateral) {
+    const std::string stem = "_e5b_trq_" + tag;
+    {
+        std::ofstream f(stem + ".inp");
+        f << "[OPTIONS]\nFLOW_UNITS CFS\nFLOW_ROUTING DYNWAVE\nQUALITY_SOLVER " << solver << "\n"
+          << "START_DATE 01/01/2026\nSTART_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 02:00:00\n"
+          << "ROUTING_STEP " << routing_step << "\nREPORT_STEP 00:01:00\n\n"
+          << "[JUNCTIONS]\nJ0 10.0 10 1.5 0 0\nJ1 9.4 10 1.5 0 0\nJ2 8.8 10 1.5 0 0\n"
+          << "J3 8.2 10 1.5 0 0\nJ4 7.6 10 1.5 0 0\n\n[OUTFALLS]\nOUT 7.0 FREE NO\n\n"
+          << "[CONDUITS]\nC1 J0 J1 500 0.013 0 0 0\nC2 J1 J2 500 0.013 0 0 0\n"
+          << "C3 J2 J3 500 0.013 0 0 0\nC4 J3 J4 500 0.013 0 0 0\nC5 J4 OUT 500 0.013 0 0 0\n\n"
+          << "[XSECTIONS]\nC1 CIRCULAR 2.0 0 0 0\nC2 CIRCULAR 2.0 0 0 0\nC3 CIRCULAR 2.0 0 0 0\n"
+          << "C4 CIRCULAR 2.0 0 0 0\nC5 CIRCULAR 2.0 0 0 0\n\n"
+          << "[INFLOWS]\nJ0 FLOW \"\" FLOW 1.0 1.0 5\nJ0 TSS \"\" CONCEN 1.0 1.0 100\n";
+        if (lateral)
+            f << "J2 FLOW \"\" FLOW 1.0 1.0 2\nJ2 TSS \"\" CONCEN 1.0 1.0 20\n";
+        f << "\n[POLLUTANTS]\nTSS MG/L 0 0 0 0 NO * 0 0 0\n\n"
+          << "[TREATMENT]\nJ2 TSS R = 0.5\n\n[REPORT]\nINPUT NO\n";
+    }
+    const auto rec =
+        run_recording((stem + ".inp").c_str(), (stem + ".rpt").c_str(), (stem + ".out").c_str());
+    EXPECT_TRUE(rec.ok);
+    return rec.ok && !rec.tss_link[kC5].empty() ? rec.tss_link[kC5].back() : -1.0;
+}
+
+TEST(ArdE5bTest, TreatmentRemovesItsShareOfAllThatReachesTheNode) {
+    // Half of what reaches J2 is removed: 50 mg/L downstream when the pipe is its only inflow,
+    // and half of the flow-weighted mix, (5*100 + 2*20)/7 / 2 = 38.57 mg/L, with the lateral.
+    for (const bool lateral : {false, true})
+        for (const int step : {2, 5, 20}) {
+            const std::string tag =
+                std::string(lateral ? "lat" : "pipe") + "_s" + std::to_string(step);
+            SCOPED_TRACE(tag);
+            const double expected = lateral ? 0.5 * (5.0 * 100.0 + 2.0 * 20.0) / 7.0 : 50.0;
+            EXPECT_NEAR(treated_outflow_conc(tag, "EULERIAN_ARD", step, lateral), expected,
+                        0.001 * expected);
+        }
+}
+
+// ---------------------------------------------------------------------------
 // Gate 2 — kdecay ledger closure on the level pool.
 // ---------------------------------------------------------------------------
 TEST(ArdE5bTest, KdecayLedgerCloses) {

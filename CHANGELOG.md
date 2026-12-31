@@ -26,6 +26,20 @@ retroactive.
 
 ## [6.0.0-alpha.4] — 2026-12-31
 
+- **`QUALITY_SOLVER EULERIAN_ARD` applies `[TREATMENT]` to everything that reaches a node.** The
+  solver ran the treatment expressions at the end of the routing step, with an inflow
+  concentration built from the node's external inflows alone and divided by a volume where a
+  flow was meant. A node fed only by pipes was not treated at all, and a node with an external
+  inflow was treated by an amount that depended on `ROUTING_STEP`. The solver now treats each
+  node inside its own mixing step, before the node passes water on, with the flow and the
+  concentration of everything that reaches it: pipes, pumps and regulators, and external inflows.
+  This is the order the default solver and `LAGRANGIAN` already use. With `R = 0.5` at a junction
+  fed 5 cfs at 100 mg/L by a pipe, the water downstream held 100 mg/L and now holds 50.000 mg/L;
+  with a further 2 cfs at 20 mg/L entering the junction it held 36.1, 51.1 and 68.2 mg/L at
+  routing steps of 2, 5 and 20 s and now holds 38.571 mg/L at each, the value the other two
+  solvers give. Results change for every `EULERIAN_ARD` model with `[TREATMENT]`.
+  `ArdE5bTest.TreatmentRemovesItsShareOfAllThatReachesTheNode`. Found in C. Wiesner-Friedman's
+  review of this release.
 - **2D cells without an infiltration method no longer crash the Kokkos backends (#489).** A run
   with infiltration on some cells, none on others (`NONE`, or no matching row) and no Horton or
   modified Horton cell stopped with a segmentation fault at the first infiltration refresh. The

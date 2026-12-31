@@ -6443,23 +6443,10 @@ void SWMMEngine::stepRouting(double dt_routing) {
             }
             if (ard_.initialized()) {
                 quality_.assembleExternalLoads(ctx_, dt_routing);
+                // [TREATMENT] applies inside the solver's node mix, with each node's whole
+                // inflow, before the node gives water away (ArdEngine::treatNodeStores): the
+                // order of the other solvers, mix, treat, then links.
                 ard_.step(ctx_, dt_routing, nodeFloodLoss());
-                // E5b treatment interop: the legacy evaluator runs on the
-                // PUBLISHED node concentrations (same expressions, same
-                // process variables, books its own reacted losses); the
-                // engine then absorbs the treated concentrations back into
-                // its node stores. Ordering note (documented decision):
-                // under ARD treatment applies AFTER the reaction stage at
-                // end of step, where legacy applies it before decay.
-                if (ctx_.treatment.hasAny()) {
-                    // The evaluator books removal from the router's volumes; what
-                    // left is what the stores lose, booked by the absorb.
-                    const auto reacted = ctx_.mass_balance.qual_routing_reacted;
-                    quality_.applyTreatment(ctx_, dt_routing,
-                                            /*full_inflow=*/false);
-                    ctx_.mass_balance.qual_routing_reacted = reacted;
-                    ard_.absorbTreatedNodeConc(ctx_);
-                }
             } else {
                 quality_.execute(ctx_, dt_routing);
             }

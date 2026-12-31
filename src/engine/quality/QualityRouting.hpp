@@ -227,21 +227,14 @@ public:
     /// Public for testing.
     void updateLinkQuality(SimulationContext& ctx, double dt);
 
-    /// Apply treatment expressions at nodes with treatment defined. Public
-    /// since E5b: the ARD engine reuses this exact evaluator for treatment
-    /// interop — it runs on the PUBLISHED nodes.conc after the ARD step and
-    /// the engine absorbs the treated concentrations back into its node
-    /// stores (ArdEngine::absorbTreatedNodeConc). Books its own
-    /// qual_routing_reacted losses.
+    /// Apply treatment expressions at nodes with treatment defined. Books its own
+    /// qual_routing_reacted losses. The EULERIAN_ARD and LAGRANGIAN solvers do not call it: each
+    /// treats inside its own node mix through quality::applyNodeTreatment.
     /**
-     * @brief Apply [TREATMENT] at every node that has one.
-     *
-     * - Argument full_inflow: true when the caller assembled the node's COMPLETE inflow (link
-     * mass flow plus the external loaders), which is what legacy's Cin means. The EULERIAN_ARD
-     * entry runs only assembleExternalLoads, so its accumulators hold the external share alone
-     * and it passes false — see the note at the Cin site.
+     * @brief Apply [TREATMENT] at every node that has one, from the node's assembled inflow (link
+     * mass flow plus the external loaders).
      */
-    void applyTreatment(SimulationContext& ctx, double dt, bool full_inflow = true);
+    void applyTreatment(SimulationContext& ctx, double dt);
 
 private:
     void execute(SimulationContext& ctx, double dt, PassiveStorageExchange* exchange);

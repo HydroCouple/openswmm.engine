@@ -2068,11 +2068,8 @@ void QualitySolver::updateLinkQuality(SimulationContext& ctx, double dt) {
  * quality/scalar/native species arrays, receipts, ledgers and diagnostics used by this stage.
  * @param[in] dt Matching accepted positive finite routing duration s; most stages do not
  * validate it.
- * @param[in] full_inflow True when assembly includes link plus external inflow; false for
- * external-only ARD seam.
- * @details Builds shared treatment cin, then delegates one-node resolver/HRT/ledger work. With
- * full_inflow, cin=mass_rate/(volume/dt); external-only path intentionally uses
- * mass_rate/volume. Thus caller's mode and denominator convention affect removal expressions. No
+ * @details Builds shared treatment cin = mass_rate/(volume/dt) from the assembled link plus
+ * external inflow, then delegates one-node resolver/HRT/ledger work. No
  * pollutants/no treatments returns; allocations/evaluation can leave earlier nodes treated.
  * Shared scratch makes calls exclusive.
  * @note Requires matching initialized solver pollutant count, node/link/subtype arrays and
@@ -2081,7 +2078,7 @@ void QualitySolver::updateLinkQuality(SimulationContext& ctx, double dt) {
  * conversion, hydraulic water advance or engine clock change. Caller serializes quality phases;
  * repeat calls can double-book loads.
  */
-void QualitySolver::applyTreatment(SimulationContext& ctx, double dt, bool full_inflow) {
+void QualitySolver::applyTreatment(SimulationContext& ctx, double dt) {
     int np = n_pollutants_;
     if (np <= 0)
         return;
@@ -2113,23 +2110,8 @@ void QualitySolver::applyTreatment(SimulationContext& ctx, double dt, bool full_
         for (int p = 0; p < np; ++p) {
             auto mi = uj * static_cast<std::size_t>(np) + static_cast<std::size_t>(p);
             const bool have = mi < nodes.qual_mass_in.size();
-            if (full_inflow) {
-                treat.cin[static_cast<std::size_t>(p)] =
-                    (q_raw > 0.0 && have) ? nodes.qual_mass_in[mi] / q_raw : 0.0;
-            } else {
-                // EULERIAN_ARD reaches here having assembled the EXTERNAL
-                // loads only, so these accumulators are not the node's
-                // influent and the ratio above is not legacy's Cin. Corrected,
-                // it exceeds the node's mixed concentration often enough that
-                // the MIN(cOut, node conc) clamp turns every removal into a
-                // no-op — which ArdE5bTest.TreatmentAppliesAtArdNodeStores
-                // correctly refuses. The real fix is for ARD to supply its own
-                // Cin from its own inflow figures, the way the LARD MIX
-                // already does (LagrangianSolver.hpp:430-438); until then the
-                // pre-existing ratio is kept here so that path is unchanged.
-                treat.cin[static_cast<std::size_t>(p)] =
-                    (vol_in > 0.0 && have) ? nodes.qual_mass_in[mi] / vol_in : 0.0;
-            }
+            treat.cin[static_cast<std::size_t>(p)] =
+                (q_raw > 0.0 && have) ? nodes.qual_mass_in[mi] / q_raw : 0.0;
         }
         applyNodeTreatment(ctx, j, dt, q_raw, treat.cin.data());
     }
