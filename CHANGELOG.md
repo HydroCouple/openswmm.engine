@@ -23,6 +23,12 @@ retroactive.
 
 ## [Unreleased]
 
+- **Groundwater on the 2D mesh is experimental until it has been validated.** This covers
+  everything the `[2D_AQUIFER*]` and `[GW_*]` sections set: flow, exchange with nodes and
+  conduits, transport and heat, with every closure, layer spacing, clock and solver. Check its
+  results against measurements or another model before relying on them. The manuals now say so.
+  The `[AQUIFERS]` and `[GROUNDWATER]` of SWMM 5 are not affected.
+
 - **Open edges of a 2D mesh keep still water still under `FULL_SWE`.** The cells along a
   `SPECIFIED_STAGE`, `TS_STAGE`, `SPECIFIED_FLOW`, `TS_FLOW`, `NORMAL_FLOW` or `RATING_CURVE` edge
   now balance the edge together with their other sides, at the state their step began with. Before,
@@ -361,10 +367,10 @@ retroactive.
 - **`[2D_AQUIFER_OPTIONS] SIGMA_LAYERS GRADED` and `MOVING` (`EQUAL` by default, #460).** Two new
   ways to share a SIGMA column between its layers. `GRADED` (20 layers, `TOP_LAYER` 1 cm) is thin at
   the ground and toward the water table; `MOVING` (8 layers) follows the wetting front and the water
-  table. On five one-column tests infiltration is within 1.3 % (`GRADED`) and 1.5 % (`MOVING`) of a
+  table. On five one-column tests infiltration is within 1.3 % (`GRADED`) and 1.0 % (`MOVING`) of a
   fine Richards solution, where eight equal layers are 26 % too low to 73 % too high. Changing a
   model to them can change its results a lot: on a 12 h storm on a 25,600-cell model, net
-  infiltration fell by 30 % with `MOVING`. While a fine soil drains fast through a deep
+  infiltration fell by 28 % with `MOVING`. While a fine soil drains fast through a deep
   loss, the water table can still be off by up to 0.5 m (`GRADED`) or 0.25 m (`MOVING`) part of the
   way through. With `MOVING` on `GW_SOLVER CLOCK`, the water table can jump up and down where
   groundwater moves quickly between cells: up to 0.54 m off in a test of a spreading mound in loam,

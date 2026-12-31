@@ -213,6 +213,9 @@ one node. The mesh aquifer belongs to the cells and exchanges with every
 node standing in them. They are different models of the same water, and
 only one of them can own a given parcel of ground.
 
+**The mesh aquifer is \status{Experimental} until it has been validated.** The
+lumped aquifer is not affected.
+
 <!-- workflow: app_groundwater -->
 <pre class="mermaid">
 graph TD
@@ -270,7 +273,7 @@ rise matters the sigma column is the answer.
 | Rain on the mesh | `RAINFALL_MODE` | \status{Implemented} | @ref hydrology_ref_ch8_mesh_surface | @ref application_manual_ch7_mesh_hydrology "Chapter 7: rain, infiltration and groundwater on the mesh" |
 | Per-cell infiltration | `[2D_INFILTRATION]` | \status{Implemented} | @ref hydrology_ref_ch8_mesh_surface | @ref application_manual_ch7_mesh_hydrology "Chapter 7: rain, infiltration and groundwater on the mesh" |
 | Two-zone aquifer | `[AQUIFERS]`, `[GROUNDWATER]` | \status{Implemented} | @ref hydrology_ref_ch5_groundwater | @ref application_manual_ch11_hydrology "Chapter 11: long-term hydrology" |
-| Mesh two-layer aquifer | `[2D_AQUIFER]` | \status{Implemented} | @ref hydrology_ref_ch9_mesh_groundwater | @ref application_manual_ch7_mesh_hydrology "Chapter 7: rain, infiltration and groundwater on the mesh" |
+| Mesh two-layer aquifer | `[2D_AQUIFER]` | \status{Experimental} | @ref hydrology_ref_ch9_mesh_groundwater | @ref application_manual_ch7_mesh_hydrology "Chapter 7: rain, infiltration and groundwater on the mesh" |
 | Non-Gardner soil laws | `SOIL_CHAR` | \status{Experimental} | @ref hydrology_ref_ch9_mesh_groundwater | @ref application_manual_ch7_mesh_hydrology "Chapter 7: rain, infiltration and groundwater on the mesh" |
 | Modified Green-Ampt | `INFILTRATION MODIFIED_GREEN_AMPT` | \status{Implemented} | @ref hydrology_ref_ch4_infiltration | @ref application_manual_ch11_hydrology "Chapter 11: long-term hydrology" |
 | RDII with decay | `[RDII_DECAY]` | \status{Implemented} | @ref hydrology_ref_ch7_rdii | @ref application_manual_ch11_hydrology "Chapter 11: long-term hydrology" |

@@ -167,8 +167,8 @@ does not change the total.
 ## What this chapter does not show
 
 The σ column's moisture profile, which the `GW_DETAILED` group writes, and
-the closures and soil laws other than this deck's; the non-Gardner laws
-carry \status{Experimental}. Their theory, state variables and continuity
+the closures and soil laws other than this deck's. The mesh aquifer as a
+whole is \status{Experimental} until it has been validated. Its theory, state variables and continuity
 ledger are in @ref hydrology_ref_ch9_mesh_groundwater "Hydrology 9".
 
 ## Where to go next

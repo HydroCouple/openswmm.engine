@@ -2664,7 +2664,7 @@ Groundwater
 
 | Keyword | Values | Default | Description |
 |---|---|---|---|
-| GROUNDWATER | YES / ON / NO / OFF / AUTO | AUTO | Process enable for the integrated 2D subsurface. AUTO runs the kernel when any [2D_AQUIFER_OPTIONS], [2D_AQUIFER] or [2D_AQUIFER_NODE] row was authored; NO keeps the rows and runs without the subsurface; YES with no rows warns. |
+| GROUNDWATER | YES / ON / NO / OFF / AUTO | AUTO | Process enable for the integrated 2D subsurface (experimental). AUTO runs the kernel when any [2D_AQUIFER_OPTIONS], [2D_AQUIFER] or [2D_AQUIFER_NODE] row was authored; NO keeps the rows and runs without the subsurface; YES with no rows warns. |
 | GW_ET | AUTO / NONE / CAPILLARY_RISE / BOUNDARY_ET / BOTH | AUTO | Alias of the [2D_AQUIFER_OPTIONS] key of the same name. A value spelled here is folded into [2D_AQUIFER_OPTIONS] when the model opens and is never stored in two places. |
 
 Heat
@@ -3377,7 +3377,7 @@ the existing runoff, groundwater and weather accounting.
 ### Section: [2D_AQUIFER_OPTIONS] {#engine_manual_sect_2D_AQUIFER_OPTIONS}
 
 Purpose:
-Sets the global options of the integrated two-zone groundwater kernel that runs beneath the mesh.
+\status{Experimental} Sets the global options of the integrated two-zone groundwater kernel that runs beneath the mesh. The mesh groundwater model as a whole is experimental until it has been validated.
 
 Format:
 ```
@@ -3433,7 +3433,7 @@ This section has no counterpart in SWMM 5.
 ### Section: [2D_AQUIFER] {#engine_manual_sect_2D_AQUIFER}
 
 Purpose:
-Gives the soil properties of the aquifer beneath the whole mesh, beneath every cell carrying a tag, or beneath one cell.
+\status{Experimental} Gives the soil properties of the aquifer beneath the whole mesh, beneath every cell carrying a tag, or beneath one cell.
 
 Format:
 ```
@@ -3477,7 +3477,7 @@ This section has no counterpart in SWMM 5.
 ### Section: [2D_AQUIFER_NODE] {#engine_manual_sect_2D_AQUIFER_NODE}
 
 Purpose:
-Couples a node of the one-dimensional network to the aquifer cell beneath it, optionally through a semi-confining bed layer.
+\status{Experimental} Couples a node of the one-dimensional network to the aquifer cell beneath it, optionally through a semi-confining bed layer.
 
 Format:
 ```
@@ -3503,7 +3503,7 @@ This section has no counterpart in SWMM 5.
 ### Section: [2D_AQUIFER_LINKS] {#engine_manual_sect_2D_AQUIFER_LINKS}
 
 Purpose:
-Overrides exchange between an individual conduit and the integrated aquifer beneath the mesh.
+\status{Experimental} Overrides exchange between an individual conduit and the integrated aquifer beneath the mesh.
 
 Format:
 ```
@@ -3544,7 +3544,7 @@ This section has no counterpart in SWMM 5.
 ### Section: [2D_AQUIFER_BOUNDARIES] {#engine_manual_sect_2D_AQUIFER_BOUNDARIES}
 
 Purpose:
-Prescribes hydraulic forcing at exterior edges of the integrated mesh aquifer.
+\status{Experimental} Prescribes hydraulic forcing at exterior edges of the integrated mesh aquifer.
 An unspecified edge is no-flow. These boundaries require MODE MESH in
 [2D_AQUIFER_OPTIONS] and an active aquifer covering the boundary cell.
 
@@ -3823,7 +3823,7 @@ This section has no counterpart in SWMM 5.
 ### Section: [GW_SORPTION] {#engine_manual_sect_GW_SORPTION}
 
 Purpose:
-\status{Implemented} Gives the linear sorption partition coefficient and optional first-order decay of an enabled bulk aquifer species, by scope.
+\status{Experimental} Gives the linear sorption partition coefficient and optional first-order decay of an enabled bulk aquifer species, by scope.
 
 Format:
 ```
@@ -3851,7 +3851,7 @@ This section has no counterpart in SWMM 5.
 ### Section: [GW_INITIAL_QUALITY] {#engine_manual_sect_GW_INITIAL_QUALITY}
 
 Purpose:
-\status{Implemented} Seeds SAT and UNSAT concentration, water age or temperature in the active aquifer. LAYER is retained for authoring but is not operational.
+\status{Experimental} Seeds SAT and UNSAT concentration, water age or temperature in the active aquifer. LAYER is retained for authoring but is not operational.
 
 Format:
 ```
@@ -3916,7 +3916,7 @@ This section has no counterpart in SWMM 5.
 ### Section: [GW_SOURCES] {#engine_manual_sect_GW_SOURCES}
 
 Purpose:
-\status{Implemented} Applies named wells and sources or sinks to the active aquifer, with independent injected species terms and cumulative water and species budgets.
+\status{Experimental} Applies named wells and sources or sinks to the active aquifer, with independent injected species terms and cumulative water and species budgets.
 
 Format:
 ```

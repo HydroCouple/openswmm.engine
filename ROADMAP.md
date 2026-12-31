@@ -91,6 +91,8 @@ See the [surface-quality reference](docs/manuals/reference/quality/sections/Chap
 
 ### 2.3 Groundwater Transport 🔧
 
+**Experimental until it has been validated.**
+
 **Implemented:** the CPU mesh aquifer carries pollutant/reaction-species mass, age and temperature through saturated/unsaturated stores. Exterior hydraulic HEAD/FLOW edges now bind `[GW_BOUNDARY_QUALITY]` composition and independent native mass/physical heat fluxes, with gross requested/accepted receipts and availability limits. Explicit `UNSAT_TRANSPORT LAYERED` enables canonical SIGMA layer inventories and LAYER initial conditions. `[REACTION_SUBSURFACE]` binds scoped SAT/UNSAT/LAYER expressions to the shared reaction integrator. LAYERED node/conduit leakage enters the actual receiving layer; sloping reaches split at layer/table intersections. Porous SAT/UNSAT reactors use the existing fixed-depth inventory, thermal temperature and protected outgoing reservations. SIGMA chemistry can also share porous soil heat through a conservative overlap map: chemistry and thermal layer counts remain independent, layer reactions use projected temperature, and fixed physical layers retain sole energy ownership. C/Python, INP/GeoPackage, native V17 state and HDF5 layer/edge results support these profiles; the GUI adds staged boundary editing, layer assignment and layer-result selection.
 
 **Qualification and remaining work:**
@@ -201,6 +203,8 @@ See the [thermal implementation and limits](docs/design/mesh-thermal-model.md), 
 **Remaining work:** continued hydrology/legacy-parity verification and explicit documentation of transport support for this path. Mesh-aquifer transport in Section 2.3 does not automatically apply to conventional subcatchment aquifers.
 
 ### 5.2 Spatially Explicit Groundwater — FV Mesh Integration 🔧
+
+**Experimental until it has been validated.**
 
 **Implemented:** opt-in `[2D_AQUIFER]` cells with a moving water table, saturated lateral Darcy exchange, surface infiltration/return flow, deep losses, node/conduit beds, evapotranspiration, soil-characteristic choices and CLOSED_FORM/ENSLAVED/SIGMA unsaturated closures. Groundwater transport and porous thermal work are described in Sections 2.3 and 4.
 

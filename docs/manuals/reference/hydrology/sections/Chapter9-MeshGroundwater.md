@@ -30,6 +30,11 @@ own edges; nodes on the mesh exchange with the aquifer beneath them by a
 conductance; and water a saturated column cannot hold returns to the surface
 cell above it, where the shallow-water solver routes it.
 
+**It is \status{Experimental} until it has been validated.** This covers the
+whole mesh groundwater model: every closure, soil law, layer spacing, clock and
+solver in this chapter, and transport and heat in the aquifer. Check its results
+against measurements or another model before relying on them.
+
 **It is opt-in and changes nothing else.** The kernel runs only when a
 `[2D_AQUIFER]` section is authored (or `[2D_OPTIONS] GROUNDWATER YES` says
 so); every deck without one is unchanged and the Chapter 5 aquifers keep their
@@ -1051,6 +1056,10 @@ it is \f$m \times\f$ the cell count per step and off by default.
 <!-- source: src/engine/2d/subsurface/SubsurfaceData.hpp:232-264 (ledger, the three storage views, residual contract); src/engine/2d/subsurface/SubsurfaceData.cpp:79-126; src/engine/2d/subsurface/SubsurfaceSolver.cpp:683-687, :859-863, :881, :899, :942, :958 (bookings); src/engine/plugins/DefaultReportPlugin.cpp:1003-1028 (2D Aquifer Continuity); src/engine/2d/output/Default2DOutputPlugin.cpp:906-1011 (fields :912-924, descriptors :933-961, ledger :962-977, beds :978-995, theta_sigma :996-1010); src/engine/2d/data/SolverOptions2D.hpp:194-199; include/openswmm/engine/openswmm_gw2d.h:100-110, :249-254 -->
 
 ## 9.11 Alternatives
+
+The mesh groundwater model as a whole is \status{Experimental} (§9.1). In this
+table Implemented means that an alternative is complete in the code, not that it
+has been validated.
 
 | Family | Alternative | Behaviour | Status |
 |---|---|---|---|
