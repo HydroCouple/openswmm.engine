@@ -335,6 +335,7 @@ void resolve_external_file_slots(SimulationContext& ctx, const std::string& anch
 
     for (auto& rpt : ctx.lid_usage.rpt_file)
         resolve(rpt);
+    resolve(ctx.options.rpt_lid_report);
 
     // 2D slots live behind a non-owning pointer wired by SWMMEngine's
     // constructor, so it is non-null well before parsing — but a

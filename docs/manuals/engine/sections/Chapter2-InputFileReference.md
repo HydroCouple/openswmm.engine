@@ -304,6 +304,7 @@ SERIES LINKLOSSES  ALL / NONE / &lt;list of conduit names&gt;
 SERIES LID          ALL / NONE / &lt;list of subcatchment names&gt;
 SERIES INLETS       ALL / NONE / &lt;list of conduit or node names&gt;
 SERIES SURFACE      ALL / NONE / &lt;list of subcatchment names&gt;
+LID_REPORT          &lt;file name&gt; / NONE
 
 Remarks:
 Setting DISABLED to YES disables all reporting (except for error and warning messages) regardless of what other reporting options are chosen.  The default is NO.
@@ -325,9 +326,10 @@ The other SERIES families give values the engine works out at every step, for th
 - SETTINGS: the setting and target setting of pumps, orifices, weirs, outlets and the conduits a control rule can close.
 - REGIME: the Froude number of a conduit and its flow class: 0 dry, 1 upstream end dry, 2 downstream end dry, 3 subcritical, 4 supercritical, 5 upstream critical, 6 downstream critical. Only DYNWAVE and FV routing compute them; under the others it adds nothing.
 - LINKLOSSES: the evaporation and seepage of a conduit, for all its barrels.
-- LID: for each LID unit, named by its control and its number in the subcatchment (RG#1), the water depth on its surface, in its pavement and in its storage layer, the moisture of its soil, its surface outflow, drain flow, evaporation and infiltration.
+- LID: for each LID unit, named by its control and its number in the subcatchment (RG#1), the water depth on its surface, in its pavement and in its storage layer, the moisture of its soil, its surface outflow, drain flow, evaporation and infiltration into the native soil (infiltration), and the other rates of a detailed report row: the unit's total inflow, the infiltration from its surface into its soil, and the percolation out of its pavement and its soil (total_inflow, surface_infiltration, pavement_percolation, soil_percolation). With these the series holds every value of the unit's detailed report file, at the report times.
 - INLETS: the approach, captured and bypassed flow of a street inlet and its backflow.
 - SURFACE: the depth of water ponded on the part of a subcatchment without LID units, and its run-on.
+LID_REPORT (OpenSWMM extension) names one file that receives the detailed results of every LID unit, in place of the separate files named by RptFile in [LID_USAGE], which are then not written. Enclose the name in double quotes if it contains spaces; a name without a path is placed beside the input file. NONE, the default, leaves each unit to its own file. The file is tab-separated. Four heading lines give the title, the number of units and the units of the values, and a line of column names follows a blank line: Date Time, Elapsed Hours, Subcatchment, LID Unit, then the twelve columns of a unit's own file (Total Inflow, Total Evap, Surface Infil, Pavement Perc, Soil Perc, Storage Exfil, Surface Runoff, Drain OutFlow, Surface Level, Pavement Level, Soil Moisture, Storage Level). A unit is named by its control and its number in the subcatchment (RG#1), as in SERIES LID. The rows of a unit are those its own file would hold, with the same values, including the rule that leaves out all but the first and last rows of a dry spell; rows of different units follow each other in the order they are computed. EPA SWMM 5 stops at the line with ERROR 205, and a file written for it omits the line. To keep the same values in the binary output file, a GeoPackage or an HDF5 results file, use SERIES LID.
 A family adds nothing to a model without its objects. INFLOWS to INLETS need flow routing, and LID and SURFACE add nothing when a runoff interface file is used.
 A key that begins with one of these keys is that key (`NODESZ` is NODES), and any other key is ERROR 205, as in SWMM 5. The SWMM 5.0 line `LID Name Subcatch Fname` is such a key: EPA SWMM 5.2 and this engine refuse it, and a LID unit's report file is named in [LID_USAGE]. A name in the lists that is not an object of the model is WARNING 109 and is ignored, where SWMM 5 stops with ERROR 209.
 ### Section: [FILES] {#engine_manual_sect_FILES}
@@ -932,7 +934,7 @@ FromImp    the percent of the impervious portion of the subcatchment’s non-LID
 ToPerv    a value of 1 indicates that the surface and drain flow from the LID unit should be routed back onto the pervious area of the subcatchment that contains it. This would be a common choice to make for rain barrels, rooftop disconnection, and possibly green roofs. The default value is 0.
 
 
-RptFile    optional name of a file to which detailed time series results for the LID will be written. Enclose the name in double quotes if it contains spaces and include its full path if it resides in a different directory than the SWMM input file. Use ‘*’ if not applicable and an entry for DrainTo or FromPerv follows
+RptFile    optional name of a file to which detailed time series results for the LID will be written. Enclose the name in double quotes if it contains spaces and include its full path if it resides in a different directory than the SWMM input file. When [REPORT] has a LID_REPORT line (OpenSWMM extension), every unit's results go to that one file and this file is not written. Use ‘*’ if not applicable and an entry for DrainTo or FromPerv follows
 DrainTo     optional name of subcatchment or node that receives flow from the unit’s drain line, if different from the outlet of the subcatchment that the LID is placed in. Use ‘*’ if not applicable and an entry for FromPerv follows.
 FromPerv    optional percent of the pervious portion of the subcatchment’s non-LID area whose runoff is treated by the LID practice. The default value is 0.
 

@@ -404,6 +404,14 @@ public:
     const std::vector<std::pair<int, int>>& usageOrder() const { return usage_order_; }
 
     /**
+     * @brief Close the detailed report files, so that they are complete on disk.
+     *
+     * Called at the end of a run. A dry spell's held row is not written, as in SWMM 5. Safe to call
+     * when no file is open.
+     */
+    void closeReports();
+
+    /**
      * @brief Sum current planar, void-weighted layer storage for ordinary runoff continuity.
      *
      * @param[in] source_owners Optional borrowed subcatchment ownership map; nonnegative entries
@@ -712,6 +720,29 @@ private:
         bool failed = false;
     };
     std::map<std::pair<int, int>, std::unique_ptr<LidRptFile>> rpt_files_;
+
+    /// The one report file of [REPORT] LID_REPORT: every unit's rows in the order they are
+    /// computed, each with its subcatchment and unit name. Opened at the first row. The dry-spell
+    /// rule of the unit files is kept for each unit, so a unit's rows here are those of its own
+    /// file.
+    struct LidCombinedReport {
+        /// The stream's buffer: one write to disk per megabyte. Declared before the stream, which
+        /// flushes through it when it is destroyed.
+        std::vector<char> buffer;
+        std::ofstream f;
+        bool failed = false;
+        std::vector<std::size_t> first; ///< [group] place of its first unit in the arrays below
+        std::vector<int> was_dry;       ///< [unit] successive dry periods, as LidRptFile::was_dry
+        std::vector<std::string> held;  ///< [unit] the row a dry spell holds back
+        std::vector<std::string> label; ///< [unit] subcatchment and unit name, between tabs
+    };
+    std::unique_ptr<LidCombinedReport> combined_; ///< null until the first row
+    std::string combined_path_;                   ///< empty: the units write their own files
+    /// Open the combined file and write its heading. A file that cannot be opened is marked failed.
+    void openCombinedReport(const SimulationContext& ctx);
+    /// Write a unit's row to the combined file. Arguments as saveLidReport.
+    void saveCombinedReport(const SimulationContext& ctx, int gi, const LIDGroupSoA& g,
+                            std::size_t u, double dt);
     /**
      * @brief Write a unit report row with legacy dry-spell compression.
      *

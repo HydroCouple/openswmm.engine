@@ -485,8 +485,9 @@ TEST(ReportSeries, OtherFamiliesMatchTheRun) {
             unit[key] = c.units;
         }
         // 7 nodes by 7 and 2; the store by 2 and 1; the pump by 2; 4 conduits by 2 and 2; 2 LID
-        // units by 8; an inlet by 4; 3 subcatchments by 2.
-        EXPECT_EQ(count, 7 * 9 + 3 + 2 + 4 * 4 + 2 * 8 + 4 + 3 * 2);
+        // units by 12, the values of a detailed report row; an inlet by 4; 3 subcatchments by 2.
+        EXPECT_EQ(count, 7 * 9 + 3 + 2 + 4 * 4 + 2 * 12 + 4 + 3 * 2);
+        EXPECT_EQ(unit.at({"LID", "S2", "RG#1", "soil_percolation"}), us ? "in/hr" : "mm/hr");
         EXPECT_EQ(unit.at({"LID", "S2", "RG#1", "storage_depth"}), us ? "in" : "mm");
         EXPECT_EQ(unit.at({"LID", "S2", "RG#2", "evaporation"}), us ? "in/hr" : "mm/hr");
         EXPECT_EQ(unit.at({"NODE", "ST1", "", "exfiltration"}), units);
@@ -534,8 +535,12 @@ TEST(ReportSeries, OtherFamiliesMatchTheRun) {
               Key{"NODE", "J1", "", "inflow_lid_drain"}, Key{"NODE", "ST1", "", "residence_time"},
               Key{"LINK", "C1", "", "froude"}, Key{"LINK", "C1", "", "seepage"},
               Key{"LINK", "C_ST1", "", "evaporation"}, Key{"SUBCATCH", "S1", "", "runon"},
-              Key{"SUBCATCH", "S1", "", "ponded_depth"}, Key{"LID", "S2", "RG#1", "soil_moisture"}})
+              Key{"SUBCATCH", "S1", "", "ponded_depth"}, Key{"LID", "S2", "RG#1", "soil_moisture"},
+              Key{"LID", "S2", "RG#1", "surface_infiltration"},
+              Key{"LID", "S2", "RG#2", "soil_percolation"}})
             EXPECT_GT(peak[at(key)], 0.0) << std::get<1>(key) << " " << std::get<3>(key);
+        // A bio-retention cell has no pavement layer.
+        EXPECT_EQ(peak[at({"LID", "S2", "RG#1", "pavement_percolation"})], 0.0);
 
         // Run totals: the LID units' and the inlet's.
         const auto& solver = static_cast<SWMMEngine*>(e)->lid();
@@ -557,6 +562,9 @@ TEST(ReportSeries, OtherFamiliesMatchTheRun) {
                         tol * lid.wb_infil[u] * inch + 1e-9);
             EXPECT_NEAR(total("evaporation") / 3600.0, lid.wb_evap[u] * inch,
                         tol * lid.wb_evap[u] * inch + 1e-9);
+            EXPECT_GT(lid.wb_inflow[u], 0.0);
+            EXPECT_NEAR(total("total_inflow") / 3600.0, lid.wb_inflow[u] * inch,
+                        tol * lid.wb_inflow[u] * inch + 1e-9);
         }
         const auto& inlet = ctx.inlet_usages;
         auto street = [&](const char* v) {
@@ -570,6 +578,173 @@ TEST(ReportSeries, OtherFamiliesMatchTheRun) {
         swmm_engine_close(e);
         swmm_engine_destroy(e);
     }
+}
+
+/// The rows of a detailed LID report as numbers. @p unit_file reads a unit's own file (date, time
+/// and thirteen numbers a row); otherwise the combined file, of which the rows of @p label
+/// ("subcatchment\tunit") are kept.
+std::vector<std::vector<double>> lidReportRows(const fs::path& file, bool unit_file,
+                                               const std::string& label = {}) {
+    std::vector<std::vector<double>> out;
+    std::ifstream in(file);
+    std::string line;
+    while (std::getline(in, line)) {
+        // A data row begins with a date, after the padding of a unit's own file.
+        const auto date = line.find_first_not_of(' ');
+        if (date == std::string::npos || line.size() < date + 19 || line[date + 2] != '/' ||
+            line[date + 5] != '/')
+            continue;
+        std::vector<std::string> cells;
+        std::string cell;
+        std::istringstream split(line);
+        while (std::getline(split, cell, '\t'))
+            cells.push_back(cell);
+        std::size_t first = 1;
+        if (!unit_file) {
+            if (cells.size() != 16 || cells[2] + "\t" + cells[3] != label)
+                continue;
+            cells.erase(cells.begin() + 2, cells.begin() + 4);
+        }
+        std::vector<double> row;
+        // The date and time, as one number that orders the rows.
+        const std::string& when = cells[0];
+        const auto begin = when.find_first_not_of(' ');
+        row.push_back(
+            std::stod(when.substr(begin + 6, 4)) * 1e10 + std::stod(when.substr(begin, 2)) * 1e8 +
+            std::stod(when.substr(begin + 3, 2)) * 1e6 +
+            std::stod(when.substr(begin + 11, 2)) * 1e4 +
+            std::stod(when.substr(begin + 14, 2)) * 1e2 + std::stod(when.substr(begin + 17, 2)));
+        for (std::size_t k = first; k < cells.size(); ++k)
+            row.push_back(std::stod(cells[k]));
+        out.push_back(std::move(row));
+    }
+    return out;
+}
+
+/// The LID fixture with a report file on each unit's [LID_USAGE] row.
+std::string lidReportModel(const std::string& report) {
+    std::string model = otherModelText(report, "CFS");
+    for (const auto& [row, file] :
+         {std::pair<std::string, std::string>{"S2 RG 1 1000 10 80 60 0", "unit one.txt"},
+          {"S2 RG 2 400 10 80 20 0", "unit_two.txt"}}) {
+        const auto at = model.find(row);
+        EXPECT_NE(at, std::string::npos) << row;
+        model.insert(at + row.size(), " \"" + file + "\"");
+    }
+    return model;
+}
+
+void runToEnd(SWMM_Engine e) {
+    ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK) << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_start(e, 1), SWMM_OK) << swmm_get_last_error_msg(e);
+    int rc = SWMM_OK;
+    for (double elapsed = 1.0; rc == SWMM_OK && elapsed > 0.0;)
+        rc = swmm_engine_step(e, &elapsed);
+    ASSERT_EQ(rc, SWMM_OK) << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_end(e), SWMM_OK) << swmm_get_last_error_msg(e);
+}
+
+// Issue #127. [REPORT] LID_REPORT writes one file for every LID unit in place of the units' own
+// files, with the rows those files would hold.
+TEST(ReportSeries, OneLidReportFileHoldsEveryUnitsRows) {
+    // The units' own files.
+    const fs::path many = caseDir("lid_report_units");
+    int rc = SWMM_OK;
+    SWMM_Engine e = openModel(many, lidReportModel(""), rc);
+    ASSERT_EQ(rc, SWMM_OK) << swmm_get_last_error_msg(e);
+    runToEnd(e);
+    // The files are complete when the run has ended, before the engine is closed.
+    const auto one = lidReportRows(many / "unit one.txt", true);
+    const auto two = lidReportRows(many / "unit_two.txt", true);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+    ASSERT_GT(one.size(), 10u);
+    ASSERT_GT(two.size(), 10u);
+
+    // One file for both.
+    const fs::path single = caseDir("lid_report_one");
+    e = openModel(single, lidReportModel("LID_REPORT \"all units.txt\"\n"), rc);
+    ASSERT_EQ(rc, SWMM_OK) << swmm_get_last_error_msg(e);
+    char absolute[1024] = {}, original[1024] = {};
+    ASSERT_EQ(swmm_file_path_get(e, SWMM_FILE_LID_REPORT_ALL, nullptr, absolute, sizeof absolute,
+                                 original, sizeof original),
+              SWMM_OK);
+    EXPECT_STREQ(original, "all units.txt");
+    EXPECT_EQ(fs::path(absolute), single / "all units.txt");
+    runToEnd(e);
+    const fs::path file = single / "all units.txt";
+    const std::string text = readFile(file);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+    EXPECT_EQ(text.rfind("OpenSWMM LID Report File\n", 0), 0u);
+    EXPECT_NE(text.find("\nLID Units: 2\n"), std::string::npos);
+    EXPECT_NE(text.find("\nUnits: flows in in/hr, levels in inches"), std::string::npos);
+    EXPECT_NE(text.find("\nDate Time\tElapsed Hours\tSubcatchment\tLID Unit\tTotal Inflow\t"),
+              std::string::npos);
+    EXPECT_FALSE(fs::exists(single / "unit one.txt"));
+    EXPECT_FALSE(fs::exists(single / "unit_two.txt"));
+
+    const auto all_one = lidReportRows(file, false, "S2\tRG#1");
+    const auto all_two = lidReportRows(file, false, "S2\tRG#2");
+    for (const auto& [unit, combined] : {std::pair{&one, &all_one}, {&two, &all_two}}) {
+        ASSERT_EQ(combined->size(), unit->size());
+        for (std::size_t r = 0; r < unit->size(); ++r) {
+            ASSERT_EQ((*combined)[r].size(), 14u);
+            ASSERT_EQ((*unit)[r].size(), 14u);
+            for (std::size_t k = 0; k < 14; ++k)
+                ASSERT_EQ((*combined)[r][k], (*unit)[r][k]) << "row " << r << " value " << k;
+        }
+    }
+}
+
+// The file is kept with the model in every form, stays out of a SWMM 5 file, and a file that
+// cannot be written stops the run before it starts.
+TEST(ReportSeries, TheLidReportFileIsKeptWithTheModel) {
+    const fs::path dir = caseDir("lid_report_request");
+    int rc = SWMM_OK;
+    SWMM_Engine e = openModel(dir, lidReportModel("LID_REPORT lid_all.txt\n"), rc);
+    ASSERT_EQ(rc, SWMM_OK) << swmm_get_last_error_msg(e);
+    auto option = [](SWMM_Engine engine) {
+        char text[256] = {};
+        EXPECT_EQ(swmm_options_get(engine, "RPT_LID_REPORT", text, sizeof text), SWMM_OK);
+        return std::string(text);
+    };
+    EXPECT_EQ(option(e), "lid_all.txt");
+    ASSERT_EQ(swmm_model_write(e, (dir / "again.inp").string().c_str()), SWMM_OK);
+    ASSERT_EQ(swmm_model_write_compat(e, (dir / "swmm5.inp").string().c_str(),
+                                      SWMM_INP_PROFILE_SWMM5_STOCK),
+              SWMM_OK);
+    EXPECT_NE(readFile(dir / "again.inp").find("LID_REPORT           \"lid_all.txt\""),
+              std::string::npos);
+    EXPECT_EQ(readFile(dir / "swmm5.inp").find("LID_REPORT"), std::string::npos);
+    EXPECT_EQ(swmm_options_set(e, "RPT_LID_REPORT", "NONE"), SWMM_OK);
+    EXPECT_EQ(option(e), "NONE");
+    EXPECT_EQ(swmm_options_set(e, "RPT_LID_REPORT", "Other File.txt"), SWMM_OK);
+    EXPECT_EQ(option(e), "Other File.txt");
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+
+    ASSERT_EQ(saveAsGeoPackage(dir / "again.inp", dir / "model.gpkg", false), "");
+    ASSERT_EQ(saveAsGeoPackage(dir / "model.gpkg", dir / "copy.gpkg", true), "");
+    {
+        Db db(dir / "copy.gpkg");
+        EXPECT_EQ(db.scalar("SELECT value FROM options WHERE key = 'RPT_LID_REPORT'"),
+                  "lid_all.txt");
+    }
+
+    // More than one file name on the line, and a folder that does not exist.
+    const fs::path bad = caseDir("lid_report_bad");
+    e = openModel(bad, lidReportModel("LID_REPORT one.txt two.txt\n"), rc);
+    EXPECT_NE(rc, SWMM_OK);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+    e = openModel(bad, lidReportModel("LID_REPORT \"no such folder/all.txt\"\n"), rc);
+    ASSERT_EQ(rc, SWMM_OK) << swmm_get_last_error_msg(e);
+    rc = swmm_engine_initialize(e);
+    rc = rc == SWMM_OK ? swmm_engine_start(e, 1) : rc;
+    EXPECT_NE(rc, SWMM_OK);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
 }
 
 // Kinematic wave computes neither a Froude number nor a flow class, so it reports none.
@@ -670,7 +845,7 @@ TEST(ReportSeries, AProjectFileLeavesOtherObjectsEmpty) {
         for (std::size_t t = 0; t < 96; ++t, ++compared)
             wrong += static_cast<float>(values[t]) != expected[t];
     }
-    EXPECT_EQ(compared, 110 * 96);
+    EXPECT_EQ(compared, 118 * 96); // 110 and the four further values of the two LID units
     EXPECT_EQ(wrong, 0);
     // C1 is reported and no rule moves it.
     EXPECT_EQ(out.series.count({"LINK", "C1", "", "setting"}), 0u);

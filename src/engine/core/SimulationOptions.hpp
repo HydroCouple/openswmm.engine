@@ -910,6 +910,12 @@ struct SimulationOptions {
      *  ALL. A family that is not here is off. */
     std::map<std::string, std::vector<std::string>> rpt_series;
 
+    /** @brief One detailed report file for every LID unit, from [REPORT] LID_REPORT (OpenSWMM
+     *  extension; not written to a SWMM 5.x deck).
+     *  @details When set, the units write their rows to this file and the files of [LID_USAGE]
+     *  are not written. Empty for none. */
+    FilePathPair rpt_lid_report;
+
     /** @brief Named subcatchments to report (used when rpt_subcatchments == 2). */
     std::vector<std::string> rpt_subcatch_names;
 

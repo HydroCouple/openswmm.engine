@@ -204,6 +204,8 @@ std::string SWMMEngine::startCheckpointSession(int output, const std::string& so
         for (const auto& path : ctx_.lid_usage.rpt_file)
             require(path.empty(),
                     "Managed checkpoint sessions cannot append detailed LID reports.");
+        require(ctx_.options.rpt_lid_report.empty(),
+                "Managed checkpoint sessions cannot append detailed LID reports.");
         bool mesh_quality = false;
 #ifdef OPENSWMM_HAS_2D
         mesh_quality =

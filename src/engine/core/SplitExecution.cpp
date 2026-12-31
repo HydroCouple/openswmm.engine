@@ -209,6 +209,8 @@ void validateInputs(SWMMEngine* engine) {
     require(ctx.rdii_assigns.count() == 0, "Split RDII ownership requires separate qualification");
     for (const auto& path : ctx.lid_usage.rpt_file)
         require(path.empty(), "Split detailed LID reports require isolated output ownership");
+    require(ctx.options.rpt_lid_report.empty(),
+            "Split detailed LID reports require isolated output ownership");
     require(s.backend == twoD::Backend2D::CPU && s.reconstruction_order == 1 &&
                 s.coupling_pond_mode == twoD::CouplingPondMode2D::FOOTPRINT &&
                 s.coupling_rim_band <= 0 &&

@@ -203,6 +203,13 @@ void LIDSolver::init(SimulationContext& ctx) {
     const double ucfLength = ucf::UCF(ucf::LENGTH, ctx.options);       // ft↔ft|m
     const double ucfLength2 = ucfLength * ucfLength;                   // ft²↔ft²|m²
 
+    // A new run starts its report files again.
+    closeReports();
+    {
+        const auto& file = ctx.options.rpt_lid_report;
+        combined_path_ = file.absolute.empty() ? file.original : file.absolute;
+    }
+
     // If no LID usage data, leave all groups empty
     int n_usage = ctx.lid_usage.count();
     ctx.lid_usage.resize_wb(n_usage);
@@ -2083,10 +2090,38 @@ void LIDSolver::execute(SimulationContext& ctx, double dt, double rainfall, doub
                 g.dry_time[uu] += dt;
             // legacy lidproc_saveResults' report-file half: one row per
             // evaluated runoff step for a unit with a [LID_USAGE] file.
-            if (!g.rpt_path[uu].empty())
+            // [REPORT] LID_REPORT sends every unit's rows to one file instead.
+            if (!combined_path_.empty())
+                saveCombinedReport(ctx, static_cast<int>(&g - groups_.data()), g, uu, dt);
+            else if (!g.rpt_path[uu].empty())
                 saveLidReport(ctx, static_cast<int>(&g - groups_.data()), g, uu, dt);
         }
     }
+}
+
+// The twelve values of a detailed report row, in display units, and whether the step was dry.
+// rptVars, exactly lidproc.c:391-407: rates x ucfRainfall, depths x ucfRainDepth, soil moisture
+// raw.
+static bool lidReportValues(const LIDGroupSoA& g, std::size_t u, double dt, double rv[12]) {
+    const double total_evap = (dt > 0.0) ? g.evap_loss[u] / dt : 0.0;
+    const double stor_exfil = (dt > 0.0) ? g.infil_loss[u] / dt : 0.0;
+    const double ucfQ = g.ucf_rainfall, ucfD = g.ucf_raindepth;
+    rv[0] = g.in_surf[u] * ucfQ;        // Total Inflow
+    rv[1] = total_evap * ucfQ;          // Total Evap
+    rv[2] = g.rpt_surf_infil[u] * ucfQ; // Surface Infil
+    rv[3] = g.rpt_pave_perc[u] * ucfQ;  // Pavement Perc
+    rv[4] = g.rpt_soil_perc[u] * ucfQ;  // Soil Perc
+    rv[5] = stor_exfil * ucfQ;          // Storage Exfil
+    rv[6] = g.surface_runoff[u] * ucfQ; // Surface Runoff
+    rv[7] = g.drain_flow[u] * ucfQ;     // Drain OutFlow
+    rv[8] = g.surf_depth[u] * ucfD;     // Surface Level
+    rv[9] = g.pave_depth[u] * ucfD;     // Pavement Level
+    // legacy prints x[SOIL], which stays 0 for a unit with no soil layer (barrelFluxRates never
+    // touches it); g.soil_moist carries a seeded default there, so mirror the layer test.
+    rv[10] = g.soil_thick[u] > 0.0 ? g.soil_moist[u] : 0.0; // Soil Moisture
+    rv[11] = g.stor_depth[u] * ucfD;                        // Storage Level
+    return g.in_surf[u] < L_MINFLOW && g.surface_runoff[u] < L_MINFLOW &&
+           g.drain_flow[u] < L_MINFLOW && stor_exfil < L_MINFLOW && total_evap < L_MINFLOW;
 }
 
 // ============================================================================
@@ -2192,30 +2227,8 @@ void LIDSolver::saveLidReport(SimulationContext& ctx, int gi, LIDGroupSoA& g, st
     if (r.failed)
         return;
 
-    // --- rptVars, exactly lidproc.c:391-407: rates x ucfRainfall,
-    //     depths x ucfRainDepth, soil moisture raw.
-    const double total_evap = (dt > 0.0) ? g.evap_loss[u] / dt : 0.0;
-    const double stor_exfil = (dt > 0.0) ? g.infil_loss[u] / dt : 0.0;
-    const double ucfQ = g.ucf_rainfall, ucfD = g.ucf_raindepth;
-    const double rv[12] = {g.in_surf[u] * ucfQ,        // Total Inflow
-                           total_evap * ucfQ,          // Total Evap
-                           g.rpt_surf_infil[u] * ucfQ, // Surface Infil
-                           g.rpt_pave_perc[u] * ucfQ,  // Pavement Perc
-                           g.rpt_soil_perc[u] * ucfQ,  // Soil Perc
-                           stor_exfil * ucfQ,          // Storage Exfil
-                           g.surface_runoff[u] * ucfQ, // Surface Runoff
-                           g.drain_flow[u] * ucfQ,     // Drain OutFlow
-                           g.surf_depth[u] * ucfD,     // Surface Level
-                           g.pave_depth[u] * ucfD,     // Pavement Level
-                           // legacy prints x[SOIL], which stays 0 for a unit with no soil
-                           // layer (barrelFluxRates never touches it); g.soil_moist carries a
-                           // seeded default there, so mirror the layer test.
-                           g.soil_thick[u] > 0.0 ? g.soil_moist[u] : 0.0, // Soil Moisture
-                           g.stor_depth[u] * ucfD};                       // Storage Level
-
-    const bool is_dry =
-        (g.in_surf[u] < L_MINFLOW && g.surface_runoff[u] < L_MINFLOW &&
-         g.drain_flow[u] < L_MINFLOW && stor_exfil < L_MINFLOW && total_evap < L_MINFLOW);
+    double rv[12];
+    const bool is_dry = lidReportValues(g, u, dt, rv);
 
     // --- a wet step ending a >1-period dry spell first flushes the HELD
     //     row (the spell's last state), lidproc.c:412-417.
@@ -2247,6 +2260,108 @@ void LIDSolver::saveLidReport(SimulationContext& ctx, int gi, LIDGroupSoA& g, st
         r.f << r.held;
         r.was_dry = 0;
     }
+}
+
+// ============================================================================
+// The one report file of [REPORT] LID_REPORT (issue #127)
+// ============================================================================
+void LIDSolver::openCombinedReport(const SimulationContext& ctx) {
+    combined_ = std::make_unique<LidCombinedReport>();
+    auto& r = *combined_;
+    // The buffer is set before the file is opened, as the standard library asks.
+    r.buffer.resize(std::size_t{1} << 20);
+    r.f.rdbuf()->pubsetbuf(r.buffer.data(), static_cast<std::streamsize>(r.buffer.size()));
+    r.f.open(combined_path_, std::ios::out | std::ios::trunc);
+    r.failed = !r.f.is_open();
+    if (r.failed)
+        return;
+
+    std::size_t n = 0;
+    r.first.assign(groups_.size(), 0);
+    for (std::size_t gi = 0; gi < groups_.size(); ++gi) {
+        r.first[gi] = n;
+        n += static_cast<std::size_t>(groups_[gi].count);
+    }
+    r.was_dry.assign(n, 1); // as initLidRptFile seeds it
+    r.held.assign(n, std::string());
+    r.label.assign(n, std::string());
+    bool is_us = true;
+    for (std::size_t gi = 0; gi < groups_.size(); ++gi) {
+        const auto& g = groups_[gi];
+        for (std::size_t u = 0; u < static_cast<std::size_t>(g.count); ++u) {
+            is_us = (g.ucf_raindepth == 12.0);
+            const int sc = g.subcatch_idx[u], control = g.control_idx[u];
+            // A subcatchment can hold a control in several [LID_USAGE] rows: number them, as
+            // the LID series of [REPORT] SERIES does.
+            int number = 1;
+            for (std::size_t v = 0; v < u; ++v)
+                number += g.subcatch_idx[v] == sc && g.control_idx[v] == control;
+            r.label[r.first[gi] + u] =
+                "\t" + (sc >= 0 ? ctx.subcatch_names.name_of(sc) : std::string{}) + "\t" +
+                (control >= 0 ? ctx.lid_names.name_of(control) : std::string{}) + "#" +
+                std::to_string(number) + "\t";
+        }
+    }
+
+    const std::string title = ctx.title_notes.empty() ? std::string{} : ctx.title_notes[0];
+    r.f << "OpenSWMM LID Report File\n";
+    r.f << "Project:  " << title << "\n";
+    r.f << "LID Units: " << n << "\n";
+    r.f << (is_us ? "Units: flows in in/hr, levels in inches, soil moisture as a fraction\n"
+                  : "Units: flows in mm/hr, levels in mm, soil moisture as a fraction\n");
+    r.f << "\nDate Time\tElapsed Hours\tSubcatchment\tLID Unit\tTotal Inflow\tTotal Evap"
+           "\tSurface Infil\tPavement Perc\tSoil Perc\tStorage Exfil\tSurface Runoff"
+           "\tDrain OutFlow\tSurface Level\tPavement Level\tSoil Moisture\tStorage Level";
+}
+
+void LIDSolver::saveCombinedReport(const SimulationContext& ctx, int gi, const LIDGroupSoA& g,
+                                   std::size_t u, double dt) {
+    if (!combined_)
+        openCombinedReport(ctx);
+    auto& r = *combined_;
+    if (r.failed)
+        return;
+    const std::size_t unit = r.first[static_cast<std::size_t>(gi)] + u;
+
+    double rv[12];
+    const bool is_dry = lidReportValues(g, u, dt, rv);
+
+    // The dry-spell rule of saveLidReport, kept for each unit: a wet step that ends a dry spell
+    // of more than one period first writes the spell's last row.
+    if (!is_dry && r.was_dry[unit] > 1)
+        r.f << r.held[unit];
+
+    const double new_sec = old_runoff_sec_ + dt;
+    const double when = ctx.options.start_date + new_sec / constants::SEC_PER_DAY;
+    int yy, mo, dd, hh, mi, ss;
+    datetime::decodeDate(when, yy, mo, dd);
+    datetime::decodeTime(when, hh, mi, ss);
+    // The same digits as a unit's own file, without the padding.
+    char row[512];
+    const int head = std::snprintf(row, sizeof(row), "\n%02d/%02d/%04d %02d:%02d:%02d\t%.3f", mo,
+                                   dd, yy, hh, mi, ss, new_sec / 3600.0);
+    char values[384];
+    std::snprintf(values, sizeof(values),
+                  "%.3f\t%.4f\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f", rv[0],
+                  rv[1], rv[2], rv[3], rv[4], rv[5], rv[6], rv[7], rv[8], rv[9], rv[10], rv[11]);
+    auto& held = r.held[unit];
+    held.assign(row, static_cast<std::size_t>(head));
+    held += r.label[unit];
+    held += values;
+
+    if (is_dry) {
+        if (r.was_dry[unit] == 0)
+            r.f << held;
+        r.was_dry[unit]++;
+    } else {
+        r.f << held;
+        r.was_dry[unit] = 0;
+    }
+}
+
+void LIDSolver::closeReports() {
+    rpt_files_.clear();
+    combined_.reset();
 }
 
 bool LIDSolver::anyWet(const std::vector<int>* source_owners) const {

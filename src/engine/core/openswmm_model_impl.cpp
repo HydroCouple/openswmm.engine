@@ -862,6 +862,8 @@ openswmm::FilePathPair* resolve_slot(SWMM_Engine engine, SWMM_FilePathRole role,
         return &ctx.files.hotstart_use_path;
     case SWMM_FILE_CLIMATE_TEMP:
         return &ctx.options.temp_file;
+    case SWMM_FILE_LID_REPORT_ALL:
+        return &ctx.options.rpt_lid_report;
 
     case SWMM_FILE_HOTSTART_SAVE: {
         if (!owner)
@@ -1198,6 +1200,7 @@ const char* const kStandardOptionKeys[] = {
     "RPT_SERIES_LID",
     "RPT_SERIES_INLETS",
     "RPT_SERIES_SURFACE",
+    "RPT_LID_REPORT",
     "RPT_SUBCATCHMENTS",
     "RPT_NODES",
     "RPT_LINKS",
@@ -1379,6 +1382,8 @@ SWMM_ENGINE_API int swmm_options_get(SWMM_Engine engine, const char* key, char* 
         val = opt.rpt_stats_count > 0 ? std::to_string(opt.rpt_stats_count) : "ALL";
     else if (k.rfind("RPT_SERIES_", 0) == 0 && openswmm::isSeriesFamily(k.substr(11)))
         val = series_names(opt, k.substr(11));
+    else if (k == "RPT_LID_REPORT") // the file as written in the model, or NONE
+        val = opt.rpt_lid_report.empty() ? "NONE" : opt.rpt_lid_report.str();
     else if (k == "RPT_SUBCATCHMENTS") {
         if (opt.rpt_subcatchments == 0)
             val = "NONE";
@@ -2042,6 +2047,17 @@ SWMM_ENGINE_API int swmm_options_set(SWMM_Engine engine, const char* key, const 
                     opt.rpt_series.erase(k.substr(11));
                 else
                     opt.rpt_series[k.substr(11)] = names;
+            } else if (k == "RPT_LID_REPORT") {
+                // A file name keeps its case; NONE or nothing takes the file back.
+                std::string file(v);
+                const auto first = file.find_first_not_of(" \t");
+                const auto last = file.find_last_not_of(" \t");
+                file = first == std::string::npos ? std::string()
+                                                  : file.substr(first, last - first + 1);
+                std::string upper = file;
+                for (auto& c : upper)
+                    c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
+                opt.rpt_lid_report = upper == "NONE" ? std::string() : file;
             } else if (k == "RPT_SUBCATCHMENTS")
                 parse_selector(opt.rpt_subcatchments, opt.rpt_subcatch_names);
             else if (k == "RPT_NODES")

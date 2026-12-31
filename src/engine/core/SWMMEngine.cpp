@@ -8084,7 +8084,12 @@ void SWMMEngine::addArraySeries(const std::map<std::string, std::vector<std::str
                {"surface_outflow", "STATE", kFlow, kFlow},
                {"drain_flow", "STATE", kFlow, kFlow},
                {"evaporation", "STATE", "mm/hr", "in/hr"},
-               {"infiltration", "STATE", "mm/hr", "in/hr"}})) {
+               {"infiltration", "STATE", "mm/hr", "in/hr"},
+               // The rest of a detailed report row (issue #127).
+               {"total_inflow", "STATE", "mm/hr", "in/hr"},
+               {"surface_infiltration", "STATE", "mm/hr", "in/hr"},
+               {"pavement_percolation", "STATE", "mm/hr", "in/hr"},
+               {"soil_percolation", "STATE", "mm/hr", "in/hr"}})) {
         warn_unknown({&ctx_.subcatch_names});
         const auto on = wanted(ctx_.subcatch_names, ctx_.subcatches.rpt_flag);
         const auto& units = lid_.usageOrder();
@@ -8201,6 +8206,12 @@ void SWMMEngine::arraySeriesValues(const SeriesTable& table, double f, double* o
             out[5] = g.drain_flow[u] * g.area[u] * flow;
             out[6] = g.evap_loss[u] * rate;
             out[7] = g.infil_loss[u] * rate;
+            // Rates of the latest runoff step, ft/s.
+            const double rain = ucf::UCF(ucf::RAINFALL, ctx_.options);
+            out[8] = g.in_surf[u] * rain;
+            out[9] = g.rpt_surf_infil[u] * rain;
+            out[10] = g.rpt_pave_perc[u] * rain;
+            out[11] = g.rpt_soil_perc[u] * rain;
         }
     }
 }
@@ -10765,6 +10776,9 @@ int SWMMEngine::end() noexcept {
         }
     }
 
+    // The detailed LID report files are complete on disk when the run has ended.
+    lid_.closeReports();
+
     // D-NS1 (X6): summarize extraction clamps before the report renders,
     // so the counts reach the .rpt warning block (gates read
     // ctx.warnings directly, so .rpt ordering is not load-bearing).
@@ -13033,7 +13047,15 @@ void SWMMEngine::initHydrology() noexcept {
     // at the first save and, when that failed, ran on without the report and
     // without a message (issue #215). Probe them here, before any step; the
     // caller turns ctx_.errors into the initialization error.
-    for (int t = 0; t < lid_.numGroups(); ++t) {
+    // [REPORT] LID_REPORT replaces them with one file, which is probed in their place.
+    if (const auto& all = ctx_.options.rpt_lid_report; !all.empty()) {
+        const std::string& path = all.absolute.empty() ? all.original : all.absolute;
+        if (std::FILE* probe = openswmm::io::fopen_utf8(path, "wt"))
+            std::fclose(probe);
+        else
+            ctx_.errors.push_back(format_error(ERR_RPT_FILE, "", path));
+    }
+    for (int t = 0; ctx_.options.rpt_lid_report.empty() && t < lid_.numGroups(); ++t) {
         const auto& g = lid_.group(t);
         for (int u = 0; u < g.count; ++u) {
             const auto& path = g.rpt_path[static_cast<std::size_t>(u)];

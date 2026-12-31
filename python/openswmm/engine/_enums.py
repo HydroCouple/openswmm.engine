@@ -1257,6 +1257,7 @@ class FilePathRole(IntEnum):
     MESH_2D = 11
     OUTPUT_2D = 12
     LID_REPORT = 13
+    LID_REPORT_ALL = 14
 
 
 class UserFlagType(IntEnum):

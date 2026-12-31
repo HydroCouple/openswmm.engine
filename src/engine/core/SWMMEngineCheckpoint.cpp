@@ -2185,6 +2185,8 @@ void SWMMEngine::checkCheckpointProfile(bool attaching_surface) const {
         require(aquifer < 0, "Engine checkpoint does not recover assigned groundwater.");
     for (const auto& path : ctx_.lid_usage.rpt_file)
         require(path.empty(), "Engine checkpoint cannot append detailed LID reports.");
+    require(ctx_.options.rpt_lid_report.empty(),
+            "Engine checkpoint cannot append detailed LID reports.");
     require(gage_states_.size() == std::size_t(ctx_.n_gages()),
             "Engine rainfall state shape differs.");
     for (std::size_t i = 0; i < ctx_.gages.source.size(); ++i)

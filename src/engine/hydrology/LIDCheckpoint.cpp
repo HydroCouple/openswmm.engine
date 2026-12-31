@@ -76,7 +76,7 @@ void LIDSolver::validateCheckpoint(const LIDSolver& model, std::size_t runoff_co
     };
     require(groups_.size() == model.groups_.size() && std::isfinite(old_runoff_sec_) &&
             old_runoff_sec_ >= 0 && std::isfinite(recovery_factor_) && recovery_factor_ >= 0 &&
-            rpt_files_.empty());
+            rpt_files_.empty() && !combined_);
     for (const auto* row : {&native_infil_, &max_native_infil_, &infil_factor_}) {
         require(row->empty() || row->size() == runoff_count);
         for (double v : *row)

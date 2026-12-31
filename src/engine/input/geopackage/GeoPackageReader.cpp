@@ -483,6 +483,8 @@ static void read_options(sqlite3* db, SimulationContext& ctx, const std::string&
             ctx.options.rpt_averages = (val == "YES");
         else if (key == "RPT_LINK_STEPS")
             ctx.options.rpt_link_steps = (val == "YES");
+        else if (key == "RPT_LID_REPORT")
+            ctx.options.rpt_lid_report = val;
         else if (key.rfind("RPT_SERIES_", 0) == 0) {
             auto& names = ctx.options.rpt_series[key.substr(11)];
             std::string token;

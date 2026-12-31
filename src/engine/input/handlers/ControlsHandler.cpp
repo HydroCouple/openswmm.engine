@@ -211,8 +211,8 @@ void handle_report(SimulationContext& ctx, const std::vector<std::string>& lines
         if (tok.size() < 2)
             continue;
 
-        // This engine's own LINK_STEPS and SERIES are taken as written (LINK_STEPS begins with the
-        // legacy LINK); any other key is read as legacy report_readOptions reads ReportWords, with findmatch, and is
+        // This engine's own LINK_STEPS, SERIES and LID_REPORT are taken as written (LINK_STEPS begins
+        // with the legacy LINK); any other key is read as legacy report_readOptions reads ReportWords, with findmatch, and is
         // ERROR 205 when it begins with none of them.
         static constexpr std::string_view kReportWords[] = {
             "DISABLED",  "INPUT",   "SUBCATCH", "NODE",      "LINK",       "CONTINUITY",
@@ -223,6 +223,15 @@ void handle_report(SimulationContext& ctx, const std::vector<std::string>& lines
         std::string keyword = Tokenizer::to_upper(tok[0]);
         if (keyword == "SERIES") {
             parse_series(ctx, tok);
+            continue;
+        }
+        // LID_REPORT file: one detailed report file for every LID unit. NONE takes it back.
+        if (keyword == "LID_REPORT") {
+            if (tok.size() != 2)
+                ctx.errors.push_back(format_error(ERR_ITEMS));
+            else
+                ctx.options.rpt_lid_report =
+                    Tokenizer::to_upper(tok[1]) == "NONE" ? std::string{} : tok[1];
             continue;
         }
         if (keyword != "LINK_STEPS") {

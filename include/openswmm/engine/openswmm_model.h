@@ -408,8 +408,12 @@ typedef enum SWMM_FilePathRole {
     SWMM_FILE_OUTPUT_2D = 12, /**< [2D_OPTIONS] OUTPUT_FILE .h5   */
 
     /* Vector slot — `owner` selects the entry. */
-    SWMM_FILE_LID_REPORT = 13 /**< ctx.lid_usage.rpt_file[i],
-                                       *  `owner` is decimal index "0".."N-1" */
+    SWMM_FILE_LID_REPORT = 13, /**< ctx.lid_usage.rpt_file[i],
+                                        *  `owner` is decimal index "0".."N-1" */
+
+    /* Scalar slot added after the vector slot, so earlier codes keep their values. */
+    SWMM_FILE_LID_REPORT_ALL = 14 /**< [REPORT] LID_REPORT: one detailed report
+                                       *  file for every LID unit */
 } SWMM_FilePathRole;
 
 /**

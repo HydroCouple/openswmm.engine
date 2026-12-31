@@ -4370,6 +4370,11 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
         // STATS_COUNT (#41): ALL is the default and needs no row; 5.x rejects the key.
         if (ctx.options.rpt_stats_count > 0 && !swmm5)
             std::fprintf(f, "%-20s %d\n", "STATS_COUNT", ctx.options.rpt_stats_count);
+        if (!ctx.options.rpt_lid_report.empty() && !swmm5) // v6-only key; 5.x rejects it
+            std::fprintf(
+                f, "%-20s \"%s\"\n", "LID_REPORT",
+                emit_path_token(ctx.options.rpt_lid_report, dst_dir, force_abs_paths, warnings)
+                    .c_str());
         if (!swmm5) // v6-only key; 5.x rejects it
             for (const auto& [family, names] : ctx.options.rpt_series) {
                 if (names.empty())

@@ -1587,6 +1587,16 @@ void OpenSWMMEngineComponent::discover(SWMM_Engine engine) {
             reasons_.push_back(
                 "Detailed LID reports need output-path isolation before component execution");
     }
+    {
+        char ignored[1];
+        const auto path = readText([&](char* b, int n) {
+            check(engine,
+                  swmm_file_path_get(engine, SWMM_FILE_LID_REPORT_ALL, nullptr, ignored, 1, b, n));
+        });
+        if (!path.empty())
+            reasons_.push_back(
+                "Detailed LID reports need output-path isolation before component execution");
+    }
 #ifdef OPENSWMM_HAS_2D
     char ignored[1];
     const auto surfacePath = readText([&](char* b, int n) {

@@ -2118,6 +2118,19 @@ static void write_lid_usage(sqlite3* db, const SimulationContext& ctx, const std
                             "area, width, init_sat, from_imperv, to_perv, rpt_file, drain_to, "
                             "from_perv) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
 
+    // [REPORT] LID_REPORT is an option, stored here because its file is written beside the model
+    // as the units' own report files are. Only when asked for, so other models are stored as before.
+    if (!ctx.options.rpt_lid_report.empty()) {
+        auto option =
+            prepare(db, "INSERT INTO options (simulation_id, key, value) VALUES (?, ?, ?)");
+        bind_text(option.get(), 1, sim_id);
+        bind_text(option.get(), 2, "RPT_LID_REPORT");
+        bind_text(
+            option.get(), 3,
+            output_token(ctx.options.rpt_lid_report, folder, ctx.options.write_absolute_paths));
+        checked_model_step(db, option.get());
+    }
+
     for (int j = 0; j < ctx.lid_usage.count(); ++j) {
         auto uj = static_cast<size_t>(j);
         sqlite3_reset(stmt.get());

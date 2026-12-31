@@ -29,6 +29,23 @@ retroactive.
   results against measurements or another model before relying on them. The manuals now say so.
   The `[AQUIFERS]` and `[GROUNDWATER]` of SWMM 5 are not affected.
 
+- **One detailed LID report file instead of one per unit (#127).** A new `[REPORT]` line,
+  `LID_REPORT <file>`, sends the detailed results of every LID unit to one tab-separated file; the
+  files named by `RptFile` in `[LID_USAGE]` are then not written. Each row carries the subcatchment
+  and the unit (`RG#1`: the control and its number in the subcatchment), then the twelve values of a
+  unit's own file, with the same digits and the same dry-spell rule, so a unit's rows are those its
+  own file would hold. The file is written through one buffered stream. The option is
+  `RPT_LID_REPORT` in `swmm_options_get/set`, its path is the new file role
+  `SWMM_FILE_LID_REPORT_ALL` (Python `FilePathRole.LID_REPORT_ALL`), and it is kept in a saved
+  input file and a GeoPackage; a SWMM 5 export leaves it out. Checkpoint sessions and split runs
+  refuse it, as they refuse the unit files. **`SERIES LID` now holds every value of a detailed
+  report row**: `total_inflow`, `surface_infiltration`, `pavement_percolation` and
+  `soil_percolation` join the eight values it had, so the binary output, a GeoPackage and an HDF5
+  results file carry the whole detailed report in blocks, at the report times. A file that reads
+  the LID series by name is unaffected; one that counts its columns finds four more per unit.
+  Detailed report files are now closed when a run ends, not when the engine is closed, so they
+  are complete on disk as soon as `swmm_engine_end()` returns.
+
 - **Open edges of a 2D mesh keep still water still under `FULL_SWE`.** The cells along a
   `SPECIFIED_STAGE`, `TS_STAGE`, `SPECIFIED_FLOW`, `TS_FLOW`, `NORMAL_FLOW` or `RATING_CURVE` edge
   now balance the edge together with their other sides, at the state their step began with. Before,
