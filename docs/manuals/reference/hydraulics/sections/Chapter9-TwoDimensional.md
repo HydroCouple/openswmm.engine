@@ -2386,24 +2386,27 @@ transition lies above the rim. Storage nodes retain their storage curves.
 its head is held, \f$|Q| \le |\Delta h| A_1/T\f$ with \f$T\f$ the coupling
 window; the surface state evolves within that interval. \f$A_1\f$ is the
 area over which the node's head answers an inflow held for the window, the
-largest of three:
+largest of four:
 
 \f[
-A_1 = \max\left(A_{min},\; A_{pond},\; A_n + \theta\,T\,K\right),
+A_1 = \max\left(A_{min},\; A_{pond},\; A_{stor},\; A_n + \theta\,T\,K\right),
 \qquad K = \max\Bigl(0,\; \sum_{links}\frac{\partial Q}{\partial h} -
 \frac{\partial Q_c}{\partial h}\Bigr)
 \f]
 
 \f$A_{min}\f$ is `MIN_SURFAREA`, \f$A_{pond}\f$ the node's pond area above
-its rim, and the third term the junction's own response as the dynamic wave
+its rim, \f$A_{stor}\f$ a storage node's own surface area at its current depth
+while it is below its rim (zero for any other node; engines before
+6.0.0-alpha.4 left it out, and capped a storage node below its rim as a tank of
+area \f$A_{min}\f$ whatever its size), and the last term the junction's own response as the dynamic wave
 solver last computed it: \f$A_n\f$ the surface area it gives the node,
 \f$K\f$ the flow its links carry away per unit of head (the exchange's own
 sensitivity \f$\partial Q_c/\partial h\f$ taken out), and \f$\theta\f$
 the solver's time weighting, 1/2 with a free surface and rising to 1 as the
-junction surcharges. The third term is zero on a storage node, under a routing
+junction surcharges. The last term is zero on a storage node, under a routing
 method other than dynamic wave, and before the first routing step.
 
-Without the third term a manhole below its rim is sized as a closed tank of
+Without the last term a manhole below its rim is sized as a closed tank of
 area \f$A_{min}\f$, although water entering it leaves through its pipes. The
 cap then admits a fraction of what the pipes carry, and stops binding once the
 manhole reaches its rim and \f$A_{pond}\f$ takes over, so a manhole under
@@ -2411,7 +2414,7 @@ standing water had two stable conditions and a small disturbance chose
 between them. Engines before December 2026 behave that way: on a 7.5-hour
 Bellinge interval eight runs that differed only in report step and groundwater
 clock ended in three pipe states, up to 0.38 m apart in run-average depth at
-43 nodes; with the third term they agree within 0.05 m at every node.
+43 nodes; with the last term they agree within 0.05 m at every node.
 
 The cap is not a proof that a frozen two-reservoir equilibrium is never
 crossed. Availability budgets still prevent spending donor water twice.

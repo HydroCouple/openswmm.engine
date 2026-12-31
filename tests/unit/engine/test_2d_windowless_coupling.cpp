@@ -440,6 +440,64 @@ HeldPondResult run_held_pond(const fs::path& dir, const std::string& tag, const 
     return r;
 }
 
+/**
+ * @brief Run the held-pond fixture with J1 as a storage node of constant surface area.
+ *
+ * Writes tag.inp/.rpt/.out into dir for review.
+ *
+ * @param[in] dir Existing writable artifact directory.
+ * @param[in] tag Safe basename for the overwritten files.
+ * @param[in] equalize Raw COUPLING_EQUALIZE token, or null for DEFAULT.
+ * @param[in] area_m2 Surface area of the storage node, m2.
+ * @return J1's lateral inflow (m3/s) averaged over the first 30 s, while it is far below its
+ *     rim; negative on a setup failure.
+ */
+double storage_early_inflow(const fs::path& dir, const std::string& tag,
+                                   const char* equalize, double area_m2) {
+    std::string deck = build_held_pond_model(equalize, false, "EXPLICIT");
+    const std::string junction = "[JUNCTIONS]\n"
+                                 "J1      0.0   2.0       0          0         0\n";
+    const auto at = deck.find(junction);
+    if (at == std::string::npos)
+        return -1.0;
+    deck.replace(at, junction.size(),
+                 "[STORAGE]\nJ1      0.0   2.0   0   FUNCTIONAL   0   0   " +
+                     std::to_string(area_m2) + "   0   0\n");
+    const fs::path inp = dir / (tag + ".inp");
+    const fs::path rpt = dir / (tag + ".rpt");
+    const fs::path out = dir / (tag + ".out");
+    {
+        std::ofstream f(inp);
+        f << deck;
+    }
+    SWMM_Engine eng = swmm_engine_create();
+    if (swmm_engine_open(eng, inp.string().c_str(), rpt.string().c_str(), out.string().c_str(),
+                         nullptr) != SWMM_OK ||
+        swmm_engine_initialize(eng) != SWMM_OK || swmm_node_index(eng, "J1") < 0 ||
+        swmm_engine_start(eng, 1) != SWMM_OK) {
+        swmm_engine_close(eng);
+        swmm_engine_destroy(eng);
+        return -1.0;
+    }
+    const int j1 = swmm_node_index(eng, "J1");
+    double elapsed = 0.0, prev = 0.0, sum = 0.0, averaged_s = 0.0;
+    while (swmm_engine_step(eng, &elapsed) == SWMM_OK && elapsed > 0.0 &&
+           elapsed * 86400.0 <= 30.0) {
+        const double dt_s = (elapsed - prev) * 86400.0;
+        prev = elapsed;
+        double lat = 0.0;
+        if (swmm_node_get_lateral_inflow(eng, j1, &lat) == SWMM_OK) {
+            sum += lat * dt_s;
+            averaged_s += dt_s;
+        }
+    }
+    swmm_engine_end(eng);
+    swmm_engine_report(eng);
+    swmm_engine_close(eng);
+    swmm_engine_destroy(eng);
+    return averaged_s > 0.0 ? sum / averaged_s : -1.0;
+}
+
 } // namespace
 
 class WindowlessCoupling2DTest : public ::testing::Test {
@@ -589,6 +647,22 @@ TEST_F(WindowlessCoupling2DTest, EqualizeGivesOneStateBelowRim) {
             << " m3/s when started empty, and at " << dflt_pulse.depth << " m taking "
             << dflt_pulse.inflow << " m3/s after the pulse (cap off: " << off.depth << " m, "
             << off.inflow << " m3/s)";
+    }
+}
+
+// A storage node far below its rim takes what the orifice passes: the cap sizes it by its own
+// surface area. It used to size it as a MIN_SURFAREA tank, and admitted the same small flow into
+// a 200 m2 and a 2000 m2 basin (review of 6.0.0-alpha.4, #357).
+TEST_F(WindowlessCoupling2DTest, EqualizeSizesAStorageNodeByItsArea) {
+    for (const double area : {200.0, 2000.0}) {
+        const std::string tag = "storage_" + std::to_string(static_cast<int>(area)) + "m2";
+        SCOPED_TRACE(tag);
+        const double off = storage_early_inflow(dir_, tag + "_off", "NO", area);
+        const double dflt = storage_early_inflow(dir_, tag + "_default", nullptr, area);
+        ::testing::Test::RecordProperty(tag, std::to_string(dflt) + " capped, " +
+                                                 std::to_string(off) + " uncapped (m3/s)");
+        ASSERT_GT(off, 0.5) << "fixture no longer drains into the storage node";
+        EXPECT_NEAR(dflt, off, 0.02 * off);
     }
 }
 

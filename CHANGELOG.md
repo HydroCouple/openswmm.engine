@@ -47,6 +47,15 @@ retroactive.
   change for models with an open `POLYGON` conduit that fills above its banks under `SLOT` or
   `TPA`. `test_engine_polygon_open_channel`. Found in the same review.
 
+- **`COUPLING_EQUALIZE` sizes a storage node below its rim by its own surface area (#357).** The cap
+  sized such a node as a tank of `MIN_SURFAREA` (1.17 m2) whatever its area, so a storage node under
+  standing 2D water took in a small fraction of what its inlet passes, with no warning.
+  In the test, storage nodes of 200 and 2,000 m2 under 0.3 m of standing water took 0.33 m3/s
+  with the cap, against 10.5 and 14.1 m3/s without it; far below their rim they now take the
+  uncapped flow. Junctions, and storage nodes at or above their rim, are unchanged. Results
+  change for every 2D model with a coupled storage node that fills from the surface.
+  `test_engine_2d_windowless_coupling`. Found in the same review.
+
 - **Groundwater on the 2D mesh is experimental until it has been validated.** This covers
   everything the `[2D_AQUIFER*]` and `[GW_*]` sections set: flow, exchange with nodes and
   conduits, transport and heat, with every closure, layer spacing, clock and solver. Check its

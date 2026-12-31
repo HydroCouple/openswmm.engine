@@ -15,6 +15,7 @@
 #include "SurfaceRouter2D.hpp"
 #include "Math2D.hpp"
 #include "../transport/components/HeatFluxModules/HeatOverrides.hpp"
+#include "../hydraulics/Node.hpp"
 #include "../hydrology/LidNode.hpp"
 #include "../hydraulics/Routing.hpp"
 #include "gw/GwSourceResolver.hpp"
@@ -2453,7 +2454,8 @@ bool SurfaceRouter2D::applyLidReleases(SimulationContext& ctx) {
 
 // COUPLING_EQUALIZE: each coupled node's 1D area for the advance about to run, and the window
 // over which the 1D heads are held. The area is the largest of MIN_SURFAREA, the pond area at
-// the node's current depth and, for a junction under dynamic wave, the area that gives its
+// the node's current depth, a storage node's own surface area below its rim and, for a junction
+// under dynamic wave, the area that gives its
 // head response to an inflow held over the window: its surface area plus what its links carry
 // away per unit of head (NodeData::equalize_area). Without the links a junction below its rim
 // was a closed MIN_SURFAREA tank, and the cap admitted a fraction of what its pipes carry.
@@ -2462,7 +2464,8 @@ bool SurfaceRouter2D::applyLidReleases(SimulationContext& ctx) {
  * @param[in] ctx Prepared native node depth/pond/storage configuration and display-unit system.
  * @param[in] window Positive held exchange window s supplied by owning routing advance.
  * @note Clears borrowed state area pointer first. With equalizing points, rebuilds per-node m2
- * areas as the largest of the native minimum surface area, the current pond area and the
+ * areas as the largest of the native minimum surface area, the current pond area, a storage
+ * node's surface area below its rim and the
  * junction's response to a held inflow (NodeData::equalize_area + window * equalize_rate), then
  * borrows that member vector on surface state. Every backend caps with this one vector. No water/clock advance. Allocation may throw after pointer
  * clear; prepared point indices/layouts and exclusive state required. Later vector rebuild/move
@@ -2492,7 +2495,16 @@ void SurfaceRouter2D::publishEqualizeAreas(const SimulationContext& ctx, double 
         // storage node and before the first dynamic wave step, which keep the floor above.
         const double response_ft2 =
             ctx.nodes.equalize_area[i] + window * ctx.nodes.equalize_rate[i];
-        node_pond_area_m2_[i] = std::max({min_sa, pond_ft2, response_ft2}) * ft2_to_m2;
+        // A storage node below its rim rises over its own surface. Until 2026-12-31 it kept
+        // the MIN_SURFAREA floor whatever its size, and the cap admitted the same small flow
+        // into a 50 m2 and a 500 m2 basin (#357). Zero for every other node.
+        const double storage_ft2 =
+            x < 0.0 ? node::getSurfArea(ctx.nodes, cp.node_idx, ctx.nodes.depth[i],
+                                        const_cast<TableData*>(&ctx.tables), us,
+                                        &ctx.node_subtypes)
+                    : 0.0;
+        node_pond_area_m2_[i] =
+            std::max({min_sa, pond_ft2, response_ft2, storage_ft2}) * ft2_to_m2;
     }
     state_.node_pond_area_m2 = &node_pond_area_m2_;
 }
