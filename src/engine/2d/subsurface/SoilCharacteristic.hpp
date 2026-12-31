@@ -28,7 +28,7 @@
  * | Law | `Kr(ψ)` |
  * |---|---|
  * | Gardner (1958)       | `e^(−αψ)` |
- * | Russo (1988)         | `[(1 + ½αψ)·e^(−½αψ)]²` |
+ * | Russo (1988)         | `e^(−αψ)` (Gardner's; his retention curve differs) |
  * | Brooks–Corey (1964)  | `1` for `ψ ≤ ψ_b`, else `(ψ_b/ψ)^(2+3λ)` |
  * | van Genuchten (1980) | `Se^L·[1 − (1 − Se^(1/m))^m]²`, `Se = [1+(αψ)^n]^(−m)` |
  *

@@ -23,6 +23,20 @@ retroactive.
 
 ## [Unreleased]
 
+- **The default soil law `RUSSO` used the wrong conductivity. Results change for every 2D groundwater
+  model that uses it.** The relative conductivity was coded as the bracket of Russo's retention
+  curve squared, `[(1 + ½αψ)·e^(−½αψ)]²`. Russo (1988, Eq. 9 and 12) keeps Gardner's conductivity,
+  `e^(−αψ)`, and changes the retention curve only (his Eq. 14), so the coded value was
+  `(1 + ½αψ)²` times too high: 4 times at `αψ = 2` and 9 times at `αψ = 4`. The conductivity, its
+  slope and the flux potential now follow the paper; the retention curve is unchanged. It feeds the
+  closed-form recharge rate and every `SIGMA` column, so drier soil conducts less than before. The
+  hydrology reference (Chapter 9) printed the same wrong formula and is corrected; the figures it
+  quotes for `RUSSO` (the capillary-fringe thickness below which the recharge rate is capped, the
+  relaxation times against the Richards column, Figure 9-2) were measured with the old
+  conductivity and have not been measured again. `GARDNER`, `BROOKS_COREY` and `VAN_GENUCHTEN`
+  are unchanged. Two of the three pinned aquifer hashes move. Found in C. Wiesner-Friedman's
+  review of this release.
+
 - **Groundwater on the 2D mesh is experimental until it has been validated.** This covers
   everything the `[2D_AQUIFER*]` and `[GW_*]` sections set: flow, exchange with nodes and
   conduits, transport and heat, with every closure, layer spacing, clock and solver. Check its

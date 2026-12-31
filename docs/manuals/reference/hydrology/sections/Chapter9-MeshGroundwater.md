@@ -103,12 +103,12 @@ upward from the water table (\f$\psi = L\f$ at the surface) and
 | Law | \f$S_e(\psi)\f$ | \f$K_r(\psi)\f$ | Beyond \f$K_s, \theta_s, \theta_r\f$ |
 |---|---|---|---|
 | `GARDNER` (1958) | \f$e^{-\alpha\psi}\f$ | \f$e^{-\alpha\psi}\f$ | \f$\alpha\f$ |
-| `RUSSO` (1988), default | \f$\bigl[(1 + \tfrac12\alpha\psi)\, e^{-\alpha\psi/2}\bigr]^{2/(2+L_M)}\f$ | \f$\bigl[(1 + \tfrac12\alpha\psi)\, e^{-\alpha\psi/2}\bigr]^{2}\f$ | \f$\alpha\f$, Mualem \f$L_M\f$ (0.5) |
+| `RUSSO` (1988), default | \f$\bigl[(1 + \tfrac12\alpha\psi)\, e^{-\alpha\psi/2}\bigr]^{2/(2+L_M)}\f$ | \f$e^{-\alpha\psi}\f$ | \f$\alpha\f$, Mualem \f$L_M\f$ (0.5) |
 | `BROOKS_COREY` (1964) | 1 for \f$\psi \le \psi_b\f$, else \f$(\psi_b/\psi)^{\lambda}\f$ | 1 for \f$\psi \le \psi_b\f$, else \f$(\psi_b/\psi)^{2 + 3\lambda}\f$ | \f$\psi_b, \lambda\f$ |
 | `VAN_GENUCHTEN` (1980) | \f$\bigl[1 + (\alpha\psi)^{n}\bigr]^{-m},\ m = 1 - 1/n\f$ | \f$S_e^{L_M}\bigl[1 - (1 - S_e^{1/m})^{m}\bigr]^{2}\f$ | \f$\alpha, n, L_M\f$ |
 
-Russo's retention is the Mualem-consistent inverse of his conductivity, so it
-costs the same as Gardner and is the default; Brooks–Corey's air-entry branch
+Russo (1988) keeps Gardner's conductivity and derives the retention curve from it
+through Mualem's model, so it costs the same as Gardner and is the default; Brooks–Corey's air-entry branch
 is the one non-smooth law; van Genuchten opens the Rosetta and UNSODA
 databases. \f$S_e\f$ is kept in \f$[10^{-8}, 1]\f$.
 

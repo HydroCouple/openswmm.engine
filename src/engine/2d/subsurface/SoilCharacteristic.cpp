@@ -79,9 +79,10 @@ double effectiveSaturation(const Params& p, double psi) noexcept {
         // the form that yields eq. 22.
         return clampSe(libm::exp(-p.alpha * psi));
     case SoilChar::RUSSO:
-        // Russo (1988) retention consistent with Mualem at L = 0.5:
+        // Russo (1988, Eq. 14): the retention curve he derived from Gardner's
+        // conductivity through Mualem's model,
         // Se = [ (1 + ½αψ)·e^(−½αψ) ]^(2/(2+L))  →  with L = 0.5 the
-        // exponent is 4/5. Kr below is then the Mualem integral of it.
+        // exponent is 4/5. Its conductivity is Gardner's (Kr below).
         {
             const double a = 0.5 * p.alpha * psi;
             const double base = (1.0 + a) * libm::exp(-a);
@@ -118,12 +119,13 @@ double relativeConductivity(const Params& p, double psi) noexcept {
     case SoilChar::GARDNER:
         return std::clamp(libm::exp(-p.alpha * psi), 0.0, 1.0);
     case SoilChar::RUSSO: {
-        // Kr = [ (1 + ½αψ)·e^(−½αψ) ]² — Russo's own form, which is
-        // exactly the Mualem integral of his retention curve. This is
-        // why he costs the same as Gardner: one exp, no quadrature.
-        const double a = 0.5 * p.alpha * psi;
-        const double t = (1.0 + a) * libm::exp(-a);
-        return std::clamp(t * t, 0.0, 1.0);
+        // Kr = e^(−αψ): Russo (1988, Eq. 9 and 12) keeps Gardner's conductivity and
+        // changes the retention curve only. Until 2026-12-31 this was the bracket of
+        // his retention curve squared, [(1 + ½αψ)·e^(−½αψ)]², which is (1 + ½αψ)²
+        // times too high. Written as the square of e^(−½αψ), the factor curveBatch()
+        // shares with the retention curve, so the two agree to the bit.
+        const double e = libm::exp(-0.5 * p.alpha * psi);
+        return std::clamp(e * e, 0.0, 1.0);
     }
     case SoilChar::BROOKS_COREY: {
         const double pb = std::max(p.psi_b, kPsiEps);
@@ -196,10 +198,9 @@ double fluxPotential(const Params& p, double psi) {
     switch (p.law) {
     case SoilChar::GARDNER:
         return -std::expm1(-p.alpha * psi) / p.alpha;
-    case SoilChar::RUSSO: {
-        const double a = 0.5 * p.alpha * psi;
-        return (1.25 - (0.5 * a * a + 1.5 * a + 1.25) * libm::exp(-2.0 * a)) * 2.0 / p.alpha;
-    }
+    case SoilChar::RUSSO:
+        // Gardner's conductivity, so Gardner's potential.
+        return -std::expm1(-p.alpha * psi) / p.alpha;
     case SoilChar::BROOKS_COREY: {
         const double pb = std::max(p.psi_b, kPsiEps), e = 1.0 + 3.0 * p.lambda;
         return psi <= pb ? psi : pb + pb / e * (1.0 - libm::pow(pb / psi, e));
@@ -271,7 +272,8 @@ void curveBatch(const Params& p, const double* psi, int n, Curve* out) noexcept 
             break;
         }
         case SoilChar::RUSSO: {
-            // t = (1 + a)e^(−a), a = ½αψ: Se = t^(2/(2+L)), Kr = t², dt/dψ = −½α·a·e^(−a).
+            // t = (1 + a)e^(−a), a = ½αψ: Se = t^(2/(2+L)), dt/dψ = −½α·a·e^(−a);
+            // Kr = e^(−2a) = e^(−αψ), Gardner's.
             const double expo = 2.0 / (2.0 + p.vg_L);
             double a[kChunk], e[kChunk], se[kChunk];
             for (int i = 0; i < m; ++i) {
@@ -290,8 +292,9 @@ void curveBatch(const Params& p, const double* psi, int n, Curve* out) noexcept 
                 c[i].Se = clampSe(se[i]);
                 c[i].dSe =
                     (t > kSeMin && se[i] > kSeMin && se[i] < 1.0) ? expo * se[i] / t * dt : 0.0;
-                c[i].Kr = std::clamp(t * t, 0.0, 1.0);
-                c[i].dKr = t * t < 1.0 ? 2.0 * t * dt : 0.0;
+                const double kr = e[i] * e[i];
+                c[i].Kr = std::clamp(kr, 0.0, 1.0);
+                c[i].dKr = -p.alpha * kr;
             }
             break;
         }

@@ -30,8 +30,9 @@ def _gardner(p):
 
 
 def _russo(p):
+    # Russo (1988): Gardner's conductivity with the retention curve of his Eq. 14.
     base = (1.0 + 0.5 * ALPHA * p) * np.exp(-0.5 * ALPHA * p)
-    return base ** (2.0 / (2.0 + L_M)), base ** 2
+    return base ** (2.0 / (2.0 + L_M)), np.exp(-ALPHA * p)
 
 
 def _brooks_corey(p):
@@ -61,7 +62,9 @@ def _draw(style):
     for name, fn, col, ls in laws:
         se, kr = fn(psi)
         a0.plot(psi, se, color=col, lw=1.7, ls=ls, label=name)
-        a1.plot(psi, np.maximum(kr, 1e-8), color=col, lw=1.7, ls=ls)
+        # RUSSO and GARDNER share one conductivity: dash RUSSO so both lines show.
+        a1.plot(psi, np.maximum(kr, 1e-8), color=col, lw=1.7,
+                ls=(0, (4, 3)) if name.startswith("RUSSO") else ls)
     a0.axvline(PSI_B, color=style.MUTED, lw=0.8, ls=(0, (1, 2)))
     a0.text(PSI_B + 0.05, 0.06, "air entry ψ_b = 0.2 m", fontsize=7.4, color=style.MUTED)
     a1.axvline(PSI_B, color=style.MUTED, lw=0.8, ls=(0, (1, 2)))
