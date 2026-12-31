@@ -87,6 +87,7 @@ struct Window {
     const int* nv;
     const int *cl, *cr;
     const float *xi, *nx, *ny, *dz;
+    const float *nface, *inv_dx; // #481: the face's Manning n and 1 / centroid distance
     const int *cptr, *cedge;
     const float* csign;
     const float *slen, *snx, *sny;
@@ -467,8 +468,18 @@ inline void iterate(const Space& sp, const Window* wp) {
                 w.q[e] = 0.0f;
                 return;
             }
+            // #481: the Manning discharge where bed friction is stiff (== fireFacesSwe). The
+            // depth is the higher surface over the higher cell bed, in cell a's frame.
+            float f_mass = F.mass;
+            const float d_head = w.dz[e] + (w.eta[b] - w.eta[a]);
+            const float bed_step = d_head - w.h[b]; // cell b's bed above cell a's surface
+            const float hf =
+                (d_head > 0.0f ? d_head : 0.0f) - (-w.h[a] > bed_step ? -w.h[a] : bed_step);
+            if (F.mass != 0.0f && hf > w.dry)
+                f_mass = swe::frictionBlendedMassFlux<float>(F.mass, hf, d_head * w.inv_dx[e],
+                                                             w.nface[e], w.inv_dx[e]);
             const float cv = w.conv[e];
-            float fh = F.mass * cv, fmx = F.mx * cv, fmy = F.my * cv;
+            float fh = f_mass * cv, fmx = F.mx * cv, fmy = F.my * cv;
             if (cv < 1.0f) {
                 // The closed share of the edge is a wall to each side (issue #473).
                 float wLx, wLy, wRx, wRy;

@@ -320,9 +320,11 @@ void ExplicitInertialSolver::initialize(MeshData& mesh, SurfaceStateData& state,
     // Only the per-edge arrays this run's momentum law and face mode read
     // (fireFaces* build the VFR pair on demand if the face mode is switched).
     // n_face is the diffusive-wave law's, n2_face the local-inertial law's;
-    // FULL_SWE applies friction per cell and reads neither.
+    // FULL_SWE applies friction per cell and reads n_face for the mass flux of
+    // a face where friction is stiff (swe::frictionBlendedMassFlux, #481).
     const InertialEdges::Needs needs{opts.face_reconstruction == FaceDepth2D::VFR_FACE,
-                                     opts.momentum == Momentum2D::DIFFUSIVE_WAVE,
+                                     opts.momentum == Momentum2D::DIFFUSIVE_WAVE ||
+                                         opts.momentum == Momentum2D::FULL_SWE,
                                      opts.momentum == Momentum2D::LOCAL_INERTIAL};
     if (edges_adopted_) {
         edges_adopted_ = false;
@@ -2413,7 +2415,23 @@ void ExplicitInertialSolver::fireFacesSwe(const std::vector<int>& faces, double 
             }
             continue;
         }
-        double fh = F.mass * conv, fmx = F.mx * conv, fmy = F.my * conv;
+        // #481: where bed friction is stiff the face carries the Manning discharge down its
+        // surface slope, not the frictionless wave of the Riemann flux. A face the Riemann
+        // solver closed (no mass flux: a bed step above both surfaces) stays closed. The
+        // discharge needs no slope floor: as the slope goes to zero so does the flow, friction
+        // stops being stiff, and the Riemann flux takes over. Its depth is the higher surface
+        // over the higher cell bed, the upstream cell's depth on a slope, at either order: the
+        // reconstructed face depth is centered, and the second-order scheme then grew
+        // cell-to-cell waves on a uniform sheet where the two fluxes share the face.
+        double f_mass = F.mass;
+        const double hf =
+            std::max(head[a], head[b]) - std::max(head[a] - depth[a], head[b] - depth[b]);
+        if (F.mass != 0.0 && hf > c.dry) {
+            f_mass =
+                swe::frictionBlendedMassFlux(F.mass, hf, (head[b] - head[a]) * ed.inv_dx_normal[e],
+                                             ed.n_face[e], ed.inv_dx_normal[e]);
+        }
+        double fh = f_mass * conv, fmx = F.mx * conv, fmy = F.my * conv;
         if (conv < 1.0) {
             cLx = conv * cLx + (1.0 - conv) * wLx;
             cLy = conv * cLy + (1.0 - conv) * wLy;

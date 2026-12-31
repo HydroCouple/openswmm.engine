@@ -60,6 +60,31 @@ retroactive.
   carries the supply as the optional column `spill_supply_cfs`. Results change for every 2D model in which a
   coupled junction's spill was capped. CPU, Kokkos, Metal and WebGPU read the one published budget.
 
+- **A rough block holds a thin sheet under `FULL_SWE` (#481).** The mass flux between two
+  cells carried a wave term that did not feel bed friction, so water crossed a block of very
+  rough cells at the speed of a frictionless wave, and refining the mesh did not bring the depth
+  back: rain at 60 mm/h on an 80 m plane at 1 % left a block of n = 10 holding 13 mm after 30 min
+  on 8 m cells and 18 mm on 1 m cells, where `DIFFUSIVE_WAVE` holds 36 and 41 mm. Where friction
+  takes the momentum faster than a wave crosses a cell, the face now carries the Manning discharge
+  down its surface slope, blended with the Riemann flux by the ratio of those two times
+  (hydraulics reference eq. 9-39a). The block now holds 35 mm on 8 m cells (first and second
+  order) and 40 mm on 1 m cells, and at n = 1000 it holds the rain that fell on it, as under
+  `DIFFUSIVE_WAVE`. A uniform sheet still runs at Manning's flow, a lake at rest stays at rest, and
+  the step is not shortened. The flux costs a cube root and two square roots a face. **A 2D model on
+  default settings (`FULL_SWE`, first order) therefore runs slower:** on the CPU solver with one
+  thread, 12 to 29 % longer on five test cases and 48 % on a fully wet thin sheet (the Rubinato
+  flume). A second-order run takes 10 to 18 % longer. The coupled Bellinge window, first order on
+  four threads, takes 10 % more processor time. `LOCAL_INERTIAL` and `DIFFUSIVE_WAVE` are not
+  affected. **Results of `FULL_SWE` models change** where water is thin, the bed
+  is rough, or a cell is long against its depth; the Riemann flux keeps the weight 1/(1 + θ³), so
+  the change falls off as the cube of the friction ratio θ. On the analytic cases (flow over a
+  bump, dam breaks, MacDonald, Thacker, lake at rest) the errors are the same to three figures.
+  UK river test F on 5 km cells moves by up to 0.24 m in 3 to 6 m of water and is slightly closer
+  to its reference (mean error 0.371 m, was 0.373 m); UK 2D test 5 moves by up to 34 mm at the
+  end of the run, tests 1 and 3 by 1.4 and 0.3 mm. All solvers carry the same flux (CPU, Kokkos,
+  Metal, WebGPU). The manual's limitation on rough blocks is replaced by a note on the roughness
+  of a face between a smooth and a rough cell.
+
 - **Open edges of a 2D mesh keep still water still under `FULL_SWE`.** The cells along a
   `SPECIFIED_STAGE`, `TS_STAGE`, `SPECIFIED_FLOW`, `TS_FLOW`, `NORMAL_FLOW` or `RATING_CURVE` edge
   now balance the edge together with their other sides, at the state their step began with. Before,

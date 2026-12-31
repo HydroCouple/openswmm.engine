@@ -562,6 +562,73 @@ OPENSWMM_KERNEL_FN double hancockLagFactor(int t, int k, int s) noexcept {
 }
 
 /**
+ * @brief Mass flux of a face where bed friction is stiff: the Riemann flux blended with the
+ * Manning discharge down the face's surface slope (issue #481).
+ *
+ * The Riemann flux carries a wave term of the order of √(g·h)·Δh that knows nothing of bed
+ * friction, and friction is applied to the cell's momentum afterwards. Across a rough patch,
+ * where friction takes the momentum within a fraction of the time a wave needs to cross a
+ * cell, that term moved water at the speed of a frictionless wave: a block of Manning 10 held
+ * 13 mm where the friction slope balances 40 mm, and only a much finer mesh closed the gap.
+ * There the flow is a balance of surface slope and friction, which is the Manning discharge.
+ * With κ = g·n²·|q_Manning| / h^{7/3} the rate at which friction takes the momentum of that
+ * discharge (1/s) and θ = κ·Δx / (2·√(g·h)) that rate times the wave's crossing time of the
+ * cell spacing, the face carries
+ *
+ *   α·F_Riemann + (1 − α)·q_Manning,   α = 1 / (1 + θ³).
+ *
+ * Where friction is slow (θ ≪ 1: deep water, smooth beds, gentle slopes) the Riemann flux
+ * stands to third order in θ; where it is stiff the Manning discharge does. Still water has
+ * neither flux and stays still. Only the mass flux is blended: the momentum fluxes keep their
+ * Riemann values, and friction still acts on each cell's momentum.
+ *
+ * θ depends on the face's depth, roughness, spacing and surface slope alone, not on the
+ * Riemann flux. Between two cells of still water the wave term is exactly θ times the Manning
+ * discharge, so θ measures how far the Riemann flux overshoots, and the blended flux is
+ * q_Manning·(θ + θ³)/(1 + θ³): it rises with the slope everywhere, is at most 1.12 times the
+ * Manning discharge, and spreads a step in the surface at most 1.15 times as fast as the
+ * Riemann flux alone, which the Courant limit of 0.5 leaves room for. The cube, not the
+ * square, keeps the flux smooth where the surface slope passes through zero (θ² is the
+ * slope's magnitude, θ³·q_Manning its square), so a step from rest keeps the time scheme's
+ * order.
+ *
+ * The Manning discharge is q_Manning = −h^{5/3}·S / (n·√|S|), with no slope floor: as the
+ * slope goes to zero so does the flow, friction stops being stiff and the Riemann flux takes
+ * over. With it κ reduces to g·n·√|S| / h^{2/3}, so one cube root and two square roots serve
+ * both.
+ *
+ * @param[in] f_riemann Riemann mass flux of the face, m2/s, positive left-to-right.
+ * @param[in] hf Finite face flow depth, m; nonpositive returns the Riemann flux.
+ * @param[in] slope Finite surface slope along the face normal, (η_R − η_L) / Δx, dimensionless;
+ * zero returns the Riemann flux.
+ * @param[in] n Finite face Manning roughness, s/m^(1/3); nonpositive returns the Riemann flux.
+ * @param[in] inv_dx Finite positive reciprocal of the distance between the two cell centers
+ * along the normal, 1/m.
+ * @return Blended unit-width mass flux, m2/s, between the Riemann flux and the Manning
+ * discharge.
+ * @note Pure host/device arithmetic; no allocation, validation or model-state mutation.
+ */
+template <class Real>
+OPENSWMM_KERNEL_FN Real frictionBlendedMassFlux(Real f_riemann, std::type_identity_t<Real> hf,
+                                                std::type_identity_t<Real> slope,
+                                                std::type_identity_t<Real> n,
+                                                std::type_identity_t<Real> inv_dx) noexcept {
+    if (!(hf > Real(0.0)) || !(n > Real(0.0)) || slope == Real(0.0))
+        return f_riemann;
+    const Real c13 = ::openswmm::pmath::kernelCbrt(hf);
+    const Real h23 = c13 * c13;
+    const Real sr = std::sqrt(std::fabs(slope));
+    const Real q_manning = -hf * h23 * slope / (n * sr);
+    // θ = κ·Δx / (2·√(g·h)), κ = g·n·√|S| / h^{2/3}.
+    const Real theta =
+        Real(kGravity) * n * sr / (Real(2.0) * h23 * std::sqrt(Real(kGravity) * hf) * inv_dx);
+    const Real alpha = Real(1.0) / (Real(1.0) + theta * theta * theta);
+    // Not q + α·(F − q): where n is tiny the Manning discharge is huge, and the sum would then
+    // round the Riemann flux away. With α = 1 this form returns the Riemann flux exactly.
+    return alpha * f_riemann + (Real(1.0) - alpha) * q_manning;
+}
+
+/**
  * @brief Implicit Manning friction on a cell's unit discharge over Δt: q⃗ ← q⃗ / (½(1 + √(1 +
  * 4·g·Δt·n²·|q⃗| / h^{7/3}))). Only shrinks |q⃗|; never reverses it.
  *
