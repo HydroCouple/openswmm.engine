@@ -26,6 +26,22 @@ retroactive.
 
 ## [6.0.0-alpha.4] — 2026-12-31
 
+- **`AMR DYNAMIC` leaves still water still over an uneven bed.** A coarse run cell took its bed
+  from its own three corners, which drops the terrain at the midpoints it covers. Joining wet
+  cells then changed how much water sat below a given level, so the level of a still lake moved
+  at every join and every split (up to 15 mm for a bed 2 cm off plane, less than
+  `AMR_TERRAIN_TOL`), set the water moving, and the mesh kept adapting. With flat cells
+  (`CELL_CLOSURE FLAT`, the default) a coarse cell's bed is now the mean of the authored beds it
+  covers, by covered area (Liang, Hou and Xia 2015, Eq. 9): the level holds to 5e-15 m through
+  joins and splits and the mesh settles. With `CELL_CLOSURE VFR` a coarse cell stores its water
+  on the plane through its corners, where the level moved by 13 mm on the same bed; wet VFR
+  cells now join on a planar bed only, so a wet uneven bed stays refined under VFR. Results
+  change for `AMR DYNAMIC` runs with coarse cells over uneven terrain; `AMR OFF` (the default)
+  is unchanged. This departs from the accepted bound of the refinement plan (level changes within
+  the hidden terrain). `AmrDynamic.LakeAtRestOverAnUnevenBedStaysAtRestThroughJoinsAndSplits`;
+  `AmrRunMesh.DeltaAgainstThePreviousRunMeshIsTheFullBuild` checks both build paths with the
+  mean bed. Found in C. Wiesner-Friedman's review of this release.
+
 - **`DIFFUSIVE_WAVE` keeps a thin sheet on a steep slope at its Manning flow at any step limit.**
   Under the diffusive wave the 2D step was bounded by the diffusion limit alone. On a thin sheet
   on a steep slope that limit is long, and each face then met the positivity share (at most

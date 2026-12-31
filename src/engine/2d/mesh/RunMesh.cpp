@@ -88,6 +88,27 @@ std::vector<std::uint8_t> pinnedAuthoredCells(const MeshData& a, const BoundaryD
 
 namespace {
 
+/// The bed of a run cell that covers more than one authored cell, or part of one: the mean of the
+/// authored beds it covers, by covered area (Liang, Hou and Xia 2015, Eq. 9). Any two sets of
+/// such cells over the same ground then hold the same water at the same level, so joining wet
+/// flat cells, or splitting them, leaves a level surface level. A run cell that is one authored
+/// cell keeps its own bed.
+void coveredBed(MeshData& m, int c, const MeshData& a, const CellOverlaps& ov) {
+    const auto ci = static_cast<std::size_t>(c);
+    const int e0 = ov.offset[ci], e1 = ov.offset[ci + 1];
+    if (e1 - e0 == 1 && ov.fraction[static_cast<std::size_t>(e0)] == 1.0)
+        return;
+    double area = 0.0, z = 0.0;
+    for (int e = e0; e < e1; ++e) {
+        const auto ai = static_cast<std::size_t>(ov.authored[static_cast<std::size_t>(e)]);
+        const double w = ov.fraction[static_cast<std::size_t>(e)] * a.tri_area[ai];
+        area += w;
+        z += w * a.tri_cz[ai];
+    }
+    if (area > 0.0)
+        m.tri_cz[ci] = z / area;
+}
+
 /// The columns of run cell c of m from the authored cells it covers (plan §4.1 rule 1): copied
 /// as they are where one authored cell is the run cell, else Manning n and tag must agree and
 /// the initial depth, HGL and velocity are area-weighted. Returns the pinned flag: the run cell
@@ -295,7 +316,7 @@ void orderByFirstAuthored(LeafMesh& lm, CellOverlaps& ov) {
 } // namespace
 
 RunMesh buildRunMesh(const RefinementForest& f, const MeshData& a,
-                     std::span<const std::uint8_t> pinned_a, bool validate) {
+                     std::span<const std::uint8_t> pinned_a, bool validate, bool mean_bed) {
     const int na = a.n_cells();
     if (!f.attached())
         throw std::invalid_argument("RunMesh: the forest is not attached to an authored mesh");
@@ -369,6 +390,9 @@ RunMesh buildRunMesh(const RefinementForest& f, const MeshData& a,
     copyCellRows(r, a);
 
     buildMeshTopology(m);
+    if (mean_bed)
+        for (int c = 0; c < nc; ++c)
+            coveredBed(m, c, a, ov);
     if (validate)
         if (const std::string why = validateMesh(m); !why.empty())
             throw std::invalid_argument("RunMesh: " + why);
@@ -611,14 +635,14 @@ RunMeshDelta runMeshDelta(const RefinementForest& f, const RunMesh& prev,
 }
 
 RunMesh updateRunMesh(const RunMesh& prev, const RefinementForest& f, const MeshData& a,
-                      std::span<const std::uint8_t> pinned_a, RunMeshDelta d) {
+                      std::span<const std::uint8_t> pinned_a, RunMeshDelta d, bool mean_bed) {
     RunMeshScratch scratch;
-    return updateRunMesh(prev, f, a, pinned_a, std::move(d), scratch);
+    return updateRunMesh(prev, f, a, pinned_a, std::move(d), scratch, mean_bed);
 }
 
 RunMesh updateRunMesh(const RunMesh& prev, const RefinementForest& f, const MeshData& a,
                       std::span<const std::uint8_t> pinned_a, RunMeshDelta d,
-                      RunMeshScratch& scratch) {
+                      RunMeshScratch& scratch, bool mean_bed) {
     const int na = a.n_cells();
     const int nc = static_cast<int>(d.leaf.tri.size() / 3);
     const int no = prev.mesh.n_cells();
@@ -669,6 +693,8 @@ RunMesh updateRunMesh(const RunMesh& prev, const RefinementForest& f, const Mesh
             cellHeader(p);
             r.pinned[up] = cellColumns(m, p, a, ov, pinned_a);
             computeCellGeometry(m, p);
+            if (mean_bed)
+                coveredBed(m, p, a, ov);
             computeEdgeGeometry(m, p);
             ++p;
             continue;

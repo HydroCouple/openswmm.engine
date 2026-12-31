@@ -69,12 +69,16 @@ struct RunMesh {
  * @param[in] pinned_authored One flag per authored cell (pinnedAuthoredCells()).
  * @param[in] validate Run validateMesh on the result (the initial build). An adapt's build
  * skips it: the forest's closure built the mesh, and the validation was most of a small adapt.
+ * @param[in] mean_bed Give a run cell that covers more than one authored cell, or part of one,
+ * the mean of the authored beds it covers, by covered area, in place of the mean of its own three
+ * vertices. With flat cells a level water surface then stays level when wet cells join or split.
  * @throws std::invalid_argument if the forest is not attached to this mesh, if a coarse run
  * cell's authored cells disagree in Manning n or tag or one of them carries coupling or
  * conveyance (a family that must not have been coarsened), or if the run mesh fails validation.
  */
 RunMesh buildRunMesh(const RefinementForest& forest, const MeshData& authored,
-                     std::span<const std::uint8_t> pinned_authored, bool validate = true);
+                     std::span<const std::uint8_t> pinned_authored, bool validate = true,
+                     bool mean_bed = false);
 
 /**
  * @brief The forest's current leaves against a previous run mesh (plan
@@ -126,11 +130,13 @@ RunMeshDelta runMeshDelta(const RefinementForest& forest, const RunMesh& prev,
  * @param[in] authored The authored mesh with topology built.
  * @param[in] pinned_authored One flag per authored cell.
  * @param[in] delta runMeshDelta(forest, prev).
+ * @param[in] mean_bed As for buildRunMesh(); the same value as the run mesh `prev` was built with.
  * @throws std::invalid_argument if the delta is not against `prev`, or as buildRunMesh() for a
  * family that must not have been coarsened; the mesh is not validated.
  */
 RunMesh updateRunMesh(const RunMesh& prev, const RefinementForest& forest, const MeshData& authored,
-                      std::span<const std::uint8_t> pinned_authored, RunMeshDelta delta);
+                      std::span<const std::uint8_t> pinned_authored, RunMeshDelta delta,
+                      bool mean_bed = false);
 
 /// updateRunMesh()'s scratch: per authored cell and per vertex, kept between adapts by the caller
 /// so the update allocates nothing after the first one.
@@ -143,7 +149,7 @@ struct RunMeshScratch {
 /// updateRunMesh() with the caller's scratch; the form above uses a fresh one.
 RunMesh updateRunMesh(const RunMesh& prev, const RefinementForest& forest, const MeshData& authored,
                       std::span<const std::uint8_t> pinned_authored, RunMeshDelta delta,
-                      RunMeshScratch& scratch);
+                      RunMeshScratch& scratch, bool mean_bed = false);
 
 /**
  * @brief The cell maps between two run meshes of one forest, by the rule of runMeshDelta(): a

@@ -577,6 +577,7 @@ TEST(AmrRunMesh, DeltaAgainstThePreviousRunMeshIsTheFullBuild) {
     decorate(a, bd);
     const auto pinned = pinnedAuthoredCells(a, &bd, {});
     RunMesh run = buildRunMesh(f, a, pinned);
+    RunMesh run_mb = buildRunMesh(f, a, pinned, true, true);
     (void)f.takeChangedNodes(); // the record starts with this run mesh
 
     std::mt19937 rng(7);
@@ -638,6 +639,26 @@ TEST(AmrRunMesh, DeltaAgainstThePreviousRunMeshIsTheFullBuild) {
             SCOPED_TRACE("incremental build");
             const RunMesh inc = updateRunMesh(run, f, a, pinned, runMeshDelta(f, run), scratch);
             expectSameRunMesh(inc, full);
+        }
+
+        // The same with the mean bed (flat cells under AMR DYNAMIC): a run cell's bed is the mean
+        // of the authored beds it covers, by covered area, from either build.
+        {
+            SCOPED_TRACE("mean bed");
+            const RunMesh full_mb = buildRunMesh(f, a, pinned, true, true);
+            const RunMesh inc_mb =
+                updateRunMesh(run_mb, f, a, pinned, runMeshDelta(f, run_mb), scratch, true);
+            expectSameRunMesh(inc_mb, full_mb);
+            double covered = 0.0, held = 0.0;
+            for (int c = 0; c < full_mb.mesh.n_cells(); ++c) {
+                const auto uc = static_cast<std::size_t>(c);
+                held += full_mb.mesh.tri_area[uc] * full_mb.mesh.tri_cz[uc];
+            }
+            for (int c = 0; c < a.n_cells(); ++c)
+                covered +=
+                    a.tri_area[static_cast<std::size_t>(c)] * a.tri_cz[static_cast<std::size_t>(c)];
+            EXPECT_NEAR(held, covered, 1e-9 * std::abs(covered));
+            run_mb = full_mb;
         }
 
         // The full build's leaves and overlaps, in its order.

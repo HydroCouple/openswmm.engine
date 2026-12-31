@@ -244,6 +244,66 @@ TEST(AmrDynamic, LakeAtRestIsExactThroughFlatFamiliesAndSettles) {
     }
 }
 
+// The same lake over an uneven bed: every midpoint sits up to 2 cm off the plane through its
+// edge's ends, less than AMR_TERRAIN_TOL. With flat cells the wet families still join: a joined
+// cell's bed is the mean of the beds it covers, so joining and splitting leave the lake at rest.
+// With the bed taken from the joined cell's three corners the level moved by up to 15 mm at each
+// join and the lake never settled. A VFR cell stores its water on the plane through its corners,
+// where the level moved by 13 mm; its wet families now stay refined on such a bed.
+TEST(AmrDynamic, LakeAtRestOverAnUnevenBedStaysAtRestThroughJoinsAndSplits) {
+    const auto bumpyZ = [](double x, double y, double za, double zb) {
+        return 0.5 * (za + zb) + 0.02 * std::sin(1.3 * x) * std::cos(0.9 * y);
+    };
+    struct Case {
+        CellClosure2D closure;
+        int order;
+    };
+    for (const Case cs : {Case{CellClosure2D::FLAT, 1}, Case{CellClosure2D::FLAT, 2},
+                          Case{CellClosure2D::VFR, 1}}) {
+        const bool flat = cs.closure == CellClosure2D::FLAT;
+        SCOPED_TRACE(std::string(flat ? "FLAT" : "VFR") + " order " + std::to_string(cs.order));
+        const RefinementForest f = attachedMesherForest(grid(6, 4, 1.5), bumpyZ);
+        MeshData a = authoredFor(f, 0.03);
+        const double eta0 = 6.0; // the bed is z = 0.02x - 0.01y + 3 <= 4.2, give or take 2 cm
+        a.tri_init_hgl.fill(eta0);
+        const int n_authored = a.n_triangles();
+        Harness h;
+        h.start(std::move(a), Momentum2D::FULL_SWE, cs.closure, 1.0, cs.order);
+        auto exact = [&](const char* what) {
+            const auto& pub = h.router.state();
+            const auto& run = h.router.runState();
+            for (std::size_t i = 0; i < pub.head.size(); ++i)
+                EXPECT_NEAR(pub.head[i], eta0, 1e-9) << what << " published cell " << i;
+            for (std::size_t i = 0; i < run.head.size(); ++i)
+                EXPECT_NEAR(run.head[i], eta0, 1e-9) << what << " run cell " << i;
+            h.checkPublication();
+        };
+        for (int k = 0; k < 12; ++k) {
+            h.step();
+            exact("coarsening");
+        }
+        const auto after = h.router.amrStats();
+        if (flat) {
+            EXPECT_GT(after.families_joined, 0);
+            EXPECT_LT(after.cells_now, n_authored);
+        } else {
+            EXPECT_EQ(after.families_joined, 0);
+        }
+        for (int k = 0; k < 12; ++k) {
+            h.step();
+            exact("settled");
+        }
+        EXPECT_EQ(h.router.amrStats().adapts, after.adapts);
+        for (int k = 0; k < 8; ++k) {
+            h.router.amrForce(2);
+            h.step();
+            exact("refining");
+        }
+        EXPECT_TRUE(h.router.runMesh()->identity);
+        h.router.finalize(h.ctx);
+    }
+}
+
 // A dam break down a planar slope: the dry country ahead coarsens, the halo ahead of the front
 // refines back before the water arrives, and no cell at the front is ever coarse.
 TEST(AmrDynamic, DamBreakFrontNeverMeetsACoarseCell) {

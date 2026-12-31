@@ -6685,6 +6685,14 @@ void SurfaceRouter2D::amrMark(double dt_interval, std::vector<int>& to_join,
     }
     const std::vector<std::uint8_t> guard = haloByDistance(mesh_, front, reach);
 
+    // The terrain a wet coarse cell may hide. A flat cell's bed is the mean of the beds it covers,
+    // so a join or a split leaves still water still on any terrain. A VFR cell stores its water on
+    // the plane through its corners, and the level moves by up to the hidden terrain: wet VFR
+    // cells are coarse on a planar bed only.
+    const double terrain_tol = options_.cell_closure == CellClosure2D::VFR
+                                   ? std::min(options_.amr_terrain_tol, 1.0e-9)
+                                   : options_.amr_terrain_tol;
+
     // §4.2: coarse leaves that refine back.
     for (int c = 0; c < nc; ++c) {
         const auto uc = static_cast<std::size_t>(c);
@@ -6694,7 +6702,7 @@ void SurfaceRouter2D::amrMark(double dt_interval, std::vector<int>& to_join,
         bool split = guard[uc] != 0;
         if (!split && wet[uc]) {
             const double h = state_.depth[uc], e_t = f.terrainError(n);
-            split = e_t > options_.amr_terrain_tol || e_t > options_.amr_terrain_ratio * h;
+            split = e_t > terrain_tol || e_t > options_.amr_terrain_ratio * h;
             for (int k = 0; k < mesh_.cell_vertex_count(c) && !split; ++k) {
                 const int nb = mesh_.cell_neighbour(c, k);
                 if (nb >= 0 && wet[static_cast<std::size_t>(nb)] &&
@@ -6735,8 +6743,7 @@ void SurfaceRouter2D::amrMark(double dt_interval, std::vector<int>& to_join,
             if (eligible && n_wet != 0) {
                 const double e_t = f.terrainError(p);
                 eligible = n_wet == n_cells && eta_hi - eta_lo <= options_.amr_surface_tol &&
-                           e_t <= options_.amr_terrain_tol &&
-                           e_t <= options_.amr_terrain_ratio * h_min;
+                           e_t <= terrain_tol && e_t <= options_.amr_terrain_ratio * h_min;
             }
             // A wet neighbor outside the family must also agree with every family cell: the
             // joined cell's free surface lies between the family's lowest and highest, so it
@@ -6793,8 +6800,10 @@ void SurfaceRouter2D::amrApply(SimulationContext& ctx, const std::vector<int>& t
 
     RunMeshDelta delta = runMeshDelta(*forest_, run_, forest_->takeChangedNodes());
     const std::vector<int> old_of_new = delta.old_of_new, new_of_old = delta.new_of_old;
+    // Flat cells: a joined cell's bed is the mean of the beds it covers, so still water stays
+    // still through a join or a split. A VFR cell stores water on the plane through its corners.
     RunMesh next = updateRunMesh(run_, *forest_, authored_mesh_, pinned_authored_, std::move(delta),
-                                 amr_update_scratch_);
+                                 amr_update_scratch_, options_.cell_closure == CellClosure2D::FLAT);
     t_forest.stop();
     perf::ProcessTimer t_transfer(perf::ProcessPhase::surface_amr_transfer);
     auto* marcher = dynamic_cast<ExplicitInertialSolver*>(solver_.get());
