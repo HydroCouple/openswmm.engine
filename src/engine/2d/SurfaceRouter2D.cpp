@@ -2500,11 +2500,9 @@ void SurfaceRouter2D::publishEqualizeAreas(const SimulationContext& ctx, double 
         // into a 50 m2 and a 500 m2 basin (#357). Zero for every other node.
         const double storage_ft2 =
             x < 0.0 ? node::getSurfArea(ctx.nodes, cp.node_idx, ctx.nodes.depth[i],
-                                        const_cast<TableData*>(&ctx.tables), us,
-                                        &ctx.node_subtypes)
+                                        const_cast<TableData*>(&ctx.tables), us, &ctx.node_subtypes)
                     : 0.0;
-        node_pond_area_m2_[i] =
-            std::max({min_sa, pond_ft2, response_ft2, storage_ft2}) * ft2_to_m2;
+        node_pond_area_m2_[i] = std::max({min_sa, pond_ft2, response_ft2, storage_ft2}) * ft2_to_m2;
     }
     state_.node_pond_area_m2 = &node_pond_area_m2_;
 }

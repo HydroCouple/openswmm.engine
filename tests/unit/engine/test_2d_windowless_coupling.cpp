@@ -452,8 +452,8 @@ HeldPondResult run_held_pond(const fs::path& dir, const std::string& tag, const 
  * @return J1's lateral inflow (m3/s) averaged over the first 30 s, while it is far below its
  *     rim; negative on a setup failure.
  */
-double storage_early_inflow(const fs::path& dir, const std::string& tag,
-                                   const char* equalize, double area_m2) {
+double storage_early_inflow(const fs::path& dir, const std::string& tag, const char* equalize,
+                            double area_m2) {
     std::string deck = build_held_pond_model(equalize, false, "EXPLICIT");
     const std::string junction = "[JUNCTIONS]\n"
                                  "J1      0.0   2.0       0          0         0\n";
