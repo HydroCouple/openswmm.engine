@@ -26,8 +26,6 @@
  * @license   Apache-2.0
  */
 
-#include <cmath>
-
 #include "openswmm_api_common.hpp"
 #include "../../../include/openswmm/engine/openswmm_massbalance.h"
 
@@ -64,63 +62,9 @@ SWMM_ENGINE_API int swmm_get_quality_continuity_error(SWMM_Engine engine, int po
     if (!error)
         return SWMM_OK;
     const auto& mb = to_engine(engine)->context().mass_balance;
-    auto p = static_cast<std::size_t>(pollutant_idx);
-
-    // Check bounds
-    if (pollutant_idx < 0 || p >= mb.qual_routing_wet.size()) {
-        *error = 0.0;
-        return SWMM_OK;
-    }
-
-    // Quality continuity: error = |out - in - init + final| / in
-    // Matching legacy massbal_getQualError():
-    //   total_in  = wet_deposition + runoff_load + routing_wet + ii_in + ext_inflow
-    //   total_out = routing_outflow + routing_flood + routing_reacted
-    //   error     = (total_in + init - final - total_out) / total_in
-    double total_in = 0.0;
-    if (p < mb.qual_wet_deposition.size())
-        total_in += mb.qual_wet_deposition[p];
-    if (p < mb.qual_runoff_load.size())
-        total_in += mb.qual_runoff_load[p];
-    if (p < mb.qual_routing_wet.size())
-        total_in += mb.qual_routing_wet[p];
-    if (p < mb.qual_routing_ii_in.size())
-        total_in += mb.qual_routing_ii_in[p];
-    if (p < mb.qual_routing_dw_in.size())
-        total_in += mb.qual_routing_dw_in[p];
-    if (p < mb.qual_routing_ex_in.size())
-        total_in += mb.qual_routing_ex_in[p];
-
-    double total_out = 0.0;
-    if (p < mb.qual_routing_outflow.size())
-        total_out += mb.qual_routing_outflow[p];
-    if (p < mb.qual_routing_flood.size())
-        total_out += mb.qual_routing_flood[p];
-    if (p < mb.qual_routing_reacted.size())
-        total_out += mb.qual_routing_reacted[p];
-
-    double init_stored = (p < mb.qual_routing_init.size()) ? mb.qual_routing_init[p] : 0.0;
-    double final_stored = (p < mb.qual_routing_final.size()) ? mb.qual_routing_final[p] : 0.0;
-
-    // Legacy massbal_getQualError (massbal.c:900-911) has THREE branches, and
-    // the third is the one this function lacked: when nothing came IN but
-    // something went OUT, the error is measured against the outflow. Without
-    // it, a system that discharges mass it never received reports a
-    // continuity error of exactly 0.000 — measured on the known-mass EMC
-    // deck, where 1.8M units of booked mass left a system whose total_in was
-    // zero under a printed error of 0.000 (Finding 10, third instance of the
-    // vacuous-denominator shape after runoff_error's F8 case).
-    const double in_total = total_in + init_stored;
-    const double out_total = total_out + final_stored;
-    if (std::fabs(in_total - out_total) < 0.001) {
-        *error = 0.0;
-    } else if (in_total > 0.0) {
-        *error = (in_total - out_total) / in_total;
-    } else if (out_total > 0.0) {
-        *error = (in_total - out_total) / out_total;
-    } else {
-        *error = 0.0;
-    }
+    const auto p = static_cast<std::size_t>(pollutant_idx);
+    const bool known = pollutant_idx >= 0 && p < mb.qual_routing_wet.size();
+    *error = known ? mb.quality_report_error(p) : 0.0;
     return SWMM_OK;
 }
 

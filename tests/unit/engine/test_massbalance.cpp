@@ -134,13 +134,14 @@ TEST_F(MassBalanceApiTest, RoutingClosedSystemReportsZeroError) {
 TEST_F(MassBalanceApiTest, QualityClosedSystemReportsZeroError) {
     auto& mass_balance = mb();
     mass_balance.resize_quality(1);
-    mass_balance.qual_wet_deposition[0] = 10.0;
-    mass_balance.qual_runoff_load[0] = 30.0;
+    mass_balance.qual_routing_gw_in[0] = 10.0;
+    mass_balance.qual_routing_ex_in[0] = 30.0;
     mass_balance.qual_routing_wet[0] = 40.0;
     mass_balance.qual_routing_ii_in[0] = 20.0;
     mass_balance.qual_routing_init[0] = 5.0;
 
-    mass_balance.qual_routing_outflow[0] = 70.0;
+    mass_balance.qual_routing_outflow[0] = 58.0;
+    mass_balance.qual_routing_seep[0] = 12.0;
     mass_balance.qual_routing_flood[0] = 20.0;
     mass_balance.qual_routing_reacted[0] = 10.0;
     mass_balance.qual_routing_final[0] = 5.0;
@@ -189,13 +190,14 @@ TEST_F(MassBalanceApiTest, RoutingKnownImbalanceMatchesExpected) {
 TEST_F(MassBalanceApiTest, QualityKnownImbalanceMatchesExpected) {
     auto& mass_balance = mb();
     mass_balance.resize_quality(1);
-    mass_balance.qual_wet_deposition[0] = 10.0;
-    mass_balance.qual_runoff_load[0] = 30.0;
+    mass_balance.qual_routing_gw_in[0] = 10.0;
+    mass_balance.qual_routing_ex_in[0] = 30.0;
     mass_balance.qual_routing_wet[0] = 40.0;
     mass_balance.qual_routing_ii_in[0] = 20.0;
     mass_balance.qual_routing_init[0] = 5.0;
 
-    mass_balance.qual_routing_outflow[0] = 68.0;
+    mass_balance.qual_routing_outflow[0] = 56.0;
+    mass_balance.qual_routing_seep[0] = 12.0;
     mass_balance.qual_routing_flood[0] = 20.0;
     mass_balance.qual_routing_reacted[0] = 10.0;
     mass_balance.qual_routing_final[0] = 5.0;
@@ -209,7 +211,7 @@ TEST_F(MassBalanceApiTest, QualityKnownImbalanceMatchesExpected) {
     // did not follow its siblings or legacy. The 2026-08-23 three-branch fix
     // brought it into line and this number moved with it.
     //   in  = 10 + 30 + 40 + 20 + 5(init) = 105
-    //   out = 68 + 20 + 10 + 5(final)     = 103
+    //   out = 56 + 12 + 20 + 10 + 5(final) = 103
     const double expected = 2.0 / 105.0;
     double error = -1.0;
     ASSERT_EQ(swmm_get_quality_continuity_error(engine_, 0, &error), SWMM_OK);
@@ -1916,4 +1918,49 @@ TEST(SteadyFlowLedgerTest, ConduitsAreNotInTheFinalStorage) {
     }
     EXPECT_NEAR(r.v6.continuity_pct, r.legacy.continuity_pct, 0.01);
     EXPECT_NEAR(qv.continuity_pct, ql.continuity_pct, 0.01);
+}
+
+// The C function is the report's error. It left out seepage and groundwater inflow, and added the
+// surface's rain and runoff loads to the pipes' inflow: they are that inflow once more, in lbs, kg
+// or counts instead of concentration x ft3 (+96.5 % for a pollutant in counts on a deck that
+// prints -1.956 %).
+TEST_F(MassBalanceApiTest, QualityErrorIsTheOneTheReportPrints) {
+    const std::string inp = forcedOutPath("quality_error_as_printed.inp");
+    const std::string rpt = forcedOutPath("quality_error_as_printed.rpt");
+    std::ofstream(inp, std::ios::trunc)
+        << "[OPTIONS]\nFLOW_UNITS CFS\nFLOW_ROUTING DYNWAVE\n"
+           "START_DATE 01/01/2026\nEND_DATE 01/01/2026\nEND_TIME 03:00:00\n"
+           "REPORT_STEP 00:15:00\nWET_STEP 00:05:00\nDRY_STEP 01:00:00\nROUTING_STEP 5\n\n"
+           "[RAINGAGES]\nRG1 INTENSITY 1:00 1.0 TIMESERIES RAIN\n\n"
+           "[TIMESERIES]\nRAIN 0:00 1.0\nRAIN 1:00 0.0\n\n"
+           "[SUBCATCHMENTS]\nS1 RG1 ST1 5 100 500 1 0\n\n"
+           "[SUBAREAS]\nS1 0.013 0.1 0.05 0.05 25 OUTLET\n\n"
+           "[INFILTRATION]\nS1 3 0.5 4 7 0\n\n"
+           "[STORAGE]\nST1 0 10 0 FUNCTIONAL 0 0 2000 0 0 3.5 5.0 0.3\n\n"
+           "[OUTFALLS]\nO1 -1 FREE\n\n"
+           "[CONDUITS]\nC1 ST1 O1 200 0.013 0 0\n\n"
+           "[XSECTIONS]\nC1 CIRCULAR 1 0 0 0\n\n"
+           "[POLLUTANTS]\nBACT #/L 100 0 0 0\n\n"
+           "[REPORT]\nINPUT NO\nCONTINUITY YES\n";
+    ASSERT_EQ(swmm_engine_open(engine_, inp.c_str(), rpt.c_str(),
+                               forcedOutPath("quality_error_as_printed.out").c_str(), nullptr),
+              SWMM_OK)
+        << swmm_get_last_error_msg(engine_);
+    ASSERT_EQ(swmm_engine_initialize(engine_), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(engine_, 1), SWMM_OK);
+    double elapsed = 0.0;
+    do {
+        ASSERT_EQ(swmm_engine_step(engine_, &elapsed), SWMM_OK);
+    } while (elapsed > 0.0);
+    ASSERT_EQ(swmm_engine_end(engine_), SWMM_OK);
+    double error = 0.0;
+    ASSERT_EQ(swmm_get_quality_continuity_error(engine_, 0, &error), SWMM_OK);
+    ASSERT_GT(mb().qual_wet_deposition[0], 0.0);
+    ASSERT_GT(mb().qual_runoff_load[0], 0.0);
+    ASSERT_GT(mb().qual_routing_seep[0], 0.05 * mb().qual_routing_wet[0]);
+    ASSERT_EQ(swmm_engine_report(engine_), SWMM_OK);
+    ASSERT_EQ(swmm_engine_close(engine_), SWMM_OK);
+    const auto printed = readQualityLedger(rpt);
+    ASSERT_TRUE(printed.found);
+    EXPECT_NEAR(100.0 * error, printed.continuity_pct, 6.0e-4);
 }

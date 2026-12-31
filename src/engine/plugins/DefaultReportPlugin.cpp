@@ -1794,15 +1794,7 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
                 raw[k] = mb.qualReportTerm(up, k);
             raw[9] = at(mb.qual_routing_init, p);
             raw[10] = at(mb.qual_routing_final, p);
-            const double in_ = raw[0] + raw[1] + raw[2] + raw[3] + raw[4] + raw[9];
-            const double out_ = raw[6] + raw[5] + raw[8] + raw[7] + raw[10];
-            double err = 0.0;
-            if (std::fabs(in_ - out_) < 0.001)
-                err = 0.0;
-            else if (in_ > 0.0)
-                err = 100.0 * (1.0 - out_ / in_);
-            else if (out_ > 0.0)
-                err = 100.0 * (in_ / out_ - 1.0);
+            const double err = 100.0 * mb.quality_report_error(up);
             if (std::fabs(err) > std::fabs(max_err))
                 max_err = err;
             const MassUnits mu = (static_cast<std::size_t>(p) < ctx.pollutants.units.size())

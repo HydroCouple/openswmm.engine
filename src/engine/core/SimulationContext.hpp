@@ -2067,6 +2067,22 @@ struct SimulationContext {
             return 0.0;
         }
 
+        /// Routing continuity error (fraction) of pollutant `p` as the report prints it: from the
+        /// printed terms with legacy massbal_getQualError's rules.
+        double quality_report_error(std::size_t p) const {
+            const auto at = [p](const std::vector<double>& v) { return p < v.size() ? v[p] : 0.0; };
+            const auto r = [&](std::size_t k) { return qualReportTerm(p, k); };
+            const double tin = r(0) + r(1) + r(2) + r(3) + r(4) + at(qual_routing_init);
+            const double tout = r(6) + r(5) + r(8) + r(7) + at(qual_routing_final);
+            if (std::fabs(tin - tout) < 0.001)
+                return 0.0;
+            if (tin > 0.0)
+                return 1.0 - tout / tin;
+            if (tout > 0.0)
+                return tin / tout - 1.0;
+            return 0.0;
+        }
+
         /// Groundwater continuity error (fraction). Gap #72.
         double gw_error() const {
             double total_in = gw_infil + gw_init_storage;

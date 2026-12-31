@@ -89,12 +89,13 @@ SWMM_ENGINE_API int swmm_get_routing_continuity_error(SWMM_Engine engine, double
 SWMM_ENGINE_API int swmm_get_routing_report_continuity_error(SWMM_Engine engine, double* error);
 
 /**
- * @brief Compute a pollutant routing-continuity residual from stored mass totals.
+ * @brief Compute the pollutant continuity error the report prints, as a fraction.
  *
- * Sums the implementation wet-deposition/runoff/wet/RDII/dry-weather/external inflow terms plus
- * initial storage against outflow/flooding/reaction and final storage. Residuals below 0.001 native
+ * This is the "Continuity Error (%)" of the report's Quality Routing Continuity block divided by
+ * 100: dry-weather, wet-weather, groundwater, RDII and external inflow plus initial storage,
+ * against outflow, flooding, seepage, reaction and final storage. Residuals below 0.001 native
  * amount are zeroed; otherwise divides by input when positive, or output when only output is
- * positive. This function does not apply a percent conversion.
+ * positive.
  *
  * @param[in] engine Non-null live engine. No lifecycle guard is imposed; final totals are available
  *     after end, and running reads reflect currently accumulated state.
