@@ -15,6 +15,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -74,6 +75,35 @@ fs::path writeDeck(const std::string& name, bool polygon) {
     return path;
 }
 
+/// A 400 ft channel 4 ft wide and 3 ft deep at 0.1 %, as an open POLYGON or as the RECT_OPEN it
+/// traces, under an inflow that rises from 40 to 160 cfs in ten minutes and falls back: three
+/// times what the channel carries full, so the water rises above its banks into the 12 ft deep
+/// junction.
+fs::path writeOvertoppedDeck(const std::string& name, bool polygon, const char* method) {
+    const fs::path path = outDir() / (name + ".inp");
+    std::ofstream os(path);
+    os << "[OPTIONS]\nFLOW_UNITS           CFS\nFLOW_ROUTING         DYNWAVE\n"
+          "START_DATE           01/01/2026\nSTART_TIME           00:00:00\n"
+          "END_DATE             01/01/2026\nEND_TIME             00:40:00\n"
+          "REPORT_STEP          00:05:00\nROUTING_STEP         5\n"
+          "ALLOW_PONDING        NO\nSURCHARGE_METHOD     "
+       << method
+       << "\n\n"
+          "[JUNCTIONS]\nJ0  10.4  12.0  0  0  0\n\n"
+          "[OUTFALLS]\nO1  10.0  FREE  NO\n\n"
+          "[CONDUITS]\nC0  J0  O1  400.0  0.013  0  0  0\n\n"
+          "[XSECTIONS]\n";
+    if (polygon)
+        os << "C0  POLYGON   1.0  1  0  0  1  PRECT\n\n"
+              "[CURVES]\nPRECT  XPOLYGON  -2  3\nPRECT  -2  0\nPRECT  2  0\nPRECT  2  3\n\n";
+    else
+        os << "C0  RECT_OPEN  3.0  4.0  0  0  1\n\n";
+    os << "[INFLOWS]\nJ0  FLOW  QIN  FLOW  1.0  1.0\n\n"
+          "[TIMESERIES]\nQIN  0:00  40\nQIN  0:10  160\nQIN  0:20  40\nQIN  1:00  40\n\n"
+          "[REPORT]\nINPUT  NO\nCONTROLS  NO\n";
+    return path;
+}
+
 struct Model {
     SWMM_Engine e = nullptr;
     bool started = false;
@@ -125,7 +155,40 @@ int sectionIsOpen(const Model& m, int link) {
     return open;
 }
 
+/// Largest depth at J0 over the run (ft); negative when the deck does not start.
+double peakDepth(const std::string& name, bool polygon, const char* method) {
+    Model m;
+    if (!start(m, writeOvertoppedDeck(name, polygon, method), name)) {
+        finish(m);
+        return -1.0;
+    }
+    double elapsed = 0.0, peak = 0.0;
+    while (swmm_engine_step(m.e, &elapsed) == SWMM_OK && elapsed > 0.0)
+        peak = std::max(peak, contextOf(m).nodes.depth[0]);
+    finish(m);
+    return peak;
+}
+
 } // namespace
+
+// An open channel has no crown, so no surcharge method gives it a slot: water above its banks
+// keeps its free surface. The slot and TPA widths used to read the shape code, which cannot see
+// an open POLYGON, and treated it as a closed pipe (review of 6.0.0-alpha.4): here 7.06 ft under
+// SLOT and 7.05 ft under TPA where the same RECT_OPEN peaks at 6.77 ft. DYNAMIC_SLOT is left out:
+// there RECT_OPEN itself peaks lower (5.85 ft), because that method does not cap an open
+// section's area at its full area as the other three do.
+TEST(PolygonOpenChannel, AnOvertoppedOpenPolygonRisesLikeTheOpenShapeItTraces) {
+    for (const char* method : {"EXTRAN", "SLOT", "TPA"}) {
+        SCOPED_TRACE(method);
+        const std::string tag = std::string("overtopped_") + method;
+        const double legacy = peakDepth(tag + "_rect_open", false, method);
+        const double poly = peakDepth(tag + "_polygon", true, method);
+        ::testing::Test::RecordProperty(tag, std::to_string(poly) + " ft as POLYGON, " +
+                                                 std::to_string(legacy) + " ft as RECT_OPEN");
+        ASSERT_GT(legacy, 3.0) << "fixture no longer rises above the channel's banks";
+        EXPECT_NEAR(poly, legacy, 0.01);
+    }
+}
 
 TEST(PolygonOpenChannel, CourantLengtheningUsesTheHydraulicDepthOfAnOpenPolygon) {
     Model poly, legacy;

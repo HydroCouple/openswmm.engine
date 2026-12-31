@@ -37,6 +37,16 @@ retroactive.
   are unchanged. Two of the three pinned aquifer hashes move. Found in C. Wiesner-Friedman's
   review of this release.
 
+- **An open `POLYGON` channel is no longer given a slot under `SURCHARGE_METHOD SLOT` or `TPA`.**
+  The Preissmann slot width and the TPA slot width tested the shape code, which cannot tell an open
+  `POLYGON` from a closed one, so water above the banks of an open `POLYGON` channel rose in a slot
+  as in a closed pipe. They now read the section's own open flag, as the crown cap already did. A
+  4 ft by 3 ft channel fed three times its bank-full flow peaked at 7.06 ft under `SLOT` and
+  7.05 ft under `TPA`, where the same channel entered as `RECT_OPEN` peaked at 6.77 ft; it now
+  peaks within 0.001 ft of it. `EXTRAN` was not affected. Results
+  change for models with an open `POLYGON` conduit that fills above its banks under `SLOT` or
+  `TPA`. `test_engine_polygon_open_channel`. Found in the same review.
+
 - **Groundwater on the 2D mesh is experimental until it has been validated.** This covers
   everything the `[2D_AQUIFER*]` and `[GW_*]` sections set: flow, exchange with nodes and
   conduits, transport and heat, with every closure, layer spacing, clock and solver. Check its

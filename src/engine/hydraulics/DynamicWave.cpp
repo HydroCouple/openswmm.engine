@@ -174,8 +174,9 @@ static bool isOpenShape(XsectShape shape) {
  * @brief Compute Preissmann slot width at depth y.
  *
  * @details Op-for-op legacy dwflow.c::getSlotWidth():
- *   - 0 if the SLOT method is not in use, the shape is open (legacy
- *     xsect_isOpen), or y/yFull < CrownCutoff (0.985257 under SLOT)
+ *   - 0 if the SLOT method is not in use, the section is open (legacy
+ *     xsect_isOpen; is_open_, which also knows an open POLYGON), or
+ *     y/yFull < CrownCutoff (0.985257 under SLOT)
  *   - y/yFull > 1.78: 1% of the max width
  *   - otherwise the Sjoberg formula wMax * 0.5423 * exp(-pow(yNorm, 2.4)).
  *     `pow` is the same libm call legacy makes; a former rewrite as
@@ -183,10 +184,10 @@ static bool isOpenShape(XsectShape shape) {
  * DYNAMIC_SLOT and TPA are v6 extensions with their own geometry; they take
  * legacy's "not SLOT" branch here (0).
  */
-double DWSolver::getSlotWidth(double y, double y_full, double w_max, XsectShape shape) const {
+double DWSolver::getSlotWidth(double y, double y_full, double w_max, bool open) const {
     if (surcharge_method != SurchargeMethod::SLOT)
         return 0.0;
-    if (y_full <= 0.0 || isOpenShape(shape))
+    if (y_full <= 0.0 || open)
         return 0.0;
     const double yNorm = y / y_full;
     if (yNorm < SLOT_CROWN_CUTOFF)
@@ -1116,14 +1117,13 @@ void DWSolver::seedOpeningVolumes(SimulationContext& ctx) {
         const double y = 0.5 * (y1 + y2);
         const bool closed = is_open_[uj] == 0;
         const double wm = links.xsect_w_max[uj];
-        const XsectShape shape = links.xsect_shape[uj];
 
         // A closed conduit whose ends average above its crown holds the slot's water from the
         // first step: seed the mid-point area the step starts from (issues #249, #250).
         double dps_area = 0.0; // DYNAMIC_SLOT: af + As above the crown
         if (closed && y > yf) {
             if (surcharge_method == SurchargeMethod::SLOT) {
-                if (getSlotWidth(y, yf, wm, shape) > 0.0)
+                if (getSlotWidth(y, yf, wm, !closed) > 0.0)
                     area_mid_[uj] = af + slotArea(y, yf, wm);
             } else if (surcharge_method == SurchargeMethod::DYNAMIC_SLOT) {
                 // DYNAMIC_SLOT accumulates dAs = T_s * dhs with T_s = T_s_target * P^2
@@ -2305,7 +2305,7 @@ static double chamberEndArea(const SimulationContext& ctx, int link, double dept
         return xsect::getAofY(xs, depth);
     double slot = 0.0;
     if (ctx.options.surcharge_method == static_cast<int>(SurchargeMethod::SLOT) &&
-        !isOpenShape(ctx.links.xsect_shape[link])) {
+        !link::isOpenSection(ctx.links, static_cast<std::size_t>(link), ctx.cheb_sections)) {
         const double ratio = depth / xs.y_full;
         slot = ratio > 1.78 ? .01 * xs.w_max : xs.w_max * .5423 * std::exp(-std::pow(ratio, 2.4));
     }
@@ -2587,7 +2587,8 @@ void DWSolver::computeLinkGeometry(SimulationContext& ctx) {
             auto uj = static_cast<std::size_t>(tile_uj_[uci]);
             double yf = tile_y_full_[uci];
             double wm = tile_w_max_[uci];
-            XsectShape shape = tile_shape_[uci];
+            // An open POLYGON is open by its compiled boundary, not its shape code (is_open_).
+            const bool open = tile_is_open_[uci];
             // PARITY dwflow.c getWidth(): the slot width replaces the
             // tabulated top width whenever getSlotWidth() is nonzero, i.e.
             // from the crown cutoff (0.985257·yFull) upward — not only above
@@ -2599,8 +2600,8 @@ void DWSolver::computeLinkGeometry(SimulationContext& ctx) {
             const double w_tpa = tpa ? tpa_w_[uci] : 0.0;
             auto slot_w = [&](double y) {
                 if (tpa)
-                    return (w_tpa > 0.0 && !isOpenShape(shape) && y >= yf) ? w_tpa : 0.0;
-                return getSlotWidth(y, yf, wm, shape);
+                    return (w_tpa > 0.0 && !open && y >= yf) ? w_tpa : 0.0;
+                return getSlotWidth(y, yf, wm, open);
             };
             double ws = slot_w(depth1_[uj]);
             if (ws > 0.0)
@@ -2837,7 +2838,7 @@ void DWSolver::computeLinkGeometry(SimulationContext& ctx) {
             // (Froude) keeps the raw getWofY value, matching legacy
             // link_getFroude's uncapped xsect_getWofY.
             double wMsa;
-            double wSlotM = getSlotWidth(yMid, yf, tile_w_max_[uci], tile_shape_[uci]);
+            double wSlotM = getSlotWidth(yMid, yf, tile_w_max_[uci], tile_is_open_[uci]);
             if (wSlotM > 0.0)
                 wMsa = wSlotM;
             else if (yMid / yf >= getCrownCutoff() && !xsect::isOpen(xs))
@@ -2870,7 +2871,7 @@ void DWSolver::computeLinkGeometry(SimulationContext& ctx) {
             // (Froude) keeps the raw getWofY value, matching legacy
             // link_getFroude's uncapped xsect_getWofY.
             double wMsa;
-            double wSlotM = getSlotWidth(yMid, yf, tile_w_max_[uci], tile_shape_[uci]);
+            double wSlotM = getSlotWidth(yMid, yf, tile_w_max_[uci], tile_is_open_[uci]);
             if (wSlotM > 0.0)
                 wMsa = wSlotM;
             else if (yMid / yf >= getCrownCutoff() && !xsect::isOpen(xs))
@@ -3213,7 +3214,7 @@ void DWSolver::momentumKernels(SimulationContext& ctx, double dt, int step) {
             double af = tile_a_full_[uci];
             double rf = tile_r_full_[uci];
             double wm = tile_w_max_[uci];
-            XsectShape shape = tile_shape_[uci];
+            const bool open = tile_is_open_[uci];
 
             // legacy getArea / getHydRad (dwflow.c): AT or above full depth
             // the area is aFull (+ the slot's share, below) and the
@@ -3251,7 +3252,7 @@ void DWSolver::momentumKernels(SimulationContext& ctx, double dt, int step) {
                 if (tpa_line) {
                     area1_[uj] = af + tpa_w_[uci] * (depth1_[uj] - yf);
                 } else {
-                    const double wSlot = getSlotWidth(depth1_[uj], yf, wm, shape);
+                    const double wSlot = getSlotWidth(depth1_[uj], yf, wm, open);
                     area1_[uj] = af + (wSlot > 0.0 ? slotArea(depth1_[uj], yf, wm) : 0.0);
                 }
                 hrad1_[uj] = rf;
@@ -3260,7 +3261,7 @@ void DWSolver::momentumKernels(SimulationContext& ctx, double dt, int step) {
                 if (tpa_line) {
                     area2_[uj] = af + tpa_w_[uci] * (depth2_[uj] - yf);
                 } else {
-                    const double wSlot = getSlotWidth(depth2_[uj], yf, wm, shape);
+                    const double wSlot = getSlotWidth(depth2_[uj], yf, wm, open);
                     area2_[uj] = af + (wSlot > 0.0 ? slotArea(depth2_[uj], yf, wm) : 0.0);
                 }
             }
@@ -3270,7 +3271,7 @@ void DWSolver::momentumKernels(SimulationContext& ctx, double dt, int step) {
                     area_mid_[uj] = af + tpa_w_[uci] * (yMid - yf);
                     width_mid_[uj] = tpa_w_[uci];
                 } else {
-                    const double wSlot = getSlotWidth(yMid, yf, wm, shape);
+                    const double wSlot = getSlotWidth(yMid, yf, wm, open);
                     area_mid_[uj] = af + (wSlot > 0.0 ? slotArea(yMid, yf, wm) : 0.0);
                     if (wSlot > 0.0)
                         width_mid_[uj] = wSlot;
@@ -5017,7 +5018,7 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
             target -= chamberPipeVolumeChange(ctx, node_idx, link, area1_[link], area2_[link],
                                               aa_y_prev_.data());
             if (surcharge_method == SurchargeMethod::EXTRAN &&
-                !isOpenShape(ctx.links.xsect_shape[link])) {
+                !is_open_[static_cast<std::size_t>(link)]) {
                 const bool upstream = ctx.links.node1[link] == node_idx;
                 const double end_depth = upstream ? depth1_[link] : depth2_[link];
                 if (end_depth >= ctx.links.xsect_y_full[link]) {

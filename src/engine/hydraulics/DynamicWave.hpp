@@ -1427,10 +1427,10 @@ private:
      * @param[in] y Finite depth in ft.
      * @param[in] y_full Full depth in ft; <=0 returns zero.
      * @param[in] w_max Maximum section width in ft.
-     * @param[in] shape Storage XsectShape identifier used to exclude open profiles.
+     * @param[in] open True for an open section (is_open_), which has no slot.
      * @return Width in ft: zero unless surcharge_method is SLOT and y/y_full reaches the slot cutoff.
      */
-    double getSlotWidth(double y, double y_full, double w_max, XsectShape shape) const;
+    double getSlotWidth(double y, double y_full, double w_max, bool open) const;
     /**
      * @brief Select the normalized crown cutoff for the configured surcharge method.
      * @return SLOT_CROWN_CUTOFF for SLOT/DYNAMIC_SLOT/TPA, otherwise EXTRAN_CROWN_CUTOFF.
