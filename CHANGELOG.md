@@ -56,6 +56,17 @@ retroactive.
   change for every 2D model with a coupled storage node that fills from the surface.
   `test_engine_2d_windowless_coupling`. Found in the same review.
 
+- **The friction-aware `FULL_SWE` mass flux of 2026-12-31 is withdrawn (#481).** That flux
+  (b2432f84, on `swmm6_rel` for one day and in no release) blended each face's flux towards a
+  Manning discharge computed from the water-surface slope along the face normal alone. On a mesh
+  whose faces lie at an angle to the slope, a thin sheet then ran faster than Manning's law: a
+  1 cm sheet on a 1 % slope carried 1.00 times its Manning discharge on squares in line with the
+  slope, 1.19 times on squares at 45 degrees, and 1.29 to 1.44 times on triangles, the same at
+  first and second order, with and without local time stepping. Without it the same cases carry
+  1.00 times (within 0.2 % on squares at 45 degrees). The flux is taken out, and the block of very rough cells it was written for is a
+  known issue again. `SweSheet.UniformSheetRunsAtItsManningFlowAtAnAngleToTheMesh` holds the
+  oblique cases. Found in the same review.
+
 - **Groundwater on the 2D mesh is experimental until it has been validated.** This covers
   everything the `[2D_AQUIFER*]` and `[GW_*]` sections set: flow, exchange with nodes and
   conduits, transport and heat, with every closure, layer spacing, clock and solver. Check its

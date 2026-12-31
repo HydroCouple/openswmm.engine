@@ -256,6 +256,48 @@ double sheetFlowOverManning(const std::string& name, const std::string& scheme, 
     return flow / (std::pow(h, 5.0 / 3.0) * std::sqrt(kSlope) / n);
 }
 
+/// A uniform sheet on a plane that falls at an angle to the grid lines (degrees from +x toward
+/// +y), on squares or on squares split into triangles. Returns the flow through the middle
+/// section x = const over the last engine step, as a multiple of the Manning flow across it.
+/// The section is read on the middle rows only, which the side walls have not reached.
+double obliqueSheetFlowOverManning(const std::string& name, const std::string& scheme,
+                                   bool triangles, double degrees, double depth, double n) {
+    const double phi = degrees * 3.14159265358979323846 / 180.0;
+    const double cx = std::cos(phi), cy = std::sin(phi);
+    Deck d;
+    d.name = name;
+    d.scheme = scheme;
+    d.nx = 40;
+    d.ny = 40;
+    d.dx = 4.0;
+    d.triangles = triangles;
+    d.bed = [&d, cx, cy](double x, double y) {
+        return kSlope * ((d.dx * d.nx - x) * cx + (d.dx * d.ny - y) * cy);
+    };
+    d.roughness = [n](int) { return n; };
+    d.cells_extra = " " + std::to_string(depth);
+    d.end = "0:01:00";
+    const Result r = run(d);
+    EXPECT_TRUE(r.ran) << r.error;
+    if (!r.ran || r.step <= 0.0)
+        return -1.0;
+    const int per = triangles ? 2 : 1, half = d.nx / 2, j0 = d.ny / 4, j1 = 3 * d.ny / 4;
+    double lost = 0.0, h = 0.0;
+    for (int i = 0; i < half; ++i)
+        for (int j = j0; j < j1; ++j)
+            for (int k = 0; k < per; ++k) {
+                const auto c = static_cast<std::size_t>(per * (i * d.ny + j) + k);
+                lost += (r.depth_before[c] - r.depth[c]) * r.area[c];
+            }
+    for (int i = half - 1; i <= half; ++i)
+        for (int j = j0; j < j1; ++j)
+            for (int k = 0; k < per; ++k)
+                h += r.depth[static_cast<std::size_t>(per * (i * d.ny + j) + k)];
+    h /= 2.0 * per * (j1 - j0);
+    const double flow = lost / r.step / (d.dx * (j1 - j0)); // m2/s across the section
+    return flow / (std::pow(h, 5.0 / 3.0) * std::sqrt(kSlope) / n * cx);
+}
+
 /// The deck of issue #477: 60 mm/h of rain on an 80 m plane at 1 %, 8 m cells, with a block of
 /// roughness n between x = 24 and 48 m. Returns the mean depth in the block after 30 min (m).
 double blockDepth(const std::string& name, const std::string& scheme, double n) {
@@ -320,6 +362,23 @@ TEST(SweSheet, UniformSheetRunsAtItsManningFlow) {
                                          "_d" + std::to_string(static_cast<int>(1000 * depth));
                 SCOPED_TRACE(name);
                 const double ratio = sheetFlowOverManning(name, options, depth, n);
+                ::testing::Test::RecordProperty(name, std::to_string(ratio));
+                EXPECT_GT(ratio, 0.9);
+                EXPECT_LT(ratio, 1.1);
+            }
+}
+
+// The Manning flow of a sheet does not depend on how the cell edges lie to the slope.
+TEST(SweSheet, UniformSheetRunsAtItsManningFlowAtAnAngleToTheMesh) {
+    Backend cpu("cpu");
+    for (const auto& [scheme, options] : kSchemes)
+        for (const bool triangles : {false, true})
+            for (const double degrees : {0.0, 20.0, 45.0}) {
+                const std::string name = "cpu_oblique_" + scheme + (triangles ? "_tri" : "_quad") +
+                                         "_a" + std::to_string(static_cast<int>(degrees));
+                SCOPED_TRACE(name);
+                const double ratio =
+                    obliqueSheetFlowOverManning(name, options, triangles, degrees, 0.01, 0.03);
                 ::testing::Test::RecordProperty(name, std::to_string(ratio));
                 EXPECT_GT(ratio, 0.9);
                 EXPECT_LT(ratio, 1.1);
