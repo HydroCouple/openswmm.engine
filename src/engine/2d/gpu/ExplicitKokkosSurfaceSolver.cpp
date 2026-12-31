@@ -758,6 +758,15 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
         d_ph_stn_ = IView("stencil_count", ntp);
         d_ph_single_ = IView("stencil_single", ntp);
         d_ph_conn_ = IView("face_connected", nep);
+        // Kept between evaluations while the wet and connected pattern is the same (#475).
+        d_ph_wet_ = IView("cell_wet", ntp);
+        d_ph_fn_ = IView("face_stencil_count", nep);
+        for (DView* v : {&d_ph_fwi_, &d_ph_fbx_, &d_ph_fby_})
+            *v = DView("physics_face_weight", nep);
+        ph_face_width_ = 0;
+        d_ph_fid_ = IView();
+        d_ph_fgx_ = d_ph_fgy_ = DView();
+        ph_pattern_valid_ = false;
         std::vector<int> sorted_edge;
         std::vector<double> wall_distance;
         if (physics_) {
@@ -3885,43 +3894,24 @@ double ExplicitKokkosSurfaceSolver::physicsEnergy(const DView& qx, const DView& 
     return sum;
 }
 
-double ExplicitKokkosSurfaceSolver::physicsEvaluate(const DView& qx, const DView& qy,
-                                                    const DView& rx, const DView& ry, double cs,
-                                                    double background, double depth_coefficient) {
+void ExplicitKokkosSurfaceSolver::physicsBuildStencils() {
     const int nt = mesh_->n_triangles();
     const int ne = edges_.ne;
-    auto h = d_depth_, eta = d_head_;
-    auto conn = d_ph_conn_;
+    auto conn = d_ph_conn_, wetc = d_ph_wet_;
     auto cLv = d_cL_, cRv = d_cR_;
-    auto conv = d_conveyance_;
-    const double dry = opts_->dry_depth;
-    Kokkos::parallel_for(
-        "ph_connected", Kokkos::RangePolicy<ExecSpace>(0, ne), KOKKOS_LAMBDA(int e) {
-            const int i = cLv(e), j = cRv(e);
-            const double bi = eta(i) - h(i), bj = eta(j) - h(j);
-            const double sill = (bi < bj) ? bj : bi;
-            const double low = (eta(j) < eta(i)) ? eta(j) : eta(i);
-            conn(e) = (conv(e) > 0 && h(i) > dry && h(j) > dry && low - sill > dry) ? 1 : 0;
-        });
-
     auto ptr = d_cell_ptr_, edge = d_cell_edge_;
-    auto cx = d_tri_cx_, cy = d_tri_cy_, area = d_tri_area_;
+    auto cx = d_tri_cx_, cy = d_tri_cy_;
     auto stid = d_ph_stid_, stn = d_ph_stn_;
     auto stgx = d_ph_stgx_, stgy = d_ph_stgy_;
-    auto visc = d_ph_visc_, walld = d_ph_walld_;
-    const double kappa = 0.41; // MomentumPhysics2D::kappa
-    int bad = 0;
-    Kokkos::parallel_reduce(
-        "ph_stencil", Kokkos::RangePolicy<ExecSpace>(0, nt),
-        KOKKOS_LAMBDA(int i, int& flag) {
-            visc(i) = 0;
+    Kokkos::parallel_for(
+        "ph_stencil", Kokkos::RangePolicy<ExecSpace>(0, nt), KOKKOS_LAMBDA(int i) {
             for (int k = 0; k < 5; ++k) {
                 stid(5 * i + k) = 0;
                 stgx(5 * i + k) = 0;
                 stgy(5 * i + k) = 0;
             }
             stn(i) = 0;
-            if (h(i) <= dry)
+            if (!wetc(i))
                 return;
             int ids[5] = {i, 0, 0, 0, 0};
             double gx[5] = {0, 0, 0, 0, 0}, gy[5] = {0, 0, 0, 0, 0};
@@ -3958,35 +3948,8 @@ double ExplicitKokkosSurfaceSolver::physicsEvaluate(const DView& qx, const DView
                 stgx(5 * i + k) = gx[k];
                 stgy(5 * i + k) = gy[k];
             }
-            if (single) {
-                stn(i) = 1;
-                return;
-            }
-            stn(i) = count;
-            double ux = 0, uy = 0, vx = 0, vy = 0;
-            for (int k = 0; k < count; ++k) {
-                const int j = ids[k];
-                const double u = qx(j) / h(j), v = qy(j) / h(j);
-                ux += gx[k] * u;
-                uy += gy[k] * u;
-                vx += gx[k] * v;
-                vy += gy[k] * v;
-            }
-            const double strain = std::sqrt(2 * ux * ux + 2 * vy * vy + (uy + vx) * (uy + vx));
-            const double vorticity = std::fabs(vx - uy);
-            if (depth_coefficient > 0) {
-                const double a = depth_coefficient * h(i), b = kappa * walld(i);
-                const double l = (b < a) ? b : a; // squared as a product, as the CPU solver does
-                visc(i) = background + l * l * vorticity;
-            } else {
-                visc(i) = background + cs * cs * area(i) * strain;
-            }
-            if (!Kokkos::isfinite(visc(i)))
-                flag = 1;
-        },
-        Kokkos::Max<int>(bad));
-    if (bad > 0)
-        throw std::runtime_error("Nonfinite Smagorinsky viscosity.");
+            stn(i) = single ? 1 : count;
+        });
 
     // A corner with one wet neighbor cannot determine a transverse gradient: it
     // borrows a connected neighbor's complete stencil. A borrowing cell can
@@ -3996,7 +3959,7 @@ double ExplicitKokkosSurfaceSolver::physicsEvaluate(const DView& qx, const DView
     Kokkos::parallel_scan(
         "ph_single_list", Kokkos::RangePolicy<ExecSpace>(0, nt),
         KOKKOS_LAMBDA(int i, int& upd, bool fin) {
-            const int f = (h(i) > dry && stn(i) == 1) ? 1 : 0;
+            const int f = (wetc(i) && stn(i) == 1) ? 1 : 0;
             if (fin && f)
                 single(upd) = i;
             upd += f;
@@ -4022,59 +3985,63 @@ double ExplicitKokkosSurfaceSolver::physicsEvaluate(const DView& qx, const DView
                             break;
                         }
                     }
-                    double ux = 0, uy = 0, vx = 0, vy = 0;
-                    for (int k = 0; k < stn(i); ++k) {
-                        const int j = stid(5 * i + k);
-                        const double u = qx(j) / h(j), v = qy(j) / h(j);
-                        ux += stgx(5 * i + k) * u;
-                        uy += stgy(5 * i + k) * u;
-                        vx += stgx(5 * i + k) * v;
-                        vy += stgy(5 * i + k) * v;
-                    }
-                    const double strain =
-                        std::sqrt(2 * ux * ux + 2 * vy * vy + (uy + vx) * (uy + vx));
-                    const double vorticity = std::fabs(vx - uy);
-                    if (depth_coefficient > 0) {
-                        const double a = depth_coefficient * h(i), b = kappa * walld(i);
-                        const double l = (b < a) ? b : a;
-                        visc(i) = background + l * l * vorticity;
-                    } else {
-                        visc(i) = background + cs * cs * area(i) * strain;
-                    }
                 }
             });
 
-    // Face stress and its contribution to the step bound, one face each.
-    auto nxv = d_nx_, nyv = d_ny_, xi = d_xi_, emx = d_mx_, emy = d_my_;
-    auto etx = d_ph_etx_, ety = d_ph_ety_, ebx = d_ph_ebx_, eby = d_ph_eby_;
-    bad = 0;
-    Kokkos::parallel_reduce(
-        "ph_face_stress", Kokkos::RangePolicy<ExecSpace>(0, ne),
-        KOKKOS_LAMBDA(int e, int& flag) {
-            etx(e) = ety(e) = ebx(e) = eby(e) = 0;
-            if (!conn(e))
-                return;
-            const int i = cLv(e), j = cRv(e);
-            const double nx = nxv(e), ny = nyv(e);
-            const double dx = cx(j) - cx(i), dy = cy(j) - cy(i);
-            const double dn = dx * nx + dy * ny;
-            if (!(dn > 0)) {
-                flag = 1;
-                return;
-            }
-            int ids[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-            double gx[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-            double gy[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-            int count = 0;
-            const double fx = emx(e), fy = emy(e);
-            const double di = ::openswmm::pmath::hypot(fx - cx(i), fy - cy(i));
-            const double dj = ::openswmm::pmath::hypot(fx - cx(j), fy - cy(j));
-            const double wi = dj / (di + dj), wj = 1 - wi;
-            for (int side = 0; side < 2; ++side) {
-                const int cell = side == 0 ? i : j;
-                const double w = side == 0 ? wi : wj;
-                for (int k = 0; k < stn(cell); ++k) {
-                    const int id = stid(5 * cell + k);
+    // Each connected face's velocity gradient as weights on the cells of its two stencils, with
+    // the correction that makes the normal derivative the centroid-to-centroid difference. A face
+    // reads at most twelve cells; the arrays are as wide as the widest face found so far (six on
+    // triangles, eight on quadrilaterals, more beside a borrowed stencil).
+    auto nxv = d_nx_, nyv = d_ny_, emx = d_mx_, emy = d_my_;
+    auto fn = d_ph_fn_;
+    auto fwi = d_ph_fwi_, fbx = d_ph_fbx_, fby = d_ph_fby_;
+    for (;;) {
+        const int width = ph_face_width_;
+        auto fid = d_ph_fid_;
+        auto fgx = d_ph_fgx_, fgy = d_ph_fgy_;
+        // Above 12: a face whose normal does not point from its left cell to its right.
+        int widest = 0;
+        Kokkos::parallel_reduce(
+            "ph_face_weights", Kokkos::RangePolicy<ExecSpace>(0, ne),
+            KOKKOS_LAMBDA(int e, int& most) {
+                fn(e) = 0;
+                fwi(e) = fbx(e) = fby(e) = 0;
+                if (!conn(e))
+                    return;
+                const int i = cLv(e), j = cRv(e);
+                const double nx = nxv(e), ny = nyv(e);
+                const double dx = cx(j) - cx(i), dy = cy(j) - cy(i);
+                const double dn = dx * nx + dy * ny;
+                if (!(dn > 0)) {
+                    most = 1 << 20;
+                    return;
+                }
+                int ids[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+                double gx[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+                double gy[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+                int count = 0;
+                const double fx = emx(e), fy = emy(e);
+                const double di = ::openswmm::pmath::hypot(fx - cx(i), fy - cy(i));
+                const double dj = ::openswmm::pmath::hypot(fx - cx(j), fy - cy(j));
+                const double wi = dj / (di + dj), wj = 1 - wi;
+                for (int side = 0; side < 2; ++side) {
+                    const int cell = side == 0 ? i : j;
+                    const double w = side == 0 ? wi : wj;
+                    for (int k = 0; k < stn(cell); ++k) {
+                        const int id = stid(5 * cell + k);
+                        int m = 0;
+                        while (m < count && ids[m] != id)
+                            ++m;
+                        if (m == count) {
+                            ids[m] = id;
+                            ++count;
+                        }
+                        gx[m] += w * stgx(5 * cell + k);
+                        gy[m] += w * stgy(5 * cell + k);
+                    }
+                }
+                for (int side = 0; side < 2; ++side) {
+                    const int id = side == 0 ? i : j;
                     int m = 0;
                     while (m < count && ids[m] != id)
                         ++m;
@@ -4082,50 +4049,153 @@ double ExplicitKokkosSurfaceSolver::physicsEvaluate(const DView& qx, const DView
                         ids[m] = id;
                         ++count;
                     }
-                    gx[m] += w * stgx(5 * cell + k);
-                    gy[m] += w * stgy(5 * cell + k);
+                    gx[m] += 0.0; // the CPU's add(id, 0, 0): keeps the sign of a zero identical
+                    gy[m] += 0.0;
                 }
-            }
-            for (int side = 0; side < 2; ++side) {
-                const int id = side == 0 ? i : j;
-                int m = 0;
-                while (m < count && ids[m] != id)
-                    ++m;
-                if (m == count) {
-                    ids[m] = id;
-                    ++count;
+                if (most < count)
+                    most = count;
+                if (count > width)
+                    return; // the arrays are widened and this pass is run again
+                double bx = 0, by = 0;
+                for (int k = 0; k < count; ++k) {
+                    const int id = ids[k];
+                    const double delta = (id == j ? 1. : 0.) - (id == i ? 1. : 0.);
+                    const double correction = (delta - gx[k] * dx - gy[k] * dy) / dn;
+                    gx[k] += nx * correction;
+                    gy[k] += ny * correction;
+                    bx += std::fabs(2 * nx * gx[k] + ny * gy[k]) + std::fabs(ny * gx[k]);
+                    by += std::fabs(nx * gy[k]) + std::fabs(nx * gx[k] + 2 * ny * gy[k]);
+                    fid(width * e + k) = id;
+                    fgx(width * e + k) = gx[k];
+                    fgy(width * e + k) = gy[k];
                 }
-                gx[m] += 0.0; // the CPU's add(id, 0, 0): keeps the sign of a zero identical
-                gy[m] += 0.0;
+                fn(e) = count;
+                fwi(e) = wi;
+                fbx(e) = bx;
+                fby(e) = by;
+            },
+            Kokkos::Max<int>(widest));
+        if (widest > 12)
+            throw std::runtime_error("Invalid mixing face geometry.");
+        if (widest <= width)
+            break;
+        ph_face_width_ = widest;
+        d_ph_fid_ = IView("face_stencil_id", static_cast<std::size_t>(widest) * ne);
+        d_ph_fgx_ = DView("face_stencil_gx", static_cast<std::size_t>(widest) * ne);
+        d_ph_fgy_ = DView("face_stencil_gy", static_cast<std::size_t>(widest) * ne);
+    }
+}
+
+double ExplicitKokkosSurfaceSolver::physicsEvaluate(const DView& qx, const DView& qy,
+                                                    const DView& rx, const DView& ry, double cs,
+                                                    double background, double depth_coefficient) {
+    const int nt = mesh_->n_triangles();
+    const int ne = edges_.ne;
+    auto h = d_depth_, eta = d_head_;
+    auto conn = d_ph_conn_;
+    auto cLv = d_cL_, cRv = d_cR_;
+    auto conv = d_conveyance_;
+    const double dry = opts_->dry_depth;
+    // Which cells are wet and which faces connect two of them. The stencils and the faces'
+    // gradient weights depend on the mesh and on this pattern alone, so they are rebuilt only
+    // when it changes (#475, == MomentumPhysics2D::evaluate): one read back here, where each
+    // evaluation built them and read back three times.
+    auto wetc = d_ph_wet_;
+    int changed = 0;
+    Kokkos::parallel_reduce(
+        "ph_pattern", Kokkos::RangePolicy<ExecSpace>(0, nt + ne),
+        KOKKOS_LAMBDA(int k, int& flag) {
+            if (k < nt) {
+                const int w = (h(k) <= dry) ? 0 : 1;
+                if (wetc(k) != w) {
+                    wetc(k) = w;
+                    flag = 1;
+                }
+                return;
             }
-            double ux = 0, uy = 0, vx = 0, vy = 0, bx = 0, by = 0;
+            const int e = k - nt;
+            const int i = cLv(e), j = cRv(e);
+            const double bi = eta(i) - h(i), bj = eta(j) - h(j);
+            const double sill = (bi < bj) ? bj : bi;
+            const double low = (eta(j) < eta(i)) ? eta(j) : eta(i);
+            const int v = (conv(e) > 0 && h(i) > dry && h(j) > dry && low - sill > dry) ? 1 : 0;
+            if (conn(e) != v) {
+                conn(e) = v;
+                flag = 1;
+            }
+        },
+        Kokkos::Max<int>(changed));
+    if (changed > 0 || !ph_pattern_valid_) {
+        ph_pattern_valid_ = false; // a throw below leaves no half-built cache in use
+        physicsBuildStencils();
+        ph_pattern_valid_ = true;
+    }
+
+    auto ptr = d_cell_ptr_;
+    auto area = d_tri_area_;
+    auto stid = d_ph_stid_, stn = d_ph_stn_;
+    auto stgx = d_ph_stgx_, stgy = d_ph_stgy_;
+    auto visc = d_ph_visc_, walld = d_ph_walld_;
+    const double kappa = 0.41; // MomentumPhysics2D::kappa
+    Kokkos::parallel_for(
+        "ph_viscosity", Kokkos::RangePolicy<ExecSpace>(0, nt), KOKKOS_LAMBDA(int i) {
+            visc(i) = 0;
+            if (!wetc(i))
+                return;
+            double ux = 0, uy = 0, vx = 0, vy = 0;
+            for (int k = 0; k < stn(i); ++k) {
+                const int j = stid(5 * i + k);
+                const double u = qx(j) / h(j), v = qy(j) / h(j);
+                ux += stgx(5 * i + k) * u;
+                uy += stgy(5 * i + k) * u;
+                vx += stgx(5 * i + k) * v;
+                vy += stgy(5 * i + k) * v;
+            }
+            const double strain = std::sqrt(2 * ux * ux + 2 * vy * vy + (uy + vx) * (uy + vx));
+            const double vorticity = std::fabs(vx - uy);
+            if (depth_coefficient > 0) {
+                const double a = depth_coefficient * h(i), b = kappa * walld(i);
+                const double l = (b < a) ? b : a; // squared as a product, as the CPU solver does
+                visc(i) = background + l * l * vorticity;
+            } else {
+                visc(i) = background + cs * cs * area(i) * strain;
+            }
+        });
+
+    // Face stress and its contribution to the step bound, one face each.
+    auto nxv = d_nx_, nyv = d_ny_, xi = d_xi_;
+    auto etx = d_ph_etx_, ety = d_ph_ety_, ebx = d_ph_ebx_, eby = d_ph_eby_;
+    auto fid = d_ph_fid_, fn = d_ph_fn_;
+    auto fgx = d_ph_fgx_, fgy = d_ph_fgy_, fwi = d_ph_fwi_, fbx = d_ph_fbx_, fby = d_ph_fby_;
+    const int width = ph_face_width_;
+    Kokkos::parallel_for(
+        "ph_face_stress", Kokkos::RangePolicy<ExecSpace>(0, ne), KOKKOS_LAMBDA(int e) {
+            etx(e) = ety(e) = ebx(e) = eby(e) = 0;
+            if (!conn(e))
+                return;
+            const int i = cLv(e), j = cRv(e);
+            const double nx = nxv(e), ny = nyv(e);
+            const double wi = fwi(e), wj = 1 - wi;
+            double ux = 0, uy = 0, vx = 0, vy = 0;
             const double nu = wi * visc(i) + wj * visc(j);
             const double low = (eta(j) < eta(i)) ? eta(j) : eta(i);
             const double bi = eta(i) - h(i), bj = eta(j) - h(j);
             const double span = low - ((bi < bj) ? bj : bi);
             const double wet = (0. < span) ? span : 0.;
             const double weight = xi(e) * wet * nu * conv(e);
-            for (int k = 0; k < count; ++k) {
-                const int id = ids[k];
-                const double delta = (id == j ? 1. : 0.) - (id == i ? 1. : 0.);
-                const double correction = (delta - gx[k] * dx - gy[k] * dy) / dn;
-                gx[k] += nx * correction;
-                gy[k] += ny * correction;
-                ux += gx[k] * qx(id) / h(id);
-                uy += gy[k] * qx(id) / h(id);
-                vx += gx[k] * qy(id) / h(id);
-                vy += gy[k] * qy(id) / h(id);
-                bx += std::fabs(2 * nx * gx[k] + ny * gy[k]) + std::fabs(ny * gx[k]);
-                by += std::fabs(nx * gy[k]) + std::fabs(nx * gx[k] + 2 * ny * gy[k]);
+            for (int k = 0; k < fn(e); ++k) {
+                const int id = fid(width * e + k);
+                const double gx = fgx(width * e + k), gy = fgy(width * e + k);
+                ux += gx * qx(id) / h(id);
+                uy += gy * qx(id) / h(id);
+                vx += gx * qy(id) / h(id);
+                vy += gy * qy(id) / h(id);
             }
             etx(e) = weight * (2 * ux * nx + (uy + vx) * ny);
             ety(e) = weight * (2 * vy * ny + (uy + vx) * nx);
-            ebx(e) = weight * bx;
-            eby(e) = weight * by;
-        },
-        Kokkos::Max<int>(bad));
-    if (bad > 0)
-        throw std::runtime_error("Invalid mixing face geometry.");
+            ebx(e) = weight * fbx(e);
+            eby(e) = weight * fby(e);
+        });
 
     // Each cell gathers its faces in ascending face order, the order in which
     // the CPU's face loop adds to it.
@@ -4152,15 +4222,30 @@ double ExplicitKokkosSurfaceSolver::physicsEvaluate(const DView& qx, const DView
             }
             rx(c) = sx;
             ry(c) = sy;
-            const double b = (bx < by) ? by : bx;
+            double b = (bx < by) ? by : bx;
+            // A viscosity that is not finite stops the step here, with the bound.
+            if (!Kokkos::isfinite(visc(c)))
+                b = std::numeric_limits<double>::infinity();
             if (mx < b)
                 mx = b;
         },
         Kokkos::Max<double>(rate));
     if (rate < 0)
         rate = 0;
-    if (!std::isfinite(rate))
+    if (!std::isfinite(rate)) {
+        // Which of the two it was is asked only here, off the path of a sound step.
+        int bad = 0;
+        Kokkos::parallel_reduce(
+            "ph_viscosity_check", Kokkos::RangePolicy<ExecSpace>(0, nt),
+            KOKKOS_LAMBDA(int i, int& flag) {
+                if (!Kokkos::isfinite(visc(i)))
+                    flag = 1;
+            },
+            Kokkos::Max<int>(bad));
+        if (bad > 0)
+            throw std::runtime_error("Nonfinite Smagorinsky viscosity.");
         throw std::runtime_error("Nonfinite mixing timestep bound.");
+    }
     ph_last_limit_ = rate > 0 ? .4 / rate : std::numeric_limits<double>::infinity();
     return ph_last_limit_;
 }

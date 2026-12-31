@@ -363,6 +363,13 @@ private:
     DView::HostMirror ph_energy_host_; ///< the blocks' energies on the host
     DView d_ph_etx_, d_ph_ety_, d_ph_ebx_, d_ph_eby_, d_ph_stgx_, d_ph_stgy_;
     IView d_ph_conn_, d_ph_stid_, d_ph_stn_, d_ph_single_, d_ph_sedge_;
+    // The wet cells, and each connected face's gradient weights on the cells of its two stencils
+    // (ph_face_width_ entries a face). With the stencils they hold from one evaluation to the
+    // next while the wet and connected pattern is the same (#475).
+    IView d_ph_wet_, d_ph_fid_, d_ph_fn_;
+    DView d_ph_fgx_, d_ph_fgy_, d_ph_fwi_, d_ph_fbx_, d_ph_fby_;
+    int ph_face_width_ = 0;
+    bool ph_pattern_valid_ = false; ///< the stencils and face weights fit d_ph_wet_, d_ph_conn_
     IView d_wd_slot_, d_wd_group_;
     DView d_wd_cw_, d_wd_removed_;
     DView d_dw_slope_; ///< largest face |Δη|/Δx per cell (DIFFUSIVE_WAVE step bound)
@@ -909,6 +916,10 @@ public:
      */
     double physicsEvaluate(const DView& qx, const DView& qy, const DView& rx, const DView& ry,
                            double cs, double background, double depth_coefficient);
+    /// Build the cells' gradient stencils and the faces' gradient weights for the pattern in
+    /// d_ph_wet_ and d_ph_conn_ (MomentumPhysics2D::buildStencils); throws on a face whose normal
+    /// does not point from its left cell to its right.
+    void physicsBuildStencils();
     /// Heun sub-steps of turbulent mixing over @p seconds (MomentumPhysics2D::advance).
     void physicsAdvance(double cs, double seconds, double background, double depth_coefficient,
                         bool prepared);

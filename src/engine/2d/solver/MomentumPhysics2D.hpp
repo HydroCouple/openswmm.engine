@@ -95,8 +95,19 @@ private:
         std::array<double, 5> gx{}, gy{};
         int count = 0;
     };
+    /// Build stencils_ and the faces' gradient weights for the pattern in wet_ and connected_.
+    void buildStencils(const MeshData& m, const InertialEdges& edges);
+
+    // Kept from one evaluation to the next while the mesh and the wet and connected pattern are
+    // the same (#475). The cache is tied to the mesh's and the face table's storage: a solver
+    // that is given another mesh starts from a new object (ExplicitInertialSolver::initialize).
     std::vector<Stencil> stencils_;
-    std::vector<uint8_t> connected_;
+    std::vector<uint8_t> wet_, connected_, wet_new_, connected_new_;
+    std::vector<int> face_ptr_, face_id_;             ///< per connected face: the cells it reads
+    std::vector<double> face_gx_, face_gy_;           ///< and their gradient weights, 1/m
+    std::vector<double> face_wi_, face_bx_, face_by_; ///< left weight; absolute row sums, 1/m
+    const double* stencil_geometry_ = nullptr;        ///< m.tri_cx.data() the cache was built for
+    const int* stencil_topology_ = nullptr;           ///< edges.cL.data() the cache was built for
     std::vector<double> bound_x_, bound_y_, rx_, ry_, sx_, sy_, tx_, ty_;
     double start_bound_ = 0;   ///< prepare()'s step bound
     bool start_valid_ = false; ///< rx_, ry_ still hold prepare()'s evaluation

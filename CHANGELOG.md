@@ -85,6 +85,16 @@ retroactive.
   Metal, WebGPU). The manual's limitation on rough blocks is replaced by a note on the roughness
   of a face between a smooth and a rough cell.
 
+- **Eddy-viscosity mixing keeps its gradient stencils while the wet area is the same (#475).**
+  Under `TURBULENCE_MODEL SMAGORINSKY` or `MIXING_LENGTH` the viscosity is evaluated four times a
+  step, and each evaluation rebuilt every cell's least-squares stencil and every face's gradient
+  weights. Those depend on the mesh and on which cells and faces are wet, not on the flow; they
+  are now rebuilt only when a cell wets or dries. Results are the same bit for bit on the CPU and
+  the Kokkos solvers. On a 3,000-cell channel the cost of mixing fell from 3.5 s to 1.2 s on the
+  CPU solver and from 3.6 s to 1.3 s on Kokkos OpenMP (one thread); on a valley that floods and
+  drains it fell by half. On a device an evaluation now waits for the device twice where it
+  waited four times; the gain on CUDA has not been measured.
+
 - **Open edges of a 2D mesh keep still water still under `FULL_SWE`.** The cells along a
   `SPECIFIED_STAGE`, `TS_STAGE`, `SPECIFIED_FLOW`, `TS_FLOW`, `NORMAL_FLOW` or `RATING_CURVE` edge
   now balance the edge together with their other sides, at the state their step began with. Before,

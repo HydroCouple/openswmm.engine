@@ -28,32 +28,11 @@ void MomentumPhysics2D::rotate(std::vector<double>& qx, std::vector<double>& qy,
     }
 }
 
-double MomentumPhysics2D::evaluate(const MeshData& m, const InertialEdges& edges,
-                                   const std::vector<double>& h, const std::vector<double>& eta,
-                                   const std::vector<double>& qx, const std::vector<double>& qy,
-                                   double dry, double cs, std::vector<double>& rx,
-                                   std::vector<double>& ry, double fixed_viscosity,
-                                   double background, double depth_coefficient) {
+void MomentumPhysics2D::buildStencils(const MeshData& m, const InertialEdges& edges) {
     const int n = m.n_cells();
-    rx.assign(n, 0);
-    ry.assign(n, 0);
-    viscosity.assign(n, 0);
-    strain.assign(n, 0);
-    vorticity.assign(n, 0);
-    if (depth_coefficient > 0 && static_cast<int>(wall_distance.size()) != n)
-        computeWallDistance(m);
-    bound_x_.assign(n, 0);
-    bound_y_.assign(n, 0);
     stencils_.assign(n, Stencil{});
-    connected_.assign(edges.ne, 0);
-    for (int e = 0; e < edges.ne; ++e) {
-        const int i = edges.cL[e], j = edges.cR[e];
-        const double sill = std::max(eta[i] - h[i], eta[j] - h[j]);
-        connected_[e] = edges.conveyance[e] > 0 && h[i] > dry && h[j] > dry &&
-                        std::min(eta[i], eta[j]) - sill > dry;
-    }
     for (int i = 0; i < n; ++i) {
-        if (h[i] <= dry)
+        if (!wet_[i])
             continue;
         auto& st = stencils_[i];
         st.ids[0] = i;
@@ -79,7 +58,6 @@ double MomentumPhysics2D::evaluate(const MeshData& m, const InertialEdges& edges
             st.count = 1;
             continue;
         }
-        double ux = 0, uy = 0, vx = 0, vy = 0;
         for (int k = 1; k < st.count; ++k) {
             const double x = st.gx[k], y = st.gy[k];
             st.gx[k] = (yy * x - xy * y) / det;
@@ -87,30 +65,12 @@ double MomentumPhysics2D::evaluate(const MeshData& m, const InertialEdges& edges
             st.gx[0] -= st.gx[k];
             st.gy[0] -= st.gy[k];
         }
-        for (int k = 0; k < st.count; ++k) {
-            const int j = st.ids[k];
-            const double u = qx[j] / h[j], v = qy[j] / h[j];
-            ux += st.gx[k] * u;
-            uy += st.gy[k] * u;
-            vx += st.gx[k] * v;
-            vy += st.gy[k] * v;
-        }
-        strain[i] = std::sqrt(2 * ux * ux + 2 * vy * vy + (uy + vx) * (uy + vx));
-        vorticity[i] = std::abs(vx - uy);
-        viscosity[i] = fixed_viscosity >= 0 ? fixed_viscosity
-                       : depth_coefficient > 0
-                           ? background + square(std::min(depth_coefficient * h[i],
-                                                          kappa * wall_distance[i])) *
-                                              vorticity[i]
-                           : background + cs * cs * m.tri_area[i] * strain[i];
-        if (!std::isfinite(viscosity[i]))
-            throw std::runtime_error("Nonfinite Smagorinsky viscosity.");
     }
     // A corner with one wet neighbor cannot determine a transverse
     // gradient. Extend a connected neighbor's complete stencil; this
     // preserves rigid rotation and linear patch tests at such corners.
     for (int i = 0; i < n; ++i) {
-        if (h[i] <= dry || stencils_[i].count != 1)
+        if (!wet_[i] || stencils_[i].count != 1)
             continue;
         for (int p = edges.cell_ptr[i]; p < edges.cell_ptr[i + 1]; ++p) {
             const int e = edges.cell_edge[p];
@@ -122,26 +82,18 @@ double MomentumPhysics2D::evaluate(const MeshData& m, const InertialEdges& edges
                 break;
             }
         }
-        const auto& st = stencils_[i];
-        double ux = 0, uy = 0, vx = 0, vy = 0;
-        for (int k = 0; k < st.count; ++k) {
-            const int j = st.ids[k];
-            const double u = qx[j] / h[j], v = qy[j] / h[j];
-            ux += st.gx[k] * u;
-            uy += st.gy[k] * u;
-            vx += st.gx[k] * v;
-            vy += st.gy[k] * v;
-        }
-        strain[i] = std::sqrt(2 * ux * ux + 2 * vy * vy + (uy + vx) * (uy + vx));
-        vorticity[i] = std::abs(vx - uy);
-        viscosity[i] = fixed_viscosity >= 0 ? fixed_viscosity
-                       : depth_coefficient > 0
-                           ? background + square(std::min(depth_coefficient * h[i],
-                                                          kappa * wall_distance[i])) *
-                                              vorticity[i]
-                           : background + cs * cs * m.tri_area[i] * strain[i];
     }
+    // Each connected face's velocity gradient as weights on the cells of its two stencils, with
+    // the correction that makes the normal derivative the centroid-to-centroid difference.
+    face_ptr_.assign(edges.ne + 1, 0);
+    face_id_.clear();
+    face_gx_.clear();
+    face_gy_.clear();
+    face_wi_.assign(edges.ne, 0);
+    face_bx_.assign(edges.ne, 0);
+    face_by_.assign(edges.ne, 0);
     for (int e = 0; e < edges.ne; ++e) {
+        face_ptr_[e + 1] = face_ptr_[e];
         if (!connected_[e])
             continue;
         const int i = edges.cL[e], j = edges.cR[e];
@@ -176,24 +128,108 @@ double MomentumPhysics2D::evaluate(const MeshData& m, const InertialEdges& edges
         }
         add(i, 0, 0);
         add(j, 0, 0);
-        double ux = 0, uy = 0, vx = 0, vy = 0, bx = 0, by = 0;
-        const double nu =
-            fixed_viscosity >= 0 ? fixed_viscosity : wi * viscosity[i] + wj * viscosity[j];
-        const double wet =
-            std::max(0., std::min(eta[i], eta[j]) - std::max(eta[i] - h[i], eta[j] - h[j]));
-        const double weight = edges.xi[e] * wet * nu * edges.conveyance[e];
+        double bx = 0, by = 0;
         for (int k = 0; k < count; ++k) {
             const int id = ids[k];
             const double delta = (id == j ? 1. : 0.) - (id == i ? 1. : 0.);
             const double correction = (delta - gx[k] * dx - gy[k] * dy) / dn;
             gx[k] += nx * correction;
             gy[k] += ny * correction;
-            ux += gx[k] * qx[id] / h[id];
-            uy += gy[k] * qx[id] / h[id];
-            vx += gx[k] * qy[id] / h[id];
-            vy += gy[k] * qy[id] / h[id];
             bx += std::abs(2 * nx * gx[k] + ny * gy[k]) + std::abs(ny * gx[k]);
             by += std::abs(nx * gy[k]) + std::abs(nx * gx[k] + 2 * ny * gy[k]);
+            face_id_.push_back(id);
+            face_gx_.push_back(gx[k]);
+            face_gy_.push_back(gy[k]);
+        }
+        face_ptr_[e + 1] += count;
+        face_wi_[e] = wi;
+        face_bx_[e] = bx;
+        face_by_[e] = by;
+    }
+}
+
+double MomentumPhysics2D::evaluate(const MeshData& m, const InertialEdges& edges,
+                                   const std::vector<double>& h, const std::vector<double>& eta,
+                                   const std::vector<double>& qx, const std::vector<double>& qy,
+                                   double dry, double cs, std::vector<double>& rx,
+                                   std::vector<double>& ry, double fixed_viscosity,
+                                   double background, double depth_coefficient) {
+    const int n = m.n_cells();
+    rx.assign(n, 0);
+    ry.assign(n, 0);
+    viscosity.assign(n, 0);
+    strain.assign(n, 0);
+    vorticity.assign(n, 0);
+    if (depth_coefficient > 0 && static_cast<int>(wall_distance.size()) != n)
+        computeWallDistance(m);
+    bound_x_.assign(n, 0);
+    bound_y_.assign(n, 0);
+    // The gradient stencils and the faces' gradient weights depend on the mesh and on which
+    // cells and faces are wet and connected, not on the depth or the momentum. Four evaluations
+    // a step rebuilt them (#475); they are now rebuilt when that pattern changes.
+    wet_new_.resize(n);
+    connected_new_.resize(edges.ne);
+    for (int i = 0; i < n; ++i)
+        wet_new_[i] = !(h[i] <= dry);
+    for (int e = 0; e < edges.ne; ++e) {
+        const int i = edges.cL[e], j = edges.cR[e];
+        const double sill = std::max(eta[i] - h[i], eta[j] - h[j]);
+        connected_new_[e] = edges.conveyance[e] > 0 && h[i] > dry && h[j] > dry &&
+                            std::min(eta[i], eta[j]) - sill > dry;
+    }
+    const double* const geometry = m.tri_cx.data();
+    const int* const topology = edges.cL.data();
+    if (geometry != stencil_geometry_ || topology != stencil_topology_ || wet_new_ != wet_ ||
+        connected_new_ != connected_) {
+        stencil_geometry_ = nullptr; // a throw below leaves no half-built cache in use
+        wet_.swap(wet_new_);
+        connected_.swap(connected_new_);
+        buildStencils(m, edges);
+        stencil_geometry_ = geometry;
+        stencil_topology_ = topology;
+    }
+    for (int i = 0; i < n; ++i) {
+        if (!wet_[i])
+            continue;
+        const auto& st = stencils_[i];
+        double ux = 0, uy = 0, vx = 0, vy = 0;
+        for (int k = 0; k < st.count; ++k) {
+            const int j = st.ids[k];
+            const double u = qx[j] / h[j], v = qy[j] / h[j];
+            ux += st.gx[k] * u;
+            uy += st.gy[k] * u;
+            vx += st.gx[k] * v;
+            vy += st.gy[k] * v;
+        }
+        strain[i] = std::sqrt(2 * ux * ux + 2 * vy * vy + (uy + vx) * (uy + vx));
+        vorticity[i] = std::abs(vx - uy);
+        viscosity[i] = fixed_viscosity >= 0 ? fixed_viscosity
+                       : depth_coefficient > 0
+                           ? background + square(std::min(depth_coefficient * h[i],
+                                                          kappa * wall_distance[i])) *
+                                              vorticity[i]
+                           : background + cs * cs * m.tri_area[i] * strain[i];
+        if (!std::isfinite(viscosity[i]))
+            throw std::runtime_error("Nonfinite Smagorinsky viscosity.");
+    }
+    for (int e = 0; e < edges.ne; ++e) {
+        if (!connected_[e])
+            continue;
+        const int i = edges.cL[e], j = edges.cR[e];
+        const double nx = edges.nx[e], ny = edges.ny[e];
+        const double wi = face_wi_[e], wj = 1 - wi;
+        double ux = 0, uy = 0, vx = 0, vy = 0;
+        const double nu =
+            fixed_viscosity >= 0 ? fixed_viscosity : wi * viscosity[i] + wj * viscosity[j];
+        const double wet =
+            std::max(0., std::min(eta[i], eta[j]) - std::max(eta[i] - h[i], eta[j] - h[j]));
+        const double weight = edges.xi[e] * wet * nu * edges.conveyance[e];
+        for (int p = face_ptr_[e]; p < face_ptr_[e + 1]; ++p) {
+            const int id = face_id_[p];
+            ux += face_gx_[p] * qx[id] / h[id];
+            uy += face_gy_[p] * qx[id] / h[id];
+            vx += face_gx_[p] * qy[id] / h[id];
+            vy += face_gy_[p] * qy[id] / h[id];
         }
         const double tx = weight * (2 * ux * nx + (uy + vx) * ny);
         const double ty = weight * (2 * vy * ny + (uy + vx) * nx);
@@ -203,8 +239,8 @@ double MomentumPhysics2D::evaluate(const MeshData& m, const InertialEdges& edges
         ry[j] -= ty / m.tri_area[j];
         for (int cell : {i, j}) {
             const double mass = m.tri_area[cell] * h[cell];
-            bound_x_[cell] += weight * bx / mass;
-            bound_y_[cell] += weight * by / mass;
+            bound_x_[cell] += weight * face_bx_[e] / mass;
+            bound_y_[cell] += weight * face_by_[e] / mass;
         }
     }
     double rate = 0;
