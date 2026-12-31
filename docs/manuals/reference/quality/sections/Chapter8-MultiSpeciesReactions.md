@@ -277,7 +277,10 @@ expression that reads a variable its scope does not have is refused by name
 rather than left to read zero.
 
 `US` and `FF` are totals from Manning's law: they carry everything the
-conduit's roughness coefficient stands for. A closure that needs the shear on
+conduit's roughness coefficient stands for. Under the finite-volume solver
+with `FV_FRICTION DARCY_WEISBACH` (Hydraulics §8.5.4) a conduit's `US` and `FF`
+come from that law instead, with the roughness length derived from the same
+coefficient. A closure that needs the shear on
 the grains of a bed alone can build it from `RH`, `RE` and `U` with a roughness
 length of its own, as the `sediment_grain_shear` example deck does:
 

@@ -886,6 +886,51 @@ choosing Darcy–Weisbach when the section's roughness parameter is a
 small length (a roughness height) and Hazen–Williams when it is of
 order 100 (a C-factor), exactly as the dynamic wave solver chooses.
 
+#### Darcy–Weisbach friction (`FV_FRICTION DARCY_WEISBACH`)
+
+Manning's law fixes how friction varies with depth: its friction factor
+is \f$f = 8g\left( n/\phi \right)^{2}/R^{1/3}\f$ whatever the Reynolds
+number. `FV_FRICTION DARCY_WEISBACH` replaces it, for every conduit that
+is not a `FORCE_MAIN`, at every depth, with the friction slope
+
+| | | | |
+|---|---|---|---|
+| \f[S_{f} = \frac{f\,v\left\lvert v \right\rvert}{8\,g\,R},\qquad f = \max\left\{ \frac{0.25}{\left\lbrack \log_{10}\left( \dfrac{k_{s}}{14.8\,R} + \dfrac{5.74}{\mathrm{Re}^{0.9}} \right) \right\rbrack^{2}},\ \frac{64}{\mathrm{Re}} \right\},\qquad \mathrm{Re} = \frac{4R\left\lvert v \right\rvert}{\nu}\f] | | (8-37) | |
+
+integrated in the form (8-24). The turbulent branch is the Swamee–Jain
+form of the Colebrook–White equation with \f$4R\f$ as the diameter; it
+is evaluated at \f$\mathrm{Re} \geq 4000\f$, and the laminar
+\f$64/\mathrm{Re}\f$ takes over where it is larger, so \f$f\f$ is
+continuous and falls monotonically with the Reynolds number. The
+relative roughness \f$k_{s}/(14.8R)\f$ is capped at 0.2 (\f$f\f$ about
+0.5): the law assumes water much deeper than the roughness, and the cap
+keeps a film over a rough wall finite. \f$\nu\f$ is the engine's fixed
+kinematic viscosity, \f$1.1 \times 10^{-5}\f$ ft²/s.
+
+The roughness length \f$k_{s}\f$ is not an input. It is derived once per
+conduit from the conduit's Manning \f$n\f$ as the length that gives the
+Manning friction factor in fully rough flow at the section's full
+depth, where the hydraulic radius is \f$R_{full}\f$:
+
+| | | | |
+|---|---|---|---|
+| \f[k_{s} = 14.8\,R_{full}\,10^{-1/\left( 2\sqrt{f_{full}} \right)},\qquad f_{full} = \frac{8\,g\left( n/\phi \right)^{2}}{R_{full}^{1/3}}\f] | | (8-38) | |
+
+so an existing model switches with one option line and the two laws
+agree for a conduit running full at high Reynolds number. They differ
+part full, where Manning's \f$R^{-1/3}\f$ and the logarithm disagree, and
+at low Reynolds number, where the smooth-wall term raises \f$f\f$.
+\f$n = 0.013\f$ in a 1 m by 1 m open rectangular channel gives
+\f$k_{s} = 1.2\f$ mm; at 0.5 m³/s on a 0.2 % slope that channel then runs
+at 0.396 m against Manning's 0.399 m.
+The default, `MANNING`, leaves the arithmetic of (8-13)
+untouched and results bit-identical. The option applies to the explicit
+march, its device backend and the implicit pressurized head update
+(§8.4.4). Kinematic wave, steady flow, the dynamic wave solver and the
+2D mesh keep Manning's law. Reaction expressions read the friction
+factor `FF` and shear velocity `US` of the selected law (Quality §8).
+Tests: `tests/unit/engine/test_fv_friction_law.cpp`.
+
 Conduit entrance and exit loss coefficients are applied to the end cell
 of each conduit — the entrance coefficient where the cell's boundary
 face has its node upstream, the exit coefficient where downstream —
@@ -973,7 +1018,9 @@ property either.
 **Implementation.** @ref openswmm::fv::kernels::frictionUpdate,
 @ref openswmm::fv::kernels::localLossUpdate and
 @ref openswmm::fv::kernels::positivityScale in
-`src/engine/hydraulics/fv/FvKernels.hpp`; the force-main branch is
+`src/engine/hydraulics/fv/FvKernels.hpp`, with
+`frictionFactorDW`, `frictionGammaDW` and `roughnessLengthOfManning`
+beside them for `FV_FRICTION`; the force-main branch is
 `openswmm::fv::ExplicitFvSolver::frictionFor`, which evaluates
 `hydkernels::fricSlopeDW` / `hydkernels::fricSlopeHW` from
 `src/engine/hydraulics/HydClosureKernels.hpp`; the outflow scan is
@@ -2049,6 +2096,7 @@ file.
 | `FV_RIEMANN` | `HLLC` | Species flux: `HLLC` resolves the contact wave, `HLL` averages it. No effect on hydraulics. |
 | `FV_ORDER` | 1 | 1 or 2. Second order is MUSCL on \f$(\eta, v)\f$ with the guard of §8.5.6. |
 | `FV_LIMITER` | `MINMOD` | `MINMOD`, `VANLEER` or `SUPERBEE`, with `FV_ORDER 2`. |
+| `FV_FRICTION` | `MANNING` | `MANNING` or `DARCY_WEISBACH` (§8.5.4): the friction law of conduits other than force mains. |
 | `FV_SCALAR_SCHEME` | `MUSCL` | `UPWIND`, `MUSCL` or `QUICKEST_ULTIMATE`. |
 | `FV_TIME_INTEGRATION` | `EULER` | `EULER` or `RK2` (Heun, SSP). `RK2` disables local time stepping. |
 | `FV_SLOT_CELERITY` | 100 ft/s (30.48 m/s) | Pressurized wave celerity in project length units per second (absent or 0 selects the default, the same physical speed in either unit system); sets the slot width via (8-5) and doubles as the TPA acoustic celerity \f$a\f$ under `FV_PRESSURE_CLOSURE TPA` (§8.4.5) — the same physical dial either way. Slot storage share scales as 1/c²; values below the cap-implied celerity (≈ 22.5·√D ft/s for a circular pipe) are inert — WARNING 108 reports the override. Slot storage is itemized by the §8.7.1 diagnostics. With `FV_PRESSURIZED_IMPLICIT YES` the celerity leaves the time-step law entirely (§8.4.4) and becomes a pure accuracy dial. |

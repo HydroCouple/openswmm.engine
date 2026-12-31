@@ -1225,6 +1225,7 @@ const char* const kStandardOptionKeys[] = {
     "FV_RIEMANN",
     "FV_ORDER",
     "FV_LIMITER",
+    "FV_FRICTION",
     "FV_SCALAR_SCHEME",
     "FV_TIME_INTEGRATION",
     "FV_SLOT_CELERITY",
@@ -1617,6 +1618,9 @@ SWMM_ENGINE_API int swmm_options_get(SWMM_Engine engine, const char* key, char* 
             val = "MINMOD";
             break;
         }
+    } else if (k == "FV_FRICTION") {
+        val = opt.fv.friction == openswmm::fv::Friction::DARCY_WEISBACH ? "DARCY_WEISBACH"
+                                                                        : "MANNING";
     } else if (k == "FV_SCALAR_SCHEME") {
         switch (opt.fv.scalar_scheme) {
         case openswmm::fv::ScalarScheme::UPWIND:
@@ -2345,6 +2349,14 @@ SWMM_ENGINE_API int swmm_options_set(SWMM_Engine engine, const char* key, const 
                 opt.fv.limiter = openswmm::fv::Limiter::VANLEER;
             else if (vu == "SUPERBEE")
                 opt.fv.limiter = openswmm::fv::Limiter::SUPERBEE;
+            else
+                return SWMM_ERR_BADPARAM;
+        } else if (k == "FV_FRICTION") {
+            const std::string vu = upper_copy(v);
+            if (vu == "MANNING")
+                opt.fv.friction = openswmm::fv::Friction::MANNING;
+            else if (vu == "DARCY_WEISBACH")
+                opt.fv.friction = openswmm::fv::Friction::DARCY_WEISBACH;
             else
                 return SWMM_ERR_BADPARAM;
         } else if (k == "FV_SCALAR_SCHEME") {

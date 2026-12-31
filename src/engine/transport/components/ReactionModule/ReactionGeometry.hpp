@@ -14,6 +14,7 @@
 #include "../../../core/SimulationContext.hpp"
 #include "../../../hydraulics/Link.hpp"
 #include "../../../hydraulics/XSectBatch.hpp"
+#include "../../../hydraulics/fv/FvKernels.hpp"
 #include "../../../core/Constants.hpp"
 #include "../../../data/ReactionTokens.hpp"
 #include <algorithm>
@@ -228,6 +229,17 @@ inline void reactionHydraulics(const SimulationContext& c, bool link_element, in
             const double radius = xsect::getRofY(xs, y);
             reactionFrictionVars(q / (area * std::max(1, conduits.barrels[r])), radius,
                                  conduits.roughness[r], hydvar);
+            // FV_FRICTION DARCY_WEISBACH: FF and US follow the law the flow solver applies.
+            if (c.options.routing_model == RoutingModel::FV &&
+                c.options.fv.friction == fv::Friction::DARCY_WEISBACH &&
+                xs.type != static_cast<int>(XSectShape::FORCE_MAIN) && radius > 0) {
+                const double u = hydvar[int(RxHydVar::U)];
+                const double ff = fv::kernels::frictionFactorDW(
+                    u, radius,
+                    fv::kernels::roughnessLengthOfManning(conduits.rough_factor[r], xs.r_full));
+                hydvar[int(RxHydVar::FF)] = ff;
+                hydvar[int(RxHydVar::US)] = u * std::sqrt(ff / 8.);
+            }
             hydvar[int(RxHydVar::RH)] = std::max(radius, 0.) * ucf::UCF(ucf::LENGTH, c.options);
         }
     }

@@ -324,7 +324,7 @@ private:
     DevView<double> face_zb_, face_a_rim_;
     DevView<std::int8_t> face_dir_l_, face_dir_r_;
     DevView<int> conduit_section_;
-    DevView<double> conduit_roughness_, conduit_rough_factor_, conduit_loss_inlet_,
+    DevView<double> conduit_roughness_, conduit_rough_factor_, conduit_ks_, conduit_loss_inlet_,
         conduit_loss_outlet_, conduit_slope_;
     DevView<hydkernels::CulvertCurve> conduit_culvert_curve_;
     DevView<std::uint8_t> conduit_culvert_mitered_;
@@ -412,6 +412,8 @@ void KokkosNetworkMarcher::bind(const FvDeviceMesh& mesh) {
     conduit_section_ = upload("fv_conduit_section", h.conduit_section, n_conduits_);
     conduit_roughness_ = upload("fv_conduit_roughness", h.conduit_roughness, n_conduits_);
     conduit_rough_factor_ = upload("fv_conduit_rough_factor", h.conduit_rough_factor, n_conduits_);
+    if (h.conduit_ks)
+        conduit_ks_ = upload("fv_conduit_ks", h.conduit_ks, n_conduits_);
     conduit_loss_inlet_ = upload("fv_conduit_loss_inlet", h.conduit_loss_inlet, n_conduits_);
     conduit_loss_outlet_ = upload("fv_conduit_loss_outlet", h.conduit_loss_outlet, n_conduits_);
     conduit_slope_ = upload("fv_conduit_slope", h.conduit_slope, n_conduits_);
@@ -557,6 +559,7 @@ void KokkosNetworkMarcher::bind(const FvDeviceMesh& mesh) {
     d_.conduit_section = conduit_section_.data();
     d_.conduit_roughness = conduit_roughness_.data();
     d_.conduit_rough_factor = conduit_rough_factor_.data();
+    d_.conduit_ks = h.conduit_ks ? conduit_ks_.data() : nullptr;
     d_.conduit_loss_inlet = conduit_loss_inlet_.data();
     d_.conduit_loss_outlet = conduit_loss_outlet_.data();
     d_.conduit_slope = conduit_slope_.data();

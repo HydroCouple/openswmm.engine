@@ -584,6 +584,8 @@ add_gtest_unit(test_engine_fv_closure
     test_dw_tpa.cpp
     test_tpa_continuity.cpp
 )
+# FV_FRICTION: Darcy-Weisbach friction of ordinary conduits under the finite volume solver.
+add_gtest_unit(test_engine_fv_friction_law test_fv_friction_law.cpp)
 add_gtest_unit(test_engine_fv_pressurized_implicit test_fv_pressurized_implicit.cpp)
 add_gtest_unit(test_engine_fv_pressure_reference test_fv_pressure_reference.cpp)
 add_gtest_unit(test_engine_fv_nonlinear_pressure_storage test_fv_nonlinear_pressure_storage.cpp)

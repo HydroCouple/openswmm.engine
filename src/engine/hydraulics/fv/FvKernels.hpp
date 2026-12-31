@@ -566,6 +566,64 @@ OPENSWMM_KERNEL_FN double frictionUpdate(double q, double u, double r, double dt
 }
 
 /**
+ * @brief Darcy friction factor of free-surface or full flow from a roughness length.
+ *
+ * The Swamee-Jain form of Colebrook-White with 4R as the diameter, evaluated at a Reynolds number
+ * of at least 4000, and the laminar 64/Re where that is larger, so the factor is continuous and
+ * falls monotonically with Re. The relative roughness ks/(14.8 R) is capped at 0.2: the law
+ * assumes flow much deeper than the roughness, and the cap (f about 0.5) keeps a film of water
+ * over a rough wall finite.
+ *
+ * @param[in] absu Nonnegative conveyance speed in ft/s.
+ * @param[in] r Positive per-barrel hydraulic radius in ft.
+ * @param[in] ks Nonnegative roughness length in ft; 0 is a hydraulically smooth wall.
+ * @return Dimensionless friction factor; 0 at rest.
+ */
+OPENSWMM_KERNEL_FN double frictionFactorDW(double absu, double r, double ks) noexcept {
+    const double re = 4.0 * r * absu / constants::VISCOS;
+    if (!(re > 0.0))
+        return 0.0;
+    const double rel = ks / (14.8 * r);
+    const double lg =
+        std::log10((rel < 0.2 ? rel : 0.2) + 5.74 / std::pow(re > 4000.0 ? re : 4000.0, 0.9));
+    const double turbulent = 0.25 / (lg * lg), laminar = 64.0 / re;
+    return turbulent > laminar ? turbulent : laminar;
+}
+
+/**
+ * @brief Damping rate of the Darcy-Weisbach friction sink, g Sf / |u|.
+ *
+ * @param[in] absu Nonnegative conveyance speed in ft/s.
+ * @param[in] r Per-barrel hydraulic radius in ft; <=0 gives 0.
+ * @param[in] ks Roughness length in ft.
+ * @return f |u| / (8 R) in 1/s.
+ */
+OPENSWMM_KERNEL_FN double frictionGammaDW(double absu, double r, double ks) noexcept {
+    if (r <= 0.0)
+        return 0.0;
+    return frictionFactorDW(absu, r, ks) * absu / (8.0 * r);
+}
+
+/**
+ * @brief Roughness length that gives a conduit's Manning friction factor in fully rough flow.
+ *
+ * Manning's factor at hydraulic radius R is f = 8 rough_factor / R^(1/3); the fully rough
+ * Colebrook-White factor is 1/sqrt(f) = -2 log10(ks / (14.8 R)). Equating them at the section's
+ * full depth gives the length returned, so the two laws agree for a pipe running full at high
+ * Reynolds number and differ part full, at low flow and in the smooth-wall range.
+ *
+ * @param[in] rough_factor Native Manning g*(n/1.486)^2; <=0 gives 0.
+ * @param[in] r_full Hydraulic radius at full depth in ft; <=0 gives 0.
+ * @return Roughness length in ft.
+ */
+inline double roughnessLengthOfManning(double rough_factor, double r_full) noexcept {
+    if (!(rough_factor > 0.0) || !(r_full > 0.0))
+        return 0.0;
+    const double f = 8.0 * rough_factor / std::cbrt(r_full);
+    return 14.8 * r_full * std::pow(10.0, -0.5 / std::sqrt(f));
+}
+
+/**
  * @brief Apply a semi-implicit entrance/exit momentum loss over an end cell.
  *
  * @param[in] q Candidate aggregate discharge in ft3/s.

@@ -64,6 +64,12 @@ enum class Limiter : int {
     SUPERBEE = 2 ///< sharpest; can artificially steepen smooth profiles
 };
 
+/// Friction law of an ordinary conduit. A FORCE_MAIN keeps its own law either way.
+enum class Friction : int {
+    MANNING = 0,       ///< Manning's n (default)
+    DARCY_WEISBACH = 1 ///< Colebrook-White friction factor from a roughness length derived from n
+};
+
 /// Reconstruction used for the advected scalar field.
 enum class ScalarScheme : int {
     UPWIND = 0,           ///< 1st-order upwind — monotone, diffusive
@@ -176,6 +182,10 @@ struct FvOptions {
     RiemannSolver riemann = RiemannSolver::HLLC;
     int order = 1; ///< 1 | 2 (MUSCL-Hancock)
     Limiter limiter = Limiter::MINMOD;
+    /// Friction law of ordinary conduits ([OPTIONS] FV_FRICTION). Under DARCY_WEISBACH each
+    /// conduit's roughness length is the one that gives its Manning friction factor in fully
+    /// rough flow at the section's full depth (NetworkMeshData::conduit_ks).
+    Friction friction = Friction::MANNING;
     ScalarScheme scalar_scheme = ScalarScheme::MUSCL;
     TimeIntegration time_integration = TimeIntegration::EULER;
 

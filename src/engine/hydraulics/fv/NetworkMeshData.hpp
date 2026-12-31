@@ -301,6 +301,9 @@ struct NetworkMeshData {
     // differs between conduits sharing one section block (plan Phase 1f).
     std::vector<double> conduit_roughness;    ///< Manning n
     std::vector<double> conduit_rough_factor; ///< g·(n/PHI)² — friction denominator factor
+    /// Roughness length (ft) under FV_FRICTION DARCY_WEISBACH; 0 keeps Manning (the default, and
+    /// every FORCE_MAIN, which has its own law). Empty, as on a hand-built mesh, is all zeros.
+    std::vector<double> conduit_ks;
     std::vector<double> conduit_loss_inlet;   ///< entrance loss coefficient K
     std::vector<double> conduit_loss_outlet;  ///< exit loss coefficient K
     std::vector<double> conduit_slope;        ///< bed slope the HEC-5 equations need
@@ -509,6 +512,7 @@ struct NetworkMeshData {
         conduit_section.clear();
         conduit_roughness.clear();
         conduit_rough_factor.clear();
+        conduit_ks.clear();
         conduit_loss_inlet.clear();
         conduit_loss_outlet.clear();
         conduit_slope.clear();

@@ -53,10 +53,12 @@ namespace {
  * @param[in] q Aggregate discharge in ft3/s.
  * @param[in] a Aggregate conserved area in ft2; conveyance area is capped at max(a_crown,kDryArea).
  * @param[in] h Friction evaluation depth in ft; flagged TPA callers supply at least y_full.
+ * @param[in] ks Roughness length in ft under FV_FRICTION DARCY_WEISBACH for an ordinary conduit;
+ *     0 keeps Manning.
  * @return Damping gamma in 1/s, or zero for dry conveyance/nonpositive radius/inactive roughness.
  */
 double frictionGamma(const FvGeometry& g, double roughness, double rough_factor, double q, double a,
-                     double h) {
+                     double h, double ks) {
     const double a_conv = std::min(a, std::max(g.a_crown, k::kDryArea));
     if (a_conv <= k::kDryArea)
         return 0.0;
@@ -72,6 +74,8 @@ double frictionGamma(const FvGeometry& g, double roughness, double rough_factor,
                                             : hydkernels::fricSlopeHW(u, r, roughness);
         return k::kGravity * sf / absu;
     }
+    if (ks > 0.0) // FV_FRICTION DARCY_WEISBACH
+        return k::frictionGammaDW(absu, r, ks);
     if (rough_factor <= 0.0)
         return 0.0;
     const double r43 = r * std::cbrt(r);
@@ -387,7 +391,8 @@ void PressurizedHeadSolver::prepare(const PressurizedView& v, double dt) {
                     : state.cell_h[uc];
             const auto ucd = static_cast<std::size_t>(mesh.cell_conduit[uc]);
             gamma += frictionGamma(g, mesh.conduit_roughness[ucd], mesh.conduit_rough_factor[ucd],
-                                   state.cell_q[uc], state.cell_a[uc], h_fric);
+                                   state.cell_q[uc], state.cell_a[uc], h_fric,
+                                   mesh.conduit_ks.empty() ? 0.0 : mesh.conduit_ks[ucd]);
             ++ngam;
         }
         if (ngam > 0)

@@ -69,6 +69,7 @@
 #include "core/SWMMEngine.hpp"
 #include "hydraulics/Link.hpp"
 #include "hydraulics/XSectBatch.hpp"
+#include "hydraulics/fv/FvKernels.hpp"
 
 namespace {
 
@@ -464,6 +465,49 @@ TEST_F(ReactionLegacyBindingTest, MsxPipeScopeFormulaTracksLinkPollutant) {
 // tank scope's D the node depth. The section values are recomputed here from
 // the circular-segment closed form, so the engine's lookup is checked too.
 // ---------------------------------------------------------------------------
+// Under the finite volume solver with FV_FRICTION DARCY_WEISBACH, FF and US are that law's, with
+// the roughness length derived from the conduit's Manning n; under the default they stay Manning's.
+TEST_F(ReactionLegacyBindingTest, FrictionVariablesFollowTheFiniteVolumeFrictionLaw) {
+    write_rxn("_r4_fvfric.rxn", "[REACTION_SPECIES]\nBULK XU MG\nBULK XUS MG\nBULK XFF MG\n"
+                                "BULK XRH MG\n"
+                                "[REACTION_PIPES]\nFORMULA XU U\nFORMULA XUS US\nFORMULA XFF FF\n"
+                                "FORMULA XRH RH\n");
+    const double n = 0.013, g = 32.2, phi = 1.486, r_full = 1.5 / 4.0;
+    const double rough_factor = g * (n / phi) * (n / phi);
+    for (const bool darcy : {false, true}) {
+        SCOPED_TRACE(darcy ? "DARCY_WEISBACH" : "MANNING");
+        const std::string inp = std::string("_r4_fvfric_") + (darcy ? "dw" : "mn") + ".inp";
+        write_deck(inp.c_str(), "org.hydrocouple.openswmm.reactions  config=\"_r4_fvfric.rxn\"",
+                   std::string("FLOW_ROUTING FV\n") +
+                       (darcy ? "FV_FRICTION DARCY_WEISBACH\n" : ""));
+        SWMM_Engine e = swmm_engine_create();
+        ASSERT_EQ(swmm_engine_open(e, inp.c_str(), (inp + ".rpt").c_str(), (inp + ".out").c_str(),
+                                   nullptr),
+                  SWMM_OK);
+        ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK);
+        ASSERT_EQ(swmm_engine_start(e, 1), SWMM_OK);
+        double elapsed = 0.0;
+        int guard = 0;
+        do {
+            ASSERT_EQ(swmm_engine_step(e, &elapsed), SWMM_OK);
+        } while (elapsed > 0.0 && ++guard < 10000);
+        const auto& x = as_cpp_engine(e).context().reactions.msx_link_conc;
+        ASSERT_GE(x.size(), 4u);
+        const double u = x[0], radius = x[3];
+        ASSERT_GT(u, 0.0);
+        ASSERT_GT(radius, 0.0);
+        const double f_manning = 8.0 * rough_factor / std::cbrt(radius);
+        const double f_darcy = openswmm::fv::kernels::frictionFactorDW(
+            u, radius, openswmm::fv::kernels::roughnessLengthOfManning(rough_factor, r_full));
+        const double ff = darcy ? f_darcy : f_manning;
+        EXPECT_NEAR(x[2], ff, 1e-9 * ff);
+        EXPECT_NEAR(x[1], u * std::sqrt(ff / 8.0), 1e-9 * x[1]);
+        EXPECT_GT(std::fabs(f_darcy - f_manning), 0.001 * f_manning);
+        swmm_engine_end(e);
+        swmm_engine_destroy(e);
+    }
+}
+
 TEST_F(ReactionLegacyBindingTest, HydraulicVariablesEqualTheConduitHydraulics) {
     // XUSG is the grain shear velocity of the closure library: the Swamee-Jain friction factor
     // for a roughness length KSG (0.001 ft) at the conduit's RH and RE, in place of Manning's.

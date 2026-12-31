@@ -460,6 +460,8 @@ void ExplicitFvSolver::bindDevice() {
     need(m.face_dir_r.size(), nf, "face_dir_r");
     need(m.conduit_roughness.size(), ncond, "conduit_roughness");
     need(m.conduit_rough_factor.size(), ncond, "conduit_rough_factor");
+    if (!m.conduit_ks.empty()) // absent on a hand-built mesh: Manning everywhere
+        need(m.conduit_ks.size(), ncond, "conduit_ks");
     need(m.conduit_loss_inlet.size(), ncond, "conduit_loss_inlet");
     need(m.conduit_loss_outlet.size(), ncond, "conduit_loss_outlet");
     need(m.node_face_ptr.size(), nn + 1, "node_face_ptr");
@@ -574,6 +576,7 @@ void ExplicitFvSolver::bindDevice() {
     h.conduit_section = opt(m.conduit_section, ncond);
     h.conduit_roughness = m.conduit_roughness.data();
     h.conduit_rough_factor = m.conduit_rough_factor.data();
+    h.conduit_ks = m.conduit_ks.empty() ? nullptr : m.conduit_ks.data();
     h.conduit_loss_inlet = m.conduit_loss_inlet.data();
     h.conduit_loss_outlet = m.conduit_loss_outlet.data();
     h.conduit_slope = opt(m.conduit_slope, ncond);
@@ -3159,7 +3162,10 @@ void ExplicitFvSolver::updateCells(double dt, const FvStepForcing& forcing) {
         q_new = frictionFor(
             g, mesh_->conduit_roughness[static_cast<std::size_t>(mesh_->cell_conduit[uc])],
             mesh_->conduit_rough_factor[static_cast<std::size_t>(mesh_->cell_conduit[uc])], q_new,
-            u, a_new, tpa_cell ? g.y_full : h_new, dt, radius);
+            u, a_new, tpa_cell ? g.y_full : h_new, dt, radius,
+            mesh_->conduit_ks.empty()
+                ? 0.0
+                : mesh_->conduit_ks[static_cast<std::size_t>(mesh_->cell_conduit[uc])]);
         if (k_loss > 0.0)
             q_new = k::localLossUpdate(q_new, u, k_loss, dx, dt);
         // Unsteady friction (issue #156): cell_u_[uc] still holds Vⁿ here —
@@ -4345,8 +4351,8 @@ void ExplicitFvSolver::bookLateralSpills(const std::vector<int>* nodes) {
 // ForceMain.cpp's public entry points forward to — so this compiles unchanged
 // for the device backend (plan §5.1).
 double ExplicitFvSolver::frictionFor(const FvGeometry& g, double roughness, double rough_factor,
-                                     double q, double u, double a, double h, double dt,
-                                     double r) const {
+                                     double q, double u, double a, double h, double dt, double r,
+                                     double ks) const {
     perf::count(perf::n_fv_geom_hydrad);
     // Above a closed conduit's crown the slot stores water but carries none: Sf is the conveyance
     // velocity's, q / a_crown, and acts over the whole area, as the pressure gradient does, so a
@@ -4361,6 +4367,10 @@ double ExplicitFvSolver::frictionFor(const FvGeometry& g, double roughness, doub
                                             : hydkernels::fricSlopeHW(uc, r, roughness);
         return q / (1.0 + dt * k::kGravity * sf / absu);
     }
+    // FV_FRICTION DARCY_WEISBACH: the sink g*a*Sf(uc) over q, with Sf = f uc^2 / (8 g R).
+    if (ks > 0.0)
+        return q /
+               (1.0 + dt * k::frictionGammaDW(std::fabs(uc), r, ks) * (slot ? a / g.a_crown : 1.0));
     // frictionUpdate's sink is rf*|u|*q/R^(4/3); g*a*Sf(uc) is u = uc * a / a_crown.
     return k::frictionUpdate(q, slot ? uc * (a / g.a_crown) : u, r, dt, rough_factor);
 }
@@ -5616,7 +5626,10 @@ void ExplicitFvSolver::fireCells(const std::vector<int>& cells, double dt0,
         q_new = frictionFor(
             g, mesh_->conduit_roughness[static_cast<std::size_t>(mesh_->cell_conduit[uc])],
             mesh_->conduit_rough_factor[static_cast<std::size_t>(mesh_->cell_conduit[uc])], q_new,
-            u, a_new, tpa_cell ? g.y_full : h_new, dt, radius);
+            u, a_new, tpa_cell ? g.y_full : h_new, dt, radius,
+            mesh_->conduit_ks.empty()
+                ? 0.0
+                : mesh_->conduit_ks[static_cast<std::size_t>(mesh_->cell_conduit[uc])]);
         if (k_loss > 0.0)
             q_new = k::localLossUpdate(q_new, u, k_loss, dx, dt);
         // Unsteady friction (issue #156): dt here is the tier window span,

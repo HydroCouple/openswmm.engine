@@ -893,6 +893,15 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
             else
                 ctx.errors.push_back(format_error(ERR_KEYWORD, val));
 
+        } else if (key == "FV_FRICTION") {
+            const std::string fl = norm(val);
+            if (fl == "MANNING")
+                opt.fv.friction = fv::Friction::MANNING;
+            else if (fl == "DARCY_WEISBACH")
+                opt.fv.friction = fv::Friction::DARCY_WEISBACH;
+            else
+                ctx.errors.push_back(format_error(ERR_KEYWORD, val));
+
         } else if (key == "FV_SCALAR_SCHEME") {
             const std::string sv2 = norm(val);
             if (sv2 == "UPWIND")

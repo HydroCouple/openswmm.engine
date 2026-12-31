@@ -74,6 +74,8 @@ inline std::vector<std::pair<std::string, std::string>> fvOptionRows(const Simul
     rows.emplace_back("FV_RIEMANN", sRiemann[static_cast<int>(fvo.riemann)]);
     rows.emplace_back("FV_ORDER", std::to_string(fvo.order));
     rows.emplace_back("FV_LIMITER", sLimiter[static_cast<int>(fvo.limiter)]);
+    if (fvo.friction != fv::Friction::MANNING) // non-default only
+        rows.emplace_back("FV_FRICTION", "DARCY_WEISBACH");
     rows.emplace_back("FV_SCALAR_SCHEME", sScalar[static_cast<int>(fvo.scalar_scheme)]);
     rows.emplace_back("FV_TIME_INTEGRATION", sTime[static_cast<int>(fvo.time_integration)]);
     rows.emplace_back("FV_SLOT_CELERITY",

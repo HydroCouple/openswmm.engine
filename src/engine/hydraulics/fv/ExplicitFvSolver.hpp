@@ -1175,8 +1175,10 @@ private:
      * @param[in] radius Hydraulic radius evaluated at h in ft, from the current closure.
      * @return Damped discharge in ft3/s; force-main zero velocity is unchanged.
      */
+    // ks > 0 (ft) selects the Darcy-Weisbach sink of FV_FRICTION for an ordinary conduit: the
+    // conduit's NetworkMeshData::conduit_ks, 0 under Manning and for every FORCE_MAIN.
     double frictionFor(const FvGeometry& g, double roughness, double rough_factor, double q,
-                       double u, double a, double h, double dt, double radius) const;
+                       double u, double a, double h, double dt, double radius, double ks) const;
 
     /**
      * @brief Apply ponding or sealed surcharge/flood capacity to an integrated node bucket.

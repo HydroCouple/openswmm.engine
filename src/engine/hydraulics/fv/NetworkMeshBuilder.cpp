@@ -387,6 +387,7 @@ MeshBuildReport buildNetworkMesh(SimulationContext& ctx, const FvOptions& opts,
         mesh.conduit_section.assign(un_cond, -1);
         mesh.conduit_roughness.assign(un_cond, 0.01);
         mesh.conduit_rough_factor.assign(un_cond, 0.0);
+        mesh.conduit_ks.assign(un_cond, 0.0);
         mesh.conduit_loss_inlet.assign(un_cond, 0.0);
         mesh.conduit_loss_outlet.assign(un_cond, 0.0);
         mesh.conduit_slope.assign(un_cond, 0.0);
@@ -526,6 +527,10 @@ MeshBuildReport buildNetworkMesh(SimulationContext& ctx, const FvOptions& opts,
         }
         mesh.conduit_roughness[ur] = CD.roughness[ur];
         mesh.conduit_rough_factor[ur] = CD.rough_factor[ur];
+        if (opts.friction == Friction::DARCY_WEISBACH &&
+            g.xs.type != static_cast<int>(XSectShape::FORCE_MAIN))
+            mesh.conduit_ks[ur] = kernels::roughnessLengthOfManning(
+                CD.rough_factor[ur], kernels::hydRadOfDepth(g, g.y_full));
         mesh.conduit_loss_inlet[ur] = CD.loss_inlet[ur];
         mesh.conduit_loss_outlet[ur] = CD.loss_outlet[ur];
         mesh.conduit_culvert_code[ur] = CD.culvert_code[ur];
