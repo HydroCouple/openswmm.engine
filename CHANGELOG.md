@@ -26,6 +26,17 @@ retroactive.
 
 ## [6.0.0-alpha.4] — 2026-12-31
 
+- **2D cells without an infiltration method no longer crash the Kokkos backends (#489).** A run
+  with infiltration on some cells, none on others (`NONE`, or no matching row) and no Horton or
+  modified Horton cell stopped with a segmentation fault at the first infiltration refresh. The
+  export of the infiltration histories to the device read Horton state for the cells without a
+  method, and such a model has none. Those cells are now left out of the export. It was seen on
+  CUDA and OpenMP, and all Kokkos backends share the code (HIP, SYCL and Metal too). The CPU
+  solver was not affected and its results do not change. The fault came with the move of
+  infiltration to the device (2026-12-23) and was in no release.
+  Contributed by @jojo0094, who reported it, traced the cause and proposed this fix, and whose
+  reports are also behind the changes for #411, #472, #473, #474, #475 and #477 in this release.
+
 - **The default soil law `RUSSO` used the wrong conductivity. Results change for every 2D groundwater
   model that uses it.** The relative conductivity was coded as the bracket of Russo's retention
   curve squared, `[(1 + ½αψ)·e^(−½αψ)]²`. Russo (1988, Eq. 9 and 12) keeps Gardner's conductivity,

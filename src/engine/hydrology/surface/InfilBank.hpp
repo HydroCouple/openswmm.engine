@@ -26,7 +26,8 @@ namespace openswmm::surface {
 
 /// One state owner and one dispatch for subcatchments and mesh cells. Kernels
 /// retain their legacy feet arithmetic; the SI boundary converts only once.
-/// Initialize size then configure every BANK-owned entry before evaluation.
+/// Initialize size then configure every BANK-owned entry before evaluation, pack() or
+/// exportHistory(); mark an entry that gets no method EXTERNAL.
 /// Mutations are immediate and shared use must be serialized; evaluate a private
 /// copy for rejected/accepted trials. Kernels do not debit an external water store.
 class InfilBank {
@@ -59,9 +60,9 @@ public:
     void setMethod(int e, InfilModel method, const double p[5], const SimulationOptions& options);
     /** @brief Set the exclusive infiltration-state owner for one entry.
      * @param e Valid initialized index, unchecked.
-     * @param owner BANK enables local kernel updates; EXTERNAL suppresses rate/history
-     * and pack/unpack payloads. Does not transfer physical water or clear existing history.
-     * Caller serializes this ownership change with external solver and local evaluations. */
+     * @param owner BANK enables local kernel updates; EXTERNAL (another solver owns the
+     * entry, or it has no method) suppresses rate/history and pack/unpack/export payloads.
+     * Does not transfer physical water or clear existing history. Caller serializes this ownership change with external solver and local evaluations. */
     void setOwner(int e, Owner owner) { owners_[e] = owner; }
     /** @brief Read the stored state-owner marker.
      * @param e Valid initialized index, unchecked.

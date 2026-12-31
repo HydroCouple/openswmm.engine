@@ -57,6 +57,7 @@
 #include "2d/infil/Infil2D.hpp"
 #include "2d/mesh/MeshBuilder.hpp"
 #include "core/SimulationOptions.hpp"
+#include "hydrology/InfiltrationKernels.hpp"
 
 using namespace openswmm;
 using namespace openswmm::twoD;
@@ -673,6 +674,32 @@ TEST_F(Infil2DResolutionTest, StarNoneLeavesTheModelInactive) {
     std::string err;
     ASSERT_TRUE(infil.resolve(mesh_, usOptions(), err)) << err;
     EXPECT_FALSE(infil.active());
+}
+
+// A device backend copies the histories through exportHistory(). A cell with no method has no
+// history, and on a mesh where no cell uses Horton there is no Horton state to read for it (#489).
+TEST_F(Infil2DResolutionTest, CellsWithoutAMethodExportNoHistory) {
+    const Infil2DRow rows[] = {rowOf(InfilModel::HORTON, 3.0, 0.5, 4.14, 7.0),
+                               rowOf(InfilModel::GREEN_AMPT, 3.5, 0.5, 0.3),
+                               rowOf(InfilModel::CURVE_NUM, 85.0, 0.0, 7.0),
+                               rowOf(InfilModel::CONSTANT, 1.0)};
+    for (const Infil2DRow& row : rows) {
+        SCOPED_TRACE(static_cast<int>(row.method));
+        // LAWN (cells 0 and 2) has the method, WOODS says NONE, the untagged cell has no row.
+        Infil2D infil;
+        infil.defaults() = {{"LAWN", row}, {"WOODS", Infil2DRow{}}};
+        std::string err;
+        ASSERT_TRUE(infil.resolve(mesh_, usOptions(), err)) << err;
+
+        InfiltrationHistory h;
+        infil.exportHistory(h);
+        const int m = static_cast<int>(row.method);
+        EXPECT_EQ(h.n, 4);
+        EXPECT_EQ(h.method, (std::vector<int>{m, -1, m, -1}));
+        for (std::size_t r = 0; r < InfiltrationHistory::kParams; ++r)
+            EXPECT_EQ(h.params[r * 4 + 1], 0.0) << "parameter " << r;
+        EXPECT_GT(h.params[0], 0.0);
+    }
 }
 
 // INFIL_STEP defaults to the project WET_STEP (D-I1) and is otherwise honoured.

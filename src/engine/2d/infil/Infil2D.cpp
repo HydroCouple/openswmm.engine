@@ -390,8 +390,11 @@ bool Infil2D::resolveImpl(const MeshData& mesh, const SimulationOptions& opts, s
             continue;
         }
         const Infil2DRow& r = resolved_[i];
-        if (!r.has_method)
+        if (!r.has_method) {
+            // No kernel, so no state in the bank: exportHistory() must not look for one (#489).
+            bank_.setOwner(static_cast<int>(i), surface::InfilBank::Owner::EXTERNAL);
             continue;
+        }
         active_ = true;
 
         bank_.setMethod(static_cast<int>(i), r.method, r.p, opts);
@@ -485,9 +488,6 @@ void Infil2D::commitApplied(const std::vector<double>& applied, const std::vecto
 
 void Infil2D::exportHistory(InfiltrationHistory& out) const {
     bank_.exportHistory(out);
-    for (std::size_t i = 0; i < out.method.size(); ++i)
-        if (i >= resolved_.size() || !resolved_[i].has_method)
-            out.method[i] = -1;
 }
 
 void Infil2D::reset() {

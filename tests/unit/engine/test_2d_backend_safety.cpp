@@ -671,8 +671,10 @@ struct InfiltrationRun {
     std::vector<double> rate, infiltrated, rained, depth;
 };
 /// A closed 8 x 6 quad basin under rain that stops and returns, its cells cycling through every
-/// infiltration method and none.
-InfiltrationRun runInfiltrationBasin(const char* backend, const char* memory) {
+/// infiltration method and none. With `only` set, every other cell has that row and the rest have
+/// no method, half of them by a NONE row and half by having no row.
+InfiltrationRun runInfiltrationBasin(const char* backend, const char* memory,
+                                     const char* only = nullptr) {
     Env mode("OPENSWMM_2D_BACKEND", backend),
         path("OPENSWMM_GPU_PLUGIN_PATH", OPENSWMM_TEST_OMP_DIRECTORY),
         poison("OPENSWMM_2D_POISON_STALE", "1");
@@ -698,8 +700,10 @@ InfiltrationRun runInfiltrationBasin(const char* backend, const char* memory) {
                 const int v = j * (nx + 1) + i;
                 f << v << " " << v + 1 << " " << v + nx + 2 << " " << v + nx + 1 << " 0.03\n";
             }
-        f << "[2D_INFILTRATION_OPTIONS]\nINFIL_STEP 00:00:10\n"
-             "[2D_INFILTRATION_DEFAULTS]\n* HORTON 60 3 4 0.02 12\n[2D_INFILTRATION]\n";
+        f << "[2D_INFILTRATION_OPTIONS]\nINFIL_STEP 00:00:10\n";
+        if (!only)
+            f << "[2D_INFILTRATION_DEFAULTS]\n* HORTON 60 3 4 0.02 12\n";
+        f << "[2D_INFILTRATION]\n";
         const char* rows[] = {"HORTON 60 3 4 0.02 12",
                               "MODIFIED_HORTON 60 3 4 0.02 12",
                               "GREEN_AMPT 90 8 0.3",
@@ -708,7 +712,10 @@ InfiltrationRun runInfiltrationBasin(const char* backend, const char* memory) {
                               "CONSTANT 8",
                               "NONE"};
         for (int c = 0; c < nx * ny; ++c)
-            f << c + 1 << " " << rows[c % 7] << "\n";
+            if (!only)
+                f << c + 1 << " " << rows[c % 7] << "\n";
+            else if (c % 4 != 3)
+                f << c + 1 << " " << (c % 2 == 0 ? only : "NONE") << "\n";
     }
     InfiltrationRun run;
     SWMM_Engine e = swmm_engine_create();
@@ -764,6 +771,30 @@ TEST(BackendSafety, DeviceInfiltrationMatchesTheHostForEveryMethod) {
         }
         EXPECT_GT(infiltrated, 0.0);
         EXPECT_GT(rained, 0.0);
+    }
+}
+TEST(BackendSafety, DeviceInfiltrationRunsWithCellsWithoutAMethodAndNoHorton) {
+    // The histories' export read Horton state for the cells without a method, and a model without
+    // a Horton cell has none: the plugin crashed at its first refresh (#489).
+    for (const char* only : {"GREEN_AMPT 90 8 0.3", "CURVE_NUMBER 80 0 0.02", "CONSTANT 8"}) {
+        SCOPED_TRACE(only);
+        const InfiltrationRun cpu = runInfiltrationBasin("cpu", "APPLIED", only);
+        const InfiltrationRun omp = runInfiltrationBasin("omp", "APPLIED", only);
+        if (omp.backend.rfind("omp", 0) != 0)
+            GTEST_SKIP() << "Kokkos OpenMP plugin unavailable; the run fell back to "
+                         << omp.backend;
+        EXPECT_TRUE(omp.host_rate_stale) << "the host refreshed the rates: nothing was tested";
+        ASSERT_EQ(cpu.rate.size(), 48u);
+        double infiltrated = 0.0;
+        for (std::size_t i = 0; i < cpu.rate.size(); ++i) {
+            EXPECT_EQ(cpu.rate[i], omp.rate[i]) << "cell " << i;
+            EXPECT_EQ(cpu.depth[i], omp.depth[i]) << "cell " << i;
+            EXPECT_EQ(cpu.infiltrated[i], omp.infiltrated[i]) << "cell " << i;
+            if (i % 2 == 1)
+                EXPECT_EQ(omp.infiltrated[i], 0.0) << "cell " << i << " has no method";
+            infiltrated += omp.infiltrated[i];
+        }
+        EXPECT_GT(infiltrated, 0.0);
     }
 }
 namespace {

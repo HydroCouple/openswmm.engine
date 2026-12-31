@@ -106,4 +106,8 @@ The engine moved from the MIT license to the **Apache License 2.0**. If you redi
 
 ## Acknowledgements
 
-Thanks to everyone who tested the alphas and filed the issues behind this release. [AUTHORS.md](https://github.com/HydroCouple/openswmm.engine/blob/v6.0.0-alpha.4/AUTHORS.md) lists everyone whose work is in the engine.
+Thanks to everyone who tested the alphas and filed the issues behind this release.
+
+**[@jojo0094](https://github.com/jojo0094)** contributed to the 2D solver throughout this release. Their reports led to the changes for [#411](https://github.com/HydroCouple/openswmm.engine/issues/411), [#472](https://github.com/HydroCouple/openswmm.engine/issues/472), [#473](https://github.com/HydroCouple/openswmm.engine/issues/473), [#474](https://github.com/HydroCouple/openswmm.engine/issues/474), [#475](https://github.com/HydroCouple/openswmm.engine/issues/475), [#477](https://github.com/HydroCouple/openswmm.engine/issues/477) and [#489](https://github.com/HydroCouple/openswmm.engine/issues/489), most of them with a small model that shows the problem and its cause traced in the code. They proposed the fix for [#489](https://github.com/HydroCouple/openswmm.engine/issues/489), and they reran many of the fixes on a CUDA device.
+
+[AUTHORS.md](https://github.com/HydroCouple/openswmm.engine/blob/v6.0.0-alpha.4/AUTHORS.md) lists everyone whose work is in the engine.
