@@ -1776,7 +1776,7 @@ if(OPENSWMM_BUILD_2D)
     # the surface alone with Coriolis, taken on arm64 macOS; every CI platform must reproduce them.
     target_compile_definitions(test_engine_2d_aquifer PRIVATE
         OPENSWMM_AQUIFER_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output"
-        AQUIFER_2D_ONE_RESULT_HASHES="ebb2198c34471ed4 31fe3d7535682068 47cdebff9e9c1f48 ")
+        AQUIFER_2D_ONE_RESULT_HASHES="ebb2198c34471ed4 31fe3d7535682068 2b80d5ec92653f24 ")
     # T7.1 (2026-09-20) — the transported tuple INSIDE the two-zone kernel:
     # the gate-6 conservation stub on tri / quad / mixed meshes, the surface
     # seam in both directions, ET up-concentration, and the groundwater row

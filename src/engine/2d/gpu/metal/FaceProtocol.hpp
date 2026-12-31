@@ -83,7 +83,7 @@ static_assert(sizeof(FaceRequest) == 16 && sizeof(FaceInput) == 32 && sizeof(Fac
 // A response with another status carries a WindowError in place of its scalars and no arrays;
 // the worker stays up and the request changed nothing. kSurfaceWindowVersion changes whenever
 // any of this does.
-constexpr std::uint32_t kSurfaceWindowVersion = 4;
+constexpr std::uint32_t kSurfaceWindowVersion = 3;
 enum class WindowOp : std::uint32_t { init = 1, window = 2, reset = 3 };
 enum class WindowStatus : std::uint32_t {
     ok = 0,
@@ -260,8 +260,6 @@ constexpr WindowArraySpec kWindowArrays[] = {
     {"face_nx", kInit, ElementType::f32, WindowExtent::faces},
     {"face_ny", kInit, ElementType::f32, WindowExtent::faces},
     {"face_dz", kInit, ElementType::f32, WindowExtent::faces},
-    {"face_manning_n", kInit, ElementType::f32, WindowExtent::faces},
-    {"face_inv_dx", kInit, ElementType::f32, WindowExtent::faces},
     {"cell_ptr", kInit, ElementType::i32, WindowExtent::cells_plus_one},
     {"cell_edge", kInit, ElementType::i32, WindowExtent::csr},
     {"cell_sign", kInit, ElementType::f32, WindowExtent::csr},

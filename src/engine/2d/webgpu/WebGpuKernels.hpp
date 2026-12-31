@@ -1454,37 +1454,19 @@ fn sweFace(e: u32, dt: f32, kf: u32) {
   if (hAc > P.dry && Lh > 0.0) { L.un = dot(uA, n); L.ut = dot(uA, t); }
   if (hBc > P.dry && Rh > 0.0) { R.un = dot(uB, n); R.ut = dot(uB, t); }
   let F = hllc(L, R, dh);
-  // Where bed friction is stiff the face carries the Manning discharge down its surface slope,
-  // not the frictionless wave of the Riemann flux (swe::frictionBlendedMassFlux, issue #481).
-  // Only the mass flux is blended; a face the Riemann solver closed stays closed. The depth is
-  // the higher surface over the higher cell bed, in cell a's frame.
-  var fm = F.fh;
-  let dHead = (cf(1u, b) - cf(1u, a)) + fg(10u, e);
-  let hfM = max(0.0, dHead) - max(-hA, dHead - hB);
-  let nfM = fg(3u, e); // the face's Manning n under FULL_SWE
-  if (F.fh != 0.0 && hfM > P.dry && nfM > 0.0) {
-    let slopeM = dHead * fg(2u, e);
-    if (slopeM != 0.0) {
-      let c13 = pow(hfM, 1.0 / 3.0); let h23 = c13 * c13; let sr = sqrt(abs(slopeM));
-      let qM = -hfM * h23 * slopeM / (nfM * sr);
-      let theta = P.g * nfM * sr / (2.0 * h23 * sqrt(P.g * hfM) * fg(2u, e));
-      let alpha = 1.0 / (1.0 + theta * theta * theta);
-      fm = alpha * F.fh + (1.0 - alpha) * qM;
-    }
-  }
   // Conveyance scales the flux of the open share; the positivity share scales mass and
   // momentum together.
   var c = c0;
-  let fh = fm * c;
+  let fh = F.fh * c;
   if (fh != 0.0) {
     var ex = b; if (fh > 0.0) { ex = a; }
     let budget = faceBudget(ex, kf);
     let take = abs(fh) * fg(0u, e) * dt;
     if (take > budget) { if (take > 0.0) { c = c * (budget / take); } else { c = 0.0; } }
   }
-  faceS[e] = fm * c;
-  bookTransfer(e, fm * c * xdt);
-  if (P.ns > 0u) { spFace(e, quantize(fm * c * xdt) * M3_PER_UNIT, spSweDepth(e), dt, kf, 1.0); }
+  faceS[e] = F.fh * c;
+  bookTransfer(e, F.fh * c * xdt);
+  if (P.ns > 0u) { spFace(e, quantize(F.fh * c * xdt) * M3_PER_UNIT, spSweDepth(e), dt, kf, 1.0); }
   // Left: -c (fnL n + ft t) + (c0 - c) g/2 L.h^2 n + c0 g/2 L.h (rR - rL) n + the wall share;
   // right: c (fnR n + ft t) - (c0 - c) g/2 R.h^2 n + c0 g/2 R.h (rR - rL) n + the wall share,
   // with fnR = fnL - g/2 (R.h^2 - L.h^2); plus the bed sources. c0 - c is what the positivity

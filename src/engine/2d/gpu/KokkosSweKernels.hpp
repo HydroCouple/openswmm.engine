@@ -25,7 +25,6 @@ namespace openswmm::twoD::gpu::swe_kernels {
 struct Mesh {
     IView nv, neighbour, cell_ptr, cell_edge, cell_sign, cL, cR;
     DView cx, cy, area, nx, ny, xi, mx, my, conveyance;
-    DView n_face, inv_dx; ///< per face: Manning n and 1 / center spacing along the normal (#481)
     DView cell_arm_x, cell_arm_y, slot_arm_x, slot_arm_y;
     DView boundary_nx, boundary_ny, boundary_length;
 };
@@ -226,9 +225,8 @@ inline void gradients(const Mesh& mesh, const State& state, const Gradients& gra
 // mass and advective/pressure Riemann momentum together.
 /**
  * @brief Launch one Euler stage's interior-face water and momentum receipt booking.
- * @param[in] mesh Prepared SI unique-face geometry, CSR-related metadata, cell areas/counts,
- * finite nonnegative conveyance, and per-face Manning n and inverse center spacing (1/m), with
- * all view extents covering referenced cells/faces.
+ * @param[in] mesh Prepared SI unique-face geometry, CSR-related metadata, cell areas/counts and
+ * finite nonnegative conveyance, with all view extents covering referenced cells/faces.
  * @param[in] state Stable head/depth m, volume m3, momentum qx/qy m2/s and integer cell tiers.
  * @param[in] grad Prepared four-block x/y gradients, required when second_order is true.
  * @param[in,out] acc Device per-face receipt views. Adds signed water m3 and integrated x/y
@@ -295,16 +293,7 @@ inline void faces(const Mesh& mesh, const State& state, const Gradients& grad, c
                 acc.discharge(e) = 0.0;
                 return;
             }
-            // #481: the Manning discharge where bed friction is stiff (== fireFacesSwe).
-            double fm = f.mass;
-            const double hfm =
-                Kokkos::max(state.head(a), state.head(b)) -
-                Kokkos::max(state.head(a) - state.depth(a), state.head(b) - state.depth(b));
-            if (f.mass != 0.0 && hfm > dry)
-                fm = swe::frictionBlendedMassFlux(f.mass, hfm,
-                                                  (state.head(b) - state.head(a)) * mesh.inv_dx(e),
-                                                  mesh.n_face(e), mesh.inv_dx(e));
-            double fh = fm * mesh.conveyance(e), fx = f.mx * mesh.conveyance(e),
+            double fh = f.mass * mesh.conveyance(e), fx = f.mx * mesh.conveyance(e),
                    fy = f.my * mesh.conveyance(e);
             if (fh != 0.0) {
                 const int giver = fh > 0.0 ? a : b;

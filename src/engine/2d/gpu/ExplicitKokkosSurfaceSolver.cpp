@@ -857,8 +857,7 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
         d_wall_ptr_ = devCopy("wall_ptr", wall_ptr);
         d_wall_slot_ = devCopy("wall_slot", wall_slot);
     }
-    // FULL_SWE reads it for the mass flux of a face where friction is stiff (#481).
-    d_n_face_ = (diffusive_ || swe_) ? devCopy("n_face", edges_.n_face) : DView();
+    d_n_face_ = diffusive_ ? devCopy("n_face", edges_.n_face) : DView();
     d_dw_slope_ = DView("dw_slope", diffusive_ ? nt : 0);
     d_cell_ptr_ = devCopy("cell_ptr", edges_.cell_ptr);
     d_cell_edge_ = devCopy("cell_edge", edges_.cell_edge);
@@ -2381,7 +2380,7 @@ void ExplicitKokkosSurfaceSolver::fireFacesSwe(int lo, int hi, double dt_f, bool
     const double beta3 = opts_->exchange_beta / 3.0, beta4 = opts_->exchange_beta / 4.0;
     const bool quads = has_quads_;
     auto nvv = d_nv_;
-    auto zface = d_zface_, inv_dx = d_inv_dx_, nf = d_n_face_;
+    auto zface = d_zface_, inv_dx = d_inv_dx_;
     const bool species = species_;
     const SpeciesRows rows = speciesRows();
 #ifdef OPENSWMM_ENABLE_METAL_FACES
@@ -2514,14 +2513,7 @@ void ExplicitKokkosSurfaceSolver::fireFacesSwe(int lo, int hi, double dt_f, bool
                 }
                 return;
             }
-            // #481: the Manning discharge where bed friction is stiff (== serial).
-            double f_mass = F.mass;
-            const double hf481 =
-                hostMax(head(a), head(b)) - hostMax(head(a) - depth(a), head(b) - depth(b));
-            if (F.mass != 0.0 && hf481 > dry)
-                f_mass = swe::frictionBlendedMassFlux(
-                    F.mass, hf481, (head(b) - head(a)) * inv_dx(e), nf(e), inv_dx(e));
-            double fh = f_mass * c, fmx = F.mx * c, fmy = F.my * c;
+            double fh = F.mass * c, fmx = F.mx * c, fmy = F.my * c;
             if (c < 1.0) {
                 if (!so) {
                     swe::wallSide(head(a), depth(a), qcx(a), qcy(a), nxv(e), nyv(e), dry, wLx, wLy);
@@ -6780,8 +6772,6 @@ std::vector<char> ExplicitKokkosSurfaceSolver::packWindowInit() const {
     msg.array("face_nx", edges_.nx);
     msg.array("face_ny", edges_.ny);
     msg.array("face_dz", dz);
-    msg.array("face_manning_n", edges_.n_face);
-    msg.array("face_inv_dx", edges_.inv_dx_normal);
     msg.array("cell_ptr", edges_.cell_ptr);
     msg.array("cell_edge", edges_.cell_edge);
     msg.array("cell_sign", std::vector<double>(edges_.cell_sign.begin(), edges_.cell_sign.end()));

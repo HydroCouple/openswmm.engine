@@ -1800,8 +1800,6 @@ sk::Mesh mirrorMesh(MeshData& m, InertialEdges& e) {
     d.mx = device(e.mx);
     d.my = device(e.my);
     d.conveyance = device(conv);
-    d.n_face = device(e.n_face);
-    d.inv_dx = device(e.inv_dx_normal);
     d.cell_arm_x = device(e.cell_arm_x);
     d.cell_arm_y = device(e.cell_arm_y);
     d.slot_arm_x = device(ax);

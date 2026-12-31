@@ -1771,46 +1771,8 @@ momentum, booked at the cell's own cadence from a per-cell list of wall
 slots; without it a cell at rest beside a wall would accelerate away
 from it. An open boundary edge adds its share to the same balance (§9.6).
 
-**The mass flux where friction is stiff.** The mass flux of (9-38a)
-carries a wave term of the order of \f$\sqrt{g h}\,\Delta h\f$ that knows
-nothing of bed friction; friction acts on the cell momentum afterwards,
-in (9-40). Where friction takes the momentum in less time than a wave
-needs to cross a cell, as in a thin sheet over a rough bed, that term
-moved water at the speed of a frictionless wave, and only a mesh much
-finer than the patch brought the depth back. There the flow is a balance
-of surface slope and friction, which is the Manning discharge of (9-42).
-The face therefore carries
-
-| | | | |
-|---|---|---|---|
-| \f[F_{h}^{\,f} = \alpha\,F_{h} + (1 - \alpha)\,q_{M}, \qquad \alpha = \frac{1}{1 + \theta^{3}}, \qquad \theta = \frac{g\,n_{f}^{2}\,\lvert q_{M}\rvert}{h_{f}^{7/3}}\cdot\frac{\Delta x_{f}}{2\sqrt{g\,h_{f}}}, \qquad q_{M} = -\frac{h_{f}^{5/3}}{n_{f}}\,\frac{S_{f}}{\sqrt{\lvert S_{f}\rvert}}\f] | | (9-39a) | |
-
-with \f$S_f = (\eta_R - \eta_L)/\Delta x_f\f$ the surface slope between
-the two cell centers, \f$n_f\f$ the mean of the two cells' Manning
-values, and \f$h_f\f$ the higher of the two surfaces over the higher of
-the two cell beds, which on a slope is the depth of the upstream cell.
-\f$\theta\f$ is the rate at which friction takes the momentum of the
-Manning discharge, times the time a wave needs to cross half the
-spacing. Between two cells of still water the wave term is exactly
-\f$\theta\,q_M\f$, so \f$\theta\f$ is the factor by which the Riemann
-flux overshoots what friction allows, and (9-39a) is
-\f$q_M\,(\theta + \theta^{3})/(1 + \theta^{3})\f$ there: the Riemann flux
-to third order where friction is slow (\f$\theta \ll 1\f$: deep water,
-smooth beds, gentle slopes), the Manning discharge where it is stiff,
-never more than 1.12 times the Manning discharge between, and rising
-with the slope everywhere. A uniform sheet has \f$F_h = q_M\f$ and is
-unchanged at any \f$\theta\f$. The cube, where a square would also
-serve, keeps the flux smooth as the slope passes through zero, so a
-step from rest keeps the order of the time scheme. Only the mass flux
-is blended: the momentum fluxes keep their Riemann values and (9-40)
-still acts on each cell. A face the Riemann solver closed stays closed,
-species ride the blended flux, and the step needs no further bound: the
-blended flux spreads a step in the surface at most 1.15 times as fast
-as the Riemann flux alone, inside the Courant number of one half of
-(9-41). Every solver carries the same flux (CPU, Kokkos, Metal, WebGPU).
-
 **Booking.** The per-edge conveyance factor \f$\psi\f$ of §9.3 is the
-open share of the edge. The mass flux is \f$\psi F_h^{\,f}\f$. Each side's
+open share of the edge. The mass flux is \f$\psi F_h\f$. Each side's
 momentum is \f$\psi\f$ times its open-face momentum, \f$\mp\mathbf{F} +
 \mathbf{c}\f$, plus \f$1-\psi\f$ times the mirror-state wall flux of its
 own state, the same flux a `WALL` slot gives. Scaling the flux vector
@@ -3681,17 +3643,18 @@ behaviour it once configured is now described.
   stable step through (9-4), so a handful of tiny cells at a coupling
   point can set the substep for the entire mesh — and under
   `DIFFUSIVE_WAVE` the penalty is quadratic in the cell size (9-43).
-- **A face between a smooth and a very rough cell takes the mean of the
-  two roughness values.** Under `FULL_SWE` a block of rough cells holds a
-  thin sheet at the depth its friction slope balances (9-39a): rain at
-  60 mm/h on an 80 m plane at 1 % with a block of \f$n = 10\f$ leaves the
-  block 35 mm deep after 30 min on 8 m cells, where `LOCAL_INERTIAL` and
-  `DIFFUSIVE_WAVE` hold 36 mm and the scheme held 13 mm before. The face
-  on the block's upstream edge resists with \f$\tfrac{1}{2}(n_L + n_R)\f$,
-  so at \f$n = 1000\f$ the plane above the block ponds against it as
-  against a wall; `DIFFUSIVE_WAVE` does the same. Draw a building as a
-  hole in the mesh or as raised cells when water must not enter it at
-  all.
+- **A block of very rough cells does not hold a thin sheet back under
+  `FULL_SWE`.** A uniform sheet flows at Manning's rate at any depth and
+  roughness (§9.5.10). Where the depth changes from one cell to the
+  next, as at the edge of a block with a high \f$n\f$, the face flux
+  also carries a wave term in proportion to the depth difference, and
+  friction acts on the cell momentum and not on that term. Rain on an
+  80 m plane with a block of \f$n = 10\f$ leaves the block about 16 mm
+  deep at \f$n = 10\f$ and at \f$n = 1000\f$ alike, where
+  `LOCAL_INERTIAL` and `DIFFUSIVE_WAVE`, which apply friction at the
+  face, pond it to more than 50 mm. Draw a building as a hole in the
+  mesh or as raised cells, or use one of those two closures, when a
+  rough block must hold water.
 - **`FACE_RECONSTRUCTION VFR_FACE` does nothing under `FULL_SWE`**
   (§9.5.2). A crest drawn as a line of high vertices needs
   `RECONSTRUCTION_ORDER 2` there, and still leaks next to a cell that
