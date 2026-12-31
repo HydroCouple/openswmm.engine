@@ -46,6 +46,20 @@ retroactive.
   Detailed report files are now closed when a run ends, not when the engine is closed, so they
   are complete on disk as soon as `swmm_engine_end()` returns.
 
+- **A flooding manhole spills the same at any routing step (#357).** Under dynamic wave routing a coupled node's
+  1D -> 2D spill was capped, within one routing step, at the pond it held above its rim when the step began. A
+  manhole that is refilled within the step (held above its rim by a downstream stage or by its own inflow) so gave
+  one pond per step, and its steady spill grew with `ROUTING_STEP`: 0.24 m3 at 0.5 s against 1.11 m3 at 0.05 s on
+  the Rubinato S3 case. The budget now also counts what reaches the node while it spills, its net inflow at the last
+  routing step and what its links add as its head falls to the rim (hydraulics reference eq. 9-30c). The same case
+  spills 1.14 m3 at 0.5 s and 1.11 m3 at 0.05 s, and S4 1.17 against 1.13. No node's budget is smaller than
+  before; a node at or below its rim, a sealed lid and the other routing models are unchanged. On the coupled
+  Bellinge window the withheld volume falls from 38,400 to about 6,000 m3 while the total spill moves by 0.2 %:
+  there the nodes are limited by their supply, and what was withheld spilled later. The Coupled Node Spill Cap
+  Summary stays, and its WARNING now says that such a node's spill follows its supply. A split run's request
+  carries the supply as the optional column `spill_supply_cfs`. Results change for every 2D model in which a
+  coupled junction's spill was capped. CPU, Kokkos, Metal and WebGPU read the one published budget.
+
 - **Open edges of a 2D mesh keep still water still under `FULL_SWE`.** The cells along a
   `SPECIFIED_STAGE`, `TS_STAGE`, `SPECIFIED_FLOW`, `TS_FLOW`, `NORMAL_FLOW` or `RATING_CURVE` edge
   now balance the edge together with their other sides, at the state their step began with. Before,

@@ -443,7 +443,7 @@ public:
 
     /**
      * @brief Per 1D node, the 1D-to-2D spill (m3) the exchange law asked for over the advance
-     * last_coupling_exchange() covers and the node's per-step pond budget withheld (hydraulics
+     * last_coupling_exchange() covers and the node's per-step spill budget withheld (hydraulics
      * reference eq. 9-30b, issue #357): what the law wanted minus what the node gave.
      *
      * @return Borrowed solver-owned vector sized to the 1D nodes (the budget is per node, not

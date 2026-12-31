@@ -2106,7 +2106,7 @@ private:
      * pointer clear; prepared point indices/layouts and exclusive state required. Later vector
      * rebuild/move invalidates views.
      */
-    void publishSpillVolumes(const SimulationContext& ctx);
+    void publishSpillVolumes(const SimulationContext& ctx, double window);
     bool applyLidReleases(SimulationContext& ctx);
     void publishEqualizeAreas(const SimulationContext& ctx, double window);
     /// S4: published 1D node row values `[node * n_species + s]` (pollutant

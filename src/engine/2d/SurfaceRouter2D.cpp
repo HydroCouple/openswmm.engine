@@ -2344,19 +2344,32 @@ void SurfaceRouter2D::updateTrackingPonds(SimulationContext& ctx, double dt) {
     }
 }
 
-// The pond each coupled node's depth holds above its rim, for the advance about
-// to run: the most a 1D → 2D spill may take from it (DW only). The pond shape
-// is the one DW's depth update uses (DWSolver::initNodeStates): the
-// configured pond of a junction, the ponded-area step of a storage node or of
-// a junction without one.
+// The most a 1D → 2D spill may take from each coupled node during the advance about to run
+// (DW only): the pond its depth holds above its rim, and what reaches it while it spills. The
+// pond shape is the one DW's depth update uses (DWSolver::initNodeStates): the configured pond
+// of a junction, the ponded-area step of a storage node or of a junction without one.
+//
+// #357: the pond alone held back a node that is refilled within the step. A manhole kept above
+// its rim by a downstream stage or by its inflow gave one pond per routing step, so its steady
+// spill grew with ROUTING_STEP (20 % of the small-step spill at 0.5 s on the Rubinato S3
+// case). While the head falls from x above the rim to the rim, the node's continuity,
+// A·dx = (Q_net − Q_spill)·dt with the links answering the head by Σdq/dh, lets the spill take
+//
+//   V_pond + T·max(0, Q_in − Q_out − Q_x + x·θ·Σdq/dh)
+//
+// over the window T: the pond, what kept arriving at the last routing step besides the
+// exchange Q_x, and what the links add as the head falls (NodeData::equalize_rate, the
+// response the COUPLING_EQUALIZE cap already uses). A node its links drain faster than they
+// would refill it keeps the pond as its budget, as before, so no node spills less than it did.
 /**
- * @brief Publish per-node spillable pond volume for the advance about to run.
- * @param[in] ctx Prepared native node depths, ponded areas and per-node pond areas/bands.
+ * @brief Publish per-node spill budgets for the advance about to run.
+ * @param[in] ctx Prepared native node depths, flows, ponded areas and per-node pond areas/bands.
+ * @param[in] window Length of the advance, s; zero or less publishes the ponds alone.
  * @note No-op unless the surface state borrows this router's spill-volume vector (dynamic wave
  * with coupling points). Rewrites the entries of coupled nodes in native ft³ from the current
- * depth above the rim. No water or clock change.
+ * depth above the rim and the last routing step's flows. No water or clock change.
  */
-void SurfaceRouter2D::publishSpillVolumes(const SimulationContext& ctx) {
+void SurfaceRouter2D::publishSpillVolumes(const SimulationContext& ctx, double window) {
     if (state_.node_spill_volume != &node_spill_volume_)
         return;
     for (const auto& cp : node_coupling_points_) {
@@ -2372,6 +2385,14 @@ void SurfaceRouter2D::publishSpillVolumes(const SimulationContext& ctx) {
             (!storage && i < ctx.coupled_pond_area.size())
                 ? pond::volume(x, ctx.coupled_pond_area[i], ctx.coupled_pond_band[i])
                 : (x > 0.0 ? x * ctx.nodes.ponded_area[i] : 0.0);
+        if (!(x > 0.0) || !(window > 0.0))
+            continue; // at or below the rim there is nothing to spill
+        const double supply =
+            i < ctx.coupled_spill_supply.size()
+                ? ctx.coupled_spill_supply[i]
+                : ctx.nodes.inflow[i] - ctx.nodes.outflow[i] - ctx.nodes.coupling_inflow[i];
+        // A storage node publishes no link response (NodeData::equalize_rate is zero there).
+        node_spill_volume_[i] += window * std::max(0.0, supply + x * ctx.nodes.equalize_rate[i]);
     }
 }
 
@@ -3019,7 +3040,7 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
     prepareMeshHeat(ctx, state_, dt);
     if (subsurface_.heat().active())
         subsurface_.heat().prepare();
-    publishSpillVolumes(ctx);
+    publishSpillVolumes(ctx, dt);
     publishEqualizeAreas(ctx, dt);
     {
         // Offer the solver the Lie-split stage that follows this advance
@@ -4832,9 +4853,10 @@ void SurfaceRouter2D::finalize(SimulationContext& ctx) {
                       state_.transport.dispersion_limiter_binds);
         ctx.warnings.push_back(buf);
     }
-    // #357: a coupled node whose 1D -> 2D spill the per-step pond budget cut (eq. 9-30b). A
-    // pond that empties within a step is withheld correctly, so the warning takes a share: the
-    // node that lost the most, when it lost at least kSpillCapWarnShare of what the law asked.
+    // #357: a coupled node whose 1D -> 2D spill the per-step budget cut (eq. 9-30b). A node
+    // that holds and receives less than the law asks for is withheld correctly, so the warning
+    // takes a share: the node that lost the most, when it lost at least kSpillCapWarnShare of
+    // what the law asked.
     {
         constexpr double kSpillCapWarnShare = 0.05;
         std::size_t capped = 0, worst = 0;
@@ -4854,11 +4876,11 @@ void SurfaceRouter2D::finalize(SimulationContext& ctx) {
             char buf[512];
             std::snprintf(buf, sizeof(buf),
                           "WARNING: the 1D -> 2D spill at %zu coupled node(s) was limited by the "
-                          "per-routing-step pond budget (hydraulics reference eq. 9-30b); the "
-                          "largest share at node %s: %.3f m3 withheld of %.3f m3 asked. A node "
-                          "refilled within the step spills at most its pond per step, so a "
-                          "smaller ROUTING_STEP raises its spill. See the Coupled Node Spill Cap "
-                          "Summary.",
+                          "per-routing-step spill budget (hydraulics reference eq. 9-30b); the "
+                          "largest share at node %s: %.3f m3 withheld of %.3f m3 asked. The "
+                          "exchange law asked for more than the node held above its rim and "
+                          "was receiving, so its spill follows its supply. See the Coupled Node "
+                          "Spill Cap Summary.",
                           capped, ctx.node_names.name_of(static_cast<int>(worst)).c_str(),
                           ctx.coupled_spill_withheld[worst], ctx.coupled_spill_asked[worst]);
             ctx.warnings.push_back(buf);

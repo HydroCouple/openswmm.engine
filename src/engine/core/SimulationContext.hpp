@@ -1617,6 +1617,11 @@ struct SimulationContext {
     std::vector<double> coupled_spill_withheld;
     std::vector<int> coupled_spill_capped_steps;
     std::vector<double> coupled_spill_first_capped;
+    /// Per node, cfs: what a split surface process was told each node receives besides the
+    /// exchange (the network's NodeData inflow - outflow - coupling_inflow of its last routing
+    /// step), for the spill budget of eq. 9-30b. Empty in a single process, which reads the
+    /// three columns themselves.
+    std::vector<double> coupled_spill_supply;
     /// The coupled nodes with a sealed lid, ascending, and per node the blowout duration in
     /// seconds (its BLOWOUT_DURATION, else COUPLING_BLOWOUT_DURATION; 0 = never capped again).
     /// Set by SurfaceRouter2D::initialize; a split network process takes them from the

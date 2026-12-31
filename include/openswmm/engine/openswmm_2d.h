@@ -1483,12 +1483,12 @@ SWMM_ENGINE_API int swmm_2d_get_coupling_volume_bulk(SWMM_Engine engine, double*
  *  @ingroup engine_2d
  *
  * @details The live junction exchange caps a coupled node's spill within one routing step at
- * the pond it held above its rim when the step began (hydraulics reference eq. 9-30b). What the
- * exchange law asked for beyond that is withheld and counted here, per node and cumulative;
- * the report prints the same numbers as the Coupled Node Spill Cap Summary. A node refilled
- * within the step (held above its rim by a stage or an inflow) spills at most its pond per
- * step, so a value that grows under a steady spill says the spill scales with ROUTING_STEP
- * (issue #357).
+ * the pond it held above its rim when the step began plus what reaches it during the step: its
+ * net inflow at the last routing step and what its links add as its head falls to the rim
+ * (hydraulics reference eq. 9-30b, issue #357). What the exchange law asked for beyond that is
+ * withheld and counted here, per node and cumulative; the report prints the same numbers as the
+ * Coupled Node Spill Cap Summary. A value that grows under a steady spill says the law asks
+ * for more than the node is supplied with, so the spill follows the supply.
  * @param[out] volumes Required caller-owned node_count-double array (swmm_node_count) receiving
  * the withheld volume in m3 per node. No capacity is passed or checked.
  * @param[in] engine Borrowed live engine handle; all caller storage remains caller-owned.

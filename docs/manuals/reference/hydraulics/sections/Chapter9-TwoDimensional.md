@@ -2744,28 +2744,42 @@ under `FLAT`, and the cell head for centroid coupling.
 | | | | |
 |---|---|---|---|
 | \f[Q_{drain} \le \frac{\beta \max(V_{c}, 0)}{\Delta t_{0}}\f] | drain | (9-30a) | |
-| \f[\lvert Q_{spill} \rvert\,\Delta t_{0} \le V_{pond}\,f_{v} - D_{node}\f] | spill | (9-30b) | |
+| \f[\lvert Q_{spill} \rvert\,\Delta t_{0} \le V_{spill}\,f_{v} - D_{node}\f] | spill | (9-30b) | |
+| \f[V_{spill} = V_{pond} + T\,\max\bigl(0,\; Q_{in} - Q_{out} - Q_{x} + x\,\theta \textstyle\sum \partial Q/\partial H\bigr)\f] | spill budget | (9-30c) | |
 
-where \f$\beta = 0.8\f$, \f$V_c\f$ is the live coupling-cell volume, \f$V_{pond}\f$ the
-pond the node holds above its rim as the router publishes it at the start
-of the routing step (its depth above the rim times the `COUPLING_POND_MODE`
-area; never the storage below the rim, which a spill at the rim cannot
-reach), \f$f_v\f$ the ft³-to-m³ factor and \f$D_{node}\f$ the volume already
-drawn from that node during the current advance — the same stored water
-cannot spill twice within a routing step. The capped \f$Q\,\Delta t_0\f$ is
-applied directly to the coupling cell's volume (floored at zero) and
-accumulated into the point's ledger \f$\int Q\,dt\f$.
+where \f$\beta = 0.8\f$, \f$V_c\f$ is the live coupling-cell volume, \f$f_v\f$ the
+ft³-to-m³ factor and \f$D_{node}\f$ the volume already drawn from that node
+during the current advance — the same water cannot spill twice within a
+routing step. The capped \f$Q\,\Delta t_0\f$ is applied directly to the
+coupling cell's volume (floored at zero) and accumulated into the point's
+ledger \f$\int Q\,dt\f$.
+
+The spill budget \f$V_{spill}\f$ is what the node can give over the advance of
+length \f$T\f$ while its head falls from \f$x\f$ above the rim to the rim, as
+the router publishes it at the start of the routing step. \f$V_{pond}\f$ is the
+pond the node holds above its rim (its depth above the rim times the
+`COUPLING_POND_MODE` area; never the storage below the rim, which a spill at
+the rim cannot reach). The bracket is what reaches the node meanwhile, from
+the node's continuity \f$A\,dx = (Q_{net} - Q_{spill})\,dt\f$ with the links
+answering the head: its inflow less its outflow at the last routing step,
+without the exchange \f$Q_x\f$ itself, and what the links add as the head
+falls, \f$\theta \sum \partial Q/\partial H\f$ being the junction response the
+`COUPLING_EQUALIZE` cap uses (zero on a storage node). A node that its
+links drain faster than they would refill it keeps the pond as its budget,
+and a node at or below its rim has none. Dynamic wave routing only; the other routing models
+budget a spill by the node's stored volume above its rim.
 
 The shortfall — what (9-27)–(9-29) asked for and (9-30b) withheld — is
 summed per node over the run and printed as the **Coupled Node Spill Cap
 Summary** (the volumes asked and withheld, the share withheld, the routing
 steps where the budget bound and the first of them), with a `WARNING` when
 a node lost 5 % or more of what was asked; `swmm_2d_get_node_spill_withheld_bulk`
-returns the withheld volumes. A pond that empties within a step is withheld
-correctly. A node refilled within the step — held above its rim by a
-downstream stage or by its inflow — spills at most its pond per step, so
-its steady spill scales with `ROUTING_STEP` until the step is small enough
-for the law itself to bind (issue #357).
+returns the withheld volumes. A node whose law asks for more than it holds
+and receives is withheld correctly: its head is held up by the routing step,
+and its spill follows its supply. Before the supply terms of (9-30c) the
+budget was the pond alone, and a node refilled within the step — held above
+its rim by a downstream stage or by its inflow — spilled at most its pond
+per step, so its steady spill grew with `ROUTING_STEP` (issue #357).
 
 **One routing step, in order:**
 

@@ -11,16 +11,21 @@
 // limitations under the License.
 /**
  * @file      test_2d_spill_cap.cpp
- * @brief     The per-routing-step spill cap of the live junction exchange (hydraulics reference
- *        eq. 9-30b, issue #357) is reported: per coupled node the spill the law asked for and
- *        the share the pond budget withheld, the Coupled Node Spill Cap Summary, the WARNING,
- *        the router checkpoint rows and the C API bulk getter. Results are unchanged.
+ * @brief     The per-routing-step spill budget of the live junction exchange (hydraulics
+ *        reference eq. 9-30b and 9-30c, issue #357): a node refilled within the step spills
+ *        its supply at any routing step, and what the budget withholds is reported: per
+ *        coupled node the spill the law asked for and the share withheld, the Coupled Node
+ *        Spill Cap Summary, the WARNING, the router checkpoint rows and the C API bulk getter.
  *
- * @details The Rubinato S3 shape: a 0.2 m long, 0.3 m pipe holds manhole MH (rim 0.478 m) at a
- *          FIXED stage of 0.51 m, so the stage refills MH within every routing step, and a
- *          10 x 10 m pan at the rim takes the spill through a D = 0.24 m manhole under
- *          COUPLING_POND_MODE CHAMBER. At ROUTING_STEP 0.5 the budget is the chamber's pond
- *          per step and most of what the law asks for is withheld; at 0.05 the law binds.
+ * @details Two decks share one manhole MH (rim 0.478 m) and a 10 x 10 m pan at the rim that
+ *          takes the spill through a D = 0.24 m manhole under COUPLING_POND_MODE CHAMBER.
+ *          Held (the Rubinato S3 shape): a 0.2 m long, 0.3 m pipe holds MH at a FIXED stage of
+ *          0.51 m, so the stage refills MH within every routing step. The pond alone as the
+ *          budget gave one pond per step, 20 % of the small-step spill at ROUTING_STEP 0.5;
+ *          with the supply terms the spill is the same at 0.5 and at 0.05. Spiked: MH drains
+ *          through a 50 mm pipe to a stage below its rim and takes 50 l/s for two seconds in
+ *          every nine, so after each spike the law asks, at the head the spike left, for
+ *          more than MH holds and receives, and the budget binds.
  *          Artifacts land in tests/output/spill_cap (CLAUDE.md §4.1).
  *
  * @ingroup engine_2d
@@ -34,6 +39,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -55,17 +61,24 @@ namespace {
 
 const fs::path kOutDir = fs::path(OPENSWMM_SPILL_CAP_TEST_OUT_DIR) / "spill_cap";
 
+/// The spiked deck: OUT's stage (m, below MH's rim) and the ROUTING_STEP (s) at which the
+/// budget binds after each spike.
+constexpr double kSpikedStage = 0.30;
+constexpr double kSpikedStep = 1.0;
+
 /**
  * @brief Write the deck text for one routing step.
  * @param[in] routing_step ROUTING_STEP, seconds.
  * @param[in] options_2d Extra [2D_OPTIONS] lines.
- * @param[in] outfall_stage OUT's FIXED stage, m; below the rim MH never spills.
+ * @param[in] outfall_stage OUT's FIXED stage, m; below the rim the held MH never spills.
+ * @param[in] spiked The spiked deck: IN is not fed, MH takes 50 l/s for two seconds in every
+ *     nine, and its pipe to OUT is 50 mm.
  * @return Owned CMS deck: IN (a 0.05 m2 tank fed 6.9 l/s) to MH through 2 m of 75 mm pipe, MH
  *     (invert 0, rim 0.478 m, started at its rim) to OUT (FIXED outfall_stage) through 0.2 m of
  *     0.3 m pipe; a 10 x 10 m pan at the rim mapped to MH through vertex 0; 300 s.
  */
 std::string deckText(double routing_step, const std::string& options_2d = "",
-                     double outfall_stage = 0.51) {
+                     double outfall_stage = 0.51, bool spiked = false) {
     std::ostringstream m;
     m.precision(12);
     m << "[OPTIONS]\n"
@@ -99,11 +112,25 @@ std::string deckText(double routing_step, const std::string& options_2d = "",
          "\n"
          "[XSECTIONS]\n"
          "C1      CIRCULAR  0.075  0  0  0  1\n"
-         "C2      CIRCULAR  0.3    0  0  0  1\n"
+         "C2      CIRCULAR  "
+      << (spiked ? "0.05" : "0.3")
+      << "   0  0  0  1\n"
          "\n"
          "[INFLOWS]\n"
-         "IN      FLOW   \"\"     FLOW    1.0     1.0     0.006897926635\n"
-         "\n"
+      << (spiked ? "MH      FLOW   SPIKE  FLOW    1.0     1.0     0\n"
+                 : "IN      FLOW   \"\"     FLOW    1.0     1.0     0.006897926635\n");
+    if (spiked) {
+        m << "\n[TIMESERIES]\n" << std::setfill('0');
+        for (int start = 1; start < 300; start += 9)
+            for (const auto& [after, flow] :
+                 {std::pair{0, 0.0}, std::pair{1, 0.05}, std::pair{2, 0.05}, std::pair{3, 0.0}}) {
+                const int s = start + after;
+                m << "SPIKE   0:" << std::setw(2) << s / 60 << ':' << std::setw(2) << s % 60
+                  << "   " << flow << '\n';
+            }
+        m << std::setfill(' ');
+    }
+    m << "\n"
          "[2D_OPTIONS]\n"
          "INTEGRATOR           EXPLICIT\n"
          "MAX_TIMESTEP         1\n"
@@ -152,14 +179,16 @@ struct CapRun {
  * @param[in] tag Basename of the .inp/.rpt/.out written under kOutDir.
  * @param[in] routing_step ROUTING_STEP, seconds.
  * @param[in] outfall_stage OUT's FIXED stage, m.
+ * @param[in] spiked Run the spiked deck (deckText).
  * @return The run's results; ok is false when the deck failed to open, initialize or start.
  */
-CapRun runCase(const std::string& tag, double routing_step, double outfall_stage = 0.51) {
+CapRun runCase(const std::string& tag, double routing_step, double outfall_stage = 0.51,
+               bool spiked = false) {
     CapRun r;
     fs::create_directories(kOutDir);
     const fs::path inp = kOutDir / (tag + ".inp"), rpt = kOutDir / (tag + ".rpt"),
                    out = kOutDir / (tag + ".out");
-    std::ofstream(inp) << deckText(routing_step, "", outfall_stage);
+    std::ofstream(inp) << deckText(routing_step, "", outfall_stage, spiked);
     SWMM_Engine e = swmm_engine_create();
     if (swmm_engine_open(e, inp.string().c_str(), rpt.string().c_str(), out.string().c_str(),
                          nullptr) != SWMM_OK ||
@@ -222,7 +251,7 @@ std::vector<double> capState(const openswmm::SWMMEngine& e) {
 }
 
 /**
- * @brief Open engine e on the deck in a managed checkpoint session (no binary output).
+ * @brief Open engine e on the spiked deck in a managed checkpoint session (no binary output).
  * @details A managed surface session needs the mesh aquifer (common-source) profile, so the deck
  *     gains GROUNDWATER AUTO and a MODE MESH aquifer, and one nearly tight aquifer row is
  *     authored after open, as test_2d_sealed_lid_blowout's openSession does.
@@ -235,7 +264,8 @@ std::string openSession(openswmm::SWMMEngine& e, const std::string& tag, double 
     fs::remove(rpt);
     std::ofstream(inp) << deckText(routing_step,
                                    "GROUNDWATER AUTO\n\n[2D_AQUIFER_OPTIONS]\nMODE MESH\n"
-                                   "NODE_ENROLMENT ROWS\nLINK_SEEPAGE NONE\nGW_ET BOUNDARY_ET\n");
+                                   "NODE_ENROLMENT ROWS\nLINK_SEEPAGE NONE\nGW_ET BOUNDARY_ET\n",
+                                   kSpikedStage, true);
     if (e.open(inp.string().c_str(), rpt.string().c_str(), nullptr) != SWMM_OK)
         return tag + ": open failed: " + e.context().error_message;
     auto& cfg = e.surfaceRouter2D().aquiferConfig();
@@ -265,22 +295,38 @@ bool runUntil(openswmm::SWMMEngine& e, double seconds) {
 
 } // namespace
 
-// At ROUTING_STEP 0.5 the stage refills MH within every step and the budget is the chamber's
-// pond: most of what the law asks for is withheld, on most steps, from the first second. The
-// report prints the Coupled Node Spill Cap Summary with MH's numbers and the WARNING names MH;
-// the C API returns the same withheld volume; and what moved is what was asked less what was
-// withheld, the 2D ledger's spill inflow.
-TEST(SpillCap2D, AHeldManholeIsCappedEveryStepAndReported) {
-    const CapRun r = runCase("held_dt0.5", 0.5);
+// #357: the stage refills MH within every step. With the pond alone as its budget MH gave one
+// chamber pond per step: 0.24 m3 at ROUTING_STEP 0.5 against 1.1 m3 at 0.05 on the Rubinato S3
+// case, most of what the law asked for withheld. The budget now counts what reaches MH during
+// the step, so nothing to speak of is withheld and the spill is the same at both steps.
+TEST(SpillCap2D, AHeldManholeSpillsTheSameAtACoarseAndAFineStep) {
+    const CapRun coarse = runCase("held_dt0.5", 0.5);
+    const CapRun fine = runCase("held_fine_dt0.05", 0.05);
+    ASSERT_TRUE(coarse.ok && fine.ok);
+    ASSERT_GT(fine.to_2d, 0.5) << "the law spills about 1.5 m3 over 300 s";
+    EXPECT_NEAR(coarse.to_2d, fine.to_2d, 0.03 * fine.to_2d);
+    EXPECT_GT(coarse.asked, 0.5);
+    EXPECT_LT(coarse.withheld / coarse.asked, 0.01) << coarse.withheld << " of " << coarse.asked;
+    EXPECT_NEAR(coarse.asked - coarse.withheld, coarse.to_2d, 1e-9 * coarse.asked);
+    EXPECT_EQ(coarse.rpt.find("WARNING: the 1D -> 2D spill"), std::string::npos) << coarse.rpt;
+}
+
+// After each spike MH stands above its rim with nothing arriving and its pipe draining it, and
+// the law asks, at that head, for more than the chamber's pond: the budget binds on a step or
+// two per spike. The report prints the Coupled Node Spill Cap Summary with MH's numbers and the
+// WARNING names MH; the C API returns the same withheld volume; and what moved is what was
+// asked less what was withheld, the 2D ledger's spill inflow.
+TEST(SpillCap2D, ASpikedManholeIsCappedAndReported) {
+    const CapRun r = runCase("spiked", kSpikedStep, kSpikedStage, true);
     ASSERT_TRUE(r.ok);
-    ASSERT_GT(r.routing_steps, 500);
-    EXPECT_GT(r.asked, 0.5) << "the law asks for about 1 m3 over 300 s";
-    EXPECT_GT(r.withheld / r.asked, 0.5) << r.withheld << " of " << r.asked;
-    EXPECT_GT(r.capped_steps, r.routing_steps / 2);
-    EXPECT_LE(r.capped_steps, r.routing_steps);
+    ASSERT_GT(r.routing_steps, 250);
+    EXPECT_GT(r.asked, 0.5) << "the spikes bring 3.3 m3 and the law asks for over 1 m3 of it";
+    EXPECT_GT(r.withheld / r.asked, 0.05) << r.withheld << " of " << r.asked;
+    EXPECT_LT(r.withheld / r.asked, 0.5) << r.withheld << " of " << r.asked;
+    EXPECT_GT(r.capped_steps, 10);
+    EXPECT_LT(r.capped_steps, r.routing_steps / 2);
     EXPECT_GT(r.first_capped, 0.0);
     EXPECT_NEAR(r.asked - r.withheld, r.to_2d, 1e-9 * r.asked) << "asked - withheld != spilled";
-    EXPECT_EQ(r.to_1d, 0.0);
 
     ASSERT_FALSE(r.row.empty()) << r.rpt;
     EXPECT_NEAR(r.row[0], r.asked, 5e-4);
@@ -291,7 +337,7 @@ TEST(SpillCap2D, AHeldManholeIsCappedEveryStepAndReported) {
     EXPECT_EQ(r.row[5], 0.0); // hours
     EXPECT_EQ(r.row[6], 0.0); // minutes: capped within the first minute
     const auto warning = r.rpt.find("WARNING: the 1D -> 2D spill at 1 coupled node(s) was "
-                                    "limited by the per-routing-step pond budget");
+                                    "limited by the per-routing-step spill budget");
     ASSERT_NE(warning, std::string::npos) << r.rpt;
     EXPECT_NE(r.rpt.find("largest share at node MH:", warning), std::string::npos);
     EXPECT_LT(warning, r.rpt.find("Coupled Node Spill Cap Summary")) << "the warning comes first";
@@ -334,14 +380,14 @@ TEST(SpillCap2D, ANodeHeldBelowItsRimPrintsNoSummary) {
 // The Kokkos OpenMP plugin books the same asked and withheld volumes as the CPU marcher.
 TEST(SpillCap2D, KokkosBackendMatchesCpu) {
     plattest::setEnvVar("OPENSWMM_2D_BACKEND", "cpu");
-    const CapRun cpu = runCase("backend_cpu", 0.5);
+    const CapRun cpu = runCase("backend_cpu", kSpikedStep, kSpikedStage, true);
     plattest::setEnvVar("OPENSWMM_2D_BACKEND", "omp");
-    const CapRun omp = runCase("backend_omp", 0.5);
+    const CapRun omp = runCase("backend_omp", kSpikedStep, kSpikedStage, true);
     plattest::setEnvVar("OPENSWMM_2D_BACKEND", "cpu");
     ASSERT_TRUE(cpu.ok && omp.ok);
     if (omp.backend.rfind("omp", 0) != 0)
         GTEST_SKIP() << "omp plugin not loaded (backend: " << omp.backend << ")";
-    ASSERT_GT(cpu.withheld, 0.1);
+    ASSERT_GT(cpu.withheld, 0.05);
     EXPECT_NEAR(omp.asked, cpu.asked, 1e-9 * cpu.asked);
     EXPECT_NEAR(omp.withheld, cpu.withheld, 1e-9 * cpu.withheld);
     EXPECT_EQ(omp.capped_steps, cpu.capped_steps);
@@ -354,8 +400,8 @@ TEST(SpillCap2D, KokkosBackendMatchesCpu) {
 // the restored run keeps counting.
 TEST(SpillCap2D, ARestoredSessionContinuesTheStatistics) {
     openswmm::SWMMEngine a, b;
-    ASSERT_EQ(openSession(a, "session_a", 0.5), "");
-    ASSERT_EQ(openSession(b, "session_b", 0.5), "");
+    ASSERT_EQ(openSession(a, "session_a", kSpikedStep), "");
+    ASSERT_EQ(openSession(b, "session_b", kSpikedStep), "");
     ASSERT_TRUE(runUntil(a, 60.0));
     const std::vector<double> saved = capState(a);
     ASSERT_GT(saved[1], 0.0) << "nothing withheld before the save";

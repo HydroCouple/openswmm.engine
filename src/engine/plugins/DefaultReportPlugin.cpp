@@ -2823,7 +2823,7 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
     }
 
     // Coupled Node Spill Cap Summary (#357): each 2D-coupled node whose 1D -> 2D spill the
-    // per-routing-step pond budget cut (hydraulics reference eq. 9-30b): what the exchange law
+    // per-routing-step spill budget cut (hydraulics reference eq. 9-30b): what the exchange law
     // asked for, what the budget withheld, the routing steps it bound and the first of them.
     if (std::any_of(ctx.coupled_spill_withheld.begin(), ctx.coupled_spill_withheld.end(),
                     [](double w) { return w > 0.0; })) {

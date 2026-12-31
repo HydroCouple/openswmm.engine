@@ -75,7 +75,11 @@ native surface must flush pending batches. A request can also carry
 `equalize_area_ft2` and `equalize_rate_ft2_per_s`, each 2D-coupled junction's
 head response from the network's last routing step (zero on other nodes), which
 sizes the surface's `COUPLING_EQUALIZE` cap. Both are nonnegative. A request
-without them sizes the cap by its pond-area floor.
+without them sizes the cap by its pond-area floor. A request can also carry
+`spill_supply_cfs`, each node's inflow less its outflow at the network's last
+routing step without the exchange itself, which the surface adds to the budget
+of a node's spill (hydraulics reference eq. 9-30c). A request without it
+budgets a spill by the node's pond and link response.
 
 **Sealed lids (any version).** When the model has 2D-coupled MANHOLE, GRATE or
 CURB nodes with SurDepth > 0, the geometry adds `sealed_lid_nodes` (zero-based

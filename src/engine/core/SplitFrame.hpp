@@ -107,9 +107,15 @@ struct SplitFrame {
         std::vector<double> head, depth, volume, rpt_full_volume, coupling_queue, coupling_volume;
         std::vector<double> ponded_area, inflow, outflow, lat_flow;
         std::vector<double> equalize_area, equalize_rate;
+        /// What each node receives besides the exchange, cfs: the spill budget's supply
+        /// (SimulationContext::coupled_spill_supply).
+        std::vector<double> spill_supply;
         void capture(const NodeData& source) {
             equalize_area = source.equalize_area;
             equalize_rate = source.equalize_rate;
+            spill_supply.resize(source.inflow.size());
+            for (std::size_t i = 0; i < spill_supply.size(); ++i)
+                spill_supply[i] = source.inflow[i] - source.outflow[i] - source.coupling_inflow[i];
             inflow = source.inflow;
             outflow = source.outflow;
             head = source.head;
