@@ -770,7 +770,10 @@ within three limits:
 
 - the cell's stability bound \f$\min(\Delta t_g, \Delta t_u)\f$ of (9-17) and
   (9-18), less the surface's `MAX_TIMESTEP`, the longest a cell may wait for a
-  check. A capillary `SIGMA` column has no stability bound, so its
+  check. A bound under twice `MAX_TIMESTEP` cannot spare that wait: the period
+  is then at most the bound and at most `MAX_TIMESTEP`, and inside a longer
+  surface step the clock advances the cell at its deadlines, before the bound
+  runs out. A capillary `SIGMA` column has no stability bound, so its
   \f$\Delta t_u\f$ counts as an accuracy limit instead;
 - `GW_MAX_STEP` (default 3600 s);
 - an accuracy limit: the time the cell's head takes to move by

@@ -329,6 +329,12 @@ retroactive.
   limits, which never go below `GW_BASE_STEP`. A 30-day run on a 392-cell model took 4,326 s of
   processor time instead of 8,971 s (`GW_CLOCK SHARED`: 3,163 s), and its water table stayed within
   3 mm of `SHARED` on the last day. A 12 h storm on a 25,600-cell model gave identical results.
+- **Results change under `GW_CLOCK INDEPENDENT`: fast soil in small cells no longer slows the whole run
+  (#485).** A cell whose stable step was shorter than about a minute (`MAX_TIMESTEP`) was updated every
+  half second or more often. It now uses its stable step. A 2 h test of a mound in sand takes 89
+  billion processor cycles instead of 1,469 billion (`GW_CLOCK SHARED`: 108), at the same distance
+  from a fine reference. Cells with a stable step of 2 minutes or more are unchanged: a 7.5 h
+  window on a 25,600-cell model gives identical results.
 - **Results change under `GW_CLOCK INDEPENDENT`: rain soaks in at the rate of the soil as it is now
   (#480).**
   A cell with a `SIGMA` column and equal layers set its intake rate from the soil at the cell's last

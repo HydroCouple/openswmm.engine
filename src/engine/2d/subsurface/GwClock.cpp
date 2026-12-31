@@ -93,13 +93,16 @@ int GwClock::select(double bound, double accuracy, int floor, double allowance, 
     if (fine_cap)
         k = std::min(k, -1);
     Limit limit = Limit::ceiling;
-    if (bound < cap && bound - margin() < options_.base_step) {
+    // A bound under twice the wait for a check cannot spare it: check() advances such a cell at its
+    // deadlines inside a long surface step, before its bound runs out.
+    const double stable_limit = std::max(bound - margin(), std::min(bound, margin()));
+    if (bound < cap && stable_limit < options_.base_step) {
         const int stable = std::min(quantize(bound), -1);
         if (stable < k)
             limit = Limit::stability;
         k = std::min(k, stable);
-    } else if (bound < cap && period(k) > bound - margin()) {
-        k = quantize(bound - margin());
+    } else if (bound < cap && period(k) > stable_limit) {
+        k = quantize(stable_limit);
         limit = Limit::stability;
     }
     // Accuracy alone never creates stiff numerical subcycles. Its finest

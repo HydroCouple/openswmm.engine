@@ -295,12 +295,16 @@ struct ClockProbe final : GwClock::Owner {
 };
 void timingContracts() {
     ClockProbe physical;
-    physical.bounds = {3.7};
+    physical.bounds = {.7};
     GwClock ten({0, 1, 10, 3}, physical.bounds, {}), sixty({0, 1, 60, 3}, physical.bounds, {});
     require(ten.margin() == sixty.margin() && ten.rung(0) == sixty.rung(0) && ten.rung(0) == -1,
             "nonbinding ceiling changed the physical check allowance or rung");
     require(ten.producerStep() == 1. && sixty.producerStep() == 1.,
             "physical stiffness changed the producer cadence below its authored base");
+    // A stable step shorter than twice the surface step is used up to the surface step.
+    require(GwClock({0, 1, 10, 3}, std::array{3.7}, {}).rung(0) == 1 &&
+                GwClock({0, 1, 60, 3}, std::array{3.7}, {}).rung(0) == 1,
+            "a stable step above the base became a stiff cell");
     GwClock fine_ceiling({0, 1, .0625, 3}, std::array{1000.}, {});
     require(fine_ceiling.producerStep() == .0625,
             "authored fine ceiling did not refine external delivery");

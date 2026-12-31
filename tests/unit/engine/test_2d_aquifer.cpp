@@ -3117,11 +3117,12 @@ struct ClockRecorder final : openswmm::twoD::GwClock::Owner {
     std::vector<double> bed_limits; // and of its bed side; empty = none
     std::vector<Interval> fired;
     bool wake = false; // fire cell 0 at the next check, due or not
+    double bound = 1e30;
     void faces(std::span<const Interval>) override {}
     void cells(std::span<const Interval> cells, std::optional<double>) override {
         fired.insert(fired.end(), cells.begin(), cells.end());
     }
-    double stability(int) const override { return 1e30; }
+    double stability(int) const override { return bound; }
     double accuracy(int cell) const override { return limits[cell]; }
     double bedAccuracy(int cell) const override {
         return bed_limits.empty() ? 1e30 : bed_limits[cell];
@@ -3152,8 +3153,8 @@ TEST(Aquifer2D, ClockAccuracyAllowanceIsPerCell) {
     EXPECT_EQ(mixed.checkedCells(), 1u); // cell 0 can wait for the check that comes
     EXPECT_EQ(mixed.accuracyAllowance(0), 4.);
     EXPECT_EQ(mixed.margin(), 60.); // stability keeps the surface step
-    // Physical stability does not use it: 30 s less the 60 s wait is a stiff cell.
-    EXPECT_LT(GwClock(options, std::vector<double>{30., 30.}, {}, {}, {}, allowance).rung(0), 0);
+    // Physical stability does not use it: 90 s is held to the surface step, the 32 s rung.
+    EXPECT_EQ(GwClock(options, std::vector<double>{90., 90.}, {}, {}, {}, allowance).rung(0), 5);
     EXPECT_THROW(GwClock(options, bounds, {}, accuracy, {}, std::vector<double>{4.}),
                  std::invalid_argument);
     EXPECT_THROW(GwClock(options, bounds, {}, accuracy, {}, std::vector<double>{0., 60.}),
@@ -3179,6 +3180,31 @@ TEST(Aquifer2D, ClockAccuracyAllowanceIsPerCell) {
     late.check(60., owner);
     ASSERT_EQ(owner.fired.size(), 1u);
     EXPECT_EQ(owner.fired[0].end, 60.);
+}
+
+// Fast soil in small cells: a stable step shorter than the surface step used to put the cell on
+// half-second steps, though the clock never lets a cell outlive its stable step.
+TEST(Aquifer2D, ClockUsesAStableStepShorterThanTheSurfaceStep) {
+    using openswmm::twoD::GwClock;
+    const GwClock::Options options{0., 1., 3600., 60.};
+    ClockRecorder owner;
+    owner.limits = {1e30};
+    owner.bound = 30.;
+    GwClock clock(options, std::vector<double>{30.}, {}, owner.limits);
+    EXPECT_EQ(clock.rung(0), 4);         // 16 s
+    EXPECT_EQ(clock.checkedCells(), 0u); // and the surface need not check there
+    for (double end : {60., 65., 125., 180.})
+        clock.check(end, owner);
+    EXPECT_LT(owner.fired.size(), 13u);
+    double last = 0.;
+    for (const auto& step : owner.fired) {
+        EXPECT_EQ(step.start, last);
+        EXPECT_LE(step.end - step.start, owner.bound);
+        last = step.end;
+    }
+    EXPECT_GE(last, 180. - owner.bound);
+    // Below the base step the cell still takes steps of its own.
+    EXPECT_LT(GwClock(options, std::vector<double>{.9}, {}).rung(0), 0);
 }
 
 TEST(Aquifer2D, ClockLoosensToTheWantedRungAtAnyDeadline) {
