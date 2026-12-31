@@ -368,6 +368,36 @@ TEST(SweSheet, UniformSheetRunsAtItsManningFlow) {
             }
 }
 
+// Under the diffusive wave the step has to keep each face within its share of the cell's water.
+// When it did not, the share clipped the flow and a thin sheet ran slower than Manning's law by
+// an amount set by the step.
+TEST(SweSheet, DiffusiveWaveSheetRunsAtItsManningFlowAtAnyStepLimit) {
+    Backend cpu("cpu");
+    for (const char* max_step : {"1", "10"})
+        for (const double n : {0.01, 0.03}) {
+            const std::string name =
+                std::string("cpu_dw_sheet_max") + max_step + "_n" + (n < 0.02 ? "001" : "003");
+            SCOPED_TRACE(name);
+            const double ratio = sheetFlowOverManning(
+                name, "MOMENTUM_EQUATION DIFFUSIVE_WAVE\nLTS_TIERS 1\n", 0.01, n, max_step);
+            ::testing::Test::RecordProperty(name, std::to_string(ratio));
+            EXPECT_GT(ratio, 0.9);
+            EXPECT_LT(ratio, 1.1);
+        }
+}
+
+TEST(SweSheet, KokkosOpenMpRunsTheDiffusiveWaveSheetAtItsManningFlow) {
+    Backend omp("omp");
+    const double ratio =
+        sheetFlowOverManning("omp_dw_sheet_max10_n003",
+                             "MOMENTUM_EQUATION DIFFUSIVE_WAVE\nLTS_TIERS 1\n", 0.01, 0.03, "10");
+    if (ratio < 0.0)
+        GTEST_SKIP() << "surface plugin unavailable";
+    ::testing::Test::RecordProperty("omp_dw_sheet_max10_n003", std::to_string(ratio));
+    EXPECT_GT(ratio, 0.9);
+    EXPECT_LT(ratio, 1.1);
+}
+
 // The Manning flow of a sheet does not depend on how the cell edges lie to the slope.
 TEST(SweSheet, UniformSheetRunsAtItsManningFlowAtAnAngleToTheMesh) {
     Backend cpu("cpu");

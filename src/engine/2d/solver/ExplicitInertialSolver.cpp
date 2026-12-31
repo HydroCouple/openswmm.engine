@@ -1690,7 +1690,8 @@ void ExplicitInertialSolver::syncAndRebuild(double t) {
             if (mode_ == Momentum2D::DIFFUSIVE_WAVE && h > opts_->dry_depth)
                 dt = diffusive::cellDiffusiveDt(
                     opts_->cfl_number, edges_.cell_lchar[i], h, mesh_->mannings_n[i], dw_slope_[i],
-                    opts_->flux_dh_eps / std::max(edges_.cell_lchar[i], 1.0e-9));
+                    opts_->flux_dh_eps / std::max(edges_.cell_lchar[i], 1.0e-9),
+                    opts_->exchange_beta);
             dt = std::min(dt, opts_->max_timestep);
             if (state_->heat.ground_column)
                 dt = std::min(dt, state_->heat.groundOwner(i).config->options.thermal_max_step);
@@ -1967,7 +1968,8 @@ void ExplicitInertialSolver::refreshDt0() {
             if (mode_ == Momentum2D::DIFFUSIVE_WAVE)
                 dt = diffusive::cellDiffusiveDt(
                     opts_->cfl_number, edges_.cell_lchar[i], h, mesh_->mannings_n[i], dw_slope_[i],
-                    opts_->flux_dh_eps / std::max(edges_.cell_lchar[i], 1.0e-9));
+                    opts_->flux_dh_eps / std::max(edges_.cell_lchar[i], 1.0e-9),
+                    opts_->exchange_beta);
             dt /= (1 << tier_[i]);
             if (dt < local)
                 local = dt;

@@ -76,9 +76,16 @@ OPENSWMM_KERNEL_FN double faceDischarge(double hf, double slope, double nf, doub
 }
 
 /**
- * @brief Explicit-diffusion step bound for a cell of characteristic length L, depth h, Manning n
- * and the largest face slope |S| among its faces (floored at s_eps): Δt = α · L² · n · √S / (4 ·
- * h^{5/3}). Returns a huge value for a dry cell.
+ * @brief Step bound of a diffusive-wave cell of characteristic length L, depth h, Manning n and
+ * the largest face slope |S| among its faces (floored at s_eps): the smaller of the
+ * explicit-diffusion bound, Δt = α · L² · n · √S / (4 · h^{5/3}), and the outflow bound,
+ * Δt = α · (β·√2/4) · L / v with v = h^{2/3} · √S / n. Returns a huge value for a dry cell.
+ *
+ * @details The outflow bound keeps a face within the positivity share. A face may take β/nv of its
+ * exporting cell's water in one firing; a face of a square or of an equilateral triangle that runs
+ * at Manning's velocity v takes that share in (β·√2/4)·L/v. On a thin sheet on a steep slope this
+ * is shorter than the diffusion bound; a step longer than it had the share clip the flow, so the
+ * sheet ran slower than Manning's law by an amount set by the step.
  *
  * @param[in] alpha Finite positive Courant/diffusion safety factor, dimensionless.
  * @param[in] lchar Finite positive cell characteristic length, m.
@@ -86,17 +93,20 @@ OPENSWMM_KERNEL_FN double faceDischarge(double hf, double slope, double nf, doub
  * @param[in] n Finite positive Manning coefficient, s/m^(1/3).
  * @param[in] slope_abs Finite nonnegative largest face-slope magnitude, dimensionless.
  * @param[in] s_eps Finite positive dimensionless slope floor.
- * @return Explicit diffusion step bound in seconds, or 1e30 s for a dry cell.
+ * @param[in] beta Finite positive positivity share of a cell's water per firing (EXCHANGE_BETA).
+ * @return Step bound in seconds, or 1e30 s for a dry cell.
  * @note Pure host/device arithmetic: no allocation, exceptions, retained pointers or model state
  * mutation. Caller supplies finite valid physical inputs; no general validation.
  */
 OPENSWMM_KERNEL_FN double cellDiffusiveDt(double alpha, double lchar, double h, double n,
-                                          double slope_abs, double s_eps) noexcept {
+                                          double slope_abs, double s_eps, double beta) noexcept {
     if (!(h > 0.0))
         return 1.0e30;
-    const double h53 = h * ::openswmm::pmath::kernelCbrt(h * h);
-    const double s = (slope_abs > s_eps) ? slope_abs : s_eps;
-    return alpha * lchar * lchar * n * std::sqrt(s) / (4.0 * h53);
+    const double h23 = ::openswmm::pmath::kernelCbrt(h * h);
+    const double root = std::sqrt((slope_abs > s_eps) ? slope_abs : s_eps);
+    const double diffusion = alpha * lchar * lchar * n * root / (4.0 * h * h23);
+    const double outflow = alpha * (0.35355339059327379 * beta) * lchar * n / (h23 * root);
+    return (outflow < diffusion) ? outflow : diffusion;
 }
 
 /**

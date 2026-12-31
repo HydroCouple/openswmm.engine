@@ -1114,11 +1114,15 @@ fn steepestSlope(i: u32) -> f32 {
 // A wet cell's stable step under the marcher's scheme (the Kokkos cfl_min / cfl_refresh).
 fn cellStableDt(i: u32, h: f32) -> f32 {
   if ((P.flags & FLAG_DIFFUSIVE) != 0u) {
-    // The explicit-diffusion bound: alpha L^2 n sqrt(S) / (4 h^(5/3)).
+    // The smaller of the explicit-diffusion bound, alpha L^2 n sqrt(S) / (4 h^(5/3)), and the
+    // outflow bound that keeps a face within its positivity share (diffusive::cellDiffusiveDt).
     let lc = cg(4u, i);
     let sEps = P.dhEps / max(lc, 1.0e-9);
-    let h53 = h * pow(h * h, 1.0 / 3.0);
-    return P.alpha * lc * lc * cg(18u, i) * sqrt(max(steepestSlope(i), sEps)) / (4.0 * h53);
+    let h23 = pow(h * h, 1.0 / 3.0);
+    let root = sqrt(max(steepestSlope(i), sEps));
+    let diffusion = P.alpha * lc * lc * cg(18u, i) * root / (4.0 * h * h23);
+    let outflow = P.alpha * (0.35355339 * P.beta) * lc * cg(18u, i) / (h23 * root);
+    return min(diffusion, outflow);
   }
   var speed = 0.0;
   if ((P.flags & FLAG_SWE) != 0u) {

@@ -2005,13 +2005,22 @@ and the explicit step of such an equation is bounded by
 
 | | | | |
 |---|---|---|---|
-| \f[\Delta t_{i} = \alpha\,\frac{L_{char,i}^{2}\,n_{i}\,\sqrt{S_{max,i}}}{4\,h_{i}^{5/3}}, \qquad S_{max,i} = \max\!\left( \max_{f}\lvert S_{f}\rvert,\ \frac{\text{FLUX\_DH\_EPS}}{L_{char,i}} \right)\f] | | (9-43) | |
+| \f[\Delta t_{i} = \alpha\,\min\!\left( \frac{L_{char,i}^{2}\,n_{i}\,\sqrt{S_{max,i}}}{4\,h_{i}^{5/3}},\ \frac{\sqrt{2}\,\beta}{4}\,\frac{L_{char,i}\,n_{i}}{h_{i}^{2/3}\,\sqrt{S_{max,i}}} \right), \qquad S_{max,i} = \max\!\left( \max_{f}\lvert S_{f}\rvert,\ \frac{\text{FLUX\_DH\_EPS}}{L_{char,i}} \right)\f] | | (9-43) | |
 
 with \f$\alpha =\f$ `CFL_NUMBER` reused as the safety fraction,
 \f$L_{char}\f$ the operator length of (9-4), and \f$S_{max}\f$ the largest
 free-surface slope over the cell's faces at the rebuild (walled faces
 count as zero); a dry cell is unbounded, and `MAX_TIMESTEP` caps the
-result. The slope census is refreshed at every rebuild and every
+result. The second term is the outflow bound. The positivity share of
+(9-15) lets a face take \f$\beta/n_v\f$ of its exporting cell's water in
+one firing (\f$\beta =\f$ `EXCHANGE_BETA`), and a face of a square or of an
+equilateral triangle running at Manning's velocity
+\f$v = h^{2/3}\sqrt{S}/n\f$ takes that share in
+\f$(\sqrt{2}\,\beta/4)\,L_{char}/v\f$. On a thin sheet on a steep slope
+this is shorter than the diffusion bound. Engines before 6.0.0-alpha.4
+applied the diffusion bound alone; a longer step then had the share clip
+the flow, and a thin sheet ran slower than Manning's law by an amount
+set by the step. The slope census is refreshed at every rebuild and every
 \f$\Delta t_0\f$ re-minimization. Because the bound scales as \f$L^{2}\f$
 while (9-17) scales as \f$L\f$, a fine cell at a coupling point is
 punished far more severely under this closure, and the tier spread of

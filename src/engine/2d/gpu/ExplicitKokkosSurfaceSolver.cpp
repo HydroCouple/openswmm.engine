@@ -1589,6 +1589,7 @@ void ExplicitKokkosSurfaceSolver::syncAndRebuild(double t) {
     const bool perot = have_perot_, diffusive = diffusive_, swe = swe_;
     const double alpha = opts_->cfl_number, dry = opts_->dry_depth;
     const double fr_max = opts_->froude_max, dh_eps = opts_->flux_dh_eps;
+    const double beta = opts_->exchange_beta;
     const double dt_max = opts_->max_timestep;
     double dt0 = 1.0e30;
     Kokkos::parallel_reduce(
@@ -1605,7 +1606,7 @@ void ExplicitKokkosSurfaceSolver::syncAndRebuild(double t) {
                     // The explicit-diffusion bound replaces the gravity-wave one (== serial).
                     const double lc = lchar(i);
                     dt = diffusive::cellDiffusiveDt(alpha, lc, h, mann(i), dw_slope(i),
-                                                    dh_eps / (lc > 1.0e-9 ? lc : 1.0e-9));
+                                                    dh_eps / (lc > 1.0e-9 ? lc : 1.0e-9), beta);
                 } else if (swe) {
                     // Cell momentum over depth, against the positivity length.
                     const double speed =
@@ -1969,6 +1970,7 @@ void ExplicitKokkosSurfaceSolver::launchDtCandidate() {
     const bool perot = have_perot_, diffusive = diffusive_, swe = swe_;
     const double alpha = opts_->cfl_number, dry = opts_->dry_depth;
     const double fr_max = opts_->froude_max, dh_eps = opts_->flux_dh_eps;
+    const double beta = opts_->exchange_beta;
     // The minimum lands in the control packet on the device; pollControl reads it with the
     // range check and the breach flag in one readback, then applies it to dt0_.
     auto candidate = Kokkos::subview(d_ctrl_, 2);
@@ -1983,7 +1985,7 @@ void ExplicitKokkosSurfaceSolver::launchDtCandidate() {
             if (diffusive) {
                 const double lc = lchar(i);
                 dt = diffusive::cellDiffusiveDt(alpha, lc, h, mann(i), dw_slope(i),
-                                                dh_eps / (lc > 1.0e-9 ? lc : 1.0e-9));
+                                                dh_eps / (lc > 1.0e-9 ? lc : 1.0e-9), beta);
             } else if (swe) {
                 const double speed = (h > 1.0e-6) ? inertial::qMagnitude(qcx(i), qcy(i)) / h : 0.0;
                 dt = inertial::cellCflDt(alpha, lpos(i), h, speed);

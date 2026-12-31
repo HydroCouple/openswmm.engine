@@ -26,6 +26,22 @@ retroactive.
 
 ## [6.0.0-alpha.4] — 2026-12-31
 
+- **`DIFFUSIVE_WAVE` keeps a thin sheet on a steep slope at its Manning flow at any step limit.**
+  Under the diffusive wave the 2D step was bounded by the diffusion limit alone. On a thin sheet
+  on a steep slope that limit is long, and each face then met the positivity share (at most
+  `EXCHANGE_BETA` over the cell's face count of the cell's water in one firing), which clipped
+  the flow: the sheet ran slower than Manning's law and settled deeper, by an amount set by the
+  step. The step of a wet cell is now also bounded by the time a face at Manning's velocity takes
+  to carry its share (hydraulics reference eq. 9-43). A 1 cm sheet on 4 m cells at a 1 % slope
+  carried 0.66 times its Manning discharge with `MAX_TIMESTEP 10` and 1.00 times with
+  `MAX_TIMESTEP 1`; it now carries 1.00 times with both (CPU and Kokkos). Thin, steep
+  `DIFFUSIVE_WAVE` runs take shorter steps and so run slower; deep or slow water, where the
+  diffusion limit is the shorter one, is unchanged. Results change for `DIFFUSIVE_WAVE` models in
+  which the share was clipping the flow. `LOCAL_INERTIAL` is not changed and still runs a thin,
+  steep sheet a few percent deep at long steps. The WebGPU copy carries the same bound and was
+  not compiled here. `SweSheet.DiffusiveWaveSheetRunsAtItsManningFlowAtAnyStepLimit`. Found in
+  C. Wiesner-Friedman's review of this release.
+
 - **`QUALITY_SOLVER EULERIAN_ARD` applies `[TREATMENT]` to everything that reaches a node.** The
   solver ran the treatment expressions at the end of the routing step, with an inflow
   concentration built from the node's external inflows alone and divided by a volume where a
