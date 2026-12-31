@@ -673,7 +673,10 @@ TEST(ReportSeries, OneLidReportFileHoldsEveryUnitsRows) {
     EXPECT_EQ(fs::path(absolute), single / "all units.txt");
     runToEnd(e);
     const fs::path file = single / "all units.txt";
-    const std::string text = readFile(file);
+    // Read as text, as it is written: on Windows its lines end in \r\n on disk.
+    std::ostringstream all;
+    all << std::ifstream(file).rdbuf();
+    const std::string text = all.str();
     swmm_engine_close(e);
     swmm_engine_destroy(e);
     EXPECT_EQ(text.rfind("OpenSWMM LID Report File\n", 0), 0u);
