@@ -236,25 +236,24 @@ composes them. Here it is not: cells at equal free surface but
 different bed elevation would reconstruct *different* surfaces, and the
 still-water property of §8.5.2 would fail on every partly-full pipe.
 
-For the same reason, the tabulated top width is not the finite
-difference of the tabulated area. `T` is therefore used only where the
-physical top width is the quantity wanted — wave celerity and node
-surface area — while the flux path uses \f$A\f$ and \f$I_1\f$, which are
-mutually consistent by construction.
+The closure is therefore one table per distinct cross-section, built
+once when the mesh is built by sampling the exact section geometry at
+129 uniformly spaced depths on \f$[0,\,y_{full}]\f$ (128 panels), with the
+tapered Preissmann slot folded in. Between two samples the area is a
+monotone cubic (Fritsch–Carlson limited) whose slope at each sample is
+the exact top width, so \f$T = dA/dh\f$ and \f$I_1 = \int A\,dh\f$ hold by
+construction and \f$A\f$, \f$T\f$ and \f$I_1\f$ are mutually consistent.
+Open sections whose area is a polynomial of degree two or less
+(`RECT_OPEN`, `TRAPEZOIDAL`, `TRIANGULAR`) keep closed forms instead of
+a table.
 
-The inversion itself proceeds in three stages, all prepared at
-initialization from the forward closure:
+The inversion proceeds in three stages:
 
-1. **Tables.** For each distinct cross-section the solver stores, in
-   one fixed buffer of 2 × 129 entries, \f$I_1(h)\f$ and \f$A(h)\f$ sampled at
-   129 uniformly spaced depths on \f$[0,\,y_{full}]\f$, together with a
-   companion inverse table of 129 depths sampled uniformly in *area* on
-   \f$[0,\,A_{crown}]\f$ — entry \f$j\f$ is the exact root of
-   \f$A(h) = j\,A_{crown}/128\f$, found once at build time. The
-   area-uniform grid is the working grid for inversion: locating the
-   panel bracketing a query area is a single divide, and near the crown
-   — where \f$A\f$ is nearly flat in \f$h\f$ and a depth-uniform panel spans a
-   wide range of areas — the bracket it yields remains tight.
+1. **Locating the panel.** A companion index, uniform in *area* on
+   \f$[0,\,A_{crown}]\f$, gives the panel that brackets a query area with
+   one multiplication and at most a short walk. Near the crown — where
+   \f$A\f$ is nearly flat in \f$h\f$ — the area-uniform index keeps that
+   walk short.
 2. **Above the crown** the closure is exactly linear in depth, so the
    inverse is closed-form:
 
@@ -262,40 +261,29 @@ initialization from the forward closure:
 |---|---|---|---|
 | \f[h(A) = y_{full} + \frac{A - A_{crown}}{T_{slot}}, \qquad A \geq A_{crown}\f] | | (8-19) | |
 
-3. **Below the crown** the root of \f$A(h) - A = 0\f$ is found by Brent's
-   method — inverse quadratic interpolation with a secant fallback and
-   a bisection safeguard — on the bracket read from the area-uniform
-   table, widened by one panel on each side and then verified by
-   evaluating the forward closure at both ends. Brent's method
-   converges superlinearly using function values only, which matters
-   here because the tabulated top width is not the exact derivative of
-   the tabulated area: a Newton iteration on \f$dA/dh = T\f$ carries that
-   inconsistency into the root, measured at 4.7×10⁻⁴ ft of round-trip
-   error on a 3 ft circular pipe — enough to break the still-water
-   property of §8.5.2. The iteration terminates when the bracket falls
-   below \f$10^{-15}\,y_{full}\f$, at full round-trip accuracy (measured
-   ≤ 2.7×10⁻¹⁵ ft); typical costs are 5.9 / 3.1 / 6.3 closure
-   evaluations for circular / rectangular / trapezoidal sections. If
-   the tabulated bracket fails verification, the solver falls back to
-   Illinois regula-falsi on the depth-uniform samples, which converges
-   unconditionally because \f$A(h)\f$ is strictly increasing.
+3. **Below the crown** the root of \f$A(h) - A = 0\f$ within the panel is
+   found by Newton's method on the panel's own cubic, kept inside a
+   bracket that every iterate tightens: a step that leaves the bracket,
+   or a zero slope, is replaced by bisection. Because the derivative is
+   the closure's own, Newton is safe here, which it was not on SWMM's
+   independent area and width tables. The iteration stops when the step
+   falls below \f$10^{-15}\,y_{full}\f$ and takes at most 12 steps; it
+   returns its last iterate if that budget runs out. Polynomial sections
+   are inverted directly with the quadratic formula.
 
-This inversion is the solver's hottest kernel: profiling a
-\f$\Delta x\f$ = 20 ft run placed it and the closure evaluations it drives
-at 87 % of total solver time. The Brent construction replaced an
-earlier regula-falsi-only path at a measured 3.2× overall speedup with
-bit-identical results.
+An earlier version of this stage used Brent's method on separate area
+and first-moment tables; the cubic table and its Newton inverse replaced
+it.
 
 **Implementation.** The forward closure is
 @ref openswmm::fv::kernels::areaOfDepth,
 @ref openswmm::fv::kernels::widthOfDepth and
 @ref openswmm::fv::kernels::i1OfDepth; the inversion is
-@ref openswmm::fv::kernels::depthOfArea with the fallback
-`openswmm::fv::kernels::depthOfAreaBracketed`, all in
-`src/engine/hydraulics/fv/FvKernels.hpp`. The tables are the `i1_tbl`
-and `h_tbl` members of @ref openswmm::fv::FvGeometry
-(`src/engine/hydraulics/fv/NetworkMeshData.hpp`, `kI1Samples` = 129),
-built in `src/engine/hydraulics/fv/NetworkMeshBuilder.cpp`.
+@ref openswmm::fv::kernels::depthOfArea, all in
+`src/engine/hydraulics/fv/FvKernels.hpp`, over the table kernels of
+`src/engine/hydraulics/fv/FvClosureKernels.hpp` (`FvClosure`,
+`kClosurePanels` = 128). The table is built by `buildClosure` in
+`src/engine/hydraulics/fv/NetworkMeshBuilder.cpp`.
 
 ### 8.4.4 The implicit pressurized head update
 

@@ -1,8 +1,8 @@
 # OpenSWMM Engine 6.0.0-alpha.4
 
-**Pre-release.** File formats, interfaces and defaults may still change before 6.0.0. This is planned as the last alpha; the [roadmap](https://github.com/HydroCouple/openswmm.engine/blob/main/ROADMAP.md) says what the beta is for.
+**Pre-release.** File formats, interfaces and defaults may still change before 6.0.0. This is planned as the last alpha; the [roadmap](https://github.com/HydroCouple/openswmm.engine/blob/v6.0.0-alpha.4/ROADMAP.md) says what the beta is for.
 
-Covers the work since [`v6.0.0-alpha.3`](https://github.com/HydroCouple/openswmm.engine/releases/tag/v6.0.0-alpha.3) (2026-08-11). [`CHANGELOG.md`](https://github.com/HydroCouple/openswmm.engine/blob/main/CHANGELOG.md) has every change, with the reason and the size of each change in results.
+Covers the work since [`v6.0.0-alpha.3`](https://github.com/HydroCouple/openswmm.engine/releases/tag/v6.0.0-alpha.3) (2026-08-11). [`CHANGELOG.md`](https://github.com/HydroCouple/openswmm.engine/blob/v6.0.0-alpha.4/CHANGELOG.md) has every change, with the reason and the size of each change in results.
 
 ## Check your results
 
@@ -23,9 +23,14 @@ Many fixes in this release change results. Rerun a model before comparing it wit
 
 - **The default is now the full shallow water equations** (`MOMENTUM_EQUATION FULL_SWE`). To keep the earlier default, add `MOMENTUM_EQUATION LOCAL_INERTIAL` to `[2D_OPTIONS]`.
 - **Second-order runs** use `ORDER2_TIME_SCHEME HANCOCK` unless the model names another scheme.
-- **Exchange with the pipes.** `COUPLING_EQUALIZE`, on by default, now caps every junction's exchange and allows for the flow its pipes carry away.
+- **Exchange with the pipes.** `COUPLING_EQUALIZE`, on by default, now caps every junction's exchange and allows for the flow its pipes carry away. A storage node below its rim is sized by its own surface area; it was sized as a 1.17 m² shaft and took in a small fraction of what its inlet passes.
 - **Manholes, grates and curb inlets with a surcharge depth** stay sealed until the head lifts the lid.
+- **Groundwater with the default soil law.** `SOIL_CHAR RUSSO` used a conductivity that was too high in soil above the water table, 4 times at a suction of 1 m with the default `Alpha`. It now follows Russo (1988). Results change for every 2D groundwater model that uses it.
 - **Groundwater columns fed by a manhole or other node.** With `CLOSURE SIGMA`, inflow through the node's bed is no longer limited by the room in the top soil layer. In a 12-hour Bellinge storm, about 3% more net water entered the aquifer.
+
+**Dynamic wave models**
+
+- **Open `POLYGON` channels under `SURCHARGE_METHOD SLOT` or `TPA`** were given a slot above their banks, as a closed pipe is. They now keep a free surface, like the other open shapes.
 
 **Models that ran before and now stop**
 
@@ -47,11 +52,11 @@ A GeoPackage project can keep its own history: revisions, scenarios and mileston
 
 ### GPU acceleration in the packages
 
-The Windows and Linux x64 archives and Python wheels include the CUDA backend. The macOS arm64 archive, and the Python wheels for macOS 26 or later, include the Metal backend. All archives and wheels include the OpenMP backend. These speed up the 2D surface solver.
+The Windows and Linux x64 archives and Python wheels include the CUDA backend. The macOS arm64 archive, and the Python wheels for macOS 26 or later, include the Metal backend. All archives include the OpenMP backend; of the wheels, only those for macOS 26 or later do. These speed up the 2D surface solver.
 
 ### Finite-volume pipe routing
 
-`FLOW_ROUTING FV` solves the Saint-Venant equations with a conservative finite-volume scheme, second-order reconstruction and local time stepping. It is optional; dynamic wave remains the default. Pressurized flow below atmospheric pressure (`TPA`) and unsteady friction are available in both solvers.
+`FLOW_ROUTING FV` solves the Saint-Venant equations with a conservative finite-volume scheme. First-order runs use local time stepping; `FV_ORDER 2` adds second-order reconstruction and runs without it (see Known issues). It is optional; dynamic wave remains the default. Pressurized flow below atmospheric pressure (`TPA`) and unsteady friction are available in both solvers.
 
 ### Water quality, heat and groundwater
 
@@ -79,12 +84,26 @@ The engine moved from the MIT license to the **Apache License 2.0**. If you redi
 
 ## Known issues
 
-- The water a coupled junction spills onto the 2D surface is capped per routing step, so for a small shaft it depends on `ROUTING_STEP` ([#357](https://github.com/HydroCouple/openswmm.engine/issues/357)).
-- Local time stepping is off for finite-volume runs with `FV_TIME_INTEGRATION RK2`; the report warns when it applies.
-- `QUALITY_SOLVER EULERIAN_ARD` does not apply a node's treatment to the inflow it receives from a conduit. Use another quality solver for such models.
-- With `CLOSURE CLOSED_FORM`, a water table rising under still soil peaks lower than the full Richards solution.
+**1D routing and quality**
+
+- Local time stepping is off for finite-volume runs with `FV_TIME_INTEGRATION RK2`, which `FV_ORDER 2` selects unless the model names another integrator; the report warns when it applies.
+- The experimental `FV_PRESSURIZED_IMPLICIT` leaves out entrance and exit losses in pressurized reaches.
+- `QUALITY_SOLVER EULERIAN_ARD` computes a node's treatment from the wrong inflow concentration: it leaves out what arrives from conduits and misscales external inflows. Use another quality solver for models with `[TREATMENT]`.
+- `DISPERSION RWPT` (off by default) gives a dispersion that depends on the quality time step.
+
+**2D surface**
+
+- A coupled junction's spill onto the 2D surface still varies a little with `ROUTING_STEP`: by about 3% between 0.5 s and 0.05 s on a laboratory manhole case ([#357](https://github.com/HydroCouple/openswmm.engine/issues/357)).
+- With rain on the mesh, the default `H_MOVE` (3 mm) keeps a cell still until its water is about 4 mm deep. On small or smooth surfaces the runoff is then held and released late. Lower `H_MOVE` for such models ([#351](https://github.com/HydroCouple/openswmm.engine/issues/351)).
+- Under `FULL_SWE`, a block of very rough cells (Manning's n of 1 or more) does not hold a thin sheet of water back ([#481](https://github.com/HydroCouple/openswmm.engine/issues/481)).
+- Under `DIFFUSIVE_WAVE`, a thin sheet on a steep slope is too deep when the routing step is long: a 10 mm sheet on 4 m cells at 5% was about twice its Manning depth at a `ROUTING_STEP` of 5 to 10 s and correct at 2 s or less. `FULL_SWE` is not affected.
+- `AMR DYNAMIC` (off by default) can set still water moving where it joins wet cells over an uneven bed. Setting `AMR_TERRAIN_TOL` below the bed's relief avoids it.
 - The latest changes to the shared GPU solver have not yet been run on a CUDA device.
+
+**Groundwater on the 2D mesh (experimental)**
+
+- With `CLOSURE CLOSED_FORM`, a water table rising under still soil peaks lower than the full Richards solution.
 
 ## Acknowledgements
 
-Thanks to everyone who tested the alphas and filed the issues behind this release. [AUTHORS.md](https://github.com/HydroCouple/openswmm.engine/blob/main/AUTHORS.md) lists everyone whose work is in the engine.
+Thanks to everyone who tested the alphas and filed the issues behind this release. [AUTHORS.md](https://github.com/HydroCouple/openswmm.engine/blob/v6.0.0-alpha.4/AUTHORS.md) lists everyone whose work is in the engine.

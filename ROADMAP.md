@@ -24,7 +24,8 @@ Implementation does not imply that every hydraulic, transport, restart and backe
 
 - **Defects and checks first.** Fixes to reported problems, and to known differences from EPA SWMM 5, take priority over new features.
 - **Input format and public interfaces.** Changes to the input format, the C API and the Python API are kept to what a defect requires, and each is listed in the changelog.
-- **Spill from a coupled junction to the 2D surface** ([#357](https://github.com/HydroCouple/openswmm.engine/issues/357)): removing its dependence on the routing step.
+- **Spill from a coupled junction to the 2D surface** ([#357](https://github.com/HydroCouple/openswmm.engine/issues/357)): removing what is left of its dependence on the routing step, about 3% on a laboratory manhole case.
+- **Thin sheets on the 2D surface**: very rough cells under `FULL_SWE` ([#481](https://github.com/HydroCouple/openswmm.engine/issues/481)), long routing steps under `DIFFUSIVE_WAVE`, and a report message when the default `H_MOVE` holds shallow runoff back ([#351](https://github.com/HydroCouple/openswmm.engine/issues/351)).
 - **Speed of 1D models** relative to the legacy solver.
 
 Items marked 🔧 below stay experimental in the beta unless their section says otherwise.

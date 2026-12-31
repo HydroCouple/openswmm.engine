@@ -76,8 +76,14 @@ the finite-volume and dynamic-wave integrations and an end-to-end
 sign-off, and kill criteria that leave the fitter as a study artifact if
 the deck-level gates fail.
 
-No part of this is in the tree: there is no `XSECT_GEOMETRY` option, no
-Chebyshev evaluator in `src/`, no `OPENSWMM_CHEB_XSECT` switch. \status{Planned}
+Part of this is in the tree, in another form. `[OPTIONS] XSECT_GEOMETRY
+LEGACY | EXACT` exists, with `LEGACY` the default, and under `EXACT` the
+engine compiles a section's exact boundary into piecewise Chebyshev pieces
+(`src/engine/hydraulics/ChebSection.hpp`) for `POLYGON` sections and for
+`CIRCULAR` and `FORCE_MAIN` conduits (input reference, `XSECT_GEOMETRY`).
+The transect fit this section describes is not in the tree: irregular
+transects keep their tables, and there is no `OPENSWMM_CHEB_XSECT`
+switch. \status{Planned}
 
 ## 10.2 An implicit finite-volume solver
 

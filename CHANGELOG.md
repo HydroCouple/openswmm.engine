@@ -9,7 +9,8 @@ Version boundaries in this file: `6.0.0-alpha.2` covers work merged after the
 `v6.0.0-alpha.1` tag up to and including 2026-07-12; `6.0.0-alpha.3` covers
 everything from the `6.0.0-alpha.3` version bump (2026-07-12) up to the
 `v6.0.0-alpha.3` tag (2026-08-11); `6.0.0-alpha.4` covers everything from that
-tag to the `6.0.0-alpha.4` version bump (2026-09-08). No
+tag to the `v6.0.0-alpha.4` tag, the entries up to its version bump (2026-09-08)
+last, under their own line. No
 `v6.0.0-alpha.2` tag was ever cut — that version string lived only in
 `CMakeLists.txt` (`OPENSWMM_PRERELEASE`), `vcpkg.json` and
 `python/pyproject.toml` — so the `[6.0.0-alpha.2]` heading below is
@@ -22,6 +23,8 @@ retroactive.
 > here. See `git log v6.0.0-alpha.1..` for the interim record.
 
 ## [Unreleased]
+
+## [6.0.0-alpha.4] — 2026-12-31
 
 - **The default soil law `RUSSO` used the wrong conductivity. Results change for every 2D groundwater
   model that uses it.** The relative conductivity was coded as the bracket of Russo's retention
@@ -3760,7 +3763,8 @@ retroactive.
   warning names the reserved count. `kmp_set_blocktime(INT_MAX)` is skipped when the host pre-set
   `KMP_BLOCKTIME`, which the old comment promised but the runtime call ignored. `test_thread_info`.
 
-## [6.0.0-alpha.4] — 2026-09-08
+**Entries from the `v6.0.0-alpha.3` tag (2026-08-11) to the `6.0.0-alpha.4` version bump
+(2026-09-08) follow.**
 
 ### Fixed
 
@@ -4782,7 +4786,7 @@ retroactive.
   formulas. Build with `-DOPENSWMM_FAST_XSECT_LOOKUP=OFF` for the bit-exact
   path the legacy parity contract governs.
 
-## [6.0.0-alpha.3] — 2026-07-29
+## [6.0.0-alpha.3] — 2026-08-11
 
 ### Added
 

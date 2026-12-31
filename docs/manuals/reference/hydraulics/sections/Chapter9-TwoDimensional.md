@@ -200,14 +200,15 @@ equation, selected by `[2D_OPTIONS] MOMENTUM_EQUATION`. They share one
 time-stepping engine — the tiered local time stepping, the flux-active
 set, the positivity share, the network coupling and the transport of
 §9.5–§9.7 — and differ only in the face law that supplies the discharge
-across each interior face and each boundary edge. The default,
-`LOCAL_INERTIAL`, reproduces the marcher as it stood before September 2026
-bit for bit; the other two are dispatched by one branch per face firing
-and otherwise reuse every array, ledger and rule of §9.5.
+across each interior face and each boundary edge. The default is
+`FULL_SWE` (§9.2.2). `LOCAL_INERTIAL`, the default before 6.0.0-alpha.4,
+reproduces the marcher as it stood before September 2026 bit for bit; the
+other two are dispatched by one branch per face firing and otherwise reuse
+every array, ledger and rule of §9.5.
 
 ### 9.2.1 The local inertial closure
 
-The default momentum equation is the **local-inertial** (or
+`MOMENTUM_EQUATION LOCAL_INERTIAL` selects the **local-inertial** (or
 inertial-wave) approximation of Bates et al. (2010):
 
 | | | | |
