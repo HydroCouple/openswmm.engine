@@ -554,12 +554,17 @@ TEST(LardRwptReview, DispersionIsInvariantToConcentrationOffsetIncludingNegative
         db.disperse(ctx, b, 0, 1, 1, .3, .013, 0, 1, 1, step, 42, delta_b);
     }
     double after_a = 0, after_b = 0;
+    // The exchange cuts thin parcels at the concentration jumps, so there are more parcels than
+    // the four pushed and an index no longer names the parcel it named before.
     const double original[] = {5, 2, 10, 0};
+    ASSERT_EQ(a.count(0), b.count(0));
     for (int k = 0; k < a.count(0); ++k) {
-        EXPECT_NEAR(a.seg_conc(0, k, 0) - b.seg_conc(0, k, 0), 20, 1e-10);
-        after_a += a.seg_volume(0, k) * a.seg_conc(0, k, 0);
+        const double c = a.seg_conc(0, k, 0);
+        EXPECT_NEAR(c - b.seg_conc(0, k, 0), 20, 1e-10);
+        after_a += a.seg_volume(0, k) * c;
         after_b += b.seg_volume(0, k) * b.seg_conc(0, k, 0);
-        changed |= std::abs(a.seg_conc(0, k, 0) - original[k]) > 1e-6;
+        changed |= std::none_of(std::begin(original), std::end(original),
+                                [c](double c0) { return std::abs(c - c0) <= 1e-6; });
     }
     EXPECT_TRUE(changed);
     EXPECT_NEAR(after_a, mass_a, 1e-10);
