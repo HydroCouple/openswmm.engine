@@ -798,6 +798,112 @@ TEST(ArdJunctionDispersion, FrontDoesNotDependOnHowAChannelIsSplit) {
     EXPECT_NEAR(t_half, 2.836, 0.02);
 }
 
+/**
+ * @brief Write shallow multi-barrel circular pipes joined at junctions, with a BULK tracer pulse.
+ *
+ * A small storage node feeds four 1 m conduits of 85 mm diameter at 1 % slope, joined at three
+ * JUNCTION nodes, to a free outfall. 1000 barrels carry 300 L/s, that is 0.3 L/s and about 1 cm of
+ * depth per barrel. Species X enters at the storage node at 1000 mg/L during the second and third
+ * minute. TARGET_DX 0.1 m, MUSCL with the van Leer limiter.
+ *
+ * @param[in] stem Non-null file stem; writes <stem>.inp, <stem>.ard and <stem>.rxn in the working
+ *     directory.
+ * @param[in] dispersion Value of the DISPERSION option: OFF, FISCHER or a coefficient in m2/s.
+ */
+void write_shallow_pipes(const std::string& stem, const std::string& dispersion) {
+    std::ofstream f(stem + ".inp");
+    f << "[TITLE]\nShallow circular pipes joined at junctions, DISPERSION " << dispersion
+      << "\n\n[OPTIONS]\nFLOW_UNITS LPS\nFLOW_ROUTING DYNWAVE\nQUALITY_SOLVER EULERIAN_ARD\n"
+      << "START_DATE 01/01/2026\nSTART_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 00:08:00\n"
+      << "ROUTING_STEP 0.05\nREPORT_STEP 00:00:05\n\n"
+      << "[STORAGE]\nPOT 0.040 0.5 0 FUNCTIONAL 0 0 0.10\n\n"
+      << "[JUNCTIONS]\nJ1 0.030 0.5 0 0 0\nJ2 0.020 0.5 0 0 0\nJ3 0.010 0.5 0 0 0\n\n"
+      << "[OUTFALLS]\nOUT 0.000 FREE NO\n\n"
+      << "[CONDUITS]\nC1 POT J1 1.0 0.011 0 0 0\nC2 J1 J2 1.0 0.011 0 0 0\n"
+      << "C3 J2 J3 1.0 0.011 0 0 0\nC4 J3 OUT 1.0 0.011 0 0 0\n\n"
+      << "[XSECTIONS]\nC1 CIRCULAR 0.085 0 0 0 1000\nC2 CIRCULAR 0.085 0 0 0 1000\n"
+      << "C3 CIRCULAR 0.085 0 0 0 1000\nC4 CIRCULAR 0.085 0 0 0 1000\n\n"
+      << "[INFLOWS]\nPOT FLOW \"\" FLOW 1.0 1.0 300\n\n"
+      << "[PROCESS_COMPONENTS]\norg.hydrocouple.openswmm.transport.ard config=\"" << stem
+      << ".ard\"\norg.hydrocouple.openswmm.reactions config=\"" << stem << ".rxn\"\n\n"
+      << "[REPORT]\nINPUT NO\n";
+    std::ofstream a(stem + ".ard");
+    a << "[TRANSPORT_OPTIONS]\nDISPERSION " << dispersion
+      << "\nTARGET_DX 0.1\nSCALAR_SCHEME MUSCL\nLIMITER VANLEER\n";
+    std::ofstream r(stem + ".rxn");
+    r << "[REACTION_OPTIONS]\nRATE_UNITS SEC\nPATTERN_TIMESTEP 60\n"
+      << "[REACTION_SPECIES]\nBULK X MG\n[REACTION_PIPES]\nRATE X 0\n[REACTION_TANKS]\nRATE X 0\n"
+      << "[REACTION_PATTERNS]\npulse 0 1 1 0 0 0 0 0 0 0\n"
+      << "[REACTION_SOURCES]\nCONC POT X 1000 pulse\n";
+}
+
+/**
+ * @brief Run a write_shallow_pipes deck to its end and read the species X routing ledger.
+ * @param[in] stem File stem of the deck.
+ * @param[out] inflow Mass of X that entered at nodes, ledger units.
+ * @param[out] outflow Mass of X that left at the outfall, ledger units.
+ * @param[out] peak Largest concentration of X in the last conduit, mg/L.
+ * @return False if the engine refused any lifecycle call.
+ */
+bool run_shallow_pipes(const std::string& stem, double& inflow, double& outflow, double& peak) {
+    SWMM_Engine e = swmm_engine_create();
+    bool ok = e != nullptr &&
+              swmm_engine_open(e, (stem + ".inp").c_str(), (stem + ".rpt").c_str(),
+                               (stem + ".out").c_str(), nullptr) == SWMM_OK &&
+              swmm_engine_initialize(e) == SWMM_OK && swmm_engine_start(e, 1) == SWMM_OK;
+    peak = 0.0;
+    if (ok) {
+        auto& ctx = as_cpp_engine(e).context();
+        double elapsed = 0.0;
+        int guard = 0;
+        do {
+            if (swmm_engine_step(e, &elapsed) != SWMM_OK) {
+                ok = false;
+                break;
+            }
+            // One species, so the last conduit (C4, link 3) is entry 3.
+            if (ctx.reactions.msx_link_conc.size() > 3)
+                peak = std::max(peak, ctx.reactions.msx_link_conc[3]);
+        } while (elapsed > 0.0 && ++guard < 20000);
+        ok = ok && !ctx.reactions.msx_ledger.inflow.empty();
+        if (ok) {
+            inflow = ctx.reactions.msx_ledger.inflow[0];
+            outflow = ctx.reactions.msx_ledger.outflow[0];
+            swmm_engine_end(e);
+        }
+    }
+    if (e != nullptr)
+        swmm_engine_destroy(e);
+    return ok;
+}
+
+TEST(ArdJunctionDispersion, FischerConservesSpeciesMassInShallowMultiBarrelPipes) {
+    // The pulse has left the pipes well before the end, so what entered must have left. Fischer's
+    // width is one barrel's: taken over all 1000 barrels it made D 10^6 times too large, and the
+    // junction solve then lost 98 % of the mass.
+    write_shallow_pipes("_e3_shallow_fi", "FISCHER");
+    double in = 0.0, out = 0.0, peak = 0.0;
+    ASSERT_TRUE(run_shallow_pipes("_e3_shallow_fi", in, out, peak));
+    ASSERT_GT(in, 0.0);
+    EXPECT_NEAR(out / in, 1.0, 1.0e-3) << "species mass was lost under DISPERSION FISCHER";
+    // Per barrel D is of order 0.01 m2/s: a two-minute pulse keeps its plateau.
+    EXPECT_GT(peak, 950.0);
+    EXPECT_LE(peak, 1000.0 * (1.0 + 1.0e-6));
+}
+
+TEST(ArdJunctionDispersion, JunctionSolveConservesMassAtAnyCoefficient) {
+    // The junction balances must be met however large D dt / dx² is. At 10^4 m2/s Jacobi sweeps
+    // stalled far from the balance and 99 % of the mass vanished.
+    for (const char* d : {"1", "10000"}) {
+        const std::string stem = std::string("_e3_shallow_d") + d;
+        write_shallow_pipes(stem, d);
+        double in = 0.0, out = 0.0, peak = 0.0;
+        ASSERT_TRUE(run_shallow_pipes(stem, in, out, peak));
+        ASSERT_GT(in, 0.0);
+        EXPECT_NEAR(out / in, 1.0, 1.0e-3) << "species mass was lost at DISPERSION " << d;
+    }
+}
+
 TEST_F(ArdDispersionEngineTest, FischerModeIsActiveFiniteAndBounded) {
     // Sloped chain with C3 dead-flat: the slope floor must keep U* > 0
     // (finite D) rather than dividing by zero.

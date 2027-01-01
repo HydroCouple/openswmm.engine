@@ -134,8 +134,9 @@ Dispersion also acts across an ordinary junction where two or more conduits
 meet. Each conduit end exchanges with the junction through its own half cell,
 and the exchange is solved together with the conduits, so a front keeps its
 shape whether a channel is entered as one conduit or as many. No mass is
-gained or lost at the junction, and the junction's own mixed volume takes no
-part in the exchange. Storage nodes, outfalls and dividers remain closed to
+gained or lost at the junction, however large the coefficient: the junction
+balances are solved to convergence by conjugate gradients. The junction's own
+mixed volume takes no part in the exchange. Storage nodes, outfalls and dividers remain closed to
 dispersion, as does a conduit end that is dry or whose coefficient is zero.
 
 The coefficient \f$D\f$ is set by `[TRANSPORT_OPTIONS] DISPERSION`:
@@ -156,6 +157,17 @@ with \f$B\f$ the surface width, \f$Y\f$ the mean depth, \f$S\f$ the
 friction slope and \f$u_*\f$ the shear velocity. The coefficient is
 recomputed each step from the current hydraulics, so it responds to a
 rising limb rather than describing one design condition.
+
+The closure is evaluated from conduit means: \f$u = |Q|/A\f$ with \f$A\f$
+the conduit volume over its length, \f$Y\f$ the depth at the conduit
+midpoint, and \f$B = A/(Y\,n)\f$ the mean width of one barrel of a conduit
+with \f$n\f$ barrels. Shear dispersion acts within a single barrel, so the
+coefficient of a multi-barrel conduit is that of one barrel carrying its
+share of the flow, not that of a channel as wide as all barrels together.
+The slope is the conduit slope, floored at \f$10^{-5}\f$. A conduit that is
+stagnant, or shallower than 0.01 ft (3 mm) at its midpoint, gets
+\f$D = 0\f$. The coefficient has no upper bound; the implicit solve does
+not need one.
 
 In a shear-dominated open channel, mechanical dispersion arising from the
 velocity profile exceeds molecular diffusion by several orders of magnitude,

@@ -23,6 +23,13 @@ retroactive.
 
 ## [Unreleased]
 
+- **`DISPERSION FISCHER` conserves mass in multi-barrel conduits and at any coefficient.** Under
+  `QUALITY_SOLVER EULERIAN_ARD`, the Fischer coefficient took its width from the area of all barrels of a
+  conduit, so a conduit with n barrels dispersed n² times too strongly; the width is now one barrel's. The
+  dispersion solve across junctions used Jacobi sweeps that stalled once D dt / dx² was large and then lost
+  mass (98 % of a tracer in 1000-barrel shallow pipes); the junction balances are now solved to convergence
+  by conjugate gradients. Single-barrel models with moderate coefficients are unchanged to solver tolerance.
+
 - **A revision can keep content that is not part of the model (#409).** `swmm_scn_attach()` keeps
   text with a revision under a kind, one per kind (attaching again replaces it), and
   `swmm_scn_attachments()` lists a revision's attachments, all of them or one kind. They are stored
