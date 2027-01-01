@@ -475,6 +475,7 @@ void ExplicitInertialSolver::initialize(MeshData& mesh, SurfaceStateData& state,
     if (opts.theta < 1.0 || opts.advection || mode_ == Momentum2D::FULL_SWE) {
         qcx_.assign(static_cast<std::size_t>(nt), 0.0);
         qcy_.assign(static_cast<std::size_t>(nt), 0.0);
+        fr_rate_.assign(static_cast<std::size_t>(nt), 0.0);
     }
     cell_active_.assign(static_cast<std::size_t>(nt), 0);
     tier_.assign(static_cast<std::size_t>(nt), 0);
@@ -2179,7 +2180,7 @@ void ExplicitInertialSolver::refreshConveyance() {
     }
 }
 
-void ExplicitInertialSolver::checkSweRange() const {
+void ExplicitInertialSolver::checkSweRange() {
     perf::ProcessTimer scan_timer(perf::ProcessPhase::surface_swe_scan);
     // On a large mesh the serial scan capped the face pass's thread scaling, so
     // past the compaction gate the team runs it and the lowest failing cell is
@@ -2189,6 +2190,8 @@ void ExplicitInertialSolver::checkSweRange() const {
     const double* OPENSWMM_RESTRICT depth = state_->depth.data();
     const double* OPENSWMM_RESTRICT head = state_->head.data();
     const double dry = opts_->dry_depth;
+    const double* OPENSWMM_RESTRICT man = mesh_->mannings_n.data();
+    double* OPENSWMM_RESTRICT fr = fr_rate_.data();
     if (useParallelCompaction(n_active, opts_->num_threads)) {
         // Each thread keeps its own lowest failing index and the team folds
         // them under a critical section: MSVC's OpenMP 2.0 has no min reduction.
@@ -2199,6 +2202,7 @@ void ExplicitInertialSolver::checkSweRange() const {
 #pragma omp for schedule(static) nowait
             for (int k = 0; k < n_active; ++k) {
                 const int i = active_cells_[static_cast<std::size_t>(k)];
+                fr[i] = swe::frictionRateDepth(qcx_[i], qcy_[i], depth[i], man[i]);
                 if (sweOutOfRange(depth[i], head[i], qcx_[i], qcy_[i], dry))
                     local_bad = std::min(local_bad, k);
             }
@@ -2208,13 +2212,15 @@ void ExplicitInertialSolver::checkSweRange() const {
         if (first_bad < n_active)
             refuseSweRange(active_cells_[static_cast<std::size_t>(first_bad)]);
     } else {
-        for (int i : active_cells_)
+        for (int i : active_cells_) {
+            fr[i] = swe::frictionRateDepth(qcx_[i], qcy_[i], depth[i], man[i]);
             if (sweOutOfRange(depth[i], head[i], qcx_[i], qcy_[i], dry))
                 refuseSweRange(i);
+        }
     }
 }
 
-void ExplicitInertialSolver::checkSweRange(unsigned tiers) const {
+void ExplicitInertialSolver::checkSweRange(unsigned tiers) {
     perf::ProcessTimer scan_timer(perf::ProcessPhase::surface_swe_scan);
     // A cell that passed its last scan and was not fired since still passes, so
     // the lowest failing index over the fired tiers is the lowest over all
@@ -2223,6 +2229,8 @@ void ExplicitInertialSolver::checkSweRange(unsigned tiers) const {
     const double* OPENSWMM_RESTRICT depth = state_->depth.data();
     const double* OPENSWMM_RESTRICT head = state_->head.data();
     const double dry = opts_->dry_depth;
+    const double* OPENSWMM_RESTRICT man = mesh_->mannings_n.data();
+    double* OPENSWMM_RESTRICT fr = fr_rate_.data();
     const int nt = mesh_->n_triangles();
     int first_bad = nt;
     for (std::size_t k = 0; k < cells_by_tier_.size(); ++k) {
@@ -2238,6 +2246,7 @@ void ExplicitInertialSolver::checkSweRange(unsigned tiers) const {
 #pragma omp for schedule(static) nowait
                 for (int j = 0; j < n; ++j) {
                     const int i = cells[static_cast<std::size_t>(j)];
+                    fr[i] = swe::frictionRateDepth(qcx_[i], qcy_[i], depth[i], man[i]);
                     if (sweOutOfRange(depth[i], head[i], qcx_[i], qcy_[i], dry))
                         local_bad = std::min(local_bad, i);
                 }
@@ -2246,9 +2255,11 @@ void ExplicitInertialSolver::checkSweRange(unsigned tiers) const {
             }
             first_bad = std::min(first_bad, tier_bad);
         } else {
-            for (const int i : cells)
+            for (const int i : cells) {
+                fr[i] = swe::frictionRateDepth(qcx_[i], qcy_[i], depth[i], man[i]);
                 if (sweOutOfRange(depth[i], head[i], qcx_[i], qcy_[i], dry))
                     first_bad = std::min(first_bad, i);
+            }
         }
     }
     if (first_bad < nt)
@@ -2417,7 +2428,26 @@ void ExplicitInertialSolver::fireFacesSwe(const std::vector<int>& faces, double 
             }
             continue;
         }
-        double fh = F.mass * conv, fmx = F.mx * conv, fmy = F.my * conv;
+        // #481: where bed friction is stiff the face carries the discharge friction allows down
+        // its surface slope, not the frictionless wave of the Riemann flux, and never more than
+        // the Riemann flux (swe::frictionBlendedMassFlux). A face the Riemann solver closed (no
+        // mass flux: a bed step above both surfaces) stays closed. The depth is the higher
+        // surface over the higher cell bed, the upstream cell's depth on a slope, at either
+        // order: the reconstructed face depth is centered, and the second-order scheme then
+        // grew cell-to-cell waves on a uniform sheet where the two fluxes share the face. The
+        // rates are the ones the range scan before this pass wrote from the same state.
+        double f_mass = F.mass;
+        const double hf =
+            std::max(head[a], head[b]) - std::max(head[a] - depth[a], head[b] - depth[b]);
+        if (F.mass != 0.0 && hf > c.dry) {
+            const double ra = fr_rate_[a], rb = fr_rate_[b];
+            const double rqt = ra * (qcy_[a] * ed.nx[e] - qcx_[a] * ed.ny[e]) +
+                               rb * (qcy_[b] * ed.nx[e] - qcx_[b] * ed.ny[e]);
+            f_mass = swe::frictionBlendedMassFlux(F.mass, hf, head[b] - head[a], ra + rb,
+                                                  depth[a] + depth[b], ed.inv_dx_normal[e],
+                                                  ed.skew[e] * rqt);
+        }
+        double fh = f_mass * conv, fmx = F.mx * conv, fmy = F.my * conv;
         if (conv < 1.0) {
             cLx = conv * cLx + (1.0 - conv) * wLx;
             cLy = conv * cLy + (1.0 - conv) * wLy;

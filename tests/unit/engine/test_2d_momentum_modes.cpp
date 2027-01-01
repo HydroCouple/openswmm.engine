@@ -416,6 +416,82 @@ TEST(SweKernels, FaceFluxRestStateCancelsPerFace) {
 // Marcher gates, both new closures.
 // ---------------------------------------------------------------------------
 // Independent clipped wet interval: length times mean positive endpoint height.
+// The friction-aware mass flux (issue #481). In a uniform sheet flowing in any direction across a
+// face at any angle, with the two cell centers joined by a line that is or is not normal to the
+// face, the stiff limit of the flux is the normal part of the sheet's own Manning discharge. A
+// flux that applied Manning's law to the slope along the face normal alone carried up to 1.44
+// times that on triangles.
+TEST(SweKernels, FrictionBlendedFluxIsTheManningDischargeAtAnyAngle) {
+    const double h = 0.01, n = 10.0, S = 0.01, pi = std::acos(-1.0);
+    const double q = std::pow(h, 5.0 / 3.0) * std::sqrt(S) / n; // Manning, m2/s
+    for (const double flow_deg : {0.0, 20.0, 45.0, 110.0}) {
+        for (const double face_deg : {0.0, 30.0, 45.0, 80.0}) {
+            for (const double skew : {0.0, 0.4, -0.7}) {
+                const double fa = flow_deg * pi / 180.0, na = face_deg * pi / 180.0;
+                const double qx = q * std::cos(fa), qy = q * std::sin(fa);
+                const double nx = std::cos(na), ny = std::sin(na), tx = -ny, ty = nx;
+                // The surface falls along the flow; the centers are 8 m apart along the normal
+                // and skew times that along the face.
+                const double dn = 8.0, dx = dn * (nx + skew * tx), dy = dn * (ny + skew * ty);
+                const double d_eta = -S * (std::cos(fa) * dx + std::sin(fa) * dy);
+                const double rate = 2.0 * swe::frictionRateDepth(qx, qy, h, n);
+                const double qt = qx * tx + qy * ty;
+                // θ = 2700 here, so the Riemann flux has a weight of 2e-14. In a uniform sheet
+                // the Riemann flux is the sheet's own normal discharge.
+                const double qn = qx * nx + qy * ny;
+                const double f = swe::frictionBlendedMassFlux(qn, h, d_eta, rate, 2.0 * h, 1.0 / dn,
+                                                              skew * rate * qt);
+                EXPECT_NEAR(f, qn, 1.0e-9 * q)
+                    << "flow " << flow_deg << " face " << face_deg << " skew " << skew;
+                // The friction-limited discharge itself, under a Riemann flux large enough not
+                // to limit it, and the limit under a Riemann flux of half the size.
+                const double big = qn < 0.0 ? -1.0 : 1.0;
+                EXPECT_NEAR(swe::frictionBlendedMassFlux(big, h, d_eta, rate, 2.0 * h, 1.0 / dn,
+                                                         skew * rate * qt),
+                            qn, 1.0e-9 * q + 1.0e-13);
+                EXPECT_NEAR(swe::frictionBlendedMassFlux(0.5 * qn, h, d_eta, rate, 2.0 * h,
+                                                         1.0 / dn, skew * rate * qt),
+                            0.5 * qn, 1.0e-9 * q);
+            }
+        }
+    }
+}
+
+// Still water and a frictionless bed keep the Riemann flux exactly; slow friction keeps it to
+// fourth order; a rate beyond any physical one returns the finite limit in FP32 and FP64.
+TEST(SweKernels, FrictionBlendedFluxKeepsTheRiemannFluxWhereFrictionIsSlow) {
+    EXPECT_EQ(swe::frictionRateDepth(0.0, 0.0, 0.5, 0.03), 0.0);
+    EXPECT_EQ(swe::frictionRateDepth(0.3, 0.1, 0.5, 0.0), 0.0);
+    EXPECT_EQ(swe::frictionRateDepth(0.3, 0.1, 0.0, 0.03), 0.0);
+    EXPECT_EQ(swe::frictionBlendedMassFlux(0.25, 0.5, -0.1, 0.0, 1.0, 0.1, 0.02), 0.25);
+    // 2 m of water at 1 m/s over n = 0.03 on 10 m cells: θ = 0.014, so α differs from 1 by 4e-8.
+    const double rate = 2.0 * swe::frictionRateDepth(2.0, 0.0, 2.0, 0.03);
+    // The surface rises ahead, so the blend falls a little below the Riemann flux.
+    const double slow = swe::frictionBlendedMassFlux(2.0, 2.0, 0.01, rate, 4.0, 0.1, 0.0);
+    EXPECT_NEAR(slow, 2.0, 1.0e-6);
+    EXPECT_LT(slow, 2.0);
+    // Friction far stiffer than the wave: the along-face part alone, here 0.02 m2/s, and nothing
+    // overflows in FP32.
+    EXPECT_DOUBLE_EQ(swe::frictionBlendedMassFlux(0.25, 0.5, -0.1, 1.0e300, 1.0, 0.1, 2.0e298),
+                     -0.02);
+    EXPECT_FLOAT_EQ(
+        swe::frictionBlendedMassFlux<float>(0.25f, 0.5f, -0.1f, 1.0e30f, 1.0f, 0.1f, 2.0e28f),
+        -0.02f);
+    const float stiff =
+        swe::frictionBlendedMassFlux<float>(0.25f, 1.0e-4f, -0.1f, 1.0e9f, 2.0e-4f, 0.01f, 2.0e7f);
+    EXPECT_TRUE(std::isfinite(stiff));
+    EXPECT_NEAR(stiff, -0.02f, 1.0e-6f);
+    // Never larger in size than the Riemann flux, in either direction, and closed where it is.
+    EXPECT_EQ(swe::frictionBlendedMassFlux(0.01, 0.5, -0.1, 1.0e300, 1.0, 0.1, 2.0e298), -0.01);
+    EXPECT_EQ(swe::frictionBlendedMassFlux(-0.01, 0.5, -0.1, 1.0e300, 1.0, 0.1, -2.0e298), 0.01);
+    EXPECT_EQ(swe::frictionBlendedMassFlux(0.0, 0.5, -0.1, 50.0, 1.0, 0.1, 1.0), 0.0);
+    // Beside a rough cell the smooth cell's along-face flow has almost no weight: rates of 1e-6
+    // and 10 m/s with along-face momenta of 0.1 and 1e-4 m2/s give 1.0001e-4, not their mean.
+    EXPECT_NEAR(swe::frictionBlendedMassFlux(1.0, 0.5, 0.0, 1.0e-6 + 10.0, 1.0, 1.0e-6,
+                                             0.5 * (1.0e-6 * 0.1 + 10.0 * 1.0e-4)),
+                -0.5 * 1.0001e-4, 1.0e-9);
+}
+
 static double velocityTestSection(double za, double zb, double eta, double length) {
     const double ha = eta - za, hb = eta - zb;
     if (ha <= 0 && hb <= 0)

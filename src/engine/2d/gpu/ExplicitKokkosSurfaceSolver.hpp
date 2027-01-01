@@ -322,6 +322,7 @@ private:
     DView d_xi_, d_inv_dx_, d_zface_, d_ze_lo_, d_ze_hi_, d_nx_, d_ny_, d_mx_, d_my_;
     DView d_n2_, d_sign_, d_lchar_;
     DView d_n_face_; ///< ½(n_L+n_R) per face (DIFFUSIVE_WAVE)
+    DView d_skew_;   ///< chord skewness per face (FULL_SWE friction-aware mass flux, #481)
     // Mixed meshes: vertex count per cell, the quad two-plane closure tables (six elevations
     // and two sub-triangle areas per cell) and the centroid-to-edge distance per slot. The
     // last three are empty on an all-triangle mesh.

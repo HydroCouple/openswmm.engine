@@ -84,6 +84,11 @@ struct InertialEdges {
     /// correct gradient arm under cell-size disparity; the raw centroid chord
     /// (inv_dx above) overestimates slopes on non-orthogonal triangle pairs.
     std::vector<double> inv_dx_normal;
+    /// Skewness of the centroid chord to the face: (c⃗_R−c⃗_L)·t̂ times inv_dx_normal, with
+    /// t̂ = (−n_y, n_x). Zero where the chord is normal to the face (squares, equilateral
+    /// triangles). The FULL_SWE friction-aware mass flux removes the along-face part of a
+    /// two-cell head difference with it.
+    std::vector<double> skew;
     std::vector<double> n2_face; ///< (½(n_L+n_R))² Manning coefficient
     std::vector<double> n_face;  ///< ½(n_L+n_R) — sqrt(n2_face) precomputed for the diffusive law
     /// Per-CELL characteristic length (m) for the CFL step bound

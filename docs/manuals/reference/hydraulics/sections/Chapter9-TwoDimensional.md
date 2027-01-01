@@ -1772,8 +1772,83 @@ momentum, booked at the cell's own cadence from a per-cell list of wall
 slots; without it a cell at rest beside a wall would accelerate away
 from it. An open boundary edge adds its share to the same balance (§9.6).
 
+**The mass flux where friction is stiff.** The mass flux of (9-38a)
+carries a wave term of the order of \f$\sqrt{g h}\,\Delta\eta\f$ that
+knows nothing of bed friction; friction acts on the cell momentum
+afterwards, in (9-40). Where friction takes the momentum in less time
+than a wave needs to cross a cell, as in a thin sheet over a rough bed,
+that term moved water at the speed of a frictionless wave, and only a
+mesh much finer than the patch brought the depth back. There the
+momentum equation is the balance
+\f$g\,h\,\nabla\eta = -\kappa\,\mathbf{q}\f$, with
+\f$\kappa = g\,n^{2}\,\lvert\mathbf{q}\rvert / h^{7/3}\f$ the rate at
+which (9-40) takes a cell's momentum. The face therefore carries
+
+| | | | |
+|---|---|---|---|
+| \f[\tilde{F}_{h} = \alpha\,F_{h} + (1 - \alpha)\,q_{\kappa}, \qquad \alpha = \frac{1}{1 + \theta^{4}}, \qquad \theta = \frac{\kappa_{f}\,\Delta x_{f}}{2\sqrt{g\,h_{f}}}, \qquad q_{\kappa} = -\frac{g\,h_{f}}{\kappa_{f}}\,\frac{\eta_{R} - \eta_{L}}{\Delta x_{f}} - \sigma_{f}\,q_{t}\f] | | (9-39a) | |
+| \f[F_{h}^{\,f} = \max\bigl(-\lvert F_{h}\rvert,\ \min(\tilde{F}_{h},\ \lvert F_{h}\rvert)\bigr)\f] | | (9-39b) | |
+
+with \f$\kappa_f = (h_L\kappa_L + h_R\kappa_R)/(h_L + h_R)\f$ the
+depth-weighted mean of the two cells' rates, \f$h_f\f$ the higher of the
+two surfaces over the higher of the two cell beds, \f$\Delta x_f\f$ the
+distance between the two cell centers along the face normal,
+\f$\sigma_f\f$ the along-face distance between the two centers divided
+by \f$\Delta x_f\f$, and
+\f$q_t = (h_L\kappa_L\,q_{t,L} + h_R\kappa_R\,q_{t,R})/(h_L\kappa_L + h_R\kappa_R)\f$
+the two cells' momentum along \f$\hat{\mathbf{t}}\f$, weighted as
+\f$\kappa_f\f$ is.
+
+\f$q_\kappa\f$ is the discharge of that balance. It is linear in the surface
+slope, and its rate comes from the cells' own momentum, so it does not
+depend on how the mesh is turned against the flow: in a uniform sheet
+\f$\kappa = g\,n\sqrt{S}/h^{2/3}\f$ and \f$(g h/\kappa)\,S\f$ is the
+Manning discharge of (9-42), whose normal part each face then carries.
+A flux that applied Manning's square root to the slope along the face
+normal alone carries up to 1.44 times that discharge on triangles. The
+term in \f$\sigma_f\f$ removes the along-face part of the two-center
+surface difference where the line between the centers is not normal to
+the face, which in the same balance is \f$-\kappa_f\,q_t/(g h_f)\f$ per
+metre; it vanishes on squares and equilateral triangles. The weights
+matter beside a rough patch: the smooth cell's fast flow along the patch
+edge needs next to no surface slope, and has next to no weight. With the
+plain mean of the two cells that flow crossed the face, and on squares
+split into triangles the first column of a patch of \f$n = 10\f$ held
+9 mm where it holds 30 mm on the squares.
+
+\f$\theta\f$ is the friction rate times the time a wave needs to cross
+half the spacing. The wave term of the Riemann flux is \f$\theta\f$
+times the first term of \f$q_\kappa\f$, so \f$\theta\f$ is the factor by
+which the Riemann flux overshoots what friction allows, and (9-39a) is
+that term times \f$(\theta + \theta^{4})/(1 + \theta^{4})\f$ there: the
+Riemann flux to fourth order where friction is slow
+(\f$\theta \ll 1\f$: deep water, smooth beds), the friction-limited
+discharge where it is stiff, and never more than 1.09 times the latter
+between. Still water and a frictionless bed have \f$\kappa_f = 0\f$ and
+keep the Riemann flux exactly. The depth weights give a nearly dry cell
+at a wetting front almost no say, so the front over a dry bed keeps its
+Riemann flux.
+
+(9-39b) limits the result to the size of the Riemann flux. Friction only
+takes momentum, so a face cannot pass more water with it than the
+frictionless flux of the same two states. \f$q_\kappa\f$ takes its rate
+from the momentum the cells have now, and while they are still picking
+up speed that rate is low and \f$q_\kappa\f$ too high: without the limit
+a 1 cm film above a 0.5 m drop emptied in half the time the Riemann flux
+takes, which already passes the most a free overfall can. Where the
+limit holds, the flux is the Riemann flux and the scheme is the one of
+(9-38a); a sheet that runs at its Manning speed has
+\f$F_h = q_\kappa\f$ and is not limited.
+
+Only the mass flux is changed: the momentum fluxes keep their Riemann
+values and (9-40) still acts on each cell. A face the Riemann solver
+closed stays closed, species ride the flux of (9-39b), and the step
+bound of (9-41) stands as it is, since no face carries more than its
+Riemann flux. Every solver carries the same flux (CPU, Kokkos, Metal,
+WebGPU).
+
 **Booking.** The per-edge conveyance factor \f$\psi\f$ of §9.3 is the
-open share of the edge. The mass flux is \f$\psi F_h\f$. Each side's
+open share of the edge. The mass flux is \f$\psi F_h^{\,f}\f$. Each side's
 momentum is \f$\psi\f$ times its open-face momentum, \f$\mp\mathbf{F} +
 \mathbf{c}\f$, plus \f$1-\psi\f$ times the mirror-state wall flux of its
 own state, the same flux a `WALL` slot gives. Scaling the flux vector
@@ -3697,18 +3772,23 @@ behaviour it once configured is now described.
   stable step through (9-4), so a handful of tiny cells at a coupling
   point can set the substep for the entire mesh — and under
   `DIFFUSIVE_WAVE` the penalty is quadratic in the cell size (9-43).
-- **A block of very rough cells does not hold a thin sheet back under
-  `FULL_SWE`.** A uniform sheet flows at Manning's rate at any depth and
-  roughness (§9.5.10). Where the depth changes from one cell to the
-  next, as at the edge of a block with a high \f$n\f$, the face flux
-  also carries a wave term in proportion to the depth difference, and
-  friction acts on the cell momentum and not on that term. Rain on an
-  80 m plane with a block of \f$n = 10\f$ leaves the block about 16 mm
-  deep at \f$n = 10\f$ and at \f$n = 1000\f$ alike, where
-  `LOCAL_INERTIAL` and `DIFFUSIVE_WAVE`, which apply friction at the
-  face, pond it to more than 50 mm. Draw a building as a hole in the
-  mesh or as raised cells, or use one of those two closures, when a
-  rough block must hold water.
+- **A very rough block holds water back but is not a wall.** Under
+  `FULL_SWE` a block of rough cells holds a thin sheet at the depth its
+  friction slope balances (9-39a): rain at 60 mm/h on an 80 m plane at
+  1 % with a block of \f$n = 10\f$ leaves the block 35 mm deep after
+  30 min on 8 m cells and 40 mm on cells of 2 m and less, where
+  `LOCAL_INERTIAL` and `DIFFUSIVE_WAVE` hold 36 mm and 40 mm and the
+  scheme held 13 mm before. A face between a smooth and a rough cell
+  resists with the depth-weighted mean of the two cells' friction rates,
+  so at \f$n = 1000\f$ the block keeps the rain that fell on it and the
+  plane above it ponds against its upstream edge; `DIFFUSIVE_WAVE` does
+  the same. A patch that water can flow around (the same rain on a
+  64 m square at 30 degrees to the grid, patch of \f$n = 10\f$) holds
+  29 mm on 4 m and 2 m squares and 30 mm on the same squares split into
+  triangles, where `LOCAL_INERTIAL` and `DIFFUSIVE_WAVE` hold 25 to
+  29 mm and the scheme held 13 to 18 mm before. Draw a building as a
+  hole in the mesh or as raised cells when water must not enter it at
+  all.
 - **`FACE_RECONSTRUCTION VFR_FACE` does nothing under `FULL_SWE`**
   (§9.5.2). A crest drawn as a line of high vertices needs
   `RECONSTRUCTION_ORDER 2` there, and still leaks next to a cell that

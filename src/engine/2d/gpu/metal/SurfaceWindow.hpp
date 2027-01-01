@@ -87,6 +87,7 @@ struct Window {
     const int* nv;
     const int *cl, *cr;
     const float *xi, *nx, *ny, *dz;
+    const float *skew, *inv_dx; // #481: the face's chord skewness and 1 / centroid distance
     const int *cptr, *cedge;
     const float* csign;
     const float *slen, *snx, *sny;
@@ -469,8 +470,23 @@ inline void iterate(const Space& sp, const Window* wp) {
                 w.q[e] = 0.0f;
                 return;
             }
+            // #481: the friction-limited discharge where bed friction is stiff (== fireFacesSwe). The
+            // depth is the higher surface over the higher cell bed, in cell a's frame.
+            float f_mass = F.mass;
+            const float d_head = w.dz[e] + (w.eta[b] - w.eta[a]);
+            const float bed_step = d_head - w.h[b]; // cell b's bed above cell a's surface
+            const float hf =
+                (d_head > 0.0f ? d_head : 0.0f) - (-w.h[a] > bed_step ? -w.h[a] : bed_step);
+            if (F.mass != 0.0f && hf > w.dry) {
+                const float ra = swe::frictionRateDepth<float>(w.qx[a], w.qy[a], w.h[a], w.mann[a]);
+                const float rb = swe::frictionRateDepth<float>(w.qx[b], w.qy[b], w.h[b], w.mann[b]);
+                const float rqt = ra * (w.qy[a] * w.nx[e] - w.qx[a] * w.ny[e]) +
+                                  rb * (w.qy[b] * w.nx[e] - w.qx[b] * w.ny[e]);
+                f_mass = swe::frictionBlendedMassFlux<float>(
+                    F.mass, hf, d_head, ra + rb, w.h[a] + w.h[b], w.inv_dx[e], w.skew[e] * rqt);
+            }
             const float cv = w.conv[e];
-            float fh = F.mass * cv, fmx = F.mx * cv, fmy = F.my * cv;
+            float fh = f_mass * cv, fmx = F.mx * cv, fmy = F.my * cv;
             if (cv < 1.0f) {
                 // The closed share of the edge is a wall to each side (issue #473).
                 float wLx, wLy, wRx, wRy;

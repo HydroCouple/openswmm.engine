@@ -836,9 +836,11 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
         face_g[kOffR * ne + e] = static_cast<float>(zref[c] - crest);
         face_g[kDref * ne + e] = static_cast<float>(zref[c] - zref[a]);
         face_g[kInvDx * ne + e] = static_cast<float>(edges_.inv_dx_normal[e]);
-        // The face's n^2 for the inertial law, its n for the diffusive one.
-        face_g[kN2 * ne + e] =
-            static_cast<float>(diffusive_ ? edges_.n_face[e] : edges_.n2_face[e]);
+        // The face's n^2 for the inertial law and its n for the diffusive one. FULL_SWE keeps the
+        // chord skewness here, for the mass flux of a face where friction is stiff (#481).
+        face_g[kN2 * ne + e] = static_cast<float>(swe_         ? edges_.skew[e]
+                                                  : diffusive_ ? edges_.n_face[e]
+                                                               : edges_.n2_face[e]);
         face_g[kNx * ne + e] = static_cast<float>(edges_.nx[e]);
         face_g[kNy * ne + e] = static_cast<float>(edges_.ny[e]);
         face_g[kMx * ne + e] = static_cast<float>(edges_.mx[e] - x0_);

@@ -562,6 +562,119 @@ OPENSWMM_KERNEL_FN double hancockLagFactor(int t, int k, int s) noexcept {
 }
 
 /**
+ * @brief Rate at which bed friction takes a cell's momentum, times the cell's depth (issue #481).
+ *
+ * Manning friction removes the unit-width momentum q⃗ of a cell at the rate
+ * κ = g·n²·|q⃗| / h^{7/3} (1/s), the coefficient of swe::frictionUpdate. This returns κ·h, the
+ * form two cells are averaged in: the face rate of swe::frictionBlendedMassFlux is the
+ * depth-weighted mean (κ_a·h_a + κ_b·h_b) / (h_a + h_b), so a nearly dry cell at a wetting
+ * front has almost no say and the front stays on the Riemann flux.
+ *
+ * The rate is taken from the cell's own momentum, not from a surface slope, so it does not
+ * depend on how the mesh is turned against the flow.
+ *
+ * @param[in] qx,qy Finite unit-width cell momentum, m2/s.
+ * @param[in] h Cell depth, m; nonpositive returns zero.
+ * @param[in] n Finite nonnegative Manning roughness, s/m^(1/3).
+ * @return κ·h = g·n²·|q⃗| / h^{4/3}, m/s; zero for still water and for a frictionless bed.
+ * @note Pure host/device arithmetic; no allocation, validation or model-state mutation.
+ */
+template <class Real>
+OPENSWMM_KERNEL_FN Real frictionRateDepth(std::type_identity_t<Real> qx,
+                                          std::type_identity_t<Real> qy, Real h,
+                                          std::type_identity_t<Real> n) noexcept {
+    if (!(h > Real(0.0)))
+        return Real(0.0);
+    return Real(kGravity) * n * n * std::sqrt(qx * qx + qy * qy) /
+           (h * ::openswmm::pmath::kernelCbrt(h));
+}
+
+/**
+ * @brief Mass flux of a face where bed friction is stiff: the Riemann flux blended with the
+ * discharge that friction allows down the surface slope (issue #481).
+ *
+ * The Riemann flux carries a wave term of the order of √(g·h)·Δη that knows nothing of bed
+ * friction, and friction is applied to the cell's momentum afterwards. Across a rough patch,
+ * where friction takes the momentum within a fraction of the time a wave needs to cross a
+ * cell, that term moved water at the speed of a frictionless wave: a block of Manning 10 held
+ * 13 mm where the friction slope balances 40 mm, and only a much finer mesh closed the gap.
+ * There the momentum equation is the balance g·h·∇η = −κ·q⃗, with κ the friction rate of
+ * swe::frictionRateDepth, and the discharge across the face is
+ *
+ *   q_f = −(g·h_f / κ_f)·Δη / Δx − σ·q_t.
+ *
+ * It is linear in the surface slope, so a flow at any angle to the mesh has the normal
+ * discharge of its own Manning flow; a flux that applied Manning's square root to the normal
+ * slope alone ran a sheet up to 1.44 times too fast at an angle. The last term removes the
+ * along-face part of the two-cell difference Δη where the line between the two cell centers
+ * is not normal to the face (σ, InertialEdges::skew): in the same balance that part is
+ * −(κ·q_t)_f / (g·h_f) per metre, with (κ·q_t)_f the depth-weighted mean of the two cells'
+ * κ·q_t, as κ_f is of κ. q_t is therefore the two cells' along-face momentum weighted by
+ * their friction rates, (κ_a·h_a·q_t,a + κ_b·h_b·q_t,b) / (κ_a·h_a + κ_b·h_b). Beside a rough
+ * patch the smooth cell's fast flow along the patch edge has almost no weight: it needs next
+ * to no surface slope. The plain mean of the two carried that flow across the face, and on
+ * right triangles the first column of a patch of Manning 10 held 9 mm where the other
+ * closures hold 20 to 30 mm.
+ *
+ * With θ = κ_f·Δx / (2·√(g·h_f)), the friction rate times the time a wave needs to cross half
+ * the spacing, the face carries
+ *
+ *   α·F_Riemann + (1 − α)·q_f,   α = 1 / (1 + θ⁴),
+ *
+ * limited in size to the Riemann flux. Between two cells of still water the wave term of the
+ * Riemann flux is θ times the first term of q_f, so θ measures how far the Riemann flux
+ * overshoots what friction allows. Where friction is slow (θ ≪ 1: deep water, smooth beds)
+ * the Riemann flux stands to fourth order in θ. Still water and a frictionless bed have
+ * κ_f = 0 and return the Riemann flux exactly. Only the mass flux is blended: the momentum
+ * fluxes keep their Riemann values, and friction still acts on each cell's momentum. The
+ * weight needs no root: θ² = w² / (g·h_f) with w = κ_f·Δx / 2.
+ *
+ * The limit: friction only takes momentum, so it cannot pass more water than the frictionless
+ * flux of the same two states. Without it q_f, whose rate comes from the momentum the cells
+ * have now, overshoots while they are still picking up speed: a 1 cm film above a 0.5 m drop
+ * emptied in half the time the Riemann flux takes, faster than a free overfall can.
+ *
+ * @param[in] f_riemann Riemann mass flux of the face, m2/s, positive left-to-right.
+ * @param[in] hf Finite face flow depth, m; nonpositive returns the Riemann flux.
+ * @param[in] d_eta Finite surface difference across the face, η_R − η_L, m.
+ * @param[in] rate_depth Sum of the two cells' swe::frictionRateDepth, m/s; zero (or not a
+ * number) returns the Riemann flux.
+ * @param[in] depth_sum Sum of the two cells' depths, m; positive wherever hf is.
+ * @param[in] inv_dx Finite positive reciprocal of the distance between the two cell centers
+ * along the normal, 1/m.
+ * @param[in] skew_rate_qt Finite σ·(κ_a·h_a·q_t,a + κ_b·h_b·q_t,b), m3/s2: the face's chord
+ * skewness times the sum over the two cells of swe::frictionRateDepth times the along-face
+ * momentum, along t̂ = (−n_y, n_x). Divided here by rate_depth.
+ * @return Blended unit-width mass flux, m2/s, never larger in size than the Riemann flux.
+ * @note θ² of 1e14 and more takes −σ·q_t, the limit, before anything can overflow in FP32.
+ * Pure host/device arithmetic; no allocation, validation or model-state mutation.
+ */
+template <class Real>
+OPENSWMM_KERNEL_FN Real frictionBlendedMassFlux(Real f_riemann, std::type_identity_t<Real> hf,
+                                                std::type_identity_t<Real> d_eta,
+                                                std::type_identity_t<Real> rate_depth,
+                                                std::type_identity_t<Real> depth_sum,
+                                                std::type_identity_t<Real> inv_dx,
+                                                std::type_identity_t<Real> skew_rate_qt) noexcept {
+    if (!(hf > Real(0.0)) || !(rate_depth > Real(0.0)))
+        return f_riemann;
+    const Real skew_qt = skew_rate_qt / rate_depth;               // σ times the rate-weighted q_t
+    const Real w = rate_depth / (Real(2.0) * depth_sum * inv_dx); // κ_f·Δx / 2, m/s
+    const Real w2 = w * w, c2 = Real(kGravity) * hf;              // θ² = w2 / c2
+    Real f = -skew_qt;
+    if (w2 < Real(1.0e14) * c2) {
+        // α = c2² / (c2² + w2²), and (1 − α)·(g·h_f / κ_f)·Δη / Δx = ½·α·θ²·w·Δη: one division.
+        const Real inv = Real(1.0) / (c2 * c2 + w2 * w2);
+        const Real alpha = c2 * c2 * inv;
+        f = alpha * f_riemann - Real(0.5) * c2 * w2 * inv * w * d_eta -
+            (Real(1.0) - alpha) * skew_qt;
+    }
+    // Friction only takes momentum: the face never carries more than the Riemann flux.
+    const Real cap = f_riemann < Real(0.0) ? -f_riemann : f_riemann;
+    return f > cap ? cap : (f < -cap ? -cap : f);
+}
+
+/**
  * @brief Implicit Manning friction on a cell's unit discharge over Δt: q⃗ ← q⃗ / (½(1 + √(1 +
  * 4·g·Δt·n²·|q⃗| / h^{7/3}))). Only shrinks |q⃗|; never reverses it.
  *

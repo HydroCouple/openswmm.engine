@@ -36,6 +36,7 @@ void InertialEdges::clearFaces() noexcept {
     mx.clear();
     my.clear();
     inv_dx_normal.clear();
+    skew.clear();
     n2_face.clear();
     n_face.clear();
     cell_lchar.clear();
@@ -55,7 +56,7 @@ void InertialEdges::reserveFaces(const MeshData& mesh) {
     }
     for (auto* v : {&cL, &cR, &slotL, &slotR})
         v->reserve(n_interior);
-    for (auto* v : {&xi, &inv_dx, &zface, &nx, &ny, &mx, &my, &inv_dx_normal})
+    for (auto* v : {&xi, &inv_dx, &zface, &nx, &ny, &mx, &my, &inv_dx_normal, &skew})
         v->reserve(n_interior);
     if (needs.n2_face)
         n2_face.reserve(n_interior);
@@ -93,6 +94,7 @@ void InertialEdges::appendFace(const MeshData& mesh, int t, int e, int nb, int& 
         double dn = std::fabs(dxc * mesh.edge_nx[sl] + dyc * mesh.edge_ny[sl]);
         dn = std::max(dn, 0.3 * chord); // near-degenerate floor
         inv_dx_normal.push_back(dn > 1.0e-12 ? 1.0 / dn : 0.0);
+        skew.push_back((dyc * mesh.edge_nx[sl] - dxc * mesh.edge_ny[sl]) * inv_dx_normal.back());
     }
     {
         const double nf = 0.5 * (mesh.mannings_n[t] + mesh.mannings_n[nb]);
@@ -245,6 +247,7 @@ void InertialEdges::update(const MeshData& mesh, const InertialEdges& prev,
                 mx.push_back(prev.mx[upf]);
                 my.push_back(prev.my[upf]);
                 inv_dx_normal.push_back(prev.inv_dx_normal[upf]);
+                skew.push_back(prev.skew[upf]);
                 if (needs.n2_face)
                     n2_face.push_back(prev.n2_face[upf]);
                 if (needs.n_face)

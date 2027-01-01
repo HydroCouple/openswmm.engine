@@ -25,6 +25,8 @@ namespace openswmm::twoD::gpu::swe_kernels {
 struct Mesh {
     IView nv, neighbour, cell_ptr, cell_edge, cell_sign, cL, cR;
     DView cx, cy, area, nx, ny, xi, mx, my, conveyance;
+    DView skew, inv_dx; ///< per face: chord skewness and 1 / center spacing along the normal (#481)
+    DView manning;      ///< per cell: Manning n, s/m^(1/3) (#481)
     DView cell_arm_x, cell_arm_y, slot_arm_x, slot_arm_y;
     DView boundary_nx, boundary_ny, boundary_length;
 };
@@ -225,8 +227,9 @@ inline void gradients(const Mesh& mesh, const State& state, const Gradients& gra
 // mass and advective/pressure Riemann momentum together.
 /**
  * @brief Launch one Euler stage's interior-face water and momentum receipt booking.
- * @param[in] mesh Prepared SI unique-face geometry, CSR-related metadata, cell areas/counts and
- * finite nonnegative conveyance, with all view extents covering referenced cells/faces.
+ * @param[in] mesh Prepared SI unique-face geometry, CSR-related metadata, cell areas/counts,
+ * finite nonnegative conveyance, per-face chord skewness and inverse center spacing (1/m), and
+ * per-cell Manning n, with all view extents covering referenced cells/faces.
  * @param[in] state Stable head/depth m, volume m3, momentum qx/qy m2/s and integer cell tiers.
  * @param[in] grad Prepared four-block x/y gradients, required when second_order is true.
  * @param[in,out] acc Device per-face receipt views. Adds signed water m3 and integrated x/y
@@ -293,7 +296,23 @@ inline void faces(const Mesh& mesh, const State& state, const Gradients& grad, c
                 acc.discharge(e) = 0.0;
                 return;
             }
-            double fh = f.mass * mesh.conveyance(e), fx = f.mx * mesh.conveyance(e),
+            // #481: the friction-limited discharge where bed friction is stiff (== fireFacesSwe).
+            double fm = f.mass;
+            const double hfm =
+                Kokkos::max(state.head(a), state.head(b)) -
+                Kokkos::max(state.head(a) - state.depth(a), state.head(b) - state.depth(b));
+            if (f.mass != 0.0 && hfm > dry) {
+                const double ra = swe::frictionRateDepth(state.qx(a), state.qy(a), state.depth(a),
+                                                         mesh.manning(a));
+                const double rb = swe::frictionRateDepth(state.qx(b), state.qy(b), state.depth(b),
+                                                         mesh.manning(b));
+                const double rqt = ra * (state.qy(a) * mesh.nx(e) - state.qx(a) * mesh.ny(e)) +
+                                   rb * (state.qy(b) * mesh.nx(e) - state.qx(b) * mesh.ny(e));
+                fm = swe::frictionBlendedMassFlux(f.mass, hfm, state.head(b) - state.head(a),
+                                                  ra + rb, state.depth(a) + state.depth(b),
+                                                  mesh.inv_dx(e), mesh.skew(e) * rqt);
+            }
+            double fh = fm * mesh.conveyance(e), fx = f.mx * mesh.conveyance(e),
                    fy = f.my * mesh.conveyance(e);
             if (fh != 0.0) {
                 const int giver = fh > 0.0 ? a : b;

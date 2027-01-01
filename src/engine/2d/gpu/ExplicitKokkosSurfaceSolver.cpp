@@ -858,6 +858,8 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
         d_wall_slot_ = devCopy("wall_slot", wall_slot);
     }
     d_n_face_ = diffusive_ ? devCopy("n_face", edges_.n_face) : DView();
+    // FULL_SWE reads it for the mass flux of a face where friction is stiff (#481).
+    d_skew_ = swe_ ? devCopy("skew", edges_.skew) : DView();
     d_dw_slope_ = DView("dw_slope", diffusive_ ? nt : 0);
     d_cell_ptr_ = devCopy("cell_ptr", edges_.cell_ptr);
     d_cell_edge_ = devCopy("cell_edge", edges_.cell_edge);
@@ -2384,7 +2386,7 @@ void ExplicitKokkosSurfaceSolver::fireFacesSwe(int lo, int hi, double dt_f, bool
     const double beta3 = opts_->exchange_beta / 3.0, beta4 = opts_->exchange_beta / 4.0;
     const bool quads = has_quads_;
     auto nvv = d_nv_;
-    auto zface = d_zface_, inv_dx = d_inv_dx_;
+    auto zface = d_zface_, inv_dx = d_inv_dx_, skew = d_skew_, mann = d_mannings_n_;
     const bool species = species_;
     const SpeciesRows rows = speciesRows();
 #ifdef OPENSWMM_ENABLE_METAL_FACES
@@ -2517,7 +2519,20 @@ void ExplicitKokkosSurfaceSolver::fireFacesSwe(int lo, int hi, double dt_f, bool
                 }
                 return;
             }
-            double fh = F.mass * c, fmx = F.mx * c, fmy = F.my * c;
+            // #481: the friction-limited discharge where bed friction is stiff (== serial).
+            double f_mass = F.mass;
+            const double hf481 =
+                hostMax(head(a), head(b)) - hostMax(head(a) - depth(a), head(b) - depth(b));
+            if (F.mass != 0.0 && hf481 > dry) {
+                const double ra = swe::frictionRateDepth(qcx(a), qcy(a), depth(a), mann(a));
+                const double rb = swe::frictionRateDepth(qcx(b), qcy(b), depth(b), mann(b));
+                const double rqt = ra * (qcy(a) * nxv(e) - qcx(a) * nyv(e)) +
+                                   rb * (qcy(b) * nxv(e) - qcx(b) * nyv(e));
+                f_mass =
+                    swe::frictionBlendedMassFlux(F.mass, hf481, head(b) - head(a), ra + rb,
+                                                 depth(a) + depth(b), inv_dx(e), skew(e) * rqt);
+            }
+            double fh = f_mass * c, fmx = F.mx * c, fmy = F.my * c;
             if (c < 1.0) {
                 if (!so) {
                     swe::wallSide(head(a), depth(a), qcx(a), qcy(a), nxv(e), nyv(e), dry, wLx, wLy);
@@ -6804,6 +6819,8 @@ std::vector<char> ExplicitKokkosSurfaceSolver::packWindowInit() const {
     msg.array("face_nx", edges_.nx);
     msg.array("face_ny", edges_.ny);
     msg.array("face_dz", dz);
+    msg.array("face_skew", edges_.skew);
+    msg.array("face_inv_dx", edges_.inv_dx_normal);
     msg.array("cell_ptr", edges_.cell_ptr);
     msg.array("cell_edge", edges_.cell_edge);
     msg.array("cell_sign", std::vector<double>(edges_.cell_sign.begin(), edges_.cell_sign.end()));

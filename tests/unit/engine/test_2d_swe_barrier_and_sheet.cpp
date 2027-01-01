@@ -324,6 +324,46 @@ double blockDepth(const std::string& name, const std::string& scheme, double n) 
     return sum / 6.0;
 }
 
+/// A rough patch that water can flow around: 60 mm/h of rain on a closed 64 m square that falls
+/// at 1 % at 30 degrees to the grid lines, 4 m cells, with a patch of roughness 10 over
+/// 24 < x < 44 m and 16 < y < 48 m. Returns the mean depth after 30 min in the patch and in its
+/// first column of cells, the one the plane above drains into (m).
+std::pair<double, double> patchDepths(const std::string& name, const std::string& scheme,
+                                      bool triangles) {
+    const double cx = std::cos(3.14159265358979323846 / 6.0), cy = 0.5;
+    Deck d;
+    d.name = name;
+    d.scheme = scheme + "RAINFALL_MODE SYSTEM\nCELL_CLOSURE VFR\nFACE_RECONSTRUCTION VFR_FACE\n"
+                        "DRY_DEPTH 0.0002\n";
+    d.nx = 16;
+    d.ny = 16;
+    d.dx = 4.0;
+    d.triangles = triangles;
+    d.bed = [cx, cy](double x, double y) { return 2.0 - kSlope * (x * cx + y * cy); };
+    d.roughness = [](int c) {
+        const int i = c / 16, j = c % 16;
+        return i >= 6 && i <= 10 && j >= 4 && j <= 11 ? 10.0 : 0.03;
+    };
+    d.rain = "[RAINGAGES]\nRG1 INTENSITY 1:00 1.0 TIMESERIES RAIN\n[TIMESERIES]\nRAIN 0:00 60\n"
+             "RAIN 1:00 60\n";
+    d.end = "0:30:00";
+    const Result r = run(d);
+    EXPECT_TRUE(r.ran) << r.error;
+    if (!r.ran)
+        return {-1.0, -1.0};
+    const int per = triangles ? 2 : 1;
+    double patch = 0.0, first = 0.0;
+    for (int i = 6; i <= 10; ++i)
+        for (int j = 4; j <= 11; ++j)
+            for (int k = 0; k < per; ++k) {
+                const double h = r.depth[static_cast<std::size_t>(per * (i * d.ny + j) + k)];
+                patch += h;
+                if (i == 6)
+                    first += h;
+            }
+    return {patch / (40.0 * per), first / (8.0 * per)};
+}
+
 } // namespace
 
 TEST(SweBarrier, StillPoolStaysStillAtAnyFactor) {
@@ -438,10 +478,11 @@ TEST(SweSheet, StrongFrictionDoesNotDependOnTheStep) {
     EXPECT_NEAR(coarse, 1.0, 0.1);
 }
 
-// The deck of the issue: a rough block holds more of the rain sheet than a smooth one. Before,
-// n = 0.03, 10 and 1000 all gave a block 4.0 to 5.3 mm deep; now 6 mm at n = 0.03 and 13 mm at
-// n = 10. It still does not pond as LOCAL_INERTIAL does (above 50 mm): the wave part of the face
-// flux does not feel friction, which the manual lists as a limit.
+// The deck of issues #477 and #481: a rough block holds the rain sheet at the depth its friction
+// slope balances. The block is 6 mm deep at n = 0.03 and 35 mm at n = 10, where LOCAL_INERTIAL
+// and DIFFUSIVE_WAVE hold 35.5 and 36.1 mm on this mesh; before #481 the wave part of the face
+// flux did not feel friction and the block held 13 mm. At n = 1000 nothing moves in 30 min: the
+// block holds the 30 mm that fell on it and the plane above it holds its own.
 TEST(SweSheet, RoughBlockHoldsMoreOfTheRain) {
     Backend cpu("cpu");
     for (const auto& [scheme, options] : kSchemes) {
@@ -454,7 +495,33 @@ TEST(SweSheet, RoughBlockHoldsMoreOfTheRain) {
         ::testing::Test::RecordProperty(scheme, std::to_string(smooth) + ", " +
                                                     std::to_string(rough) + ", " +
                                                     std::to_string(rougher) + " m");
-        EXPECT_GT(rough, 1.5 * smooth);
-        EXPECT_GE(rougher, rough);
+        EXPECT_NEAR(smooth, 0.006, 0.001);
+        EXPECT_NEAR(rough, 0.035, 0.002);
+        EXPECT_NEAR(rougher, 0.030, 0.0005);
+    }
+}
+
+// A rough patch holds the same water on squares and on squares split into triangles (#481). On
+// the triangles the line between two cell centers is not normal to the grid-line faces, and the
+// face flux takes the along-face part of the surface difference out with the two cells'
+// along-face momentum, weighted by their friction rates. With the plain mean of the two, the
+// fast flow along the patch edge in the smooth cell crossed the face: the patch's first column
+// held 9 mm on triangles against 30 mm on squares, and the patch 25 mm against 29 mm.
+// LOCAL_INERTIAL and DIFFUSIVE_WAVE hold 20 to 28 mm in that column and 25 to 27 mm in the patch.
+TEST(SweSheet, RoughPatchHoldsTheSameOnSquaresAndTriangles) {
+    Backend cpu("cpu");
+    for (const auto& [scheme, options] : kSchemes) {
+        if (scheme == "hancock_lts4")
+            continue;
+        SCOPED_TRACE(scheme);
+        const auto [quad, quad_first] =
+            patchDepths("cpu_patch_" + scheme + "_quad", options, false);
+        const auto [tri, tri_first] = patchDepths("cpu_patch_" + scheme + "_tri", options, true);
+        ::testing::Test::RecordProperty(
+            scheme, std::to_string(quad) + ", " + std::to_string(quad_first) + " squares, " +
+                        std::to_string(tri) + ", " + std::to_string(tri_first) + " triangles (m)");
+        EXPECT_NEAR(quad, 0.029, 0.002);
+        EXPECT_NEAR(tri, quad, 0.002);
+        EXPECT_NEAR(tri_first, quad_first, 0.006);
     }
 }

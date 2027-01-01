@@ -768,6 +768,11 @@ private:
     /// LOCAL_INERTIAL: Perot cell discharge vector (θ < 1 / ADVECTION).
     /// FULL_SWE: the PROGNOSTIC cell-mean unit discharge (h·u, h·v), m²/s.
     std::vector<double> qcx_, qcy_;
+    /// FULL_SWE, per cell: the rate at which bed friction takes the cell's momentum, times its
+    /// depth (m/s): g·n²·|q⃗| / h^{4/3} (swe::frictionRateDepth). Written by the range scan that
+    /// precedes every face pass, for the cells it walks, so a face reads the rate of the state
+    /// it reads; the face flux blends with it (swe::frictionBlendedMassFlux, #481).
+    std::vector<double> fr_rate_;
 
     // -----------------------------------------------------------------------
     // Momentum closure (MOMENTUM_EQUATION, 2D_FULL_SWE plan §2.1). One
@@ -1029,7 +1034,7 @@ private:
      * @throws std::runtime_error Naming the lowest failing position of active_cells_.
      * @note Team scan past the compaction gate, serial below it; reads only.
      */
-    void checkSweRange() const;
+    void checkSweRange();
     /**
      * @brief Refuse the lowest-index active cell of the given tiers whose state the FULL_SWE
      * range test rejects.
@@ -1039,7 +1044,7 @@ private:
      * checkSweRange() would name when every cell outside the given tiers passes.
      * @note Team scan of a tier past the compaction gate, serial below it; reads only.
      */
-    void checkSweRange(unsigned tiers) const;
+    void checkSweRange(unsigned tiers);
     /**
      * @brief Run a macro cycle's per-substep range scan over the tiers fired since the last
      * scan (swe_scan_dirty_) and clear the mark.

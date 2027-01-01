@@ -27,7 +27,7 @@ from pathlib import Path
 import numpy as np
 
 SURFACE_WINDOW = 0x53574632 + 3
-VERSION = 3
+VERSION = 5
 INIT, WINDOW, RESET = 1, 2, 3
 OK, REFUSED, BAD_REQUEST = 0, 1, 2
 F32, I32 = 1, 2
@@ -57,6 +57,7 @@ ARRAYS = [
     ("face_cl", G_INIT, I32, "faces"), ("face_cr", G_INIT, I32, "faces"),
     ("face_xi", G_INIT, F32, "faces"), ("face_nx", G_INIT, F32, "faces"),
     ("face_ny", G_INIT, F32, "faces"), ("face_dz", G_INIT, F32, "faces"),
+    ("face_skew", G_INIT, F32, "faces"), ("face_inv_dx", G_INIT, F32, "faces"),
     ("cell_ptr", G_INIT, I32, "cells_plus_one"),
     ("cell_edge", G_INIT, I32, "csr"), ("cell_sign", G_INIT, F32, "csr"),
     ("slot_length", G_INIT, F32, "cell_slots"), ("slot_nx", G_INIT, F32, "cell_slots"),

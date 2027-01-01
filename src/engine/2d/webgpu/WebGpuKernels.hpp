@@ -1376,6 +1376,13 @@ fn addMomentum(e: u32, bookL: vec2<f32>, bookR: vec2<f32>) {
 // step-start face surface against the PREDICTED cell surface, -g/2 (hc + hf) (dEta - dh) n, so
 // that each side's booking still differs from the FP64 marchers' by its own pressure, now
 // g/2 hc^2 with the predicted cell depth hc (what sweMomentum adds back for the open edges).
+// The rate at which bed friction takes a cell's momentum, times its depth (m/s):
+// g n^2 |q| / h^(4/3) (swe::frictionRateDepth).
+fn frictionRateDepth(i: u32, h: f32) -> f32 {
+  if (h <= 0.0) { return 0.0; }
+  let qx = cf(3u, i); let qy = cf(4u, i); let n = cg(18u, i);
+  return P.g * n * n * sqrt(qx * qx + qy * qy) / (h * pow(h, 1.0 / 3.0));
+}
 fn sweFace(e: u32, dt: f32, kf: u32) {
   let a = cL(e); let b = cR(e);
   let hA = cf(2u, a); let hB = cf(2u, b);
@@ -1458,19 +1465,46 @@ fn sweFace(e: u32, dt: f32, kf: u32) {
   if (hAc > P.dry && Lh > 0.0) { L.un = dot(uA, n); L.ut = dot(uA, t); }
   if (hBc > P.dry && Rh > 0.0) { R.un = dot(uB, n); R.ut = dot(uB, t); }
   let F = hllc(L, R, dh);
+  // Where bed friction takes the momentum faster than a wave crosses the cell spacing, the face
+  // carries the friction-limited discharge down its surface slope, not the frictionless wave of
+  // the Riemann flux (swe::frictionBlendedMassFlux, issue #481). Only the mass flux is blended;
+  // a face the Riemann solver closed stays closed. The depth is the higher surface over the
+  // higher cell bed, in cell a's frame; face slot 3 holds the chord skewness under FULL_SWE.
+  var fm = F.fh;
+  let dHead = (cf(1u, b) - cf(1u, a)) + fg(10u, e);
+  let hfM = max(0.0, dHead) - max(-hA, dHead - hB);
+  if (F.fh != 0.0 && hfM > P.dry) {
+    let rA = frictionRateDepth(a, hA); let rB = frictionRateDepth(b, hB);
+    let rate = rA + rB;
+    if (rate > 0.0) {
+      let w = rate / (2.0 * (hA + hB) * fg(2u, e));
+      let w2 = w * w; let c2 = P.g * hfM;
+      // The skewness times the two cells' along-face momentum, weighted by their friction rates.
+      let sqt = fg(3u, e) * (rA * (cf(4u, a) * nx - cf(3u, a) * ny) + rB * (cf(4u, b) * nx - cf(3u, b) * ny)) / rate;
+      if (w2 < 1.0e14 * c2) {
+        let inv = 1.0 / (c2 * c2 + w2 * w2);
+        let alpha = c2 * c2 * inv;
+        fm = alpha * F.fh - 0.5 * c2 * w2 * inv * w * dHead - (1.0 - alpha) * sqt;
+      } else {
+        fm = -sqt;
+      }
+      // Friction only takes momentum: the face never carries more than the Riemann flux.
+      fm = clamp(fm, -abs(F.fh), abs(F.fh));
+    }
+  }
   // Conveyance scales the flux of the open share; the positivity share scales mass and
   // momentum together.
   var c = c0;
-  let fh = F.fh * c;
+  let fh = fm * c;
   if (fh != 0.0) {
     var ex = b; if (fh > 0.0) { ex = a; }
     let budget = faceBudget(ex, kf);
     let take = abs(fh) * fg(0u, e) * dt;
     if (take > budget) { if (take > 0.0) { c = c * (budget / take); } else { c = 0.0; } }
   }
-  faceS[e] = F.fh * c;
-  bookTransfer(e, F.fh * c * xdt);
-  if (P.ns > 0u) { spFace(e, quantize(F.fh * c * xdt) * M3_PER_UNIT, spSweDepth(e), dt, kf, 1.0); }
+  faceS[e] = fm * c;
+  bookTransfer(e, fm * c * xdt);
+  if (P.ns > 0u) { spFace(e, quantize(fm * c * xdt) * M3_PER_UNIT, spSweDepth(e), dt, kf, 1.0); }
   // Left: -c (fnL n + ft t) + (c0 - c) g/2 L.h^2 n + c0 g/2 L.h (rR - rL) n + the wall share;
   // right: c (fnR n + ft t) - (c0 - c) g/2 R.h^2 n + c0 g/2 R.h (rR - rL) n + the wall share,
   // with fnR = fnL - g/2 (R.h^2 - L.h^2); plus the bed sources. c0 - c is what the positivity

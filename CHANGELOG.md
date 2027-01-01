@@ -173,16 +173,46 @@ retroactive.
   change for every 2D model with a coupled storage node that fills from the surface.
   `test_engine_2d_windowless_coupling`. Found in the same review.
 
-- **The friction-aware `FULL_SWE` mass flux of 2026-12-31 is withdrawn (#481).** That flux
-  (b2432f84, on `swmm6_rel` for one day and in no release) blended each face's flux towards a
-  Manning discharge computed from the water-surface slope along the face normal alone. On a mesh
-  whose faces lie at an angle to the slope, a thin sheet then ran faster than Manning's law: a
-  1 cm sheet on a 1 % slope carried 1.00 times its Manning discharge on squares in line with the
-  slope, 1.19 times on squares at 45 degrees, and 1.29 to 1.44 times on triangles, the same at
-  first and second order, with and without local time stepping. Without it the same cases carry
-  1.00 times (within 0.2 % on squares at 45 degrees). The flux is taken out, and the block of very rough cells it was written for is a
-  known issue again. `SweSheet.UniformSheetRunsAtItsManningFlowAtAnAngleToTheMesh` holds the
-  oblique cases. Found in the same review.
+- **A rough block holds a thin sheet under `FULL_SWE` (#481).** The mass flux between two
+  cells carries a wave term that does not feel bed friction, so water crossed a block of very
+  rough cells at the speed of a frictionless wave: rain at 60 mm/h on an 80 m plane at 1 % left a
+  block of n = 10 holding 13 mm after 30 min on 8 m cells and 18 to 31 mm on 1 m cells, where
+  `LOCAL_INERTIAL` and `DIFFUSIVE_WAVE` hold 36 and 40 mm. Where friction takes a cell's momentum
+  faster than a wave crosses the cell spacing, the face now carries the discharge of the balance
+  between the surface slope and friction, blended with the Riemann flux by the ratio of those
+  two times and limited in size to the Riemann flux (hydraulics reference eq. 9-39a and 9-39b).
+  The block now holds 35 mm on 8 m cells and 40 mm on cells of 2 m and less, at first and second
+  order; at n = 1000 it keeps the 30 mm that fell on it. A patch that water can flow around
+  holds 29 mm on squares and 30 mm on the same squares split into triangles, where the other two
+  closures hold 25 to 29 mm and the scheme held 13 to 18 mm.
+  - **This replaces the flux of 2026-12-31** (b2432f84, on `swmm6_rel` for one day and in no
+    release), which took Manning's square root of the slope along the face normal alone and ran
+    a sheet at an angle to the mesh 1.19 to 1.44 times too fast. The friction rate now comes
+    from each cell's own momentum, so the discharge is linear in the surface slope and does not
+    depend on how the mesh is turned: a 1 cm sheet on a 1 % slope carries 1.000 to 1.001 times
+    its Manning discharge on squares and triangles at 0, 20 and 45 degrees
+    (`SweSheet.UniformSheetRunsAtItsManningFlowAtAnAngleToTheMesh`).
+  - **Results of `FULL_SWE` models change** where water is thin over a rough bed. A smooth
+    plane under rain, still water and frictionless beds are unchanged. On the analytic cases
+    (flow over a bump, dam breaks, MacDonald, Thacker, lake at rest) the errors are the same to
+    four figures, and to three in two second-order cases. UK river test F moves by 5 mm in
+    5.8 m of water (mean error against its reference 0.373 m, as before); UK 2D test 5 by
+    54 mm at the end of the run in 1.7 m of water, tests 1 and 3 by 2.0 and 0.3 mm; the
+    Rubinato flume by 2.5 mm in 2 of 1,599 cells, in 37 % fewer steps. Benchmark baselines
+    of `FULL_SWE` cases need to be pinned again.
+  - **A 2D model on default settings (`FULL_SWE`, first order) runs slower:** 6 to 16 % more
+    time per step on the CPU solver with one thread over seven cases, and 4 to 8 % at second
+    order. The rate costs one cube root per cell and the face two divisions.
+    `LOCAL_INERTIAL` and `DIFFUSIVE_WAVE` are not affected.
+  - All solvers carry the same flux. Kokkos OpenMP equals the CPU solver to the last digit on
+    nine decks, Metal agrees within 0.0013 mm of depth, and WebGPU in a browser within
+    0.0004 mm at first order and 0.08 mm at second order on 23 decks.
+    The Metal surface window protocol is version 5 (arrays `face_skew` and `face_inv_dx`), so
+    the engine library and the `openswmm_metal_faces` worker must come from the same build.
+  - Tests: `SweSheet.RoughBlockHoldsMoreOfTheRain`,
+    `SweSheet.RoughPatchHoldsTheSameOnSquaresAndTriangles`,
+    `SweKernels.FrictionBlendedFluxIsTheManningDischargeAtAnyAngle`,
+    `SweKernels.FrictionBlendedFluxKeepsTheRiemannFluxWhereFrictionIsSlow`.
 
 - **Groundwater on the 2D mesh is experimental until it has been validated.** This covers
   everything the `[2D_AQUIFER*]` and `[GW_*]` sections set: flow, exchange with nodes and
@@ -266,8 +296,8 @@ retroactive.
   n = 10 with 1 s steps); it is now solved for the discharge after the step. A uniform sheet on a
   1 % plane now runs at Manning's flow to four figures from 10 to 200 mm, at n = 0.03 and n = 10,
   at both orders and at any step. **Results of every `FULL_SWE` model change**, most where water
-  is thin on a slope. A block of very rough cells still passes a thin sheet (see the manual's
-  limitations). `LOCAL_INERTIAL` and `DIFFUSIVE_WAVE` are unchanged. (#477)
+  is thin on a slope. A block of very rough cells still passed a thin sheet after this change;
+  that is fixed under #481 above. `LOCAL_INERTIAL` and `DIFFUSIVE_WAVE` are unchanged. (#477)
 
 - **`FACE_RECONSTRUCTION VFR_FACE` with `FULL_SWE` logs a warning.** `FULL_SWE` never read the
   option, and the manual now says so and says what holds water at a crest there. (#474)

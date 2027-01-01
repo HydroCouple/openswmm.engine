@@ -379,6 +379,8 @@ class WindowServer {
         w.nx = in("face_nx");
         w.ny = in("face_ny");
         w.dz = in("face_dz");
+        w.skew = in("face_skew");
+        w.inv_dx = in("face_inv_dx");
         w.cptr = in<int>("cell_ptr");
         w.cedge = in<int>("cell_edge");
         w.csign = in("cell_sign");
