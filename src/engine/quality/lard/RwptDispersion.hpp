@@ -36,16 +36,26 @@
  *            1. ζ += V_in (ride the water); particles pushed past V are
  *               water that left — recycled as fresh entries near the
  *               front with a fresh η (deterministic draw).
- *            2. Shear + walk: ζ += (u(η) − ū)·dt·A ; η does a reflected
- *               random walk with the Itô drift term dD_η/dη·dt (omitting
- *               the drift piles particles into low-diffusivity zones —
- *               the standard RWPT defect).
- *            3. Every boundary crossing carries δm_s = C_s(ORIGIN
- *               segment)·V/N of each species across — an upwind-carried
- *               Monte-Carlo estimate of the dispersive flux. A uniform
- *               field exchanges symmetrically and does not move (no
- *               spurious drift); total mass is conserved EXACTLY by
- *               construction (every debit has a matching credit).
+ *            2. Shear + walk: ζ += (u(η) − ū)·dt·A ; η does a random walk
+ *               with diffusivity D_η and its Itô drift, in inner steps of
+ *               at most 0.02 mixing times. Each particle remembers its
+ *               shear displacement X, fading over 10 mixing times.
+ *            3. The particles' mean of dX·(X + dX/2) is half the growth
+ *               of the variance of X: D_L·A²·dt, the longitudinal
+ *               dispersion the shear and the walk produce over the step.
+ *               One implicit diffusion step with that coefficient moves
+ *               mass between the segments. A uniform field does not move;
+ *               total mass is conserved by construction (every debit has
+ *               a matching credit); no value leaves the range of its
+ *               neighbours.
+ *
+ *          Until 6.0.0-alpha.4 step 3 moved mass at every boundary a
+ *          particle crossed, by that step's displacement alone. A
+ *          particle's memory of its depth, which is what makes shear
+ *          dispersion, never reached the mass, and the dispersion that
+ *          came out was proportional to the quality step and to the
+ *          segment size: 0.05 times Elder's value at 0.25 s, 90 times at
+ *          30 s.
  *
  *          Profiles (v1, wide-channel forms, documented deviations):
  *          - Turbulent (Re ≥ 2000): log-law deviation
@@ -96,6 +106,11 @@ constexpr double kNuWater = 1.05e-5; ///< kinematic viscosity, ft²/s
 constexpr double kDm = 1.3454e-8;    ///< molecular diffusivity, ft²/s
 constexpr double kEtaMin = 1.0e-3;   ///< log-law floor
 constexpr double kReTurb = 2000.0;
+constexpr double kRwptMemory = 10.0;    ///< how long a particle remembers its shear, mixing times
+constexpr double kRwptInnerFrac = 0.02; ///< longest inner walk step, mixing times
+constexpr double kRwptMaxInner = 64.0;  ///< most inner walk steps in one quality step
+/// Tag of the particle state in a checkpoint: "RWPT" and the layout's number.
+constexpr std::uint64_t kRwptLayout = 0x5257505400000002ULL;
 
 // ---------------------------------------------------------------------------
 // D-L6 counter-based RNG: pure function of the key, no state anywhere.
@@ -245,28 +260,40 @@ public:
     /**
      * @brief Serialize/restore fixed particle state then validate position/ordinate values.
      * @param[in,out] a Archive already dimensioned for this link/particle layout; fixed() may
-     * mutate zeta, eta and segment-index buffers on load. Counts/dimensions and scratch bounds
-     * are not archived.
-     * @throws std::runtime_error Nonfinite position or ordinate, or ordinate outside0..1;
-     * archive errors propagate. Negative finite zeta sentinel is accepted, seg_idx bounds are
-     * not validated here.
+     * mutate zeta, eta and shear-memory buffers on load. Counts/dimensions and the exchange's
+     * scratch are not archived.
+     * @throws std::runtime_error A particle layout of an earlier build; nonfinite position,
+     * ordinate or shear memory, or ordinate outside0..1; archive errors propagate. Negative
+     * finite zeta sentinel is accepted.
      * @note Exclusive completed-source barrier; failures can leave changed arrays, no rollback
      * or clock advance.
      */
     void checkpoint(detail::CompletedSourceArchive& a) {
-        a.fixed(zeta_, eta_, seg_idx_);
+        // The layout until 6.0.0-alpha.4 began with the particle count and held a segment index
+        // where the shear memory is now. The tag is no particle count, so such a file is refused
+        // here and not read as something else.
+        std::uint64_t layout = kRwptLayout;
+        a(layout);
+        if (layout != kRwptLayout)
+            throw std::runtime_error(
+                "Checkpoint holds DISPERSION RWPT particle state written by an earlier build; it "
+                "cannot be resumed with this one.");
+        a.fixed(zeta_, eta_, mem_);
         for (double v : zeta_)
             if (!std::isfinite(v))
                 throw std::runtime_error("Invalid LARD particle position.");
         for (double v : eta_)
             if (!std::isfinite(v) || v < 0 || v > 1)
                 throw std::runtime_error("Invalid LARD particle ordinate.");
+        for (double v : mem_)
+            if (!std::isfinite(v))
+                throw std::runtime_error("Invalid LARD particle shear memory.");
     }
     /**
      * @brief Reset deterministic particle histories for new owner dimensions.
      * @param[in] n_links Nonnegative link count, with fitting products.
      * @param[in] n_per_link Positive particles per link, default2000 for useful dispersion.
-     * @note Assigns zeta=-1 uninitialized sentinel, eta=.5, segment index0. Does not reset
+     * @note Assigns zeta=-1 uninitialized sentinel, eta=.5, shear memory0. Does not reset
      * shared scratch bounds or hydraulic/clock state. No dimension/overflow validation;
      * allocation may partially reset. Exclusive initialization/reconfiguration; reproducibility
      * changes when particle count changes.
@@ -277,7 +304,7 @@ public:
         const std::size_t total = static_cast<std::size_t>(nl_) * static_cast<std::size_t>(npart_);
         zeta_.assign(total, -1.0); // <0 marks "not yet seeded"
         eta_.assign(total, 0.5);
-        seg_idx_.assign(total, 0);
+        mem_.assign(total, 0.0);
     }
 
     /**
@@ -308,22 +335,21 @@ public:
      * - Additional argument stepc: Deterministic accepted-step counter; do not change on
      * repeated trial of same phase.
      * @param[in] seed Fixed simulation reproducibility seed.
-     * - Additional argument delta: Scratch with at least segs.species() entries, nonaliasing
-     * ring/particle state; overwritten for each crossed segment boundary, not cleared on skipped
-     * call.
-     * @note Fewer than2 segments or nonpositive total water returns. Rebuilds cumulative volume
-     * bounds, initializes/recycles particles, reflects ordinate in0..1 and volume coordinate
-     * in0..total water, then limits downhill concentration transfers by source mass and receiver
-     * concentration difference. Requires finite qualified inputs: infinite reflected positions
-     * can fail to terminate, no generic physical validation. Allocates bounds and mutates
-     * particle/segment state progressively; no rollback, global ledger/water/clock mutation.
-     * Scratch and store imply exclusive call, even for distinct links.
+     * - Additional argument delta: Unused; kept for the caller's interface.
+     * @note Fewer than2 segments or nonpositive total water returns. Initializes/recycles
+     * particles, walks each ordinate within0..1, reflects the volume coordinate in0..total
+     * water, then solves one tridiagonal system per species. A step whose estimate is not
+     * positive, or a segment without water, moves nothing. Requires finite qualified inputs,
+     * no generic physical validation. Mutates particle state, then segment concentrations; no
+     * rollback, global ledger/water/clock mutation. Scratch and store imply exclusive call,
+     * even for distinct links.
      */
     void disperse(SimulationContext& ctx, SegmentStore& segs, int l, double ubar, double h,
                   double rh, double n_manning, double v_in, double q_dt, double dt,
                   std::uint64_t stepc, std::uint64_t seed, std::vector<double>& delta) {
         (void)ctx;
-        const int nseg = segs.count(l);
+        (void)delta;
+        int nseg = segs.count(l);
         if (nseg < 2 || h <= 1.0e-3 || ubar <= 0.0)
             return;
         const double vol = segs.total_volume(l);
@@ -337,56 +363,94 @@ public:
         const double ustar = std::sqrt(constants::GRAVITY * std::max(rh, 1.0e-3) * sf);
         const bool turbulent = (ubar * 4.0 * rh / kNuWater) >= kReTurb;
 
-        // Segment boundaries in volume coordinates, front → back.
-        bounds_.assign(static_cast<std::size_t>(nseg) + 1, 0.0);
-        for (int j = 0; j < nseg; ++j)
-            bounds_[static_cast<std::size_t>(j) + 1] =
-                bounds_[static_cast<std::size_t>(j)] + segs.seg_volume(l, j);
+        // The vertical walk of a particle and the shear it rides through. tmix = h / (kappa u*)
+        // (turbulent) is the time the walk takes to cross the depth. The walk is taken in inner
+        // steps of at most kRwptInnerFrac mixing times: a single step of the quality step's own
+        // length loses the correlation between a particle's depth and its displacement, which
+        // is what the dispersion is made of. A quality step longer than kRwptMaxInner inner
+        // steps walks a window of that many and scales its estimate to the whole step: the
+        // particles are a stationary sample of the shear, so a window of it gives the rate.
+        const double tmix = 0.25 / rwpt_d_eta(0.5, h, ustar, turbulent);
+        const double n_need = turbulent ? std::ceil(dt / (kRwptInnerFrac * tmix)) : 1.0;
+        const int nin = static_cast<int>(std::min(std::max(n_need, 1.0), kRwptMaxInner));
+        const double dti = (n_need <= kRwptMaxInner) ? dt / nin : kRwptInnerFrac * tmix;
+        const double window = nin * dti;
+        const double keep = std::exp(-window / (kRwptMemory * tmix));
+        const double sstep = turbulent ? std::sqrt(2.0 * kKappa * ustar / h * dti) : 0.0;
+        const double q_dti = q_dt * dti / dt;
+        const auto ul = static_cast<std::uint64_t>(l);
 
         const std::size_t base = static_cast<std::size_t>(l) * static_cast<std::size_t>(npart_);
+        double sum = 0.0;
         for (int p = 0; p < npart_; ++p) {
             const std::size_t ip = base + static_cast<std::size_t>(p);
+            const auto up = static_cast<std::uint64_t>(p);
             double z = zeta_[ip];
             double e = eta_[ip];
+            double m = mem_[ip];
 
             // Seed / recycle: unseeded particles spread evenly; particles
-            // that rode out the back are new water entering at the front.
+            // that rode out the back are new water entering at the front,
+            // with no shear history.
             if (z < 0.0) {
                 z = vol * (static_cast<double>(p) + 0.5) / static_cast<double>(npart_);
-                e = rwpt_uniform(seed, static_cast<std::uint64_t>(l), stepc,
-                                 static_cast<std::uint64_t>(p), 7);
+                e = rwpt_uniform(seed, ul, stepc, up, 7);
+                m = 0.0;
             } else {
                 z += v_in; // ride the bulk advection (volume coordinates)
                 if (z >= vol) {
-                    z = std::min(v_in, vol * rwpt_uniform(seed, static_cast<std::uint64_t>(l),
-                                                          stepc, static_cast<std::uint64_t>(p), 8));
-                    e = rwpt_uniform(seed, static_cast<std::uint64_t>(l), stepc,
-                                     static_cast<std::uint64_t>(p), 9);
+                    z = std::min(v_in, vol * rwpt_uniform(seed, ul, stepc, up, 8));
+                    e = rwpt_uniform(seed, ul, stepc, up, 9);
+                    m = 0.0;
                 }
             }
 
-            const int j_from = locate(z, nseg);
-
             // Shear displacement in VOLUME units through the ratio form:
-            // dζ = u_dev·dt·A = (u_dev/ū)·(ū·A·dt) = (u_dev/ū)·(Q·dt) —
-            // exact and unit-safe; Q·dt is the substep's through-volume,
-            // supplied by the caller (NOT v_in, which differs from Q·dt
-            // whenever the link's volume is changing).
-            const double dz = (rwpt_u_dev(e, ubar, ustar, turbulent) / ubar) * q_dt;
-
-            // Vertical walk with Itô drift, reflected into (0,1). The
-            // kernels already return η-units (D_t/h² and its η-gradient).
-            const double d_eta = rwpt_d_eta(e, h, ustar, turbulent);
-            const double drift = rwpt_d_eta_grad(e, h, ustar, turbulent);
-            e += drift * dt + rwpt_normal(seed, static_cast<std::uint64_t>(l), stepc,
-                                          static_cast<std::uint64_t>(p), 3) *
-                                  std::sqrt(std::max(2.0 * d_eta * dt, 0.0));
-            while (e < 0.0 || e > 1.0) {
-                if (e < 0.0)
-                    e = -e;
-                if (e > 1.0)
-                    e = 2.0 - e;
+            // dζ = u_dev·dt·A = (u_dev/ū)·(Q·dt) — exact and unit-safe; Q·dt is the
+            // substep's through-volume, supplied by the caller (NOT v_in, which differs
+            // from Q·dt whenever the link's volume is changing). The deviation is
+            // averaged over each inner step's two ends.
+            double dz = 0.0;
+            for (int k = 0; k < nin; ++k) {
+                const double u0 = rwpt_u_dev(e, ubar, ustar, turbulent);
+                const std::uint64_t pk =
+                    up + static_cast<std::uint64_t>(npart_) * static_cast<std::uint64_t>(k);
+                if (turbulent) {
+                    // The walk with D = kappa u* h eta (1 - eta) and its Itô drift is the
+                    // axial coordinate of Brownian motion on a unit sphere, z = 1 - 2 eta.
+                    // A tangent step followed by a return to the sphere keeps eta uniform
+                    // at any step length, where the Euler step with reflection piled
+                    // particles up at the bed and the surface.
+                    const double u1 = rwpt_uniform(seed, ul, stepc, pk, 3);
+                    const double u2 = rwpt_uniform(seed, ul, stepc, pk, 4);
+                    const double r = std::sqrt(-2.0 * std::log(u1));
+                    const double g1 = r * std::cos(6.283185307179586 * u2);
+                    const double g2 = r * std::sin(6.283185307179586 * u2);
+                    const double zc = 1.0 - 2.0 * e;
+                    const double zn = (zc - sstep * g1 * std::sqrt(std::max(1.0 - zc * zc, 0.0))) /
+                                      std::sqrt(1.0 + sstep * sstep * (g1 * g1 + g2 * g2));
+                    e = std::min(std::max(0.5 * (1.0 - zn), 0.0), 1.0);
+                } else {
+                    // Constant molecular diffusivity: the reflected Euler step is exact.
+                    const double d_eta = rwpt_d_eta(e, h, ustar, turbulent);
+                    const double drift = rwpt_d_eta_grad(e, h, ustar, turbulent);
+                    e += drift * dti +
+                         rwpt_normal(seed, ul, stepc, pk, 3) * std::sqrt(2.0 * d_eta * dti);
+                    while (e < 0.0 || e > 1.0) {
+                        if (e < 0.0)
+                            e = -e;
+                        if (e > 1.0)
+                            e = 2.0 - e;
+                    }
+                }
+                dz += 0.5 * (u0 + rwpt_u_dev(e, ubar, ustar, turbulent)) / ubar * q_dti;
             }
+
+            // Half the growth of the particle's squared shear displacement X over the
+            // window: d(X²)/2 = dX·(X + dX/2). X is the remembered displacement m, which
+            // fades over kRwptMemory mixing times so that it stays finite.
+            sum += dz * (m + 0.5 * dz);
+            m = (m + dz) * keep;
 
             // Longitudinal reflection at the link ends (no inter-link
             // particle transfer — recorded).
@@ -397,107 +461,92 @@ public:
                 if (z > vol)
                     z = 2.0 * vol - z;
             }
-
-            const int j_to = locate(z, nseg);
-
-            // Upwind-carried exchange: each crossing moves the ORIGIN
-            // segment's concentration × (V/N) of water-equivalent mass,
-            // one boundary at a time so multi-segment jumps stay upwind.
-            if (j_to != j_from) {
-                const double vshare = vol / static_cast<double>(npart_);
-                int j = j_from;
-                const int stepdir = (j_to > j_from) ? 1 : -1;
-                while (j != j_to) {
-                    const int jn = j + stepdir;
-                    // Quantum = concentration difference x the PENETRATION past this
-                    // boundary (capped at the particle's own water, V/N).
-                    // A fixed V/N quantum let random-walk RE-crossings each
-                    // move a full share while the limiter zeroed the
-                    // up-gradient legs -- a rectified pump measured at
-                    // ~10x Elder on the 6000 ft probe (X3b round). The
-                    // penetration scale restores flux ~ displacement, so
-                    // the exchange magnitude is dt-robust.
-                    const double bnd = bounds_[static_cast<std::size_t>(std::max(j, jn))];
-                    const double pen = std::min(std::abs(z - bnd), vshare);
-                    for (int s = 0; s < ns; ++s)
-                        delta[static_cast<std::size_t>(s)] =
-                            std::max(0.0, segs.seg_conc(l, j, s) - segs.seg_conc(l, jn, s)) * pen;
-                    exchange(segs, l, j, jn, delta.data(), ns);
-                    j = jn;
-                }
-            }
-
             zeta_[ip] = z;
             eta_[ip] = e;
-            seg_idx_[ip] = j_to;
+            mem_[ip] = m;
+        }
+
+        // D_L·A²·dt in ft⁶: the particles' mean, scaled from the window to the step. One
+        // step's estimate is noisy and can be negative; a negative one moves nothing.
+        const double dv2 = sum / static_cast<double>(npart_) * (dt / window);
+        if (!(dv2 > 0.0))
+            return;
+
+        // Cells for the front. Plug flow keeps water of one concentration in one segment, so a
+        // sharp front has a single large segment on each side, and an exchange between the two
+        // changes each as a whole: the variance of the front comes out right and its shape does
+        // not. Where two neighbours differ by more than the merge tolerance, a sliver of half
+        // the mean segment volume is cut from each large one at their boundary.
+        const double sliver = vol / (2.0 * segs.capacity());
+        for (int j = 0; j + 1 < segs.count(l); ++j) {
+            bool jump = false;
+            for (int s = 0; s < ns && !jump; ++s) {
+                const double cj = segs.seg_conc(l, j, s), cn = segs.seg_conc(l, j + 1, s);
+                jump = std::abs(cj - cn) >
+                       kMergeAtol + kMergeRtol * std::max(std::abs(cj), std::abs(cn));
+            }
+            if (!jump)
+                continue;
+            if (segs.seg_volume(l, j) > 2.0 * sliver &&
+                segs.split(l, j, segs.seg_volume(l, j) - sliver))
+                ++j;
+            if (segs.seg_volume(l, j + 1) > 2.0 * sliver)
+                segs.split(l, j + 1, sliver);
+        }
+        nseg = segs.count(l);
+
+        // The exchange: one implicit diffusion step over the link's segments in volume
+        // coordinates, v_j (c_j' - c_j) = k_(j-1) (c_(j-1)' - c_j') + k_j (c_(j+1)' - c_j'),
+        // k_j = dv2 / (distance between the centres of segments j and j+1). Every pair's
+        // debit is the other's credit, so mass conserves; the matrix is an M-matrix, so no
+        // value leaves the range of its neighbours; a uniform field does not move.
+        const auto un = static_cast<std::size_t>(nseg);
+        lo_.assign(un, 0.0);
+        di_.resize(un);
+        up_.assign(un, 0.0);
+        rhs_.resize(un);
+        for (int j = 0; j < nseg; ++j)
+            di_[static_cast<std::size_t>(j)] = segs.seg_volume(l, j);
+        for (int j = 0; j + 1 < nseg; ++j) {
+            const auto uj = static_cast<std::size_t>(j);
+            const double vs = segs.seg_volume(l, j) + segs.seg_volume(l, j + 1);
+            const double k = (vs > 0.0) ? dv2 / (0.5 * vs) : 0.0;
+            up_[uj] = -k;
+            lo_[uj + 1] = -k;
+            di_[uj] += k;
+            di_[uj + 1] += k;
+        }
+        for (int j = 1; j < nseg; ++j) {
+            const auto uj = static_cast<std::size_t>(j);
+            if (!(di_[uj - 1] > 0.0))
+                return; // a segment without water
+            lo_[uj] /= di_[uj - 1];
+            di_[uj] -= lo_[uj] * up_[uj - 1];
+        }
+        if (!(di_[un - 1] > 0.0))
+            return;
+        for (int s = 0; s < ns; ++s) {
+            for (int j = 0; j < nseg; ++j)
+                rhs_[static_cast<std::size_t>(j)] = segs.seg_volume(l, j) * segs.seg_conc(l, j, s);
+            for (int j = 1; j < nseg; ++j) {
+                const auto uj = static_cast<std::size_t>(j);
+                rhs_[uj] -= lo_[uj] * rhs_[uj - 1];
+            }
+            double c = rhs_[un - 1] / di_[un - 1];
+            segs.set_seg_conc(l, nseg - 1, s, c);
+            for (int j = nseg - 2; j >= 0; --j) {
+                const auto uj = static_cast<std::size_t>(j);
+                c = (rhs_[uj] - up_[uj] * c) / di_[uj];
+                segs.set_seg_conc(l, j, s, c);
+            }
         }
     }
 
 private:
-    /**
-     * @brief D-L4's intent is "no per-particle binary search on the hot path"; segment counts
-     * are ≤ cap (≤ ~100) and this branch-light linear walk is exact. The maintained-sort
-     * two-pointer refinement is an L6 perf-pass item, recorded.
-     *
-     * @details Locate a particle's segment from current cumulative volume boundaries.
-     * @param[in] z Finite volume coordinate ft3, caller keeps0..total volume.
-     * @param[in] nseg Positive live segment count with bounds_ covering nseg+1 entries.
-     * @return First segment whose upper boundary exceeds z, or last segment at total volume;
-     * boundary equality selects downstream logical segment. No validation, allocation or
-     * mutation.
-     */
-    int locate(double z, int nseg) const {
-        int j = 0;
-        while (j + 1 < nseg && z >= bounds_[static_cast<std::size_t>(j) + 1])
-            ++j;
-        return j;
-    }
-
-    /**
-     * @brief Move `delta` (ns masses) from segment j to jn, with the D-X3b1 equalizing limiter:
-     * an event may move the receiver TOWARD the donor but never past it (`take ≤ (c_j −
-     * c_n)·v_n`), and never more than the donor holds. Consequences, all deliberate: the maximum
-     * principle holds by construction per event; a uniform field is a strict no-op (zero
-     * spurious drift, exactly); mass conserves exactly (every debit pairs with a credit).
-     *
-     * @details Transfer bounded downhill species inventory between two segments without moving
-     * water.
-     * @param[in,out] segs Valid finite segment owner; updates donor/receiver concentrations
-     * only.
-     * @param[in] l Valid initialized link.
-     * @param[in] j Active donor logical segment index.
-     * @param[in] jn Active receiver logical segment index, distinct from j.
-     * @param[in] delta Readable ns requested concentration*ft3 transfer tuple, nonaliasing
-     * mutable ring.
-     * @param[in] ns Valid species count not exceeding ring rows or tuple extent.
-     * @note Each species transfers min(requested, donor mass, positive concentration
-     * difference*receiver volume), only for positive water and transfer. No finite repair or
-     * positivity clamp beyond bound; no allocation/global ledger/clock change. Exclusive segment
-     * mutation and caller-owned scratch.
-     */
-    void exchange(SegmentStore& segs, int l, int j, int jn, const double* delta, int ns) {
-        for (int s = 0; s < ns; ++s) {
-            const double vj = segs.seg_volume(l, j);
-            const double vn = segs.seg_volume(l, jn);
-            if (vj <= 0.0 || vn <= 0.0)
-                continue;
-            const double cj = segs.seg_conc(l, j, s);
-            const double cn = segs.seg_conc(l, jn, s);
-            // Equalization is the maximum transfer that cannot reverse
-            // the gradient. This also works for signed temperature rows.
-            const double equalize = std::max(0.0, cj - cn) * vj * vn / (vj + vn);
-            const double take = std::min(delta[s], equalize);
-            if (take <= 0.0)
-                continue;
-            segs.set_seg_conc(l, j, s, (cj * vj - take) / vj);
-            segs.set_seg_conc(l, jn, s, (cn * vn + take) / vn);
-        }
-    }
-
     int nl_ = 0, npart_ = 0;
     std::vector<double> zeta_, eta_;
-    std::vector<int> seg_idx_;
-    std::vector<double> bounds_;
+    std::vector<double> mem_;                ///< remembered shear displacement per particle, ft³
+    std::vector<double> lo_, di_, up_, rhs_; ///< the exchange's tridiagonal system
 };
 
 } // namespace lard

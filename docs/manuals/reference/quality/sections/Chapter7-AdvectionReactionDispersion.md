@@ -237,6 +237,28 @@ representation of the solute. The random draw is keyed by a deterministic seed
 (`[OPTIONS] RWPT_SEED`), so a model gives the same answer on every run and on
 every machine.
 
+Each particle carries its depth in the flow and the distance the shear has
+carried it ahead of or behind the mean flow, \f$X\f$. Over a step it walks in
+depth with the turbulent diffusivity \f$\kappa u_* h\,\eta(1-\eta)\f$, in
+inner steps of at most 0.02 mixing times \f$h/(\kappa u_*)\f$, and rides the
+logarithmic velocity profile as it goes. The mean over the particles of
+\f$\Delta X\,(X + \Delta X/2)\f$ is half the growth of the variance of
+\f$X\f$, which is the longitudinal dispersion coefficient times the step,
+\f$D_L\,\Delta t\f$. One implicit diffusion step with that coefficient then
+moves mass between the link's parcels. It conserves mass, keeps every
+concentration within the range of its neighbours and leaves a uniform field
+alone. Where two neighbouring parcels differ, a thin parcel is first cut from
+each at their boundary, so that a sharp front has parcels to spread over.
+
+The coefficient that results is Elder's, \f$D_L = 5.93\,u_* h\f$, and it does
+not depend on `QUALITY_STEP`: on a 6000 ft pipe it is 0.83 to 0.96 times
+Elder's value at quality steps of 0.25, 1, 5 and 30 s, and the front at the
+outfall is as wide as that coefficient predicts. Engines before 6.0.0-alpha.4
+moved mass by each step's displacement alone, which gave a coefficient
+proportional to the step (0.05 times Elder's value at 0.25 s and 89 times at
+30 s). Only the vertical shear is resolved; the wider dispersion of a natural
+channel's transverse shear is not.
+
 ## 7.5 Boundaries, Sources and Extraction
 
 Two sections supply species mass directly to the transport domain, independent

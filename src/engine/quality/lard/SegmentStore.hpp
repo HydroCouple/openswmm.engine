@@ -322,6 +322,33 @@ public:
     }
 
     /**
+     * @brief Split logical segment i in two of the same concentrations: the first `v_front` ft3
+     * stays at index i, the rest becomes index i+1. Water and mass are unchanged.
+     * @param[in] l Valid initialized link index.
+     * @param[in] i Logical segment index.
+     * @param[in] v_front Volume kept at index i, ft3; must lie strictly inside the segment.
+     * @return False, with nothing changed, when the ring is full, i is not a segment or v_front
+     * is not strictly inside it.
+     */
+    bool split(int l, int i, double v_front) {
+        if (count(l) >= cap_ || i < 0 || i >= count(l))
+            return false;
+        const double v = vol_[phys(l, i)];
+        if (!(v_front > 0.0) || !(v_front < v))
+            return false;
+        head_[static_cast<std::size_t>(l)] = (head_[static_cast<std::size_t>(l)] - 1 + cap_) % cap_;
+        count_[static_cast<std::size_t>(l)] += 1;
+        for (int k = 0; k <= i; ++k) { // the old segments 0..i move one slot toward the front
+            vol_[phys(l, k)] = vol_[phys(l, k + 1)];
+            for (int sp = 0; sp < ns_; ++sp)
+                conc_[cidx(l, k, sp)] = conc_[cidx(l, k + 1, sp)];
+        }
+        vol_[phys(l, i)] = v_front;
+        vol_[phys(l, i + 1)] = v - v_front;
+        return true;
+    }
+
+    /**
      * @brief Take seepage and evaporation from every segment in proportion to its volume.
      * @param[in] l Link index. @param[in] seep Seeped water, ft3, leaving with its solute.
      * @param[in] evap Evaporated water, ft3, leaving the solute behind.

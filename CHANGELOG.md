@@ -26,6 +26,26 @@ retroactive.
 
 ## [6.0.0-alpha.4] — 2026-12-31
 
+- **`DISPERSION RWPT` gives the same dispersion at any quality step.** Mass moved between a
+  link's parcels whenever a particle crossed a boundary, by that step's displacement alone. A
+  particle's memory of its depth, which is what makes shear dispersion, never reached the mass,
+  so the dispersion was proportional to the step and to the parcel size. On a 6000 ft pipe the coefficient was 0.05, 0.57, 11 and 89
+  times Elder's value at quality steps of 0.25, 1, 5 and 30 s. The particles now estimate the
+  coefficient from the growth of their remembered shear displacement, walking in depth in
+  inner steps of at most 0.02 mixing times with a step that keeps them uniform over the depth,
+  and one implicit diffusion step moves the mass; where neighbouring parcels differ, a thin
+  parcel is cut from each at their boundary so the front has parcels to spread over. The
+  coefficient is now 0.83 to 0.96 times Elder's value at all four steps over five seeds, and the
+  front at the outfall is 55 to 60 s wide against 56 s in theory (it was 10 s at the short
+  steps). Mass still conserves, no concentration leaves the range of its neighbours, and a seed
+  still reproduces a run. Results change for every model with `DISPERSION RWPT` (off by
+  default). The particle state in a checkpoint changes layout, so a checkpoint of a
+  `DISPERSION RWPT` run written by an earlier build is refused with a message that says so.
+  Measured on one pipe at steady flow; reverse flow, laminar flow and unsteady volume are
+  covered by the existing tests only. `LardRwptTest.DispersionDoesNotDependOnTheQualityStep`,
+  `LardRwptReview.ACheckpointOfTheEarlierParticleLayoutIsRefused`. Found in
+  C. Wiesner-Friedman's review of this release.
+
 - **`AMR DYNAMIC` leaves still water still over an uneven bed.** A coarse run cell took its bed
   from its own three corners, which drops the terrain at the midpoints it covers. Joining wet
   cells then changed how much water sat below a given level, so the level of a still lake moved

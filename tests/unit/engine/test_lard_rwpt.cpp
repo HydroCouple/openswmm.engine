@@ -88,7 +88,8 @@ struct DeckSpec {
     double cinit = 0.0;
     int length = 3000;    ///< single-conduit reach, ft
     bool delayed = false; ///< step injection at t=1000 s (see gate 1)
-    int dtq = 0;          ///< QUALITY_STEP seconds; 0 = omit
+    double dtq = 0;       ///< QUALITY_STEP seconds; 0 = omit
+    int route = 5;        ///< ROUTING_STEP seconds
 };
 
 /**
@@ -119,7 +120,7 @@ void write_deck(const std::string& path, const DeckSpec& s) {
         f << "QUALITY_STEP " << s.dtq << "\n";
     f << "START_DATE 01/01/2026\nSTART_TIME 00:00:00\n"
       << "END_DATE 01/01/2026\nEND_TIME " << s.end_time << "\n"
-      << "ROUTING_STEP 5\nREPORT_STEP 00:05:00\n\n";
+      << "ROUTING_STEP " << s.route << "\nREPORT_STEP 00:05:00\n\n";
     if (s.chain) {
         f << "[JUNCTIONS]\n"
           << "J0 10.0 10 1.5 0 0\nJ1 9.4  10 1.5 0 0\nJ2 8.8  10 1.5 0 0\n"
@@ -349,15 +350,64 @@ TEST(LardRwptTest, FrontSpreadsAndEmergentDispersionNearsElder) {
     std::printf("[ RWPT     ] D_meas=%.4f  D_elder=%.4f  (u*=%.4f h=%.3f)\n", d_meas, d_elder,
                 ustar, a.h);
     ASSERT_GT(d_elder, 0.0);
-    // MEASURED (X3b round), seeds {7,8,9,11,13} on this deck:
-    // D_meas/D_elder = {1.44, 1.24, 0.96, 1.28, 1.20} — max |ln ratio|
-    // 0.364, and 3x that is 1.09 ~= ln 3, so the factor-3 band IS the
-    // measured pin (systematically ~20% high: wide-channel R_h, the
-    // kEtaMin floor, finite-dt walk — recorded, within band). The
-    // fixed-V/N-quantum defect this round repaired measured 10x HIGH;
-    // this band catches a recurrence at 6 sigma-equivalents.
+    // A wide band, kept from the X3b round. DispersionDoesNotDependOnTheQualityStep holds the
+    // ratio to 0.75-1.25 at four quality steps.
     EXPECT_LT(std::abs(std::log(d_meas / d_elder)), std::log(3.0))
         << "emergent D_L is not in Elder's neighborhood";
+}
+
+// The dispersion that comes out must not depend on the quality step. Until 6.0.0-alpha.4 it
+// did: by this measure D/Elder was 0.04-0.05 at a 0.25 s step, 0.5-0.9 at 1 s and 85-91 at
+// 30 s (C. Wiesner-Friedman's review of the release), and the front was 10 s wide at the two
+// short steps against 56 s for Elder's value. Measured now, seeds {7, 8, 9, 11, 13}: D/Elder
+// 0.83-0.84, 0.91-0.93, 0.94-0.96 and 0.92-0.94 at the four steps, the front 55-60 s wide.
+TEST(LardRwptTest, DispersionDoesNotDependOnTheQualityStep) {
+    struct Case {
+        int route;
+        double dtq;
+    };
+    for (const Case cs : {Case{5, 0.25}, Case{5, 1}, Case{5, 5}, Case{30, 30}}) {
+        DeckSpec on;
+        on.delayed = true;
+        on.length = 6000;
+        on.route = cs.route;
+        on.dtq = cs.dtq;
+        on.end_time = "03:00:00";
+        DeckSpec off = on;
+        off.rwpt = false;
+        char tag[64];
+        std::snprintf(tag, sizeof tag, "_lr_step_r%d_q%d", cs.route,
+                      static_cast<int>(cs.dtq * 100));
+        SCOPED_TRACE(tag);
+        const RwptRun a = run_deck(std::string(tag) + "_on", on);
+        const RwptRun b = run_deck(std::string(tag) + "_off", off);
+        ASSERT_TRUE(a.ok && b.ok);
+        const double var_on = rise_moments(a).second, var_off = rise_moments(b).second;
+        ASSERT_GT(a.ubar, 0.0);
+        const double d_meas =
+            a.ubar * a.ubar * a.ubar * std::max(var_on - var_off, 0.0) / (2.0 * 6000.0);
+        const double n = 0.013;
+        const double sf =
+            (n * a.ubar) * (n * a.ubar) / (2.208 * std::pow(std::max(a.rh, 1e-3), 4.0 / 3.0));
+        const double d_elder = 5.93 * std::sqrt(32.174 * std::max(a.rh, 1e-3) * sf) * a.h;
+        // The time the outfall takes from 16 % to 84 % of the step: 2 sigma for a front of
+        // the shape dispersion gives.
+        double t16 = 0.0, t84 = 0.0;
+        for (std::size_t i = 0; i < a.cout.size(); ++i) {
+            if (t16 == 0.0 && a.cout[i] >= 0.16 * kCin)
+                t16 = a.t[i];
+            if (t84 == 0.0 && a.cout[i] >= 0.84 * kCin)
+                t84 = a.t[i];
+        }
+        const double sigma_elder = std::sqrt(2.0 * d_elder * 6000.0 / (a.ubar * a.ubar * a.ubar));
+        std::printf("[ RWPT     ] routing %d s, quality %.2f s: D/Elder=%.3f  t84-t16=%.0f s "
+                    "(2 sigma Elder %.0f s)\n",
+                    cs.route, cs.dtq, d_meas / d_elder, t84 - t16, 2.0 * sigma_elder);
+        EXPECT_GT(d_meas / d_elder, 0.75);
+        EXPECT_LT(d_meas / d_elder, 1.25);
+        EXPECT_GT(t84 - t16, 0.7 * 2.0 * sigma_elder);
+        EXPECT_LT(t84 - t16, 1.4 * 2.0 * sigma_elder);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -514,4 +564,33 @@ TEST(LardRwptReview, DispersionIsInvariantToConcentrationOffsetIncludingNegative
     EXPECT_TRUE(changed);
     EXPECT_NEAR(after_a, mass_a, 1e-10);
     EXPECT_NEAR(after_b, mass_b, 1e-10);
+}
+
+// The particle state in a checkpoint changed with the exchange (a remembered displacement where
+// a segment index was). A file of the earlier layout is refused by name, and the present layout
+// reads back.
+TEST(LardRwptReview, ACheckpointOfTheEarlierParticleLayoutIsRefused) {
+    std::vector<double> zeta(openswmm::lard::kRwptParticlesPerLink, -1.0);
+    std::vector<double> eta(zeta.size(), 0.5);
+    std::vector<int> seg_idx(zeta.size(), 0);
+    openswmm::detail::CompletedSourceArchive earlier;
+    earlier.fixed(zeta, eta, seg_idx);
+
+    openswmm::lard::RwptDispersion d;
+    d.resize(1);
+    openswmm::detail::CompletedSourceArchive in(earlier.bytes());
+    try {
+        d.checkpoint(in);
+        ADD_FAILURE() << "the earlier layout was read";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("written by an earlier build"), std::string::npos)
+            << e.what();
+    }
+
+    openswmm::detail::CompletedSourceArchive out;
+    d.checkpoint(out);
+    openswmm::lard::RwptDispersion back;
+    back.resize(1);
+    openswmm::detail::CompletedSourceArchive again(out.bytes());
+    EXPECT_NO_THROW(back.checkpoint(again));
 }
