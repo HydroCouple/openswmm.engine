@@ -818,9 +818,36 @@ private:
     /// Stage-0 copies of the per-advance ledgers (F6): members so the RK2
     /// step allocates nothing.
     std::vector<double> rk_inf0_, rk_bc0_, rk_cpl0_, rk_drawn_half_;
-    /// Junction exchange rates a second-order stage evaluated at its starting state.
-    std::vector<double> rk_exchange_q_;
+    /// Junction exchange rates (m3/s, positive draining the surface) on the state the faces of
+    /// the current tier-0 step read: see evaluateExchange.
+    std::vector<double> exchange_q_;
     bool rk_exchange_stage_ = false;
+    /**
+     * @brief Evaluate the junction exchange law of every coupling point into exchange_q_.
+     * @details Called before the cells of a tier-0 step move (fireCells), and at the start of a
+     * second-order stage (runRk2Step), so the law reads the surface the face fluxes of that step
+     * read. Evaluated after the cell update instead, a spill read the receiving cell one step
+     * of outflow low and a drain read it one step of inflow high, and the steady exchange
+     * carried an error that grew with the 2D step (issue #357: 6 % at the stability limit on a
+     * laboratory manhole). The caps of the exchange loop still act on the current water.
+     * @note Requires node_coupling and nodes_1d of the state.
+     */
+    void evaluateExchange();
+    /**
+     * @brief HANCOCK: leave the cells that exchange with a coupled node out of the half-step
+     * advance.
+     *
+     * The predictor advances a cell's traces half a step by the cell's own limited gradients.
+     * At a coupling point the gradients cannot hold the divergence a point source or sink
+     * makes, and the predictor knows no source, so it advanced the cell by half a step of
+     * outflow with nothing to balance it: the faces read a spilling cell too low, by an amount
+     * that grew with the substep, and the steady exchange followed the substep (#357). A cell
+     * whose law asks for an exchange therefore keeps the traces of the step's start, which is
+     * what the full predictor gives when the exchange is steady. Evaluates the law
+     * (evaluateExchange) and zeroes those cells' increments; called after each predictor pass
+     * that covers tier 0.
+     */
+    void holdExchangeCells();
     /// A second-order stage with the live storage-quality exchange attached. Each stage
     /// journals a half leg per point and books half of its coupling material straight into
     /// the ledgers the journal reproduces (lost/gained coupling, per-point drain mass and

@@ -2272,8 +2272,9 @@ This replaces a held-flux availability cap and is what makes the
 exchange stable inside the solver's inner loop rather than only across
 a window.
 
-The exchange is evaluated **live, at tier-0 cadence**, against the
-current 2D heads and the routing step's 1D heads, and \f$\int Q\,dt\f$ is
+The exchange is evaluated **live, at tier-0 cadence**, against the 2D
+heads each tier-0 substep starts from (the surface that substep's face
+fluxes read) and the routing step's 1D heads, and \f$\int Q\,dt\f$ is
 accumulated exactly per point. Two hard caps make the ledger
 unfalsifiable: a drain may take at most \f$\beta\f$ of the source cell's
 volume per substep, and a spill draws against a per-node budget of the
@@ -2794,6 +2795,45 @@ budget was the pond alone, and a node refilled within the step — held above
 its rim by a downstream stage or by its inflow — spilled at most its pond
 per step, so its steady spill grew with `ROUTING_STEP` (issue #357).
 
+**Where the law is evaluated.** The law (9-27)–(9-29) is evaluated once per
+tier-0 substep on the surface the substep starts from, \f$U^{n}\f$, before
+any cell moves, and applied after the cells and boundary of that substep
+have moved, so the cell update is
+
+| | | | |
+|---|---|---|---|
+| \f[V^{n+1} = V^{n} - \Delta t_{0}\sum_{f} F_{f}(U^{n}) - \Delta t_{0}\,Q(U^{n})\f] | | (9-30d) | |
+
+with the caps (9-30a)–(9-30b) acting on the water the cell and the node
+hold when the exchange is applied. A steady exchange then satisfies
+\f$\sum_f F_f(U) + Q(U) = 0\f$ with the fluxes and the law on one surface,
+whatever the substep, the tier of the neighbouring cells and the routing
+step. Evaluated after the cell update instead, the law read a receiving
+cell one substep of outflow low (and a draining cell one substep of inflow
+high): on the reconstructed Rubinato steady cases S3 and S4, where the
+3.6 l/s spill lands on one 0.02 m² cell, that cell swung between 23 and
+31 mm of water within every substep and the steady spill came out 6 % and
+9 % above its small-substep limit at the stability-limit substep. Because
+`ROUTING_STEP` changes the substeps the 2D solver takes, the same error
+showed as a 2 to 3 % dependence of the spill on the routing step (issue
+#357). A second-order stage evaluates the law at the state the stage
+starts from for the same reason.
+
+Under `ORDER2_TIME_SCHEME HANCOCK` the faces read traces that each cell's
+own limited gradients have advanced half a step (§9.5.6). At a coupling
+point those gradients cannot hold the divergence a point source or sink
+makes, and the predictor carries no source: it advanced a spilling cell
+by half a substep of outflow with no spill to balance it, so the faces
+read that cell low by an amount that grew with the substep. With the law
+evaluated as above and the predictor as it was, the steady spill on S3
+and S4 was 2 % and 3.5 % under its small-substep limit at the
+stability-limit substep. A cell whose law asks for an exchange in a
+substep therefore takes no half-step advance in that substep: its traces
+stay those of \f$U^{n}\f$, which is what the full predictor gives when the
+exchange is steady. HANCOCK then gives the same steady spill at every
+substep, and the same as RK2 (1.132 and 1.161 m³ over 300 s on S3 and S4,
+against 1.073 and 1.077 m³ at first order on the same 0.2 m mesh).
+
 **One routing step, in order:**
 
 1. *Pre-routing.* For every coupled outfall, cache the 2D stage — the
@@ -2824,8 +2864,9 @@ per step, so its steady spill grew with `ROUTING_STEP` (issue #357).
       step.
    4. Advance the marcher over the batch. Junction exchange is
       evaluated live at tier-0 cadence — Eq. (9-18) with
-      (9-27)–(9-30) against the current 2D surface and the 1D heads
-      frozen at batch start — and applied immediately.
+      (9-27)–(9-30) against the 2D surface each tier-0 substep starts
+      from and the 1D heads frozen at batch start — and applied when the
+      cells of that substep have moved (9-30d).
    5. Book the ledgers: each point's \f$\int Q\,dt\f$ converts by
       \f$f_{Q,2D \to 1D}\f$ into the per-node exchange volume; the batch's
       boundary-edge volumes accumulate from the published window-mean

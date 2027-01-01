@@ -2305,8 +2305,10 @@ void ExplicitInertialSolver::fireFacesSwe(const std::vector<int>& faces, double 
     const bool so = second_order_ && !muscl_off;
     // HANCOCK: advance every trace half a step before the faces are solved.
     const bool hk = so && !rk2_;
-    if (hk && !hk_cycle_)
+    if (hk && !hk_cycle_) {
         computeHancockPredictorSwe(dt_f);
+        holdExchangeCells();
+    }
     const bool species = species_on_;
     const bool has_quads = has_quads_;
 
@@ -2696,8 +2698,35 @@ void ExplicitInertialSolver::prepareChannelGround(double dt) {
         }
 }
 
+void ExplicitInertialSolver::evaluateExchange() {
+    const auto& pts = *state_->node_coupling;
+    exchange_q_.assign(pts.size(), 0.0);
+    for (std::size_t k = 0; k < pts.size(); ++k) {
+        const double h_off = (k < exch_head_slope_.size()) ? exch_head_slope_[k] * exch_tau_ : 0.0;
+        if (pts[k].cell_idx >= 0)
+            exchange_q_[k] = computeNodeCouplingQ(pts[k], *mesh_, *state_, *state_->nodes_1d,
+                                                  *opts_, nullptr, h_off);
+    }
+}
+
+void ExplicitInertialSolver::holdExchangeCells() {
+    if (exch_.empty() || !state_->node_coupling || !state_->nodes_1d)
+        return;
+    evaluateExchange();
+    const auto& pts = *state_->node_coupling;
+    for (std::size_t k = 0; k < pts.size(); ++k) {
+        const int ci = pts[k].cell_idx;
+        if (ci >= 0 && cell_active_[ci] && exchange_q_[k] != 0.0)
+            hk_dh_[ci] = hk_du_[ci] = hk_dv_[ci] = 0;
+    }
+}
+
 void ExplicitInertialSolver::fireCells(const std::vector<int>& cells, double dt_c, bool tier0) {
     perf::ProcessTimer process_timer(perf::ProcessPhase::surface_cells);
+    // The junction exchange law reads the surface this step's faces read, before any cell moves
+    // (a second-order stage evaluated it when the stage started): see evaluateExchange.
+    if (tier0 && !rk_exchange_stage_ && !exch_.empty() && state_->node_coupling && state_->nodes_1d)
+        evaluateExchange();
     if (tier0 && channel_ground_)
         prepareChannelGround(dt_c);
     if (tier0 && common_stage_) {
@@ -3212,7 +3241,8 @@ void ExplicitInertialSolver::fireCellsImpl(const std::vector<int>& cells, double
 
     boundary_timer.stop();
     // Live junction exchange at tier-0 cadence (windowless coupling): the
-    // orifice law against LIVE 2D heads and the routing step's 1D heads.
+    // law against the 2D heads this step started from (evaluateExchange) and the routing
+    // step's 1D heads.
     // Drains cap at the exchange-β share of the source cell; spills cap at
     // the node's stored volume for the whole advance (node_drawn_ ledger) —
     // the same water cannot spill twice within a routing step.
@@ -3224,14 +3254,9 @@ void ExplicitInertialSolver::fireCellsImpl(const std::vector<int>& cells, double
             const int ci = cp.cell_idx;
             if (ci < 0 || !cell_active_[ci])
                 continue;
-            const double h_off =
-                (k < exch_head_slope_.size()) ? exch_head_slope_[k] * exch_tau_ : 0.0;
-            // A second-order stage evaluates the law at the state the stage started from,
-            // like its other sources; the caps below still act on the current water.
-            double Q = rk_exchange_stage_
-                           ? rk_exchange_q_[k]
-                           : computeNodeCouplingQ(cp, *mesh_, *state_, *state_->nodes_1d, *opts_,
-                                                  nullptr, h_off);
+            // The law was evaluated on the state this step (or second-order stage) started
+            // from, like its other sources; the caps below still act on the current water.
+            double Q = exchange_q_[k];
             if (Q == 0.0)
                 continue;
             double spill_take = 0.0, spill_shortfall = 0.0;
@@ -4289,17 +4314,8 @@ void ExplicitInertialSolver::runRk2Step(double interval, double start, unsigned 
                     rk_live_stage_ = true;
                     rk_live_offset_ = exch_tau0;
                 }
-                if (rk_exchange_stage_) {
-                    const auto& pts = *state_->node_coupling;
-                    rk_exchange_q_.assign(pts.size(), 0.0);
-                    for (std::size_t k = 0; k < pts.size(); ++k) {
-                        const double h_off =
-                            (k < exch_head_slope_.size()) ? exch_head_slope_[k] * exch_tau_ : 0.0;
-                        if (pts[k].cell_idx >= 0)
-                            rk_exchange_q_[k] = computeNodeCouplingQ(
-                                pts[k], *mesh_, *state_, *state_->nodes_1d, *opts_, nullptr, h_off);
-                    }
-                }
+                if (rk_exchange_stage_)
+                    evaluateExchange();
                 fireFaces(active_faces_, dt, /*global_step=*/true);
                 if (gw_)
                     gw_->fireGwFaces(0, dt);
@@ -4908,6 +4924,7 @@ void ExplicitInertialSolver::runMacroCycle(double dt0, int nsub, double time, do
                     computeLimitedGradientsSwe(cells_by_tier_[k]);
                 computeHancockPredictorSwe(cells_by_tier_[k], (1 << k) * dt0);
             }
+            holdExchangeCells(); // a coupling point's cell is in tier 0, due at every substep
         }
         // Faces integrate at the start of their interval; cells publish at
         // its end, after every incident face has covered that interval.

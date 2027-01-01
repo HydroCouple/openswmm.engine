@@ -26,6 +26,38 @@ retroactive.
 
 ## [6.0.0-alpha.4] — 2026-12-31
 
+- **A coupled node's exchange with the 2D surface no longer depends on the 2D substep (#357).**
+  The junction exchange law was evaluated after the cells of each 2D substep had moved, so a spill
+  read the cell that receives it one substep of outflow low, and a drain read its cell one substep
+  of inflow high. The steady exchange then carried an error that grew with the substep, and with
+  it varied with `ROUTING_STEP`, with `MAX_TIMESTEP` and with the tiers of the neighbouring cells.
+  On the reconstructed Rubinato steady cases the manhole spilled over 300 s, at first order:
+
+  | Run | S3 before | S3 now | S4 before | S4 now |
+  |---|---|---|---|---|
+  | `ROUTING_STEP` 0.5 s | 1.138 m³ | 1.073 m³ | 1.170 m³ | 1.077 m³ |
+  | `ROUTING_STEP` 0.25 s | 1.122 | 1.073 | 1.144 | 1.077 |
+  | `ROUTING_STEP` 0.1 s | 1.113 | 1.073 | 1.132 | 1.077 |
+  | `ROUTING_STEP` 0.05 s | 1.113 | 1.073 | 1.132 | 1.077 |
+  | 0.5 s, `LTS_TIERS 1` | 1.142 | 1.073 | 1.173 | 1.077 |
+  | 0.05 s, `LTS_TIERS 1`, `MAX_TIMESTEP` 0.0025 s | 1.077 | 1.073 | 1.083 | 1.077 |
+
+  The law is now evaluated on the surface each tier-0 substep starts from, the one its face fluxes
+  read, and applied after the cells have moved (hydraulics reference eq. 9-30d), as a second-order
+  stage already did. The caps still act on the water the cell and the node hold when the exchange
+  is applied.
+
+  `RECONSTRUCTION_ORDER 2` with `ORDER2_TIME_SCHEME HANCOCK` (the default second-order scheme) had
+  a second cause: its predictor advanced a spilling cell half a substep of outflow with no spill
+  to balance it. A cell whose law asks for an exchange now takes no half-step advance in that
+  substep. S3 went from 1.165 m³ (`ROUTING_STEP` 0.5 s) and 1.156 m³ (0.05 s) to 1.132 m³ at every
+  substep, and S4 from 1.201 and 1.191 m³ to 1.161 m³, which are also what `RK2` gives.
+
+  The CPU, Kokkos, Metal and WebGPU solvers all changed. **Results change for every 2D model with
+  coupled nodes** (junctions, storage nodes and outfalls alike), most where the exchange is large
+  for the cell that takes it (a manhole on a fine mesh: 6 and 9 % less spill on these two cases at
+  the default settings); where the cell is large the change is small. This is what was left of
+  #357 after the spill budget fix below.
 - **`DISPERSION RWPT` gives the same dispersion at any quality step.** Mass moved between a
   link's parcels whenever a particle crossed a boundary, by that step's displacement alone. A
   particle's memory of its depth, which is what makes shear dispersion, never reached the mass,
@@ -92,6 +124,7 @@ retroactive.
   solvers give. Results change for every `EULERIAN_ARD` model with `[TREATMENT]`.
   `ArdE5bTest.TreatmentRemovesItsShareOfAllThatReachesTheNode`. Found in C. Wiesner-Friedman's
   review of this release.
+
 - **2D cells without an infiltration method no longer crash the Kokkos backends (#489).** A run
   with infiltration on some cells, none on others (`NONE`, or no matching row) and no Horton or
   modified Horton cell stopped with a segmentation fault at the first infiltration refresh. The

@@ -26,6 +26,9 @@
  *          through a 50 mm pipe to a stage below its rim and takes 50 l/s for two seconds in
  *          every nine, so after each spike the law asks, at the head the spike left, for
  *          more than MH holds and receives, and the budget binds.
+ *          Fine pan: the held deck with a 2.4 x 2.4 m pan of 0.2 m cells falling 1 % to an open
+ *          edge, so the spill lands on one 0.02 m2 cell and runs off, as on the Rubinato flume.
+ *          There the 2D substep matters: the law must read the surface the face fluxes read.
  *          Artifacts land in tests/output/spill_cap (CLAUDE.md §4.1).
  *
  * @ingroup engine_2d
@@ -41,6 +44,7 @@
 #include <fstream>
 #include <iomanip>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -159,6 +163,54 @@ std::string deckText(double routing_step, const std::string& options_2d = "",
     return m.str();
 }
 
+/**
+ * @brief The held deck on a fine pan that drains: the Rubinato S3 shape around the manhole.
+ * @param[in] routing_step ROUTING_STEP, seconds.
+ * @param[in] max_timestep MAX_TIMESTEP of the 2D solver, seconds.
+ * @param[in] options_2d Extra [2D_OPTIONS] lines.
+ * @return Owned CMS deck: the held network of deckText, and a 2.4 x 2.4 m pan of 12 x 12
+ *     squares of 0.2 m, each split in two, falling 1 % in x with MH's rim (0.478 m) at its
+ *     center vertex and NORMAL_FLOW (slope 0.01) along its low edge; 60 s.
+ */
+std::string finePanDeck(double routing_step, double max_timestep,
+                        const std::string& options_2d = "") {
+    std::string deck = deckText(routing_step, options_2d);
+    const auto swap = [&deck](const std::string& from, const std::string& to) {
+        const auto at = deck.find(from);
+        if (at == std::string::npos)
+            throw std::logic_error("finePanDeck: deckText no longer holds " + from);
+        deck.replace(at, from.size(), to);
+    };
+    std::ostringstream step;
+    step.precision(12);
+    step << "MAX_TIMESTEP         " << max_timestep << "\n";
+    swap("MAX_TIMESTEP         1\n", step.str());
+    swap("END_TIME             00:05:00", "END_TIME             00:01:00");
+    deck.erase(deck.find("[2D_VERTICES]"));
+    constexpr int n = 12; // squares a side
+    constexpr double dx = 0.2, slope = 0.01, rim = 0.478;
+    std::ostringstream m;
+    m.precision(12);
+    m << "[2D_VERTICES]\n";
+    for (int j = 0; j <= n; ++j)
+        for (int i = 0; i <= n; ++i)
+            m << i * dx << ' ' << j * dx << ' ' << rim + slope * dx * (n / 2 - i) << '\n';
+    m << "\n[2D_TRIANGLES]\n";
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) {
+            const int v = j * (n + 1) + i;
+            m << v << ' ' << v + 1 << ' ' << v + n + 2 << " 0.009\n"
+              << v << ' ' << v + n + 2 << ' ' << v + n + 1 << " 0.009\n";
+        }
+    // The low edge x = 2.4 m: edge 0 (opposite the first vertex) of each last square's first
+    // triangle.
+    m << "\n[2D_BOUNDARY_CONDITIONS]\n";
+    for (int j = 0; j < n; ++j)
+        m << 2 * (j * n + n - 1) << " 0 NORMAL_FLOW " << slope << '\n';
+    m << "\n[2D_VERTEX_NODE_MAP]\n" << (n / 2) * (n + 1) + n / 2 << " MH\n";
+    return deck + m.str();
+}
+
 /// What a run reports.
 struct CapRun {
     bool ok = false;
@@ -180,15 +232,16 @@ struct CapRun {
  * @param[in] routing_step ROUTING_STEP, seconds.
  * @param[in] outfall_stage OUT's FIXED stage, m.
  * @param[in] spiked Run the spiked deck (deckText).
+ * @param[in] deck Deck text to run in place of deckText's; empty for deckText's.
  * @return The run's results; ok is false when the deck failed to open, initialize or start.
  */
 CapRun runCase(const std::string& tag, double routing_step, double outfall_stage = 0.51,
-               bool spiked = false) {
+               bool spiked = false, const std::string& deck = "") {
     CapRun r;
     fs::create_directories(kOutDir);
     const fs::path inp = kOutDir / (tag + ".inp"), rpt = kOutDir / (tag + ".rpt"),
                    out = kOutDir / (tag + ".out");
-    std::ofstream(inp) << deckText(routing_step, "", outfall_stage, spiked);
+    std::ofstream(inp) << (deck.empty() ? deckText(routing_step, "", outfall_stage, spiked) : deck);
     SWMM_Engine e = swmm_engine_create();
     if (swmm_engine_open(e, inp.string().c_str(), rpt.string().c_str(), out.string().c_str(),
                          nullptr) != SWMM_OK ||
@@ -309,6 +362,79 @@ TEST(SpillCap2D, AHeldManholeSpillsTheSameAtACoarseAndAFineStep) {
     EXPECT_LT(coarse.withheld / coarse.asked, 0.01) << coarse.withheld << " of " << coarse.asked;
     EXPECT_NEAR(coarse.asked - coarse.withheld, coarse.to_2d, 1e-9 * coarse.asked);
     EXPECT_EQ(coarse.rpt.find("WARNING: the 1D -> 2D spill"), std::string::npos) << coarse.rpt;
+}
+
+// #357, what the budget left: on a fine mesh the spill lands on one 0.02 m2 cell, which swings
+// by millimeters within each 2D substep. The law is evaluated on the surface the substep's
+// faces read, so the steady spill is the same at the stability-limit substep, at a substep an
+// eighth of it, with one tier and with the default tiers, and at ROUTING_STEP 0.5 and 0.05.
+// Evaluated after the cell update it read the cell one substep of outflow low, and the first
+// three runs spilled 6.2, 6.6 and 3.7 % more than the last (0.257, 0.258 and 0.251 m3 against
+// 0.242); they now agree to 0.5 % (0.240, 0.240, 0.239 and 0.239 m3), within the 1 % asked here.
+TEST(SpillCap2D, AFineMeshSpillsTheSameAtAnySubstep) {
+    const CapRun limit = runCase("fine_limit", 0.5, 0.51, false, finePanDeck(0.5, 1.0));
+    const CapRun one_tier =
+        runCase("fine_one_tier", 0.5, 0.51, false, finePanDeck(0.5, 1.0, "LTS_TIERS 1\n"));
+    const CapRun short_routing = runCase("fine_dt0.05", 0.05, 0.51, false, finePanDeck(0.05, 1.0));
+    const CapRun fine =
+        runCase("fine_reference", 0.05, 0.51, false, finePanDeck(0.05, 0.005, "LTS_TIERS 1\n"));
+    ASSERT_TRUE(limit.ok && one_tier.ok && short_routing.ok && fine.ok);
+    ASSERT_GT(fine.to_2d, 0.1) << "the law spills about 0.2 m3 over 60 s";
+    EXPECT_LT(fine.withheld, 1e-3 * fine.asked) << "the budget must not be what is compared";
+    EXPECT_NEAR(limit.to_2d, fine.to_2d, 0.01 * fine.to_2d);
+    EXPECT_NEAR(one_tier.to_2d, fine.to_2d, 0.01 * fine.to_2d);
+    EXPECT_NEAR(short_routing.to_2d, fine.to_2d, 0.01 * fine.to_2d);
+}
+
+// The same at RECONSTRUCTION_ORDER 2. HANCOCK advances each cell's traces half a step by the
+// cell's own gradients, which cannot hold the divergence a point source makes: the spilling cell
+// was advanced half a step of outflow with no spill to balance it, and at the limit substep the
+// spill was 3 % under the small-substep one (0.251 m3 against 0.259). A cell whose law asks for
+// an exchange now keeps the traces of the step's start, and HANCOCK agrees with itself at any
+// substep and with RK2 (all 0.259 m3).
+TEST(SpillCap2D, AFineMeshSpillsTheSameAtAnySubstepAtSecondOrder) {
+    const std::string hancock = "RECONSTRUCTION_ORDER 2\nORDER2_TIME_SCHEME HANCOCK\n";
+    const std::string rk2 = "RECONSTRUCTION_ORDER 2\nORDER2_TIME_SCHEME RK2\n";
+    const CapRun limit = runCase("fine_o2_limit", 0.5, 0.51, false, finePanDeck(0.5, 1.0, hancock));
+    const CapRun one_tier = runCase("fine_o2_one_tier", 0.5, 0.51, false,
+                                    finePanDeck(0.5, 1.0, "LTS_TIERS 1\n" + hancock));
+    const CapRun fine = runCase("fine_o2_reference", 0.05, 0.51, false,
+                                finePanDeck(0.05, 0.005, "LTS_TIERS 1\n" + hancock));
+    const CapRun two_stage = runCase("fine_o2_rk2", 0.5, 0.51, false, finePanDeck(0.5, 1.0, rk2));
+    ASSERT_TRUE(limit.ok && one_tier.ok && fine.ok && two_stage.ok);
+    ASSERT_GT(fine.to_2d, 0.1);
+    EXPECT_LT(fine.withheld, 1e-3 * fine.asked) << "the budget must not be what is compared";
+    EXPECT_NEAR(limit.to_2d, fine.to_2d, 0.01 * fine.to_2d);
+    EXPECT_NEAR(one_tier.to_2d, fine.to_2d, 0.01 * fine.to_2d);
+    EXPECT_NEAR(two_stage.to_2d, fine.to_2d, 0.01 * fine.to_2d);
+}
+
+// The Kokkos OpenMP plugin evaluates the law on the same surface as the CPU marcher, at first
+// order and under HANCOCK.
+TEST(SpillCap2D, AFineMeshSpillsTheSameOnKokkos) {
+    plattest::setEnvVar("OPENSWMM_2D_BACKEND", "cpu");
+    const CapRun cpu = runCase("fine_backend_cpu", 0.5, 0.51, false, finePanDeck(0.5, 1.0));
+    plattest::setEnvVar("OPENSWMM_2D_BACKEND", "omp");
+    const CapRun omp = runCase("fine_backend_omp", 0.5, 0.51, false, finePanDeck(0.5, 1.0));
+    plattest::setEnvVar("OPENSWMM_2D_BACKEND", "cpu");
+    ASSERT_TRUE(cpu.ok && omp.ok);
+    if (omp.backend.rfind("omp", 0) != 0)
+        GTEST_SKIP() << "omp plugin not loaded (backend: " << omp.backend << ")";
+    ASSERT_GT(cpu.to_2d, 0.1);
+    EXPECT_NEAR(omp.to_2d, cpu.to_2d, 1e-9 * cpu.to_2d);
+    EXPECT_NEAR(omp.asked, cpu.asked, 1e-9 * cpu.asked);
+
+    const std::string hancock = "RECONSTRUCTION_ORDER 2\nORDER2_TIME_SCHEME HANCOCK\n";
+    const CapRun cpu2 =
+        runCase("fine_o2_backend_cpu", 0.5, 0.51, false, finePanDeck(0.5, 1.0, hancock));
+    plattest::setEnvVar("OPENSWMM_2D_BACKEND", "omp");
+    const CapRun omp2 =
+        runCase("fine_o2_backend_omp", 0.5, 0.51, false, finePanDeck(0.5, 1.0, hancock));
+    plattest::setEnvVar("OPENSWMM_2D_BACKEND", "cpu");
+    ASSERT_TRUE(cpu2.ok && omp2.ok);
+    ASSERT_GT(cpu2.to_2d, 0.1);
+    EXPECT_NEAR(omp2.to_2d, cpu2.to_2d, 1e-9 * cpu2.to_2d);
+    EXPECT_NEAR(omp2.asked, cpu2.asked, 1e-9 * cpu2.asked);
 }
 
 // After each spike MH stands above its rim with nothing arriving and its pipe draining it, and

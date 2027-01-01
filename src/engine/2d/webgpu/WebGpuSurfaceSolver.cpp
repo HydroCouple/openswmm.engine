@@ -2064,6 +2064,12 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
                         go(Pipe::Gradients, gc);
                         go(Pipe::Predictor, gc);
                     }
+                    if (np > 0) {
+                        // The junction rates on the surface this substep's faces read, applied
+                        // after its tier-0 cells and boundary (== the other marchers, #357).
+                        sub_at(sub, 3u);
+                        go(Pipe::Exchange, gx);
+                    }
                     sub_at(sub, np > 0 ? 1u : 0u);
                     go(Pipe::Faces, gf);
                     go(Pipe::Cells, gc);

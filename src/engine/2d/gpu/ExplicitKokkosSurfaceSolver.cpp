@@ -2364,8 +2364,10 @@ void ExplicitKokkosSurfaceSolver::fireFacesSwe(int lo, int hi, double dt_f, bool
     const bool so = muscl_;
     // HANCOCK: advance every trace half a step before the faces are solved (== serial).
     const bool hk = so && !rk2_;
-    if (hk && !hk_cycle_)
+    if (hk && !hk_cycle_) {
         computeHancockPredictorSwe(dt_f);
+        holdExchangeCells(dt_f);
+    }
     const bool tiered = hk && hk_cycle_;
     const bool single = opts_->flux_precision == 1; // first order only
     const int substep = hk_substep_;
@@ -3093,6 +3095,10 @@ void ExplicitKokkosSurfaceSolver::refreshDiffusiveSlopes(bool compact) {
 }
 
 void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step) {
+    // The junction exchange law reads the surface this step's faces read, before any cell moves
+    // (a second-order stage evaluated it when the stage started): see fireExchange.
+    if (k == 0 && !rk_exchange_stage_)
+        fireExchange(dt_c, 1);
     const int lo = global_step ? 0 : tier_off_[k];
     const int hi = global_step ? tier_off_[K_] : tier_off_[k + 1];
     auto list = d_cells_compact_;
@@ -3517,16 +3523,39 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
             });
     }
 
-    fireExchange(dt_c, rk_exchange_stage_ ? 2 : 0);
+    fireExchange(dt_c, rk_exchange_stage_ ? 2 : 3);
 }
 
 // The junction exchange of one tier-0 pass. `pass` selects what it does:
-//   0  an ordinary pass: evaluate the law on the current state and apply it;
-//   1  evaluate the law only and keep each point's rate (the start of a second-order stage);
-//   2  apply the kept rates, booking half of what moves (the stage itself).
-// A second-order stage evaluates the law at the state the stage started from, which keeps the
-// exchange second order in time, and books half because the step is the average of its two
-// stages (== ExplicitInertialSolver, rk_exchange_stage_).
+//   1  evaluate the law only and keep each point's rate (before the cells of a tier-0 step
+//      move, or at the start of a second-order stage);
+//   2  apply the kept rates, booking half of what moves (a second-order stage);
+//   3  apply the kept rates, booking all of it (a first-order step).
+// The law is evaluated on the surface the faces of the step read: evaluated after the cell
+// update, a spill read the receiving cell one step of outflow low, and the steady exchange
+// carried an error that grew with the step (issue #357). A second-order stage books half
+// because the step is the average of its two stages (== ExplicitInertialSolver,
+// evaluateExchange and rk_exchange_stage_).
+// HANCOCK: a cell whose law asks for an exchange takes no half-step advance
+// (ExplicitInertialSolver::holdExchangeCells, #357).
+void ExplicitKokkosSurfaceSolver::holdExchangeCells(double dt_c) {
+    const int np = static_cast<int>(exch_host_.size());
+    if (np == 0 || !state_->nodes_1d)
+        return;
+    fireExchange(dt_c, 1);
+    auto kept = d_rk_exq_;
+    auto cp_cell = d_cp_cell_;
+    auto active = d_active_;
+    auto hk_dh = d_hk_dh_, hk_du = d_hk_du_, hk_dv = d_hk_dv_;
+    // Points that share a cell all write zero.
+    Kokkos::parallel_for(
+        "hold_exchange_cells", Kokkos::RangePolicy<ExecSpace>(0, np), KOKKOS_LAMBDA(int kk) {
+            const int ci = cp_cell(kk);
+            if (ci >= 0 && active(ci) && kept(kk) != 0.0)
+                hk_dh(ci) = hk_du(ci) = hk_dv(ci) = 0.0;
+        });
+}
+
 void ExplicitKokkosSurfaceSolver::fireExchange(double dt_c, int pass) {
     auto vol = d_volume_, head = d_head_, depth = d_depth_;
     auto qcx = d_qcx_, qcy = d_qcy_;
@@ -3581,7 +3610,7 @@ void ExplicitKokkosSurfaceSolver::fireExchange(double dt_c, int pass) {
                         continue;
                     const int ni = cp_node(kk);
                     double Q;
-                    if (pass == 2) {
+                    if (pass != 1) {
                         Q = kept(kk);
                     } else {
                         const int vtx = cp_vertex(kk);
@@ -3769,6 +3798,7 @@ void ExplicitKokkosSurfaceSolver::runMacroCycle(double dt0, int nsub) {
                 computeLimitedGradientsSwe(tier_off_[k], tier_off_[k + 1]);
                 computeHancockPredictorSwe(tier_off_[k], tier_off_[k + 1], (1 << k) * dt0);
             }
+            holdExchangeCells(dt0); // a coupling point's cell is in tier 0, due at every substep
         }
         for (int k = 0; k < K; ++k) {
             if (s % (1 << k))

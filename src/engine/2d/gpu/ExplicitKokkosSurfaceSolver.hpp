@@ -952,11 +952,14 @@ public:
     /**
      * @brief Junction exchange of one tier-0 pass, serial within a point group on device.
      * @param[in] dt_c Finite positive duration s of the pass.
-     * @param[in] pass 0 evaluates the law on the current state and applies it; 1 only keeps
-     * each point's rate; 2 applies the kept rates and books half of what moves. A second-order
-     * stage runs pass 1 before its faces and pass 2 after its cells.
+     * @param[in] pass 1 evaluates the law and only keeps each point's rate; 2 applies the kept
+     * rates and books half of what moves; 3 applies them and books all of it. A first-order
+     * tier-0 step runs pass 1 before its cells move and pass 3 after them; a second-order stage
+     * runs pass 1 before its faces and pass 2 after its cells.
      */
     void fireExchange(double dt_c, int pass);
+    /// HANCOCK: cells that exchange with a coupled node take no half-step advance (#357).
+    void holdExchangeCells(double dt_c);
     /**
      * @brief Execute accepted binary local-time substeps using the current compact tier lists.
      * @param[in] dt0 Finite positive base duration s, already bounded by CFL.

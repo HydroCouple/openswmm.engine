@@ -113,6 +113,8 @@ struct Window {
     // its cell's), and the boundary values that persist across windows.
     std::int64_t *dv, *evap_app, *infil_app, *coup_app, *bc_accum, *bc_in, *bc_out, *bc_req, *exch;
     float *bc_last_flow, *bc_last_dt, *drawn;
+    // Per point: the exchange rate the law gave on the surface the step's faces read.
+    float* cp_q;
     // A cell with boundary edges: its run (-1 without one), and per run the state its step began
     // with (eta, h, qx, qy) and the momentum its sides booked (x, y).
     int* open_run;
@@ -505,6 +507,79 @@ inline void iterate(const Space& sp, const Window* wp) {
             w.fmxR[e] += (fmx + cRx) * xdt;
             w.fmyR[e] += (fmy + cRy) * xdt;
         });
+    // The junction exchange law on the surface this step's faces read, before any cell moves
+    // (== ExplicitInertialSolver::evaluateExchange, issue #357); window_exchange applies it.
+    cells(
+        sp, "window_exchange_law", wp->ngroups, KOKKOS_LAMBDA(int group) {
+            const Window& w = *wp;
+            const WindowControl& c = *w.c;
+            if (!c.step)
+                return;
+            for (int gi = w.g_ptr[group]; gi < w.g_ptr[group + 1]; ++gi) {
+                const int kk = w.g_item[gi];
+                const int ci = w.cp_cell[kk];
+                if (ci < 0)
+                    continue;
+                const int ni = w.cp_node[kk];
+                // couplingHead2D in the point's frame (FaceProtocol.hpp WindowHeadMode).
+                const int mode = w.cp_mode[kk];
+                float h2 = w.eta[ci];
+                if (mode == head_weighted) {
+                    float s = 0.0f;
+                    for (int p = w.cp_hb[kk]; p < w.cp_he[kk]; ++p)
+                        s += w.st_w[p] * w.eta[w.st_cell[p]];
+                    h2 = s + w.cp_const[kk];
+                } else if (mode == head_wet_mean || mode == head_wet_mean_cell) {
+                    float num = 0.0f, den = 0.0f;
+                    for (int p = w.cp_hb[kk]; p < w.cp_he[kk]; ++p) {
+                        const int t = w.st_cell[p];
+                        const float h = w.h[t];
+                        if (!(h >= w.dry))
+                            continue;
+                        num += h * (w.eta[t] + w.st_dz[p]);
+                        den += h;
+                    }
+                    h2 = (den > 0.0f) ? num / den
+                                      : (mode == head_wet_mean ? w.cp_const[kk] : w.eta[ci]);
+                }
+                const float h1 = w.h1d[kk];
+                float d2 = 0.0f;
+                for (int p = w.cp_ab[kk]; p < w.cp_ae[kk]; ++p)
+                    d2 = w.h[w.st_cell[p]] > d2 ? w.h[w.st_cell[p]] : d2;
+                const float d1 = w.nd[ni] * w.len12;
+                float Q;
+                if (w.cp_law[kk] == 1) {
+                    exchange::GeometryT<float> g;
+                    g.z_crest = w.cp_geo[3 * kk + 0];
+                    g.l_weir = w.cp_geo[3 * kk + 1];
+                    g.a_orif = w.cp_geo[3 * kk + 2];
+                    exchange::CoefficientsT<float> co;
+                    co.c_w = w.cp_coef[5 * kk + 0];
+                    co.c_sw = w.cp_coef[5 * kk + 1];
+                    co.c_oi = w.cp_coef[5 * kk + 2];
+                    co.c_oo = w.cp_coef[5 * kk + 3];
+                    co.h_eps = w.cp_coef[5 * kk + 4];
+                    Q = exchange::exchange<float>(g, co, h2, h1).q;
+                } else {
+                    const float crown = w.cp_crown[kk];
+                    const float h_max = (h1 > h2) ? h1 : h2;
+                    const float a_eff =
+                        effectiveArea(h_max, crown, w.cp_area[kk], w.cp_area[kk] * 2.0f);
+                    Q = orificeFlow(h2 - h1, w.cp_cd[kk], a_eff);
+                    const float cap_band = 0.05f;
+                    float ct = (h_max - crown) / cap_band;
+                    ct = (ct < 0.0f) ? 0.0f : (ct > 1.0f ? 1.0f : ct);
+                    Q *= ct * ct * (3.0f - 2.0f * ct);
+                }
+                Q *= (Q > 0.0f) ? wetRamp(d2, w.dry) : wetRamp(d1, w.dry);
+                if (w.cp_eq[kk] && c.eq_window > 0.0f) { // COUPLING_EQUALIZE
+                    const float cap =
+                        pond::equalizeCap<float>(h2 - h1, c.eq_window, w.pond_area[ni]);
+                    Q = (Q > cap) ? cap : ((Q < -cap) ? -cap : Q);
+                }
+                w.cp_q[kk] = Q;
+            }
+        });
     cells(
         sp, "window_cells", wp->nc, KOKKOS_LAMBDA(int i) {
             const Window& w = *wp;
@@ -640,62 +715,7 @@ inline void iterate(const Space& sp, const Window* wp) {
                 if (ci < 0 || !w.active[ci])
                     continue;
                 const int ni = w.cp_node[kk];
-                // couplingHead2D in the point's frame (FaceProtocol.hpp WindowHeadMode).
-                const int mode = w.cp_mode[kk];
-                float h2 = w.eta[ci];
-                if (mode == head_weighted) {
-                    float s = 0.0f;
-                    for (int p = w.cp_hb[kk]; p < w.cp_he[kk]; ++p)
-                        s += w.st_w[p] * w.eta[w.st_cell[p]];
-                    h2 = s + w.cp_const[kk];
-                } else if (mode == head_wet_mean || mode == head_wet_mean_cell) {
-                    float num = 0.0f, den = 0.0f;
-                    for (int p = w.cp_hb[kk]; p < w.cp_he[kk]; ++p) {
-                        const int t = w.st_cell[p];
-                        const float h = w.h[t];
-                        if (!(h >= w.dry))
-                            continue;
-                        num += h * (w.eta[t] + w.st_dz[p]);
-                        den += h;
-                    }
-                    h2 = (den > 0.0f) ? num / den
-                                      : (mode == head_wet_mean ? w.cp_const[kk] : w.eta[ci]);
-                }
-                const float h1 = w.h1d[kk];
-                float d2 = 0.0f;
-                for (int p = w.cp_ab[kk]; p < w.cp_ae[kk]; ++p)
-                    d2 = w.h[w.st_cell[p]] > d2 ? w.h[w.st_cell[p]] : d2;
-                const float d1 = w.nd[ni] * w.len12;
-                float Q;
-                if (w.cp_law[kk] == 1) {
-                    exchange::GeometryT<float> g;
-                    g.z_crest = w.cp_geo[3 * kk + 0];
-                    g.l_weir = w.cp_geo[3 * kk + 1];
-                    g.a_orif = w.cp_geo[3 * kk + 2];
-                    exchange::CoefficientsT<float> co;
-                    co.c_w = w.cp_coef[5 * kk + 0];
-                    co.c_sw = w.cp_coef[5 * kk + 1];
-                    co.c_oi = w.cp_coef[5 * kk + 2];
-                    co.c_oo = w.cp_coef[5 * kk + 3];
-                    co.h_eps = w.cp_coef[5 * kk + 4];
-                    Q = exchange::exchange<float>(g, co, h2, h1).q;
-                } else {
-                    const float crown = w.cp_crown[kk];
-                    const float h_max = (h1 > h2) ? h1 : h2;
-                    const float a_eff =
-                        effectiveArea(h_max, crown, w.cp_area[kk], w.cp_area[kk] * 2.0f);
-                    Q = orificeFlow(h2 - h1, w.cp_cd[kk], a_eff);
-                    const float cap_band = 0.05f;
-                    float ct = (h_max - crown) / cap_band;
-                    ct = (ct < 0.0f) ? 0.0f : (ct > 1.0f ? 1.0f : ct);
-                    Q *= ct * ct * (3.0f - 2.0f * ct);
-                }
-                Q *= (Q > 0.0f) ? wetRamp(d2, w.dry) : wetRamp(d1, w.dry);
-                if (w.cp_eq[kk] && c.eq_window > 0.0f) { // COUPLING_EQUALIZE
-                    const float cap =
-                        pond::equalizeCap<float>(h2 - h1, c.eq_window, w.pond_area[ni]);
-                    Q = (Q > cap) ? cap : ((Q < -cap) ? -cap : Q);
-                }
+                float Q = w.cp_q[kk];
                 if (Q == 0.0f)
                     continue;
                 if (Q > 0.0f) { // 2D -> 1D drain: availability share

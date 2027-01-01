@@ -2043,10 +2043,12 @@ fn drawnHalfAt() -> u32 { return P.offCpU + 2u * P.ncp + 2u * P.ncpNodes; }
 fn keptAt() -> u32 { return P.offCpU + 2u * P.ncp + 4u * P.ncpNodes; }
 fn askedAt() -> u32 { return P.offCpU + 3u * P.ncp + 4u * P.ncpNodes; }
 fn withheldAt() -> u32 { return P.offCpU + 3u * P.ncp + 6u * P.ncpNodes; }
-// One pass of the junction exchange (fireExchange). S.y selects it under RECONSTRUCTION_ORDER 2:
-// 3 evaluates every point's rate at the stage's start and keeps it; 4 applies the kept rates,
-// booking half of what moves (the step is the average of its two stages). Otherwise the rate is
-// evaluated and applied at once.
+// One pass of the junction exchange (fireExchange). S.y selects it: 3 evaluates every point's
+// rate and keeps it, before the cells of a base substep move or at the start of a second-order
+// stage, so the law reads the surface the faces read (issue #357, == ExplicitInertialSolver's
+// evaluateExchange), and under HANCOCK zeroes the half-step increments of a cell whose rate is
+// not zero; 4 applies the kept rates booking half of what moves (RECONSTRUCTION_ORDER 2:
+// the step is the average of its two stages); any other value applies them whole.
 @compute @workgroup_size(WG)
 fn exchange(@builtin(global_invocation_id) id: vec3<u32>) {
   let g = id.x; if (g >= P.ncpGroups || C.doFire == 0u) { return; }
@@ -2061,10 +2063,16 @@ fn exchange(@builtin(global_invocation_id) id: vec3<u32>) {
     let k = cpItem(gi);
     let ci = cpI(0u, k);
     if (ci == 0xffffffffu) { continue; }
-    if (S.y == 3u) { faceU[keptAt() + k] = bitcast<u32>(exchangeRate(k, ci)); continue; }
+    if (S.y == 3u) {
+      let kept = exchangeRate(k, ci);
+      faceU[keptAt() + k] = bitcast<u32>(kept);
+      // HANCOCK: a cell whose law asks for an exchange takes no half-step advance (the
+      // predictor has run; == ExplicitInertialSolver::holdExchangeCells, #357).
+      if (hancock() && kept != 0.0 && cu(8u, ci) != 0u) { setCf(16u, ci, 0.0); setCf(17u, ci, 0.0); setCf(18u, ci, 0.0); }
+      continue;
+    }
     if (cu(8u, ci) == 0u) { continue; }
-    var q = 0.0;
-    if (S.y == 4u) { q = bitcast<f32>(faceU[keptAt() + k]); } else { q = exchangeRate(k, ci); }
+    var q = bitcast<f32>(faceU[keptAt() + k]);
     if (q == 0.0) { continue; }
     let v0 = vol64(ci);
     let zero = vec2<u32>(0u, 0u);

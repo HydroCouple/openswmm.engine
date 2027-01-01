@@ -163,6 +163,7 @@ class WindowServer {
         own_bc_last_dt,
         own_open_run,
         own_open,
+        own_cp_q,
         own_drawn,
         own_spill_asked,
         own_spill_withheld,
@@ -317,6 +318,7 @@ class WindowServer {
         case own_spill_asked:
         case own_spill_withheld:
             return sizes_.n_nodes;
+        case own_cp_q:
         case own_exch:
             return sizes_.n_points;
         default:
@@ -445,6 +447,7 @@ class WindowServer {
         w.bc_last_dt = own(own_bc_last_dt);
         w.open_run = own<int>(own_open_run);
         w.open = own(own_open);
+        w.cp_q = own(own_cp_q);
         w.drawn = own(own_drawn);
         w.spill_asked = own(own_spill_asked);
         w.spill_withheld = own(own_spill_withheld);
