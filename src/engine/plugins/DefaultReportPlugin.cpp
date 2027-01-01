@@ -2115,6 +2115,28 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
         }
         writeSpeciesTable(f, water);
         writeSpeciesTable(f, attached);
+
+        // [REACTION_BED]: the flat bed each conduit's section is cut off at when the run ends.
+        if (std::any_of(rx.bed_height.begin(), rx.bed_height.end(),
+                        [](double h) { return h > 0.0; })) {
+            const bool si = ucf::UCF(ucf::LENGTH, opt) != 1.0;
+            std::fprintf(f,
+                         "\n  ********************\n  Conduit Bed Summary\n  ********************\n"
+                         "\n  ------------------------------------------------------------"
+                         "\n                         Bed Depth   Bed Width    Share of"
+                         "\n  Conduit                   %6s      %6s  Full Depth"
+                         "\n  ------------------------------------------------------------\n",
+                         si ? "m" : "ft", si ? "m" : "ft");
+            for (std::size_t j = 0; j < rx.bed_height.size(); ++j) {
+                if (!(rx.bed_height[j] > 0.0))
+                    continue;
+                const double clean = rx.bed_height[j] + ctx.links.xsect_y_full[j];
+                std::fprintf(
+                    f, "  %-20s %11.3f %11.3f %10.1f%%\n", ctx.link_names.names()[j].c_str(),
+                    rx.bed_height[j] * ucf::UCF(ucf::LENGTH, opt),
+                    rx.bed_width[j] * ucf::UCF(ucf::LENGTH, opt), 100.0 * rx.bed_height[j] / clean);
+            }
+        }
     }
 
     // =====================================================================

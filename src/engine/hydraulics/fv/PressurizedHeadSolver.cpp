@@ -55,10 +55,12 @@ namespace {
  * @param[in] h Friction evaluation depth in ft; flagged TPA callers supply at least y_full.
  * @param[in] ks Roughness length in ft under FV_FRICTION DARCY_WEISBACH for an ordinary conduit;
  *     0 keeps Manning.
+ * @param[in] bed_width Width in ft of the conduit's flat bed in one barrel; 0 without a bed.
+ * @param[in] bed_ks Roughness length in ft of the bed surface.
  * @return Damping gamma in 1/s, or zero for dry conveyance/nonpositive radius/inactive roughness.
  */
 double frictionGamma(const FvGeometry& g, double roughness, double rough_factor, double q, double a,
-                     double h, double ks) {
+                     double h, double ks, double bed_width, double bed_ks) {
     const double a_conv = std::min(a, std::max(g.a_crown, k::kDryArea));
     if (a_conv <= k::kDryArea)
         return 0.0;
@@ -74,6 +76,9 @@ double frictionGamma(const FvGeometry& g, double roughness, double rough_factor,
                                             : hydkernels::fricSlopeHW(u, r, roughness);
         return k::kGravity * sf / absu;
     }
+    if (bed_width > 0.0) // a conduit with a flat bed ([REACTION_BED])
+        return k::frictionGammaBed(absu, r, a_conv / g.barrel_scale, rough_factor, ks, bed_width,
+                                   bed_ks);
     if (ks > 0.0) // FV_FRICTION DARCY_WEISBACH
         return k::frictionGammaDW(absu, r, ks);
     if (rough_factor <= 0.0)
@@ -390,9 +395,11 @@ void PressurizedHeadSolver::prepare(const PressurizedView& v, double dt) {
                     ? g.y_full
                     : state.cell_h[uc];
             const auto ucd = static_cast<std::size_t>(mesh.cell_conduit[uc]);
-            gamma += frictionGamma(g, mesh.conduit_roughness[ucd], mesh.conduit_rough_factor[ucd],
-                                   state.cell_q[uc], state.cell_a[uc], h_fric,
-                                   mesh.conduit_ks.empty() ? 0.0 : mesh.conduit_ks[ucd]);
+            gamma += frictionGamma(
+                g, mesh.conduit_roughness[ucd], mesh.conduit_rough_factor[ucd], state.cell_q[uc],
+                state.cell_a[uc], h_fric, mesh.conduit_ks.empty() ? 0.0 : mesh.conduit_ks[ucd],
+                mesh.conduit_bed_width.empty() ? 0.0 : mesh.conduit_bed_width[ucd],
+                mesh.conduit_bed_ks.empty() ? 0.0 : mesh.conduit_bed_ks[ucd]);
             ++ngam;
         }
         if (ngam > 0)

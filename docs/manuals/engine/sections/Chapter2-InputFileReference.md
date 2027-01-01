@@ -3937,7 +3937,7 @@ matter.
 
 | Component id | Configuration file | Sections | Status |
 |---|---|---|---|
-| `org.hydrocouple.openswmm.reactions` | `model.rxn` (or embedded in the `.inp`) | `[REACTION_OPTIONS]` `[REACTION_SPECIES]` `[REACTION_COEFFICIENTS]` `[REACTION_TERMS]` `[REACTION_PIPES]` `[REACTION_TANKS]` `[REACTION_QUALITY]`; `[REACTION_SOURCES]` `[REACTION_PARAMETERS]` `[REACTION_PATTERNS]` `[REACTION_REPORT]` are supported as described below; `[REACTION_SUBCATCHMENTS]` supplies wet non-LID pool laws; `[REACTION_PARTICLES]` marks particle species for the 2D mesh | \status{Implemented} |
+| `org.hydrocouple.openswmm.reactions` | `model.rxn` (or embedded in the `.inp`) | `[REACTION_OPTIONS]` `[REACTION_SPECIES]` `[REACTION_COEFFICIENTS]` `[REACTION_TERMS]` `[REACTION_PIPES]` `[REACTION_TANKS]` `[REACTION_QUALITY]`; `[REACTION_SOURCES]` `[REACTION_PARAMETERS]` `[REACTION_PATTERNS]` `[REACTION_REPORT]` are supported as described below; `[REACTION_SUBCATCHMENTS]` supplies wet non-LID pool laws; `[REACTION_PARTICLES]` marks particle species for the 2D mesh; `[REACTION_BED]` makes deposits take up room in conduits | \status{Implemented} |
 | `org.hydrocouple.openswmm.transport.ard` | `model.ard` | `[TRANSPORT_OPTIONS]` `[CONDUIT_DISPERSION]` `[TRANSPORT_BOUNDARIES]` `[TRANSPORT_SOURCES]`; `[STORAGE_MIXING]` is refused until phase E2b | \status{Implemented} |
 | `org.hydrocouple.openswmm.transport.lard` | none | none — the Lagrangian engine is selected by `[OPTIONS] QUALITY_SOLVER LAGRANGIAN` (alias `LARD`) and reads no component file; registering this id is refused with "arrives with plan phase T5" | \status{Planned} |
 | `org.hydrocouple.openswmm.heat` | `model.heat` | `[HEAT_SOURCES]` `[HEAT_FLUXES]` `[RADIATIVE_FLUXES]` `[SOLAR_RADIATION]` `[CLOUD_COVER]` `[SEDIMENT_EXCHANGE]` | \status{Implemented} |
@@ -4505,6 +4505,52 @@ SS    BED
 ```
 
 <!-- source: src/engine/transport/components/ReactionModule/ReactionsComponent.cpp (parseParticles) -->
+
+### Component section: [REACTION_BED] {#engine_manual_sect_REACTION_BED}
+
+Purpose: \status{Implemented}
+Names the WALL species whose deposit takes up room in a conduit, with the bulk density that turns
+its mass into volume and the grain size that sets the roughness of the bed.
+
+Format:
+```
+WallSpecies   BulkDensity   GrainSize
+```
+
+Parameters:
+
+| Parameter | Meaning | Units / values | Default |
+|---|---|---|---|
+| `WallSpecies` | A WALL species of [REACTION_SPECIES], in one row at most. | text | required |
+| `BulkDensity` | Mass of deposit per volume of bed, pores included. | the species' mass units per litre (1600 kg/m³ is 1.6e6 for a species in MG); > 0 | required |
+| `GrainSize` | Grain diameter of the deposit. | project length units (ft or m); > 0 | required |
+
+Remarks:
+After every routing step the deposit on each conduit is summed over the listed species as a
+volume, and the conduit's section is cut off at the height of a flat bed of that volume. The
+finite volume solver routes through what is left: less area, a raised invert, and a perimeter that
+is part wall and part bed. The bed's roughness length is 2.5 times the volume-weighted grain size
+of the deposit. The hydraulics reference manual (section 8.5.4) gives the geometry, the friction
+and the limits; the report ends with a Conduit Bed Summary.
+
+The section needs `FLOW_ROUTING FV` and `[REACTION_OPTIONS] WALL_GEOMETRY YES`, and every conduit
+of the model must be circular, rectangular (closed or open) or trapezoidal; any other model is
+refused when the run starts. Storage nodes and the 2D mesh are not changed by it.
+
+An unknown species, a BULK species, a second row for one species, and a bulk density or grain
+size that is not a positive number are errors.
+
+Example:
+```
+[REACTION_SPECIES]
+BULK  SS   MG
+WALL  BED  MG
+
+[REACTION_BED]
+BED   1.6e6   0.0001
+```
+
+<!-- source: src/engine/transport/components/ReactionModule/ReactionsComponent.cpp (parseBed); src/engine/hydraulics/ConduitBed.cpp -->
 
 ### Component section: [HEAT_SOURCES] {#engine_manual_sect_HEAT_SOURCES}
 

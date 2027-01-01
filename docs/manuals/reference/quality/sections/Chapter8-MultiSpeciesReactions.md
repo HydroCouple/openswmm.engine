@@ -40,6 +40,7 @@ Its sections are:
 | `[REACTION_OPTIONS]` | Solver, coupling, rate and area units, timestep, tolerances, fallback temperature | @ref engine_manual_sect_REACTION_OPTIONS | \status{Implemented} |
 | `[REACTION_SPECIES]` | Species declarations: `BULK` or `WALL`, units, per-species tolerances | @ref engine_manual_sect_REACTION_SPECIES | \status{Implemented} |
 | `[REACTION_PARTICLES]` | `BULK` species that stand for particles, each with the `WALL` species that is its bed; acts on the 2D mesh only (§10.2.7) | @ref engine_manual_sect_REACTION_PARTICLES | \status{Implemented} |
+| `[REACTION_BED]` | `WALL` species whose deposit takes up room in a conduit: bulk density and grain size; `FLOW_ROUTING FV` only (Hydraulics §8.5.4) | @ref engine_manual_sect_REACTION_BED | \status{Implemented} |
 | `[REACTION_COEFFICIENTS]` | Named constants and parameters | @ref engine_manual_sect_REACTION_COEFFICIENTS | \status{Implemented} |
 | `[REACTION_TERMS]` | Named intermediate expressions | @ref engine_manual_sect_REACTION_TERMS | \status{Implemented} |
 | `[REACTION_PIPES]` | Per-species `RATE`, `EQUIL` or `FORMULA` expressions in conduit scope | @ref engine_manual_sect_REACTION_PIPES | \status{Implemented} |
@@ -280,7 +281,10 @@ rather than left to read zero.
 conduit's roughness coefficient stands for. Under the finite-volume solver
 with `FV_FRICTION DARCY_WEISBACH` (Hydraulics §8.5.4) a conduit's `US` and `FF`
 come from that law instead, with the roughness length derived from the same
-coefficient. A closure that needs the shear on
+coefficient. In a conduit with a bed (`[REACTION_BED]`) they are the composite
+of wall and bed by wetted perimeter, and the density of a bed species goes on
+referring to the wall of the clean section, so cutting the section changes no
+mass. A closure that needs the shear on
 the grains of a bed alone can build it from `RH`, `RE` and `U` with a roughness
 length of its own, as the `sediment_grain_shear` example deck does:
 

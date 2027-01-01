@@ -931,6 +931,65 @@ march, its device backend and the implicit pressurized head update
 factor `FF` and shear velocity `US` of the selected law (Quality §8).
 Tests: `tests/unit/engine/test_fv_friction_law.cpp`.
 
+#### A bed that takes up room (`[REACTION_BED]`)
+
+A deposit can change the conduit it lies in. The reaction system's
+`[REACTION_BED]` section (@ref engine_manual_sect_REACTION_BED) lists
+the attached species that build a bed, each with a bulk density
+\f$\rho_{s}\f$ and a grain size \f$d_{s}\f$. After every routing step
+the deposit of one barrel of a conduit of length \f$L\f$ is turned into
+the area of a flat bed,
+
+| | | | |
+|---|---|---|---|
+| \f[A_{b} = \frac{1}{L}\sum_{s}\frac{M_{s}}{\rho_{s}},\qquad A_{0}\left( z_{b} \right) = A_{b}\f] | | (8-39) | |
+
+where \f$M_{s}\f$ is the species' attached mass in the barrel and
+\f$A_{0}(y)\f$ the area of the clean section below height \f$y\f$. The
+section the solver then uses is the clean one cut off at \f$z_{b}\f$:
+
+| | | | |
+|---|---|---|---|
+| \f[A(y) = A_{0}\left( y + z_{b} \right) - A_{b},\qquad T(y) = T_{0}\left( y + z_{b} \right),\qquad P(y) = P_{0}\left( y + z_{b} \right) - P_{0}\left( z_{b} \right) + T_{0}\left( z_{b} \right)\f] | | (8-40) | |
+
+with depth measured from the bed, whose top is the conduit's new flow
+invert. It is installed through the run-time section change of the
+solver (an exact arc-and-line boundary, compiled once per change), with
+the water volume in each cell conserved, so the free surface rises as
+the bed does and no water is added or lost. To keep the number of
+changes small the section is re-cut only when \f$z_{b}\f$ has moved by
+more than 0.75 % of the clean full depth, to the nearest 0.5 %. The bed
+is capped at 80 % of the full depth; deposit beyond that stays in the
+mass balance but no longer changes the section. A bed that erodes away
+leaves the smallest step, 0.5 % of the full depth.
+
+The perimeter of such a section is part wall and part bed, and its
+friction factor is their mean by perimeter:
+
+| | | | |
+|---|---|---|---|
+| \f[f = \left( 1 - \omega \right)f_{w} + \omega f_{b},\qquad \omega = \min\left\{ \frac{T_{0}\left( z_{b} \right)}{P},\ 1 \right\},\qquad k_{s,b} = 2.5\,\frac{\sum_{s} V_{s}d_{s}}{\sum_{s} V_{s}}\f] | | (8-41) | |
+
+where \f$f_{w}\f$ is the wall's factor under the conduit's law
+(Manning's \f$8g(n/\phi)^{2}/R^{1/3}\f$, or (8-37) with the wall's
+\f$k_{s}\f$ under `FV_FRICTION DARCY_WEISBACH`), \f$f_{b}\f$ is (8-37)
+with the bed's roughness length \f$k_{s,b}\f$, \f$V_{s}\f$ is each
+species' deposit volume, and both factors are taken at the section's
+hydraulic radius. The friction slope is \f$S_{f} = f\,v\lvert v \rvert/(8gR)\f$,
+integrated in the form (8-24). \f$k_{s,b}\f$ is the grain roughness of a
+plane bed; ripples and dunes are not represented.
+
+Limits. Circular, rectangular (closed and open) and trapezoidal
+conduits only, and every conduit of the model must be one of them. One
+bed height per conduit: a deposit that is thicker at one end is averaged
+over the length. Storage nodes keep their volume. Restart files do not
+store the cut section; a resumed run rebuilds each bed from the restored
+deposit on its first step, so it continues from the same masses but not
+bit for bit. A model saved after the run writes each changed conduit as
+the cut section it ended with. Tests:
+`tests/unit/engine/test_conduit_bed.cpp`; example deck
+`examples/reactions/sediment_bed_geometry`.
+
 Conduit entrance and exit loss coefficients are applied to the end cell
 of each conduit — the entrance coefficient where the cell's boundary
 face has its node upstream, the exit coefficient where downstream —
@@ -2267,6 +2326,9 @@ Practical guidance:
 - **Every conduit must carry real cross-section geometry.** A control
   volume requires a section; a conduit whose full depth or area is zero
   is rejected at initialization rather than silently routed.
+- **A bed that takes up room is one flat bed per conduit** (§8.5.4), in
+  circular, rectangular and trapezoidal sections only, and it is not
+  stored in restart files.
 - **Hot start files are not interchangeable between routing models.**
   A dynamic wave hot start projects onto the finite-volume mesh with a
   warning; the reverse discards in-conduit structure.

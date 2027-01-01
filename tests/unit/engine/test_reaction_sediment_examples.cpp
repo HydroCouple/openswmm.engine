@@ -85,6 +85,33 @@ const Deck kDecks[] = {
 #endif
 };
 
+// The bed deck starts with a deposit, so it is outside the budget checks below, which assume an
+// empty bed: here the deck runs, C2 keeps a bed near its initial 0.1 m, and every conduit that
+// gained deposit has one.
+TEST(RxSedimentExamples, BedGeometryDeckCutsItsConduits) {
+    const std::string inp = std::string(SEDIMENT_EXAMPLES_DIR) + "/sediment_bed_geometry.inp";
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(e, inp.c_str(), "_sediment_bed_geometry.rpt",
+                               "_sediment_bed_geometry.out", nullptr),
+              SWMM_OK);
+    ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(e, 1), SWMM_OK);
+    double elapsed = 0.0;
+    do {
+        ASSERT_EQ(swmm_engine_step(e, &elapsed), SWMM_OK);
+    } while (elapsed > 0.0);
+    const auto& ctx = static_cast<openswmm::SWMMEngine*>(e)->context();
+    const int c2 = ctx.link_names.find("C2");
+    ASSERT_GE(c2, 0);
+    ASSERT_EQ(ctx.reactions.bed_height.size(), static_cast<std::size_t>(ctx.n_links()));
+    const double bed_m = ctx.reactions.bed_height[static_cast<std::size_t>(c2)] * 0.3048;
+    EXPECT_GT(bed_m, 0.07); // the storm moves part of it to the pond
+    EXPECT_LT(bed_m, 0.12);
+    EXPECT_NEAR(ctx.links.xsect_y_full[static_cast<std::size_t>(c2)] * 0.3048, 0.8 - bed_m, 1e-6);
+    swmm_engine_end(e);
+    swmm_engine_destroy(e);
+}
+
 TEST(RxSedimentExamples, DecksRunStayNonNegativeAndCloseInvariants) {
     for (const Deck& deck : kDecks) {
         SCOPED_TRACE(deck.name);

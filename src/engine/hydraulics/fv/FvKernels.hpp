@@ -605,6 +605,34 @@ OPENSWMM_KERNEL_FN double frictionGammaDW(double absu, double r, double ks) noex
 }
 
 /**
+ * @brief Damping rate of a conduit whose wetted perimeter is part wall and part flat bed.
+ *
+ * The friction factor is the perimeter-weighted mean of the wall's (Manning's, or
+ * Darcy-Weisbach with the wall's roughness length) and the bed's (Darcy-Weisbach with the bed's
+ * roughness length), both at the section's hydraulic radius.
+ *
+ * @param[in] absu Nonnegative conveyance speed in ft/s.
+ * @param[in] r Per-barrel hydraulic radius in ft; <=0 gives 0.
+ * @param[in] a_barrel Conveyance area of one barrel in ft2, so a_barrel / r is its perimeter.
+ * @param[in] rough_factor Native Manning g*(n/1.486)^2 of the wall, used when ks is 0.
+ * @param[in] ks Roughness length of the wall in ft; 0 selects Manning for the wall.
+ * @param[in] bed_width Width of the flat bed in one barrel, ft.
+ * @param[in] bed_ks Roughness length of the bed surface, ft.
+ * @return f |u| / (8 R) in 1/s.
+ */
+OPENSWMM_KERNEL_FN double frictionGammaBed(double absu, double r, double a_barrel,
+                                           double rough_factor, double ks, double bed_width,
+                                           double bed_ks) noexcept {
+    if (r <= 0.0)
+        return 0.0;
+    const double f_wall =
+        ks > 0.0 ? frictionFactorDW(absu, r, ks) : 8.0 * rough_factor / std::cbrt(r);
+    const double perimeter = a_barrel / r;
+    const double share = perimeter > bed_width ? bed_width / perimeter : 1.0;
+    return (f_wall + share * (frictionFactorDW(absu, r, bed_ks) - f_wall)) * absu / (8.0 * r);
+}
+
+/**
  * @brief Roughness length that gives a conduit's Manning friction factor in fully rough flow.
  *
  * Manning's factor at hydraulic radius R is f = 8 rough_factor / R^(1/3); the fully rough

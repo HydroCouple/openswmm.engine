@@ -1,0 +1,105 @@
+; Closure library: the settling and resuspension deck with a bed that takes up room.
+; Metric units. Coefficients are illustrative, NOT calibrated.
+;
+; [REACTION_BED] turns the three deposited classes into a flat bed in each conduit:
+;   volume = mass / bulk density, summed over the classes; the conduit's section is cut off
+;   at the height of that volume and the finite volume solver routes through what is left.
+;   The bed's surface has the roughness length 2.5 * d, d the volume-weighted grain size of
+;   the deposit; wall (Manning's n) and bed share the friction by wetted perimeter, and US
+;   and FF below are that composite. FLOW_ROUTING FV only; circular, rectangular and
+;   trapezoidal conduits.
+; C2 starts with 0.1 m of coarse deposit (12 % of its depth), so the bed matters from the
+; first step. The report ends with a Conduit Bed Summary.
+;
+; Three background size classes k, each with its own store on the bed:
+;   1 fine (clay to fine silt, about 4 um), 2 medium (silt, about 20 um),
+;   3 coarse (fine sand, about 100 um). WS_k are about the Stokes velocities of
+;   those sizes. TAU_C_k rises with size, as for non-cohesive grains; a cohesive
+;   clay bed can be the other way round. The classes do not interact: each
+;   erodes from its own store, with no hiding or armouring.
+;
+; BULK (mg/L)  C_bg1, C_bg2, C_bg3  background suspended solids
+; WALL (mg/m2) BED_1, BED_2, BED_3  deposited background solids
+;
+; Invariants (mass = C*litres + BED*reference area): C_bgk + BED_k, each k.
+;
+; CLOSURE settling          Ks = WS / MAX(D, D_MIN)                      [1/s]
+;   WS_k settling velocity of class k [m/s], D local water depth [m], D_MIN floor [m].
+;   STEP(AV) switches it off where there is no wetted area to receive mass.
+; CLOSURE resuspension      TAU = RHO * US^2                             [Pa]
+;                           Kero_k = M_ERO * MAX(TAU/TAU_C_k - 1, 0)     [1/s]
+;   RHO water density [kg/m3], US shear velocity [m/s], TAU_C_k critical shear
+;   of class k [Pa], M_ERO erosion rate at twice the critical shear [1/s]. The flux is
+;   Kero_k*BED_k [mg/m2/s], first order in the bed store, so erosion cannot exceed
+;   what has deposited. Pipes only: tanks have no US, so the pond only settles.
+; AV is wetted area per litre of water [m2/L]: BULK +F*AV pairs with WALL -F.
+[REACTION_OPTIONS]
+SOLVER RK5
+COUPLING FULL
+RATE_UNITS SEC
+WALL_GEOMETRY YES
+AREA_UNITS M2
+ATOL 1.0e-8
+RTOL 1.0e-6
+
+[REACTION_SPECIES]
+BULK C_bg1 MG
+BULK C_bg2 MG
+BULK C_bg3 MG
+WALL BED_1 MG
+WALL BED_2 MG
+WALL BED_3 MG
+
+[REACTION_COEFFICIENTS]
+CONSTANT WS_1 1.5e-5       ; m/s
+CONSTANT WS_2 3.5e-4       ; m/s
+CONSTANT WS_3 9.0e-3       ; m/s
+CONSTANT D_MIN 0.01        ; m
+CONSTANT RHO 1000          ; kg/m3
+PARAMETER TAU_C_1 0.2      ; Pa (C3 overridden below)
+PARAMETER TAU_C_2 1.0      ; Pa (C3 overridden below)
+PARAMETER TAU_C_3 4.0      ; Pa (C3 overridden below)
+CONSTANT M_ERO 1.0e-3      ; 1/s
+
+[REACTION_TERMS]
+Ks_1 STEP(AV) * WS_1 / MAX(D, D_MIN)
+Ks_2 STEP(AV) * WS_2 / MAX(D, D_MIN)
+Ks_3 STEP(AV) * WS_3 / MAX(D, D_MIN)
+TAU RHO * US^2
+Kero_1 M_ERO * MAX(TAU / TAU_C_1 - 1, 0)
+Kero_2 M_ERO * MAX(TAU / TAU_C_2 - 1, 0)
+Kero_3 M_ERO * MAX(TAU / TAU_C_3 - 1, 0)
+area 1 / MAX(AV, 1.0e-12)
+
+[REACTION_PIPES]
+RATE C_bg1 -Ks_1 * C_bg1 + Kero_1 * BED_1 * AV
+RATE C_bg2 -Ks_2 * C_bg2 + Kero_2 * BED_2 * AV
+RATE C_bg3 -Ks_3 * C_bg3 + Kero_3 * BED_3 * AV
+RATE BED_1 Ks_1 * C_bg1 * area - Kero_1 * BED_1
+RATE BED_2 Ks_2 * C_bg2 * area - Kero_2 * BED_2
+RATE BED_3 Ks_3 * C_bg3 * area - Kero_3 * BED_3
+
+[REACTION_TANKS]
+RATE C_bg1 -Ks_1 * C_bg1
+RATE C_bg2 -Ks_2 * C_bg2
+RATE C_bg3 -Ks_3 * C_bg3
+RATE BED_1 Ks_1 * C_bg1 * area
+RATE BED_2 Ks_2 * C_bg2 * area
+RATE BED_3 Ks_3 * C_bg3 * area
+
+[REACTION_BED]
+;;Species  BulkDensity(mg/L)  GrainSize(m)
+BED_1      1.6e6              4.0e-6
+BED_2      1.6e6              2.0e-5
+BED_3      1.6e6              1.0e-4
+
+[REACTION_QUALITY]
+LINK C2 BED_3 2.308e7      ; mg/m2: 0.1 m of bed in the 0.8 m pipe
+
+[REACTION_PARAMETERS]
+LINK C3 TAU_C_1 0.4
+LINK C3 TAU_C_2 2.0
+LINK C3 TAU_C_3 8.0
+
+[REACTION_WALLS]
+NODE Pond 200              ; pond bed area, m2

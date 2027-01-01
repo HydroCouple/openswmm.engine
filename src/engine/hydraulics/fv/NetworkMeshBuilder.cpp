@@ -388,6 +388,8 @@ MeshBuildReport buildNetworkMesh(SimulationContext& ctx, const FvOptions& opts,
         mesh.conduit_roughness.assign(un_cond, 0.01);
         mesh.conduit_rough_factor.assign(un_cond, 0.0);
         mesh.conduit_ks.assign(un_cond, 0.0);
+        mesh.conduit_bed_width.assign(un_cond, 0.0);
+        mesh.conduit_bed_ks.assign(un_cond, 0.0);
         mesh.conduit_loss_inlet.assign(un_cond, 0.0);
         mesh.conduit_loss_outlet.assign(un_cond, 0.0);
         mesh.conduit_slope.assign(un_cond, 0.0);

@@ -1059,7 +1059,7 @@ OPENSWMM_KERNEL_FN double injectDivertedLateral(const Arrays& A, int c, double a
 /// ExplicitFvSolver::frictionFor.
 OPENSWMM_KERNEL_FN double frictionFor(const FvGeometry& g, double roughness, double rough_factor,
                                       double q, double u, double a, double h, double dt, double r,
-                                      double ks) noexcept {
+                                      double ks, double bed_width, double bed_ks) noexcept {
     // Above a closed conduit's crown the slot stores water but carries none: Sf is the conveyance
     // velocity's, q / a_crown, and acts over the whole area, as the pressure gradient does, so a
     // pressurized reach falls at Sf(q / a_crown) whatever the slot width (benchmarks issue #2).
@@ -1073,6 +1073,13 @@ OPENSWMM_KERNEL_FN double frictionFor(const FvGeometry& g, double roughness, dou
                                             : hydkernels::fricSlopeHW(uc, r, roughness);
         return q / (1.0 + dt * k::kGravity * sf / absu);
     }
+    // A conduit with a flat bed ([REACTION_BED]): wall and bed share the perimeter.
+    if (bed_width > 0.0)
+        return q / (1.0 + dt *
+                              k::frictionGammaBed(std::fabs(uc), r,
+                                                  (slot ? g.a_crown : a) / g.barrel_scale,
+                                                  rough_factor, ks, bed_width, bed_ks) *
+                              (slot ? a / g.a_crown : 1.0));
     // FV_FRICTION DARCY_WEISBACH: the sink g*a*Sf(uc) over q, with Sf = f uc^2 / (8 g R).
     if (ks > 0.0)
         return q /
@@ -1141,7 +1148,9 @@ OPENSWMM_KERNEL_FN void updateCell(const Arrays& A, int c, double dt) noexcept {
     q_new = frictionFor(g, A.conduit_roughness[A.cell_conduit[c]],
                         A.conduit_rough_factor[A.cell_conduit[c]], q_new, u, a_new,
                         tpa_cell ? g.y_full : h_new, dt, radius,
-                        A.conduit_ks ? A.conduit_ks[A.cell_conduit[c]] : 0.0);
+                        A.conduit_ks ? A.conduit_ks[A.cell_conduit[c]] : 0.0,
+                        A.conduit_bed_width ? A.conduit_bed_width[A.cell_conduit[c]] : 0.0,
+                        A.conduit_bed_ks ? A.conduit_bed_ks[A.cell_conduit[c]] : 0.0);
     if (k_loss > 0.0)
         q_new = k::localLossUpdate(q_new, u, k_loss, dx, dt);
 

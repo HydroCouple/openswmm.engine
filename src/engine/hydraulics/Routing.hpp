@@ -281,6 +281,15 @@ public:
                                    const XSectParams& candidate) const;
 
     /**
+     * @brief Set the flat bed the finite volume friction of a conduit sees ([REACTION_BED]).
+     * @details Takes effect on the device backend with the next refreshConduitGeometry.
+     * @param link_j  LinkData row; ignored unless the link owns a finite volume mesh row.
+     * @param width   bed width in one barrel (ft); 0 removes the bed.
+     * @param ks      roughness length of the bed surface (ft).
+     */
+    void setConduitBed(int link_j, double width, double ks);
+
+    /**
      * @brief Adopt a link's changed cross-section mid-run (Phase 7).
      *
      * @details Rebuilds the batch SoA entry, rebuilds the conduit's FV closure,

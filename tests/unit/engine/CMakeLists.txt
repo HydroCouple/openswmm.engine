@@ -584,6 +584,8 @@ add_gtest_unit(test_engine_fv_closure
     test_dw_tpa.cpp
     test_tpa_continuity.cpp
 )
+# [REACTION_BED]: deposits that take up room in a conduit; wall-and-bed friction.
+add_gtest_unit(test_engine_conduit_bed test_conduit_bed.cpp)
 # FV_FRICTION: Darcy-Weisbach friction of ordinary conduits under the finite volume solver.
 add_gtest_unit(test_engine_fv_friction_law test_fv_friction_law.cpp)
 add_gtest_unit(test_engine_fv_pressurized_implicit test_fv_pressurized_implicit.cpp)

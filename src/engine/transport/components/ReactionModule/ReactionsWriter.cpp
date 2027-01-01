@@ -171,6 +171,14 @@ std::string serializeReactionSystem(const SimulationContext& ctx) {
             row(out, rx.species_name[p.bulk].c_str(), rx.species_name[p.attached]);
     }
 
+    if (!rx.bed_species.empty()) {
+        out += "\n[REACTION_BED]\n";
+        out += ";;Species        BulkDensity      GrainSize\n";
+        for (const auto& b : rx.bed_species)
+            row(out, rx.species_name[b.species].c_str(), fmt_double(b.bulk_density),
+                fmt_double(b.grain_size));
+    }
+
     if (!rx.coef_name.empty()) {
         out += "\n[REACTION_COEFFICIENTS]\n";
         out += ";;Kind     Name             Value\n";

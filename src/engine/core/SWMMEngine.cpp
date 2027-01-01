@@ -6422,6 +6422,8 @@ void SWMMEngine::stepRouting(double dt_routing) {
     surface_router_.applyFvOutflowQuality(ctx_, dt_routing);
     surface_router_.applyLinkSeepageQuality(ctx_, quality_.fvTransportAccepted());
 #endif
+    // Deposits that take up room: each conduit's section follows the bed its species built.
+    conduit_beds_.update(ctx_, router_);
 }
 
 // ============================================================================
@@ -11751,6 +11753,8 @@ void SWMMEngine::initHydraulics() noexcept {
         push_report_warning(w, code);
     }
     for (const std::string& e : router_.fvErrors())
+        ctx_.errors.push_back(e);
+    if (const std::string e = conduit_beds_.init(ctx_); !e.empty())
         ctx_.errors.push_back(e);
 
     // Relational node refactor — Phase 4 (authoritative): the storage/outfall/

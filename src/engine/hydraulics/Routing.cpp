@@ -2641,6 +2641,17 @@ int fvConduitRow(const fv::NetworkMeshData& mesh, int link_j) {
 
 } // namespace
 
+void Router::setConduitBed(int link_j, double width, double ks) {
+    if (model_ != RouteModel::FV || !fv_solver_)
+        return;
+    const int row = fvConduitRow(fv_mesh_, link_j);
+    if (row < 0)
+        return;
+    // Sized by the mesh builder and never resized: the solver holds pointers into both.
+    fv_mesh_.conduit_bed_width[static_cast<std::size_t>(row)] = width;
+    fv_mesh_.conduit_bed_ks[static_cast<std::size_t>(row)] = ks;
+}
+
 bool Router::canRefreshConduitGeometry(const SimulationContext& ctx, int link_j,
                                        const XSectParams& candidate) const {
     if (model_ != RouteModel::FV || !fv_solver_)

@@ -324,8 +324,8 @@ private:
     DevView<double> face_zb_, face_a_rim_;
     DevView<std::int8_t> face_dir_l_, face_dir_r_;
     DevView<int> conduit_section_;
-    DevView<double> conduit_roughness_, conduit_rough_factor_, conduit_ks_, conduit_loss_inlet_,
-        conduit_loss_outlet_, conduit_slope_;
+    DevView<double> conduit_roughness_, conduit_rough_factor_, conduit_ks_, conduit_bed_width_,
+        conduit_bed_ks_, conduit_loss_inlet_, conduit_loss_outlet_, conduit_slope_;
     DevView<hydkernels::CulvertCurve> conduit_culvert_curve_;
     DevView<std::uint8_t> conduit_culvert_mitered_;
     DevView<int> node_face_ptr_, node_face_idx_, node_face_sorted_, node_struct_ptr_,
@@ -414,6 +414,10 @@ void KokkosNetworkMarcher::bind(const FvDeviceMesh& mesh) {
     conduit_rough_factor_ = upload("fv_conduit_rough_factor", h.conduit_rough_factor, n_conduits_);
     if (h.conduit_ks)
         conduit_ks_ = upload("fv_conduit_ks", h.conduit_ks, n_conduits_);
+    if (h.conduit_bed_width && h.conduit_bed_ks) {
+        conduit_bed_width_ = upload("fv_conduit_bed_width", h.conduit_bed_width, n_conduits_);
+        conduit_bed_ks_ = upload("fv_conduit_bed_ks", h.conduit_bed_ks, n_conduits_);
+    }
     conduit_loss_inlet_ = upload("fv_conduit_loss_inlet", h.conduit_loss_inlet, n_conduits_);
     conduit_loss_outlet_ = upload("fv_conduit_loss_outlet", h.conduit_loss_outlet, n_conduits_);
     conduit_slope_ = upload("fv_conduit_slope", h.conduit_slope, n_conduits_);
@@ -560,6 +564,9 @@ void KokkosNetworkMarcher::bind(const FvDeviceMesh& mesh) {
     d_.conduit_roughness = conduit_roughness_.data();
     d_.conduit_rough_factor = conduit_rough_factor_.data();
     d_.conduit_ks = h.conduit_ks ? conduit_ks_.data() : nullptr;
+    const bool bed = h.conduit_bed_width && h.conduit_bed_ks;
+    d_.conduit_bed_width = bed ? conduit_bed_width_.data() : nullptr;
+    d_.conduit_bed_ks = bed ? conduit_bed_ks_.data() : nullptr;
     d_.conduit_loss_inlet = conduit_loss_inlet_.data();
     d_.conduit_loss_outlet = conduit_loss_outlet_.data();
     d_.conduit_slope = conduit_slope_.data();

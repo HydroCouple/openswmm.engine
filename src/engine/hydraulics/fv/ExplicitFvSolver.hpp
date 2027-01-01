@@ -1177,8 +1177,11 @@ private:
      */
     // ks > 0 (ft) selects the Darcy-Weisbach sink of FV_FRICTION for an ordinary conduit: the
     // conduit's NetworkMeshData::conduit_ks, 0 under Manning and for every FORCE_MAIN.
+    // bed_width > 0 (ft, one barrel) is a conduit with a flat bed of roughness length bed_ks (ft):
+    // wall and bed then share the perimeter (kernels::frictionGammaBed).
     double frictionFor(const FvGeometry& g, double roughness, double rough_factor, double q,
-                       double u, double a, double h, double dt, double radius, double ks) const;
+                       double u, double a, double h, double dt, double radius, double ks,
+                       double bed_width, double bed_ks) const;
 
     /**
      * @brief Apply ponding or sealed surcharge/flood capacity to an integrated node bucket.

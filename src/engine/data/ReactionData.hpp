@@ -138,6 +138,17 @@ struct ReactionData {
         int bulk, attached;
     };
     std::vector<ParticlePair> particle_pairs;
+    /// [REACTION_BED]: a WALL species whose deposit takes up room in a conduit. Its bulk density
+    /// is in the species' mass units per litre; the grain size in project length units.
+    struct BedSpecies {
+        int species;
+        double bulk_density, grain_size;
+    };
+    std::vector<BedSpecies> bed_species;
+    /// Run state of the conduit beds, per link and empty without bed species (ft; AREA_UNITS).
+    /// bed_reference_area is the clean section's reference wall area, which a bed species'
+    /// density keeps referring to after the section is cut down; 0 on a link that has no bed.
+    std::vector<double> bed_height, bed_width, bed_ks, bed_reference_area;
     std::vector<int> lid_controls;
     std::vector<LidLaw> lid_laws;
     struct LidState {

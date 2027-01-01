@@ -57,6 +57,11 @@ inline double reactionWallArea(const SimulationContext& c, bool link_element, in
     const int r = c.link_subtypes.conduit_row(e);
     if (r < 0)
         return 0;
+    // A conduit with a bed keeps the reference area of its clean section: the cut-down section
+    // must not change the mass its densities stand for.
+    const auto& bed_area = c.reactions.bed_reference_area;
+    if (reference && static_cast<std::size_t>(e) < bed_area.size() && bed_area[e] > 0)
+        return bed_area[e];
     const double y = reference ? c.links.xsect_y_full[e] : c.links.depth[e];
     if (!(y > 0))
         return 0;
@@ -237,6 +242,19 @@ inline void reactionHydraulics(const SimulationContext& c, bool link_element, in
                 const double ff = fv::kernels::frictionFactorDW(
                     u, radius,
                     fv::kernels::roughnessLengthOfManning(conduits.rough_factor[r], xs.r_full));
+                hydvar[int(RxHydVar::FF)] = ff;
+                hydvar[int(RxHydVar::US)] = u * std::sqrt(ff / 8.);
+            }
+            // A conduit with a flat bed ([REACTION_BED]): wall and bed share the perimeter.
+            const auto& rx = c.reactions;
+            if (static_cast<std::size_t>(e) < rx.bed_width.size() && rx.bed_width[e] > 0 &&
+                radius > 0) {
+                const double u = hydvar[int(RxHydVar::U)];
+                const double perimeter = area / (std::max(1, conduits.barrels[r]) * radius);
+                const double share = std::min(rx.bed_width[e] / perimeter, 1.);
+                const double ff = hydvar[int(RxHydVar::FF)] +
+                                  share * (fv::kernels::frictionFactorDW(u, radius, rx.bed_ks[e]) -
+                                           hydvar[int(RxHydVar::FF)]);
                 hydvar[int(RxHydVar::FF)] = ff;
                 hydvar[int(RxHydVar::US)] = u * std::sqrt(ff / 8.);
             }

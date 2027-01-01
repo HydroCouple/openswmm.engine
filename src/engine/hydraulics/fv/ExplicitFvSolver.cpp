@@ -577,6 +577,8 @@ void ExplicitFvSolver::bindDevice() {
     h.conduit_roughness = m.conduit_roughness.data();
     h.conduit_rough_factor = m.conduit_rough_factor.data();
     h.conduit_ks = m.conduit_ks.empty() ? nullptr : m.conduit_ks.data();
+    h.conduit_bed_width = m.conduit_bed_width.empty() ? nullptr : m.conduit_bed_width.data();
+    h.conduit_bed_ks = m.conduit_bed_ks.empty() ? nullptr : m.conduit_bed_ks.data();
     h.conduit_loss_inlet = m.conduit_loss_inlet.data();
     h.conduit_loss_outlet = m.conduit_loss_outlet.data();
     h.conduit_slope = opt(m.conduit_slope, ncond);
@@ -3165,7 +3167,13 @@ void ExplicitFvSolver::updateCells(double dt, const FvStepForcing& forcing) {
             u, a_new, tpa_cell ? g.y_full : h_new, dt, radius,
             mesh_->conduit_ks.empty()
                 ? 0.0
-                : mesh_->conduit_ks[static_cast<std::size_t>(mesh_->cell_conduit[uc])]);
+                : mesh_->conduit_ks[static_cast<std::size_t>(mesh_->cell_conduit[uc])],
+            mesh_->conduit_bed_width.empty()
+                ? 0.0
+                : mesh_->conduit_bed_width[static_cast<std::size_t>(mesh_->cell_conduit[uc])],
+            mesh_->conduit_bed_ks.empty()
+                ? 0.0
+                : mesh_->conduit_bed_ks[static_cast<std::size_t>(mesh_->cell_conduit[uc])]);
         if (k_loss > 0.0)
             q_new = k::localLossUpdate(q_new, u, k_loss, dx, dt);
         // Unsteady friction (issue #156): cell_u_[uc] still holds Vⁿ here —
@@ -4352,7 +4360,7 @@ void ExplicitFvSolver::bookLateralSpills(const std::vector<int>* nodes) {
 // for the device backend (plan §5.1).
 double ExplicitFvSolver::frictionFor(const FvGeometry& g, double roughness, double rough_factor,
                                      double q, double u, double a, double h, double dt, double r,
-                                     double ks) const {
+                                     double ks, double bed_width, double bed_ks) const {
     perf::count(perf::n_fv_geom_hydrad);
     // Above a closed conduit's crown the slot stores water but carries none: Sf is the conveyance
     // velocity's, q / a_crown, and acts over the whole area, as the pressure gradient does, so a
@@ -4367,6 +4375,13 @@ double ExplicitFvSolver::frictionFor(const FvGeometry& g, double roughness, doub
                                             : hydkernels::fricSlopeHW(uc, r, roughness);
         return q / (1.0 + dt * k::kGravity * sf / absu);
     }
+    // A conduit with a flat bed ([REACTION_BED]): wall and bed share the perimeter.
+    if (bed_width > 0.0)
+        return q / (1.0 + dt *
+                              k::frictionGammaBed(std::fabs(uc), r,
+                                                  (slot ? g.a_crown : a) / g.barrel_scale,
+                                                  rough_factor, ks, bed_width, bed_ks) *
+                              (slot ? a / g.a_crown : 1.0));
     // FV_FRICTION DARCY_WEISBACH: the sink g*a*Sf(uc) over q, with Sf = f uc^2 / (8 g R).
     if (ks > 0.0)
         return q /
@@ -5629,7 +5644,13 @@ void ExplicitFvSolver::fireCells(const std::vector<int>& cells, double dt0,
             u, a_new, tpa_cell ? g.y_full : h_new, dt, radius,
             mesh_->conduit_ks.empty()
                 ? 0.0
-                : mesh_->conduit_ks[static_cast<std::size_t>(mesh_->cell_conduit[uc])]);
+                : mesh_->conduit_ks[static_cast<std::size_t>(mesh_->cell_conduit[uc])],
+            mesh_->conduit_bed_width.empty()
+                ? 0.0
+                : mesh_->conduit_bed_width[static_cast<std::size_t>(mesh_->cell_conduit[uc])],
+            mesh_->conduit_bed_ks.empty()
+                ? 0.0
+                : mesh_->conduit_bed_ks[static_cast<std::size_t>(mesh_->cell_conduit[uc])]);
         if (k_loss > 0.0)
             q_new = k::localLossUpdate(q_new, u, k_loss, dx, dt);
         // Unsteady friction (issue #156): dt here is the tier window span,

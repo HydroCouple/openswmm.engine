@@ -60,6 +60,7 @@
 #include "../plugins/ProcessComponentHost.hpp"
 #include "../output/IOThread.hpp"
 #include "../hydraulics/Routing.hpp"
+#include "../hydraulics/ConduitBed.hpp"
 #include "../hydrology/Runoff.hpp"
 #include "../hydrology/Gage.hpp"
 #include "../hydrology/Climate.hpp"
@@ -1099,6 +1100,7 @@ private:
 
     // Computational modules (batch-oriented, SoA)
     Router router_;               ///< Hydraulic routing (owns XSectGroups)
+    ConduitBeds conduit_beds_;    ///< [REACTION_BED] deposits that take up room in conduits
     runoff::RunoffSolver runoff_; ///< Subcatchment runoff (batch nonlinear reservoir)
     std::vector<double>
         hotstart_runoff_; ///< USE HOTSTART runoff section, applied in init_modules()

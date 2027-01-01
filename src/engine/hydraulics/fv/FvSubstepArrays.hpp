@@ -85,6 +85,8 @@ struct Arrays {
     const double* conduit_roughness = nullptr;
     const double* conduit_rough_factor = nullptr;
     const double* conduit_ks = nullptr;
+    const double* conduit_bed_width = nullptr;
+    const double* conduit_bed_ks = nullptr;
     const double* conduit_loss_inlet = nullptr;
     const double* conduit_loss_outlet = nullptr;
     const double* conduit_slope = nullptr;

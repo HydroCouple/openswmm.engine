@@ -1055,6 +1055,45 @@ void parseParticles(SimulationContext& ctx, const std::vector<std::string>& line
 }
 
 /**
+ * @brief Install [REACTION_BED] rows: `wall_species bulk_density grain_size`.
+ * @param[in,out] ctx Setup-only reaction metadata with its species parsed; receives bed_species.
+ * @param[in] lines Stable tokenizable source rows, input retained.
+ * @param[in,out] err Receives each refused row's error at its row; later rows are still read.
+ * @details The species must be WALL and appear once; the bulk density (species mass units per
+ * litre) and the grain size (project length units) must be positive numbers.
+ */
+void parseBed(SimulationContext& ctx, const std::vector<std::string>& lines, RowErrors& err) {
+    constexpr const char* sec = "[REACTION_BED]";
+    auto& rx = ctx.reactions;
+    for (const auto& line : lines) {
+        err.row(lines, line);
+        const auto tok = Tokenizer::tokenize(line);
+        if (tok.empty())
+            continue;
+        if (tok.size() < 3) {
+            err.push(itemsErr(sec, "wall_species bulk_density grain_size"));
+            continue;
+        }
+        const int s = rx.find_species(tok[0]);
+        double density = 0.0, grain = 0.0;
+        if (s < 0)
+            err.push(tokErr(ERR_NAME, tok[0], sec, "species"));
+        else if (!rx.species_is_wall[s])
+            err.push("[REACTION_BED] '" + tok[0] +
+                     "' is a BULK species; a bed species must be WALL.");
+        else if (std::any_of(rx.bed_species.begin(), rx.bed_species.end(),
+                             [&](const auto& b) { return b.species == s; }))
+            err.push("[REACTION_BED] duplicate row for '" + tok[0] + "'.");
+        else if (!to_num(tok[1], density) || !(density > 0.0))
+            err.push(tokErr(ERR_NUMBER, tok[1], sec, "bulk density"));
+        else if (!to_num(tok[2], grain) || !(grain > 0.0))
+            err.push(tokErr(ERR_NUMBER, tok[2], sec, "grain size"));
+        else
+            rx.bed_species.push_back({s, density, grain});
+    }
+}
+
+/**
  * @brief recompileReactionSystem's body. With @p rows (an apply), each error is placed at its
  *     expression's row (benchmarks #10 P9b slice d2); without (the API), it is appended as written.
  *     An expression the compiler refuses is ERROR 233 (invalid math expression, as [TREATMENT]),
@@ -1224,7 +1263,8 @@ const std::vector<std::string>& reactionSectionTags() {
         "REACTION_SOURCES",  "REACTION_QUALITY",    "REACTION_PARAMETERS",
         "REACTION_PATTERNS", "REACTION_REPORT",     "REACTION_SUBCATCHMENTS",
         "REACTION_RAINFALL", "REACTION_SUBSURFACE", "REACTION_WALLS",
-        "REACTION_LIDS",     "REACTION_BUILDUP",    "REACTION_PARTICLES"};
+        "REACTION_LIDS",     "REACTION_BUILDUP",    "REACTION_PARTICLES",
+        "REACTION_BED"};
     return tags;
 }
 
@@ -1441,6 +1481,8 @@ void applyReactionSections(SimulationContext& ctx,
         parseRainfall(ctx, *r, rows);
     if (const auto* r = read("REACTION_PARTICLES"))
         parseParticles(ctx, *r, rows);
+    if (const auto* r = read("REACTION_BED"))
+        parseBed(ctx, *r, rows);
 
     if (const auto* r = read("REACTION_PATTERNS"))
         parsePatterns(ctx, *r, rows);

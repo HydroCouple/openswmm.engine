@@ -37,6 +37,7 @@
 #include "../hydraulics/XSectBoundary.hpp"
 #include "../hydraulics/ChebSection.hpp"
 #include "../hydraulics/Routing.hpp"
+#include "../hydraulics/ConduitBed.hpp"
 #include "Constants.hpp"
 
 #include <algorithm>
@@ -2182,119 +2183,12 @@ SWMM_ENGINE_API int swmm_link_set_section_boundary(SWMM_Engine engine, int link,
         yi[ui] = to_internal(ctx, openswmm::ucf::LENGTH, y[ui]);
     }
 
-    // The boundary compiler shifts the chain so its lowest point sits at
-    // y = 0, because every accessor measures depth from the section's own
-    // invert. Capture the shift first: y = 0 in the CALLER's frame is the
-    // conduit's invert elevation, so a boundary whose minimum is above 0 sits
-    // on a raised bed (sediment, a liner floor) and the conduit's flow bed has
-    // to rise with it. Without this the fill reads as EXTRA capacity near the
-    // invert — a flat sediment bed is wider there than the round invert it
-    // replaced — which is the opposite of what the caller asked for.
-    double bed_offset = yi[0];
-    for (int i = 1; i < n; ++i)
-        bed_offset = std::min(bed_offset, yi[static_cast<std::size_t>(i)]);
-    if (bed_offset < 0.0)
-        bed_offset = 0.0; // below the invert: no bed rise
-
-    std::vector<openswmm::xsboundary::BElem> elems;
-    // A bulge is tan(sweep/4), dimensionless: it needs no unit conversion.
-    if (openswmm::xsboundary::fromArcSpec(xi.data(), yi.data(), bulge, n, elems) != 0)
-        return SWMM_ERR_GEOMETRY;
-
-    // The open flag is part of the compiled section: a closed chain has a
-    // crown, which is what makes the Preissmann slot (and hence a finite
-    // surcharge depth) apply, and compile() takes a different branch for an
-    // open channel (see ChebSection::is_open).
-    openswmm::chebsec::ChebSection cs{};
-    if (openswmm::chebsec::compile(cs, elems.data(), static_cast<int>(elems.size()),
-                                   is_open != 0) != 0)
-        return SWMM_ERR_GEOMETRY;
-    if (!(cs.y_full > 0.0) || !(cs.a_full > 0.0))
-        return SWMM_ERR_GEOMETRY;
-
-    // Everything the router could still refuse is checked now, on the candidate,
-    // before a single field changes: a refused call must leave the link, the
-    // section list and the solver exactly as they were. (The link may be a
-    // DUMMY conduit the FV mesh never meshed, or the closure may have no slot.)
-    if (running) {
-        openswmm::XSectParams cand{};
-        cand.type = openswmm::link::translateShape(openswmm::XsectShape::POLYGON);
-        cand.y_full = cs.y_full;
-        cand.a_full = cs.a_full;
-        cand.w_max = cs.w_max;
-        cand.r_full = cs.r_full;
-        cand.s_full = cs.s_full;
-        cand.s_max = cs.s_max;
-        cand.cheb = &cs;
-        if (!eng->router().canRefreshConduitGeometry(ctx, link, cand))
-            return SWMM_ERR_GEOMETRY;
-    }
-
-    // The section takes a slot of the pool rather than appending one per call.
-    // Before the run nothing reads the pool, so a section no other link shares
-    // is overwritten in place. During a run the solver reconciles the cells
-    // against the OLD section through the mesh's pointer into the pool, so the
-    // link's slot is left alone and a free slot (or a new one) is taken; the
-    // old slot is released once the refresh below is done, and the next change
-    // takes it back. A client re-applying a section thousands of times (a slowly
-    // filling sediment bed) therefore holds at most two slots.
-    const int old_idx = ctx.links.xsect_cheb_idx[uj];
-    const int cheb_idx = openswmm::input::take_cheb_slot(ctx, link, /*reuse_own=*/!running);
-    ctx.cheb_boundaries[static_cast<std::size_t>(cheb_idx)] = elems;
-    ctx.cheb_sections[static_cast<std::size_t>(cheb_idx)] = cs;
-    const auto& stored = ctx.cheb_sections[static_cast<std::size_t>(cheb_idx)];
-
-    ctx.links.xsect_shape[uj] = openswmm::XsectShape::POLYGON;
-    ctx.links.xsect_cheb_idx[uj] = cheb_idx;
-    ctx.links.xsect_y_full[uj] = stored.y_full;
-    ctx.links.xsect_a_full[uj] = stored.a_full;
-    ctx.links.xsect_w_max[uj] = stored.w_max;
-    ctx.links.xsect_r_full[uj] = stored.r_full;
-    ctx.links.xsect_s_full[uj] = stored.s_full;
-    ctx.links.xsect_s_max[uj] = stored.s_max;
-    ctx.links.xsect_yw_max[uj] = stored.yw_max;
-    // The installed boundary is the link's section now. It names no curve, so
-    // a save writes it as the XPOLYGON curve <link>_XSECT with scale 1 and
-    // this open flag (see InpWriter), and swmm_link_get_xsect reports the same.
-    ctx.links.pump_curve_name[uj].clear();
-    ctx.links.xsect_geom1[uj] = 1.0;
-    ctx.links.xsect_geom2[uj] = (is_open != 0) ? 1.0 : 0.0;
-    ctx.links.xsect_geom3[uj] = 0.0;
-    ctx.links.xsect_geom4[uj] = 0.0;
-    ++ctx.xsect_generation;
-
-    // Conveyance, full flow and the derived conduit scalars are all functions
-    // of the section; the same helper every other cross-section setter here
-    // uses recomputes them.
-    openswmm::input::recompute_conduit_flow_properties(ctx, link);
-
-    if (!running) {
-        // Router::init has not run; nothing cached yet.
-        if (cheb_idx != old_idx)
-            openswmm::input::release_cheb_slot(ctx, old_idx);
-        return SWMM_OK;
-    }
-
     double displaced_ft3 = 0.0;
     const auto pol = (policy == 0) ? openswmm::fv::GeomChangePolicy::CONSERVE_DEPTH
                                    : openswmm::fv::GeomChangePolicy::CONSERVE_VOLUME;
-    if (!eng->router().refreshConduitGeometry(ctx, link, pol, 0.001 * ctx.elapsed_ms, bed_offset,
-                                              &displaced_ft3))
+    if (!openswmm::installSectionBoundary(ctx, eng->router(), link, xi.data(), yi.data(), bulge, n,
+                                          is_open != 0, pol, &displaced_ft3))
         return SWMM_ERR_GEOMETRY;
-    // Every cell and face of the link evaluates through the new slot now;
-    // nothing reads the old one any more.
-    openswmm::input::release_cheb_slot(ctx, old_idx);
-
-    // Record each link only ONCE, however many times its section is changed
-    // during the run: SWMMEngine::end() reports this list's SIZE as "N link(s)
-    // had their cross-section changed", and a caller reasonably re-applying a
-    // polygon repeatedly (e.g. tracking a slowly filling sediment bed) would
-    // otherwise inflate that count to the number of CALLS rather than the
-    // number of LINKS. A linear scan is fine — this fires only on an explicit,
-    // rare API call, never on the routing hot path, so the list stays small.
-    if (std::find(ctx.xsect_runtime_changed_links.begin(), ctx.xsect_runtime_changed_links.end(),
-                  link) == ctx.xsect_runtime_changed_links.end())
-        ctx.xsect_runtime_changed_links.push_back(link);
     if (displaced_volume_out)
         *displaced_volume_out = to_display(ctx, openswmm::ucf::VOLUME, displaced_ft3);
     return SWMM_OK;

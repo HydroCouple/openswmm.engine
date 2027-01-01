@@ -173,6 +173,8 @@ docs/figures/cache/
 !/examples/reactions/wet_pool.rxn
 !/examples/reactions/sediment_grain_shear.inp
 !/examples/reactions/sediment_grain_shear.rxn
+!/examples/reactions/sediment_bed_geometry.inp
+!/examples/reactions/sediment_bed_geometry.rxn
 !/examples/reactions/sediment_prototype.inp
 !/examples/reactions/sediment_prototype.rxn
 !/examples/reactions/sediment_settling_resuspension.inp

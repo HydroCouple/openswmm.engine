@@ -61,6 +61,7 @@ pipe; `test_reaction_ard_attached.cpp` checks the invariants there.
 | Deck | Closures | Invariant |
 | --- | --- | --- |
 | `sediment_settling_resuspension` | three size classes: depth-dependent settling; excess-shear resuspension (pipes) | C_bgk + BED_k, each class |
+| `sediment_bed_geometry` | the same under `FLOW_ROUTING FV`, with `[REACTION_BED]`: the deposit becomes a flat bed that is cut out of each conduit's section and roughens its perimeter; C2 starts with 0.1 m of coarse bed | C_bgk + BED_k, each class |
 | `sediment_grain_shear` | the same, with resuspension driven by the shear on the grains (Colebrook-White with a grain roughness length; `RH`) in place of the Manning total | C_bgk + BED_k, each class |
 | `sediment_heteroaggregation` | three size classes: number-form heteroaggregation with shear kernel (pipes), breakup, settling | C_bgk + BED_k, each class; P_free + sum of (P_hetk + PH_BED_k) |
 | `sediment_sorption_dissolution` | dissolution; kinetic linear sorption; settling | C_bg + BED; P_free + C_dis + C_sorb + S_BED |

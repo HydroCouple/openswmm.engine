@@ -304,6 +304,10 @@ struct NetworkMeshData {
     /// Roughness length (ft) under FV_FRICTION DARCY_WEISBACH; 0 keeps Manning (the default, and
     /// every FORCE_MAIN, which has its own law). Empty, as on a hand-built mesh, is all zeros.
     std::vector<double> conduit_ks;
+    /// Flat bed of a conduit ([REACTION_BED]): its width in one barrel (ft) and the roughness
+    /// length of its surface (ft). Empty, or a zero width, is a conduit without a bed.
+    std::vector<double> conduit_bed_width;
+    std::vector<double> conduit_bed_ks;
     std::vector<double> conduit_loss_inlet;   ///< entrance loss coefficient K
     std::vector<double> conduit_loss_outlet;  ///< exit loss coefficient K
     std::vector<double> conduit_slope;        ///< bed slope the HEC-5 equations need
@@ -513,6 +517,8 @@ struct NetworkMeshData {
         conduit_roughness.clear();
         conduit_rough_factor.clear();
         conduit_ks.clear();
+        conduit_bed_width.clear();
+        conduit_bed_ks.clear();
         conduit_loss_inlet.clear();
         conduit_loss_outlet.clear();
         conduit_slope.clear();
