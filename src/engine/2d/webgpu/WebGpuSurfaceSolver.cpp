@@ -1382,7 +1382,11 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
     }
     audit_.published = audit_.initial;
 
-    const std::uint64_t pub_cells_bytes = 8 * nc * 4, pub_flux_bytes = 4 * std::uint64_t(ne);
+    // Volumes, and the ledgers as every cell's or as a list of at most nc entries with the
+    // workgroups' totals; on a mesh of under six cells the list is the longer of the two.
+    const std::uint64_t pub_cells_bytes =
+        (2 * nc + std::max<std::uint64_t>(6 * nc, 6 * groups(params_.nc, kWorkgroup) + 5 * nc)) * 4;
+    const std::uint64_t pub_flux_bytes = 4 * std::uint64_t(ne);
     const std::uint64_t face_s_bytes = std::uint64_t(sp_end) * 4; // through the transport rows
     const std::uint64_t face_u_bytes =
         (kFaceUFields * ne + kBcUFields * nbc + 3 * np + 8 * std::size_t(ncp_nodes_)) * 4;

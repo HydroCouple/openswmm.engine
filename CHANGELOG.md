@@ -58,6 +58,10 @@ retroactive.
   for the cell that takes it (a manhole on a fine mesh: 6 and 9 % less spill on these two cases at
   the default settings); where the cell is large the change is small. This is what was left of
   #357 after the spill budget fix below.
+- **`BACKEND WEBGPU` no longer stops on a mesh of under six cells that has a coupled node or a
+  sink.** The read-back buffer was sized for every cell's ledgers, and on so small a mesh the list
+  form of the same ledgers is 16 bytes longer. Seen as "Copy range ... does not fit in [Buffer
+  "pub_stage"]" on a two-cell test deck; no larger mesh was affected.
 - **`DISPERSION RWPT` gives the same dispersion at any quality step.** Mass moved between a
   link's parcels whenever a particle crossed a boundary, by that step's displacement alone. A
   particle's memory of its depth, which is what makes shear dispersion, never reached the mass,
