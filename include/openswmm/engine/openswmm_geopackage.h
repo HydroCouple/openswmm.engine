@@ -34,7 +34,7 @@
  *
  *          Transactions are available for bulk operations. Wrapping observed
  *          data imports in a transaction (swmm_gpkg_begin / swmm_gpkg_commit)
- *          can improve insert performance by 10-100x.
+ *          speeds up inserts, because the rows are committed together.
  *
  *          This header is only available when compiled with
  *          OPENSWMM_WITH_GEOPACKAGE=ON. Link against openswmm_geopackage.

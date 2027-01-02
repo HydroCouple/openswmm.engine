@@ -60,11 +60,11 @@ concluding anything.
 
 *Figure 8-1 A step of conservative tracer at the downstream junction under the three transport engines*
 
-| `QUALITY_SOLVER` | Half-rise at J5 | Plateau | Run time |
-|---|---|---|---|
-| `LEGACY` | 0.74 min | 10.000 mg/L | 0.05 s |
-| `LAGRANGIAN` | 2.05 min | 10.000 mg/L | 0.15 s |
-| `EULERIAN_ARD` | 4.29 min | 10.000 mg/L | 0.12 s |
+| `QUALITY_SOLVER` | Half-rise at J5 | Plateau |
+|---|---|---|
+| `LEGACY` | 0.74 min | 10.000 mg/L |
+| `LAGRANGIAN` | 2.05 min | 10.000 mg/L |
+| `EULERIAN_ARD` | 4.29 min | 10.000 mg/L |
 
 *Table 8-1 When half the inflow concentration reaches J5, 400 m downstream*
 
@@ -98,13 +98,13 @@ with dispersion turned on the reach behind the front is still filling.
 
 ![Figure 8-2](figures/png/workflow_ch8_ard_dx_sensitivity.png)
 
-*Figure 8-2 The same front under the Eulerian engine at three cell sizes, and what each costs*
+*Figure 8-2 The same front under the Eulerian engine at three cell sizes*
 
-| `TARGET_DX` | Cells per conduit | Half-rise at J5 | Run time |
-|---|---|---|---|
-| 50 m | 2 | 4.29 min | 0.10 s |
-| 25 m | 4 | 4.29 min | 0.12 s |
-| 10 m | 10 | 4.35 min | 0.17 s |
+| `TARGET_DX` | Cells per conduit | Half-rise at J5 |
+|---|---|---|
+| 50 m | 2 | 4.29 min |
+| 25 m | 4 | 4.29 min |
+| 10 m | 10 | 4.35 min |
 
 *Table 8-2 The Eulerian engine at three cell sizes on the same deck*
 
@@ -117,8 +117,8 @@ neighbouring values.
 
 Refinement is quadratic in cost in general — halving `TARGET_DX` doubles
 both the cell count and the substep count — though on a deck this small
-the constant overhead dominates and the ratio is only 1.7×. On a network
-model the quadratic term is the one that matters.
+the constant overhead hides it. On a network model the quadratic term is
+the one that matters.
 
 ## Where to go next
 

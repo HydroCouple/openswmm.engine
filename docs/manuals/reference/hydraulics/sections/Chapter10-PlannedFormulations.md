@@ -33,13 +33,13 @@ the manual, and the code is the source of truth where they disagree.
 
 The `IRREGULAR`, `STREET` and `CUSTOM` sections of Chapter 4 are evaluated
 from 51-row tables of area, width and hydraulic radius against depth,
-interpolated piecewise-linearly. The forward lookups are nearly free —
-about 15 ns — but the solvers spend their time in the *inverse*
+interpolated piecewise-linearly. The forward lookups are nearly free,
+but the solvers spend their time in the *inverse*
 direction: Newton on \f$A(S)\f$ costs 45 to 300 forward lookups, and the
 finite-volume depth inversion of §8.4.3 must use a derivative-free Brent
 search because the tabulated width is not the derivative of the tabulated
-area. On a transect-heavy dynamic-wave deck the irregular chain measured
-56 % of the routing wall clock.
+area. On a transect-heavy dynamic-wave deck the irregular chain took
+much of the routing time.
 
 The first study (`plans/CHEBYSHEV_XSECT_FEASIBILITY_2026-08-21.md`) fitted
 global Chebyshev series to the table interpolant against the 1e-8 parity
@@ -47,7 +47,7 @@ bar of the bit-exact tier and returned a no-go on replacement: the target
 has fifty corners, the error frontier stalled five orders short, the fits
 rang and were not monotone. It found a conditional go on a narrower use —
 a degree-12 inverse *seed* feeding one or two Newton polishes against the
-exact evaluators, 1.6–3.4× on the finite-volume inversion — inside the
+exact evaluators in the finite-volume inversion — inside the
 tolerance-gated fast tier, never the default.
 
 The plan of record (`plans/CHEBYSHEV_XSECT_GEOMETRY_PLAN.md`, 2026-08-22)
@@ -155,7 +155,7 @@ bodies called from a serial reference and the Kokkos loops. The port is
 faithful: bit-exact on one thread, within \f$1.5 \times 10^{-8}\f$ ft on
 four. The performance result set the direction aside: on the launch-cheap
 OpenMP backend the parallel path was slower than serial at every size to
-a million nodes (0.06× at 200, 0.81× at \f$10^{6}\f$), because three to
+a million nodes, because three to
 twenty Picard sweeps per step, each with a global reduction and a host
 synchronization, are latency-bound until the element count is enormous;
 a discrete GPU's crossover lies further right, at sizes that do not occur
@@ -297,8 +297,8 @@ discharges, and a Froude-gated blend selected by `MOMENTUM` and
 `FROUDE_BLEND`, preconditioned by Casulli's elliptic free-surface operator
 under hypre BoomerAMG. Phase 1 was implemented as `ArkodeSurfaceSolver`
 and measured on 2026-06-26: correct and conservative, and structurally
-slower than CVODE — 2.7× on the road-culvert case, 4.9× to 31× on a
-synthetic basin, worsening with scale, at twenty times the Newton and
+slower than CVODE on the road-culvert case and on a synthetic basin,
+worsening with scale, at twenty times the Newton and
 fifty-nine times the Krylov work — because in the diffusive wave the only
 stiff term is the one the split made implicit, so the split merely
 exchanged an adaptive-order BDF for a fixed-order DIRK on the same global

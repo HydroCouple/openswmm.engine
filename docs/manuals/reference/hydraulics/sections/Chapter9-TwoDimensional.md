@@ -283,9 +283,9 @@ Courant number of one half on triangles and quadrilaterals, so
 `CFL_NUMBER` is reduced to 0.5 with a notice when set higher, and the
 Courant length is the isoperimetric \f$2A/P\f$ rather than the
 operator-derived \f$L_{char}\f$ of (9-4); the \f$\beta\f$ share of (9-15)
-remains as a backstop rather than the guarantee. Measured on the SWASHES
-strips of §9.10 the closure runs at roughly two to three times the
-wall-clock of the default. Two further switches belong to it:
+remains as a backstop rather than the guarantee. On the SWASHES strips
+of §9.10 the closure takes longer to run than `LOCAL_INERTIAL`. Two
+further switches belong to it:
 `RECONSTRUCTION_ORDER 2` adds coupled MUSCL reconstruction of
 \f$(\eta,h,u,v)\f$: a weighted least-squares fit of the surface (and,
 away from shorelines, the velocity) to the connected wet neighbors, with
@@ -351,8 +351,8 @@ preceded `FULL_SWE`.
 
 | Closure | Prognostic state | Face law | Valid regime | Cost | Status |
 |---|---|---|---|---|---|
-| `LOCAL_INERTIAL` | \f$V\f$ per cell, \f$q\f$ per face | de Almeida and Bates, (9-7)–(9-10) | \f$Fr \lesssim 0.5\f$: ponds, streets, floodplains | 1× | \status{Implemented} |
-| `FULL_SWE` (default) | \f$V\f$, \f$hu\f$, \f$hv\f$ per cell | hydrostatic reconstruction (9-36), rotated HLLC (9-38), bed-slope correction (9-39), implicit friction per cell (9-40) | all Froude numbers: transcritical control, jumps, dam breaks, drawdown over crests | ≈ 2–3× (Courant ≤ ½ on \f$2A/P\f$, (9-41)); CPU marcher and Kokkos plugins | \status{Implemented} |
+| `LOCAL_INERTIAL` | \f$V\f$ per cell, \f$q\f$ per face | de Almeida and Bates, (9-7)–(9-10) | \f$Fr \lesssim 0.5\f$: ponds, streets, floodplains | lowest | \status{Implemented} |
+| `FULL_SWE` (default) | \f$V\f$, \f$hu\f$, \f$hv\f$ per cell | hydrostatic reconstruction (9-36), rotated HLLC (9-38), bed-slope correction (9-39), implicit friction per cell (9-40) | all Froude numbers: transcritical control, jumps, dam breaks, drawdown over crests | higher: smaller step (Courant ≤ ½ on \f$2A/P\f$, (9-41)) and more work per face; CPU marcher and Kokkos plugins | \status{Implemented} |
 | `DIFFUSIVE_WAVE` | \f$V\f$ per cell | Manning quasi-steady balance (9-42) with a slope floor | slow floodplain inundation; steady uniform flow (exact) | \f$\Delta x^{2}\f$-bound steps (9-43), carried by the LTS tiers; CPU marcher and Kokkos plugins | \status{Implemented} |
 | `ADVECTION YES` | as `LOCAL_INERTIAL` | (9-7) plus a staggered upwind convective term (Stelling and Duinmeijer, 2003) | — | — | \status{Retired} |
 
@@ -1363,7 +1363,7 @@ halo rings by a Gauss–Seidel sweep over the faces (at most five passes,
 stopping early when nothing changes). The sweep is kept serial on
 purpose: a Jacobi form reaches a different fixed point inside the ring
 budget, and on the Bellinge 30-minute slice that difference changed the
-`DIFFUSIVE_WAVE` inflow and spill volumes materially for a 4 % saving on
+`DIFFUSIVE_WAVE` inflow and spill volumes materially for a small saving on
 the `FULL_SWE` deck alone. The receiving cells then update at the
 front's own cadence.
 
@@ -3369,31 +3369,29 @@ FULL_SWE, FLAT/VFR storage and a wet Bellinge interval. Those results
 were carried forward after verifying source and evidence hashes, rather
 than counted as newly executed tests.
 
-For accuracy per CPU cost, the reference is the phase-7 reconstruction
-at 128 divisions and the final implementation at 96 divisions, over
-three Thacker periods, one CPU thread and second-order reconstruction.
-The final mesh has 43.75% fewer cells. Both endpoint and time-mean depth
+The reconstruction was also checked at a smaller mesh. The reference is
+the phase-7 reconstruction at 128 divisions, compared with the final
+implementation at 96 divisions, over three Thacker periods with
+second-order reconstruction. The final mesh has 43.75% fewer cells. Both endpoint and time-mean depth
 errors improve in all four cases:
 
-| Bowl / mesh | Reference endpoint depth L1 | Final endpoint depth L1 | Median paired CPU reduction |
-|---|---:|---:|---:|
-| Radial / triangles | 3.88% | 2.97% | 61.1% |
-| Radial / quadrilaterals | 7.29% | 4.90% | 60.1% |
-| Planar / triangles | 7.84% | 6.30% | 59.9% |
-| Planar / quadrilaterals | 10.70% | 9.51% | 60.9% |
+| Bowl / mesh | Reference endpoint depth L1 | Final endpoint depth L1 |
+|---|---:|---:|
+| Radial / triangles | 3.88% | 2.97% |
+| Radial / quadrilaterals | 7.29% | 4.90% |
+| Planar / triangles | 7.84% | 6.30% |
+| Planar / quadrilaterals | 10.70% | 9.51% |
 
 The depth error is the area-weighted absolute depth error divided by the
 area-weighted exact depth. A separate history run computes the arithmetic
 mean of the sampled relative errors. All eight comparison runs keep
 nonnegative depth, with maximum absolute relative volume error
-\f$1.34\times10^{-14}\f$. Three randomized timing pairs after one discarded
-warm-up pair per case provide the CPU ratios; history diagnostics are
-excluded from the timing executable. This is a depth-accuracy comparison,
-not equal velocity error, same-grid speedup or a general convergence order.
+\f$1.34\times10^{-14}\f$. This is a depth-accuracy comparison, not equal
+velocity error or a general convergence order.
 
 ![Figure 9-11](figures/png/hydraulics_ch9_accuracy_cost.png)
 
-*Figure 9-11 Final CPU cost and depth error relative to the earlier reconstruction, at different mesh resolutions. Points are measured pairs; bars are paired medians.*
+*Figure 9-11 Endpoint depth error of the final implementation at 96 divisions and of the earlier reconstruction at 128 divisions.*
 
 The wet Bellinge control uses 25,600 loaded cells, a cold-start ten-minute
 storm interval, VFR storage and second-order FULL_SWE. It advances 2,728
@@ -3584,9 +3582,9 @@ cell count `OPENSWMM_2D_MIN_PARALLEL_CELLS` names, which has no default.
 The `OPENSWMM_2D_BACKEND` environment variable overrides the option when
 set (the same precedence `OPENSWMM_FV_BACKEND` has over `FV_BACKEND`).
 `AUTO` leaves the OpenMP plugin alone because it has measured slower than
-the built-in marcher at every size tried — an order of magnitude on a
-25 000-cell coupled model, and 1.4–1.9× at 80 000, 320 000 and
-1 280 000 cells on synthetic first-order meshes at 8 threads — since the
+the built-in marcher at every size tried — a 25 000-cell coupled model,
+and synthetic first-order meshes of 80 000, 320 000 and 1 280 000 cells
+— since the
 plugin pays a launch cost on every substep while the built-in path is
 already threaded; `BACKEND OMP` still loads it. Whether a discrete GPU pays off is
 likewise problem-dependent (§9.7.3: every routing step is a host↔device

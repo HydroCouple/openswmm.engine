@@ -72,15 +72,15 @@ a node the solver is told not to give storage to.
 
 ![Figure 4-2](figures/png/workflow_ch4_cedar_glen_worst_node_head.png)
 
-*Figure 4-2 Head at the node where the three routings disagree most, with each run's cost*
+*Figure 4-2 Head at the node where the three routings disagree most*
 
-| Deck | Flow-routing continuity error | Run time |
-|---|---|---|
-| `cedar_glen_fv.inp` | 0.000 % | 102 s |
-| `cedar_glen_dw.inp` (slot) | **−8.285 %** | 29 s |
-| `cedar_glen_dw_extran.inp` | −0.026 % | 9 s |
+| Deck | Flow-routing continuity error |
+|---|---|
+| `cedar_glen_fv.inp` | 0.000 % |
+| `cedar_glen_dw.inp` (slot) | **−8.285 %** |
+| `cedar_glen_dw_extran.inp` | −0.026 % |
 
-*Table 4-1 What each routing cost, and what it conserved*
+*Table 4-1 What each routing conserved*
 
 **The grade line runs through the splices.** Figure 4-1 is 260 trunk
 nodes plotted at one instant, and there is no step at any of them. That
@@ -102,8 +102,8 @@ water it was given. The finite-volume run's is 0.000 % and EXTRAN's is
 not the virtual junctions — and the error is large enough that no
 calibration of the deck would rescue it.
 
-**The cost.** 102 seconds against 29 and 9, for a 387-conduit model over
-24 hours. The finite-volume router pays for resolving the pressurisation
+**The cost.** The finite-volume run is the slowest of the three on this
+387-conduit model, and EXTRAN the fastest. The finite-volume router pays for resolving the pressurisation
 front in the pocket reach; local time stepping is what keeps that from
 being far worse, since the trunk's short survey segments would otherwise
 put the whole model on the shortest cell's clock

@@ -175,8 +175,8 @@ Read every node's depth at once
 
             depths = nodes.get_depths_bulk()       # one C call, returns np.ndarray
 
-* The ``*_bulk`` family is **dramatically** faster for read-many
-  patterns (model, post-process, plot).
+* The ``*_bulk`` family is faster for read-many patterns
+  (model, post-process, plot), because each read is one C call.
 
 Run multiple scenarios in parallel
 ----------------------------------

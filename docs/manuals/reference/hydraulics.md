@@ -191,7 +191,7 @@ Figure 9-9 The output cell velocity of the local-inertial and diffusive-wave clo
 
 Figure 9-10 Whole-run statistics of the coupled worked example, read from its results file: (a) the maximum depth (m), (b) the time of the maximum depth and (c) the time of the maximum speed, in hours from the start of the run (minutes below one hour). Simulated: coupled_1d2d/2d_complete_example.inp, six hours.
 
-Figure 9-11 Final CPU cost and depth error relative to the earlier reconstruction, at different mesh resolutions. Points are measured pairs; bars are paired medians.
+Figure 9-11 Endpoint depth error of the final implementation at 96 divisions and of the earlier reconstruction at 128 divisions.
 
 Figure 9-12 How a run chooses the compute backend of the 1D finite-volume solver and of the 2D marcher, and where each falls back to the CPU (rendered diagram)
 

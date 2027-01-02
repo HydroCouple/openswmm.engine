@@ -26,6 +26,9 @@ retroactive.
 
 ## [6.0.0-alpha.4] — 2026-12-31
 
+Run times and speed ratios in this section were measured on individual developers' machines. Expect
+different numbers on other hardware and models.
+
 - **A coupled node's exchange with the 2D surface no longer depends on the 2D substep (#357).**
   The junction exchange law was evaluated after the cells of each 2D substep had moved, so a spill
   read the cell that receives it one substep of outflow low, and a drain read its cell one substep

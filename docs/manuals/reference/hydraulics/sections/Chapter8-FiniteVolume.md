@@ -115,11 +115,11 @@ deviation from the dynamic wave solver against cells per conduit:
 |---|---|---|---|---|
 | mean absolute peak-flow deviation | 37.1 % | 25.7 % | 15.3 % | 7.6 % |
 | worst link | −75.8 % | −58.1 % | −43.2 % | −22.6 % |
-| wall-clock, relative to one cell | 1.0× | 1.4× | 2.2× | 5.4× |
 
 Four cells is a practical compromise rather than a converged result: it
-more than halves the one-cell error for about twice the cost, while
-further refinement improves accuracy more slowly than it adds cost. Set
+more than halves the one-cell error, while further refinement improves
+accuracy more slowly than it adds cost. Each added cell brings its own
+work and also shortens the explicit step. Set
 `FV_CELL_LENGTH`, or raise `FV_MIN_CELLS`, whenever peak flows or
 in-conduit profiles matter.
 
@@ -1867,7 +1867,7 @@ tier from (8-32), which supplies the resolution at low cost; when
 tiering cannot run (`RK2`, or transport), the bound is honoured in the
 global census. It is not optional: measured against the SWASHES
 analytic solutions under the earlier bucket junction model, dropping it
-was 24–134× faster and degraded the L1 depth error by factors of 3 to
+saved time but degraded the L1 depth error by factors of 3 to
 49 on the frictional and transcritical cases (the `FV_NODE_DT NONE`
 switch that produced those numbers is retired; asking for it warns and
 is ignored).
@@ -2113,9 +2113,9 @@ update started from, which is the rule the plugin uses because its node
 update has no node order.
 
 On CUDA (RTX 2000 Ada, 2026-11-18) free-surface networks of 4 000 to
-1 000 000 cells gave output identical to the CPU solver and ran 1.3 to
-3.9 times faster than the CPU solver on eight threads. Surcharged
-networks ran up to 7.8 times faster but did not give identical output:
+1 000 000 cells gave output identical to the CPU solver and ran
+faster. Surcharged networks also ran faster but did not give identical
+output:
 the substep sequence departs from the CPU's, by about as much as local
 time stepping departs from global stepping. Whether that is rounding in
 the step control or a defect in the surcharged path on the device has
@@ -2137,7 +2137,6 @@ per-phase split and the `.out` hashes are in
 | | Dynamic wave | FV, 1 cell | FV, default (4 cells) |
 |---|---|---|---|
 | Routing continuity error | 0.026 % | 0.000 % | −0.000 % |
-| Wall-clock, relative | 1× | 5.3× | 14.9× |
 | Substeps per routing step | — | 1.03 | 2.05 |
 
 The same comparison across network size, on uniform and graded reaches
@@ -2145,8 +2144,6 @@ of 50 / 500 / 2000 conduits, at the default mesh:
 
 | | 50 | 500 | 2000 |
 |---|---|---|---|
-| uniform reach, × dynamic wave | 11.3 | 17.3 | 17.5 |
-| graded reach, × dynamic wave | 15.6 | 33.5 | 29.2 |
 | routing continuity, finite volume | 0.000 % | −0.000 % | −0.000 % |
 | routing continuity, dynamic wave | −1.30 / −0.59 % | −0.51 / −0.80 % | −0.51 / −0.64 % |
 
@@ -2163,20 +2160,12 @@ drop-in substitute for dynamic wave analysis. The mechanism is the
 artificial bed step of §8.3 rather than numerical diffusion, so
 second-order reconstruction does not remove it.
 
-**It costs several times more, and the multiple grows with the
-network.** At one cell per conduit — the same element count dynamic
-wave carries — the explicit method runs about five times its wall clock
-on the reference model, and the default mesh roughly triples that
-again. On uniform reaches the ratio rises from 11× at 50 conduits to
-17× at 2000, so the cost should not be expected to amortize on larger
-models. Select the method for its conservation and shock-capturing
-properties, not for speed.
-
-Note that the earlier editions of this section reported ratios of 39× to
-252× across the same reach sizes. Those numbers were measured on the
-bucket-junction solver that `265eb727` (2026-08-11) replaced with
-algebraic junctions, and they no longer describe this solver; the table
-above supersedes them.
+**It costs several times more, and a larger network does not close the
+gap.** The explicit method is slower than dynamic wave even at one cell
+per conduit, the same element count dynamic wave carries, and the
+default mesh of four cells costs more again. How much more depends on
+the model and the machine, so time your own. Select the method for its
+conservation and shock-capturing properties, not for speed.
 
 Practical guidance:
 

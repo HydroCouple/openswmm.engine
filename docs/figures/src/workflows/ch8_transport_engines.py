@@ -86,34 +86,20 @@ def _draw_engines(style, runs):
 
 def _draw_dx(style, runs):
     import matplotlib.pyplot as plt
-    fig, (a0, a1) = plt.subplots(1, 2, figsize=(9.2, 3.8), gridspec_kw=dict(width_ratios=[1.45, 1.0]))
+    fig, ax = plt.subplots(figsize=(7.2, 3.8))
     fig.patch.set_facecolor(style.SURFACE)
-    style.style_ax(a0)
-    style.style_ax(a1)
-    times, secs = [], []
-    for (dx, colour), (t, c, s) in zip(DXS, runs):
+    style.style_ax(ax)
+    for (dx, colour), (t, c, _) in zip(DXS, runs):
         per = -(-100 // dx)          # the deck is five 100 m conduits
-        a0.plot(t, c, color=style.COLORS[colour], lw=1.8,
+        ax.plot(t, c, color=style.COLORS[colour], lw=1.8,
                 label=f"TARGET_DX {dx} m  ({per} cells per conduit, {5 * per} in all)")
-        times.append(_travel(t, c))
-        secs.append(s)
-    a0.axhline(10.0, color=style.MUTED, lw=0.9, ls=(0, (4, 2)))
-    a0.set_xlim(2, 12)
-    a0.set_ylim(0, 11.4)
-    a0.set_xlabel("time  (minutes)")
-    a0.set_ylabel("tracer at J5  (mg/L)")
-    a0.legend(fontsize=7.4, frameon=False, loc="lower right")
-    a0.set_title("(a) The same front at three cell sizes", fontsize=9, loc="left")
-    x = np.arange(len(DXS))
-    a1.bar(x, secs, 0.5, color=[style.COLORS[c] for _, c in DXS])
-    for i, s in enumerate(secs):
-        a1.text(i, s + max(secs) * 0.03, f"{s:.2f} s", ha="center", fontsize=7.6, color=style.INK)
-    a1.set_xticks(x)
-    a1.set_xticklabels([f"{dx} m" for dx, _ in DXS], fontsize=8)
-    a1.set_ylim(0, max(secs) * 1.25)
-    a1.set_xlabel("TARGET_DX")
-    a1.set_ylabel("run time  (s)")
-    a1.set_title("(b) What the refinement costs", fontsize=9, loc="left")
+    ax.axhline(10.0, color=style.MUTED, lw=0.9, ls=(0, (4, 2)))
+    ax.set_xlim(2, 12)
+    ax.set_ylim(0, 11.4)
+    ax.set_xlabel("time  (minutes)")
+    ax.set_ylabel("tracer at J5  (mg/L)")
+    ax.legend(fontsize=7.4, frameon=False, loc="lower right")
+    ax.set_title("The same front at three cell sizes", fontsize=9, loc="left")
     fig.tight_layout()
     return fig
 
