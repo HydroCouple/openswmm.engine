@@ -220,9 +220,8 @@ infinite rate, rises less still (3.5, 6.7 and 5.9 mm) and settles later, so a
 faster rate moves the closed form away from the column in both peak and timing,
 and a slower one raises the peak only by slowing the settling. The fringe's
 yield is a property of the profile, which only a resolved column carries. Where
-a rising table's peak or timing matters, set `CLOSURE SIGMA` on those cells; on
-the 19 602-cell aquifer bench deck at one thread `SIGMA` ran in 49.8 s against
-13.9 s for `CLOSED_FORM`. Lowering the AUTO cut at \f$\alpha L = 5\f$ (§9.4.1)
+a rising table's peak or timing matters, set `CLOSURE SIGMA` on those cells;
+the resolved column costs several times more than `CLOSED_FORM`. Lowering the AUTO cut at \f$\alpha L = 5\f$ (§9.4.1)
 would move every cell near the cut to `SIGMA` at that cost, and a closed form
 with a second, fringe store beside the bulk store would need a new state
 variable, a checkpoint layout change and its own derivation; neither is built.

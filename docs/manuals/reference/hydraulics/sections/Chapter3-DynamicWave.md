@@ -1099,7 +1099,7 @@ for `BASIC` and 0.141 % for ordinary junctions. The keyword is still
 accepted, issues a warning, and is treated as `BASIC`. Models that need
 genuine momentum transport through a subdivided reach should use the
 finite-volume solver, which on the same benchmark is roughly 60× more
-accurate and 2.6× faster.
+accurate.
 
 Pairs in a sag or peak orientation (both conduits pointing into,
 or out of, the node) receive the zero-storage continuity treatment but

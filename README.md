@@ -62,9 +62,9 @@ bin/openswmm --help
 
 `--help` also lists the scenario, diff and patch commands for GeoPackage projects.
 
-## GPU and OpenMP acceleration
+## GPU and OpenMP backends
 
-These speed up the 2D surface solver. `BACKEND` in `[2D_OPTIONS]` selects one; the default, `AUTO`, picks from what is installed. A backend that is not in your package can be built from source.
+A GPU backend can speed up the 2D surface solver on larger models. The OpenMP backend has measured slower than the built-in CPU solver, which already uses the model's `THREADS`. `BACKEND` in `[2D_OPTIONS]` selects one; the default, `AUTO`, picks from what is installed. A backend that is not in your package can be built from source.
 
 | Backend | Included in |
 |---|---|

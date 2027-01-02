@@ -70,12 +70,12 @@ than ignoring them silently when the deck runs under `FV`.
 
 *Figure 2-2 Velocity at the transducer and surge-tank level, measured and under the same three choices*
 
-| | Front arrival at 9.9 m | Surge-tank first peak | Routing continuity error | Run time |
-|---|---|---|---|---|
-| Measured | 6.26 s | 0.403 m at 14.8 s | — | — |
-| `FV`, static slot | 5.80 s | 0.427 m at 13.8 s | −0.000 % | 17.3 s |
-| `DYNWAVE`, slot | 8.75 s | 0.389 m at 19.6 s | 1.147 % | 0.1 s |
-| `DYNWAVE`, EXTRAN | 10.90 s | 0.267 m at 19.5 s | 5.655 % | 0.2 s |
+| | Front arrival at 9.9 m | Surge-tank first peak | Routing continuity error |
+|---|---|---|---|
+| Measured | 6.26 s | 0.403 m at 14.8 s | — |
+| `FV`, static slot | 5.80 s | 0.427 m at 13.8 s | −0.000 % |
+| `DYNWAVE`, slot | 8.75 s | 0.389 m at 19.6 s | 1.147 % |
+| `DYNWAVE`, EXTRAN | 10.90 s | 0.267 m at 19.5 s | 5.655 % |
 
 *Table 2-1 What each formulation reproduces, against the laboratory measurement*
 
@@ -103,11 +103,11 @@ same run's flow-routing continuity error is 5.655 %, against −0.000 % for
 the finite-volume run. Outside the plotted window it reaches 15.1 m of head
 at the transducer, forty times the physical value.
 
-**What it costs.** Seventeen seconds against a fifth of a second, on a deck
-of three conduits. The finite-volume router's step is bounded by the
-Courant condition on the shortest cell, and this deck is 400 cells of
-36 mm; the ratio is the price of resolving the front. For a network model
-the ratio is smaller — cells are metres, not centimetres, and local time
+**What it costs.** The finite-volume run takes much longer than either
+dynamic wave run. Its step is bounded by the Courant condition on the
+shortest cell, and this deck of three conduits is 400 cells of 36 mm; the
+extra time is the price of resolving the front. For a network model
+the gap is smaller — cells are metres, not centimetres, and local time
 stepping (@ref hydraulics_ref_ch8_finite_volume "Hydraulics 8, §8.5.6")
 keeps the quiet parts of the network off the fine clock.
 
