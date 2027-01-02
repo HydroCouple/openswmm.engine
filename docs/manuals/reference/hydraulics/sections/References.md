@@ -24,6 +24,11 @@ Philadelphia, 1998.
 Atkinson, K.E., *An Introduction to Numerical Analysis* (2nd ed.), John
 Wiley & Sons, New York 1989.
 
+Bates, P.D., Horritt, M.S. and Fewtrell, T.J., "A simple inertial
+formulation of the shallow water equations for efficient two-dimensional
+flood inundation modelling", *Journal of Hydrology*, Vol. 387, No. 1-2,
+2010, pp. 33-45.
+
 Bhave, P.R., *Analysis of Flow in Water Distribution Networks*,
 Technomic Publishing, Lancaster, PA, 1991.
 
@@ -37,6 +42,11 @@ Brunner,G.W., "Combined 1D and 2D Modeling with HEC-RAS". U.S. Army
 Corps of Engineers Hydrologic Engineering Center, October, 2014.
 
 <http://www.hec.usace.army.mil/misc/files/ras/Combined_1D_and_2D_Modeling_with_HEC-RAS.pdf>
+
+Bruwier, M., Archambeau, P., Erpicum, S., Pirotton, M. and Dewals, B.,
+"Shallow-water models with anisotropic porosity and merging for flood
+modelling on Cartesian grids", *Journal of Hydrology*, Vol. 554, 2017,
+pp. 693-709.
 
 Bureau of Reclamation, *Water Measurement Manual*, U.S. Department of
 the Interior, Washington, DC, 2001.
@@ -58,6 +68,11 @@ differences", *La Houille Blanche*, Number 1, 1964.
 
 Davis, C.V., *Handbook of Applied Hydraulics*, Second Edition,
 McGraw-Hill, New York, 1952.
+
+de Almeida, G.A.M., Bates, P., Freer, J.E. and Souvignet, M., "Improving
+the stability of a simple formulation of the shallow water equations for
+2-D flood modeling", *Water Resources Research*, Vol. 48, W05528, 2012,
+doi:10.1029/2011WR011570.
 
 de Almeida, G.A.M. and Bates, P., "Applicability of the local inertial
 approximation of the shallow water equations to flood modeling", *Water
@@ -193,8 +208,16 @@ Management Model, Version 4, User\'s Manual: Extran Addendum",
 EPA/600/3-88/001b (NTIS PB88-236658/AS), Environmental Protection
 Agency, Athens, GA, 1992.
 
+Sanders, B.F., Schubert, J.E. and Gallegos, H.A., "Integral formulation
+of shallow-water equations with anisotropic porosity for urban flood
+modeling", *Journal of Hydrology*, Vol. 362, No. 1-2, 2008, pp. 19-38.
+
 Sanks, R.L. et al., *Pumping Station Design*, Second Edition,
 Butterworth, London, UK, 1998.
+
+Sharior, S., Hodges, B.R. and Vasconcelos, J.G., "Generalized, Dynamic,
+and Transient-Storage Form of the Preissmann Slot", *Journal of Hydraulic
+Engineering*, Vol. 149, No. 11, 04023046, 2023.
 
 Shubinski, R.P., McCarty, J.C., and Lindorf, M.R., \"Computer Simulation
 of Estuarial Networks\", *Journal of the Hydraulics Division, ASCE*,
@@ -229,8 +252,17 @@ U.S. Environmental Protection Agency (US EPA), "SWMM 5 User's Manual",
 EPA/600/R-05/040, National Risk Management Research Laboratory, Office
 of Research and Development, Cincinnati, OH, 2010.
 
+Vasconcelos, J.G., Wright, S.J. and Roe, P.L., "Improved simulation of
+flow regime transition in sewers: Two-component pressure approach",
+*Journal of Hydraulic Engineering*, Vol. 132, No. 6, 2006, pp. 553-562.
+
 Villemonte, J.R., "Submerged-weir Discharge Studies", *Engineering News
 Record*, p. 866, Dec 25, 1947.
+
+Xia, X., Liang, Q., Ming, X. and Hou, J., "An efficient and stable
+hydrodynamic model with novel source term discretization schemes for
+overland flow and flood simulations", *Water Resources Research*, Vol. 53,
+2017, pp. 3730-3759, doi:10.1002/2016WR020055.
 
 Yen, B.C., "Hydraulics of Sewer Systems", Chapter 6 in *Stormwater
 Collection Systems Design Handbook*, L.W. Mays editor, McGraw-Hill, NY,

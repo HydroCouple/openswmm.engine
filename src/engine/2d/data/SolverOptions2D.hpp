@@ -540,7 +540,7 @@ struct SolverOptions2D {
     // integrator since the D2 CVODE/ARKODE retirement) options. Defaults per
     // the 2026-07-29 reimplementation plan.
     // -----------------------------------------------------------------------
-    /// Face-update θ weighting (de Almeida & Bates 2013): 1 = pure Bates 2010
+    /// Face-update θ weighting (de Almeida, Bates, Freer & Souvignet 2012): 1 = pure Bates 2010
     /// (no numerical diffusion), <1 blends the Perot-reconstructed neighbour
     /// discharge to damp thin-film checkerboarding on steep faces.
     double theta = 0.8; ///< [2D_OPTIONS] THETA, (0, 1]

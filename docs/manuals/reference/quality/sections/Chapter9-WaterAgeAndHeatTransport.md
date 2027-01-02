@@ -271,7 +271,9 @@ than inverting the sign into negative insolation.
 \f[J_{br} = \varepsilon_w\,\sigma\,T_w^4\f]
 
 **Atmospheric longwave absorbed.** Clear-sky atmospheric emissivity uses the
-Brunt (1932) form, with vapour pressure in pascals:
+Brunt (1932) form with the coefficients QUAL2K uses (Chapra et al., 2008):
+their \f$0.031\sqrt{e_a}\f$ with \f$e_a\f$ in mmHg is \f$0.0027\sqrt{e_a}\f$
+with \f$e_a\f$ in pascals, written here with \f$e_a\f$ in kilopascals:
 
 \f[\varepsilon_a = A_a + 0.0027\,\sqrt{1000\,e_a}\f]
 
@@ -347,8 +349,9 @@ corrections are different functions:
 
 \f[J_{in} \leftarrow J_{in}\,\max\!\left(0,\ 1 - k\,C^{\,n}\right)\f]
 
-**Longwave**, following Bolz — cloud raises the effective atmospheric
-emissivity:
+**Longwave** — cloud raises the effective atmospheric emissivity by the
+quadratic factor of Bolz (1949), with the coefficient QUAL2K takes from
+TVA (1972) (Chapra et al., 2008):
 
 \f[\varepsilon_a \leftarrow \varepsilon_a\,(1 + k_{lw}\,C^2)\f]
 
@@ -452,6 +455,15 @@ the depth to the deep-ground boundary. The grouping \f$\alpha\rho c\f$ has
 units of W/m/K and is an effective thermal conductivity; it is written this
 way rather than as a conductivity \f$k\f$ because the diffusivity is the
 parameter the deck supplies.
+
+The conduction path is the full bed thickness \f$Y_{bed}\f$, the convention
+of `HTSComponent`. QUAL2K (Chapra et al., 2008) writes the same flux over
+half the thickness, the distance from the interface to the middle of the
+sediment layer, so for the same \f$\alpha_{sed}\f$, \f$\rho_s c_s\f$ and
+\f$Y_{bed}\f$ its conductance is twice \f$G_{cond}\f$. The convention is
+kept because the diffusivity, not the conductance, is the parameter the
+deck exposes; a bed diffusivity calibrated under QUAL2K's convention is
+doubled (or \f$Y_{bed}\f$ halved) to reproduce the same exchange here.
 
 Conduction and hyporheic advection both move heat between the same two
 bodies and are therefore summed into a single water–bed conductance,
@@ -633,7 +645,7 @@ is harmless and warned about: the coordinates are read by nothing.
 | `FRACTION` | \f$C\f$ | 0.0 | Cloud fraction in \f$[0,1]\f$, or `TIMESERIES name`; the series path clamps at run time, the constant is refused outside the range |
 | `SW_ATTEN_K` | \f$k\f$ | 0.75 | Kasten–Czeplak shortwave attenuation coefficient |
 | `SW_ATTEN_N` | \f$n\f$ | 3.4 | Kasten–Czeplak exponent |
-| `LW_CLOUD_K` | \f$k_{lw}\f$ | 0.17 | Bolz longwave cloud coefficient |
+| `LW_CLOUD_K` | \f$k_{lw}\f$ | 0.17 | Longwave cloud coefficient of the Bolz (1949) factor; the value is TVA's (1972), as in QUAL2K |
 
 Coefficients without a `FRACTION` row leave the cloud fraction at zero, where
 both corrections are the identity; the engine says so. A `[CLOUD_COVER]`

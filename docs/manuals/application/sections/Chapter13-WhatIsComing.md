@@ -70,7 +70,7 @@ model whatever the flow is doing.
 finite-volume solver has the option surface and no kernel; Metal is
 designed and not built. A backend a build does not carry is refused at open,
 so a deck naming one fails loudly rather than running on the CPU and
-reporting a speed-up that never happened.
+reporting an acceleration that never happened.
 
 ## 13.5 Reading this chapter against the engine
 

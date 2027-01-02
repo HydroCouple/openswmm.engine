@@ -26,7 +26,8 @@
  *   is within 1 ulp of the exact value (about 0.52 ulp in practice), the C99 Annex F special
  *   cases hold, and subnormal results are rounded once. The algorithms follow the table-driven
  *   designs of Szabolcs Nagy's ARM optimized-routines (also musl's libm), re-derived here with
- *   Taylor polynomials of higher degree in place of fitted coefficients.
+ *   Taylor polynomials of higher degree in place of fitted coefficients: the design is followed,
+ *   no code, coefficient or table value is copied (the tables come from the script above).
  *
  *   The 2D subsurface (soil laws, the sigma column, the closed-form column, the layer
  *   transport's decay) calls these. The 1D hydrology and hydraulics keep the system libm:

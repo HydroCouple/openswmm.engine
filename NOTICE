@@ -39,15 +39,28 @@ libraries that are licensed separately by their respective copyright holders.
 Dependencies are declared in vcpkg.json. Each such component remains subject to
 its own license terms, which accompany the component in its own distribution.
 
-The HydroCouple components (lib/hydrocouple/components in the engine archives, and the
-HydroCouple component archives) and an engine library built with them have code from the
-following two header-only libraries compiled in. Both are under the MIT License:
+The following components are compiled into the engine, or into the HydroCouple components
+(lib/hydrocouple/components in the engine archives, and the HydroCouple component archives)
+and an engine library built with them. Each is under the MIT License, reproduced once below
+after the list:
 
-  HydroCouple interfaces (https://github.com/HydroCouple/HydroCouple)
+  HydroCouple interfaces (https://github.com/HydroCouple/HydroCouple), header-only; in the
+  HydroCouple components and an engine library built with them
   Copyright (c) 2025 HydroCouple
 
-  JSON for Modern C++ (https://github.com/nlohmann/json)
+  JSON for Modern C++ (https://github.com/nlohmann/json), header-only; in the HydroCouple
+  components and an engine library built with them
   Copyright (c) 2013-2025 Niels Lohmann
+
+  Utah Energy Balance (UEB) snow model (https://github.com/dtarb/UEBFortran), translated to
+  C++ in src/engine/hydrology/surface/UebReference.cpp from snowdgt.f (1997) and
+  snowdgtv22.f (UEB 2.2, 2005); in the engine
+  Copyright (c) David Tarboton, Utah State University
+
+  musl libc (https://musl.libc.org): the cbrt, hypot, sin and cos algorithms of
+  src/engine/math/PortableMathKernels.hpp, adapted from src/math/cbrt.c, hypot.c, sin.c,
+  cos.c, __sin.c, __cos.c and __rem_pio2.c; in the engine
+  Copyright (c) 2005-2020 Rich Felker, et al.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -66,3 +79,13 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+The musl files named above of FreeBSD msun and Sun fdlibm origin (all but hypot.c)
+carry the following notice, which is preserved (k_sin.c, k_cos.c and e_rem_pio2.c
+read "SunSoft" for "SunPro"):
+
+  Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+  Developed at SunPro, a Sun Microsystems, Inc. business.
+  Permission to use, copy, modify, and distribute this
+  software is freely granted, provided that this notice
+  is preserved.

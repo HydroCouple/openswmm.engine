@@ -105,11 +105,20 @@ Atmo­spheric Precipitation," Proceedings Symposium on Atmospheric
 Contribution to the Chemistry of Lake Waters, International Association
 Great Lakes Research, September 1975, pp. 166-186.
 
+Boris, J.P. and Book, D.L., "Flux-Corrected Transport. I. SHASTA, a
+Fluid Transport Algorithm That Works", *Journal of Computational
+Physics*, Vol. 11, No. 1, 1973, pp. 38-69.
+
 Brunt, D., "Notes on Radiation in the Atmosphere", *Quarterly Journal of
 the Royal Meteorological Society*, Vol. 58, No. 247, pp. 389-420, 1932.
 
 Burton, G.A. and Pitt, R.E., *Stormwater Effects Handbook*. Lewis
 Publishers, CRC Press, Boca Raton, FL, 2002.
+
+Chapra, S.C., Pelletier, G.J. and Tao, H., *QUAL2K: A Modeling Framework
+for Simulating River and Stream Water Quality, Version 2.11:
+Documentation and Users Manual*, Civil and Environmental Engineering
+Department, Tufts University, Medford, MA, 2008.
 
 Center for Watershed Protection (CWP), *Impacts of Impervious Cover on
 Aquatic Systems*, Watershed Protection Research Monograph No.1, Center
@@ -511,6 +520,10 @@ Vol. 219, No. 1137, pp. 186-203, 1953.
 Tchobanoglous, G. and Burton, F., *Wastewater Engineering, Treatment,
 Disposal, Reuse*, Third Edition, Metcalf & Eddy, Inc., Boston, MA, 1991.
 
+Tennessee Valley Authority (TVA), "Heat and Mass Transfer Between a
+Water Surface and the Atmosphere," Water Resources Research Lab, Report
+No. 14, Engineering Laboratory, Norris, TN, April 1972.
+
 Tetra Tech, Inc., "Stormwater Best Management Practices (BMP)
 Performance Analysis", Report prepared for U.S. Environmental Protection
 Agency -- Region 1, Fairfax, VA, March, 2010.
@@ -587,3 +600,7 @@ Urban Water Systems - Monograph 14*, W. James (editor), CHI, Guelph, ON,
 Canada, 2006.
 
 
+
+Zalesak, S.T., "Fully Multidimensional Flux-Corrected Transport
+Algorithms for Fluids", *Journal of Computational Physics*, Vol. 31,
+No. 3, 1979, pp. 335-362.

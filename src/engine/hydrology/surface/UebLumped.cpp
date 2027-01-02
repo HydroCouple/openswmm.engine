@@ -40,7 +40,8 @@ double representedEnergy(const LumpedState& s) {
  * No physical forcing, conservation diagnostic or external clock change; caller
  * records resulting represented-energy change separately as geometry energy. */
 void remap(State& point, double water, const Parameters& p) {
-    // SnowLSub.f (USU UEB 2.2, 26 July 2005) preserves bulk temperature
+    // SnowLSub.f (USU UEB 2.2, 26 July 2005; Tarboton, MIT License, notice in
+    // UebReference.cpp) preserves bulk temperature
     // below freezing and liquid fraction at zero degrees while Wsc changes.
     const double old_water = point.water;
     if (point.energy <= 0) {

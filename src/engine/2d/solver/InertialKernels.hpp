@@ -19,8 +19,9 @@
  * @brief     Single-source flat kernels for the explicit local-inertial marcher.
  *
  * @details The numerical core of ExplicitInertialSolver (2026-07-29 2D
- *          reimplementation plan): the de Almeida & Bates (2013) local-inertial
- *          face update on unstructured unique faces, the FLAT/VFR volume→η
+ *          reimplementation plan): the θ-weighted local-inertial face update of
+ *          de Almeida, Bates, Freer and Souvignet (2012) on unstructured unique
+ *          faces, the FLAT/VFR volume→η
  *          closure, the Froude clamp, and the CFL step bound. Everything here
  *          is a plain inline function over scalars/raw pointers — no owning
  *          containers, no allocation, no exceptions — so the same bodies can be

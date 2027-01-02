@@ -234,39 +234,35 @@ The final cumulative comparison uses the corrected implementation before
 CPU phase 1 as its reference, with both solvers compiled against the same
 supporting engine build. Each authored model has 32,768 triangular cells,
 four threads, four local-time tiers, local-inertial momentum, one minute
-of rain/infiltration, a drain/pipe connection and HDF5 output. CPU time
-includes initialization and output. Three randomized measured pairs
-follow one discarded warm-up pair. States, ledgers, normalized reports
-and all HDF5 contents match exactly in every pair.
+of rain/infiltration, a drain/pipe connection and HDF5 output. States,
+ledgers, normalized reports and all HDF5 contents match exactly in every
+paired run.
 
-| Transported species | Median paired CPU reduction | Paired reduction range |
-|---|---:|---:|
-| 0 | -1.9% | -2.3% to 6.9% |
-| 8 | 40.9% | 38.2% to 41.6% |
-| 32 | 52.5% | 52.0% to 59.4% |
-
-Positive reduction means less CPU time. The water-only control has no
-consistent benefit. Larger water-only cases in earlier scaling runs also
-showed small CPU regressions. Do not interpret the species savings as a
-universal 2D speedup or add percentages from different phases.
+The saving is in species transport: with 32 transported species the
+reworked solver takes substantially less processor time than the
+reference, with eight species less is saved, and the water-only control
+shows no consistent benefit (larger water-only cases in earlier scaling
+runs showed small regressions). Do not read the species saving as a
+universal 2D saving.
 
 The revised second-order reconstruction has a separate benefit: lower
 cost at better analytical depth accuracy. The three-period Thacker
 comparison in @ref hydraulics_ref_ch9_two_dimensional §9.10.1 uses a
 96-division final mesh against the earlier reconstruction at 128
-divisions and measures about 60% less CPU time. Those are different
-resolutions and a different reference from the cumulative species test.
-Phase 10 separately preserved numerical results while reducing CPU time
-by about 11–15% in component cases and 12–19% in authored wet coupled
-cases. Five further hotspot prototypes in phase 11 were rejected because
-their gains were small or inconsistent; they are not in production.
+divisions: fewer cells, less processor time and smaller depth errors in
+all four cases. Those are different resolutions and a different
+reference from the cumulative species test. Phase 10 separately
+preserved numerical results while reducing processor time in component
+and authored coupled cases. Five further hotspot prototypes in phase 11
+were rejected because their gains were small or inconsistent; they are
+not in production.
 
-These measurements were made on an Apple ARM64 Mac with ten logical
-CPUs. The final run's one-minute load average ranged from 7.4 to 13.5.
-Review workloads were serialized, but unrelated system work remained.
-CPU time includes worker execution and OpenMP spinning; it is not an
-instruction count. Wall time and optimal thread count can differ on an
-idle host or another architecture. No claim is made for GPU speed.
+The measurements behind these statements were made on one Apple ARM64
+Mac with ten logical CPUs under unrelated system load. They are
+indicative of that machine and date rather than committed benchmarks,
+so this manual reports no figures; wall time and the optimal thread
+count can differ on an idle host or another architecture. No claim is
+made for GPU speed.
 
 ## 7.6 Verification and reproduction strategy
 

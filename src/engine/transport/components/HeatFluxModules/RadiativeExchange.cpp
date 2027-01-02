@@ -101,7 +101,8 @@ double backLongwave(double t_water_c, double emiss_water) noexcept {
  * @brief Compute Brunt atmospheric emissivity with optional held cloud enhancement.
  * @param[in] e_a_kpa Air vapor pressure kPa, negative floored0 before sqrt and converted to Pa.
  * @param[in] atm_emiss_coeff Dimensionless clear-sky intercept.
- * @param[in] cloud_factor Dimensionless Bolz cloud multiplier, normally>=1; exactly1 bypasses
+ * @param[in] cloud_factor Dimensionless quadratic cloud multiplier 1 + k_lw C² (Bolz's form, TVA
+ * coefficient via QUAL2K), normally>=1; exactly1 bypasses
  * multiply.
  * @return (coefficient+.0027*sqrt(max(0,e_a)*1000))*cloud_factor, dimensionless, not clamped
  * to[0,1].

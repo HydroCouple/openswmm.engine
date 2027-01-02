@@ -80,6 +80,10 @@ Brater, E.F., "Steps Toward a Better Understanding of Urban Runoff
 Processes", *Water Resources Research*, Vol. 4, No. 2, April, 1968, pp.
 335-347.
 
+Bristow, K.L. and G.S. Campbell, "On the Relationship between Incoming
+Solar Radiation and Daily Maximum and Minimum Temperature",
+*Agricultural and Forest Meteorology*, Vol. 31, 1984, pp. 159-166.
+
 Brooks, R.H., and A.T. Corey, "Hydraulic properties of porous media",
 Hydrology Paper No. 3, Colorado State Univ., Ft. Collins, CO, 1964.
 
@@ -160,6 +164,11 @@ Criteria Manual, Chapter 5 -- Runoff", Urban Drainage and Flood Control
 District, Denver, CO.
 
 (http://www.udfcd.org/downloads/down_critmanual_volI.htm).
+
+Dickinson, R.E., A. Henderson-Sellers and P.J. Kennedy,
+*Biosphere-Atmosphere Transfer Scheme (BATS) Version 1e as Coupled to
+the NCAR Community Climate Model*, NCAR Technical Note NCAR/TN-387+STR,
+National Center for Atmospheric Research, Boulder, CO, 1993.
 
 DiGiano, F.A., D.D. Adrian, and P.A. Mangarella, Eds., "Short Course
 Proceddings -- Applications of Stormwater Management Models, 1976",
@@ -423,6 +432,15 @@ Model," *Journal of Hydrology*, Vol. 201, 1997, pp. 272-288.
 List, R.J., ed., *Smithsonian Meteorological Tables*, Smithsonian
 Institution, Washington, DC, Sixth Revised Edition, 1966.
 
+Luce, C.H. and D.G. Tarboton, "The Application of Depletion Curves for
+Parameterization of Subgrid Variability of Snow", *Hydrological
+Processes*, Vol. 18, No. 8, 2004, pp. 1409-1422.
+
+Luce, C.H. and D.G. Tarboton, "Evaluation of Alternative Formulae for
+Calculation of Surface Temperature in Snowmelt Models Using Frequency
+Analysis of Temperature Observations", *Hydrology and Earth System
+Sciences*, Vol. 14, 2010, pp. 535-543.
+
 Lundin, L.-C., "Hydraulic Properties in an Operational Model of Frozen
 Soil", *Journal of Hydrology*, Vol. 118, 1990.
 
@@ -565,6 +583,10 @@ Management Model Study Â­ Volume III, User's Manual," Research Report No.
 62, Canada-Ontario Research Program, Environmental Protection Service,
 Environment CanÂ­ada, Ottawa, Ontario, 1977.
 
+Qu, Y. and C.J. Duffy, "A Semidiscrete Finite Volume Formulation for
+Multiprocess Watershed Simulation", *Water Resources Research*, Vol. 43,
+W08419, 2007, doi:10.1029/2006WR005752.
+
 Rawls, W.J., P. Yates and L. Asmussen, *Calibration of Selected
 Infiltration Equations for the Georgia Coastal Plain*, Report ARS-S-113,
 U.S. Department of Agriculture, Agricultural Research Service,
@@ -661,6 +683,17 @@ Surkan, A.J., "Simulation of Storm Velocity Effects of Flow from
 Distributed Channel Networks," *Water Resources Research*, Vol. 10, No.
 6, December 1974, pp. 1149-1160.
 
+Tarboton, D.G., T.G. Chowdhury and T.H. Jackson, "A Spatially
+Distributed Energy Balance Snowmelt Model", in *Biogeochemistry of
+Seasonally Snow-Covered Catchments*, K.A. Tonnessen, M.W. Williams and
+M. Tranter, eds., IAHS Publication No. 228, IAHS Press, Wallingford,
+UK, 1995, pp. 141-155.
+
+Tarboton, D.G. and C.H. Luce, *Utah Energy Balance Snow Accumulation
+and Melt Model (UEB): Computer Model Technical Description and Users
+Guide*, Utah Water Research Laboratory, Utah State University, and USDA
+Forest Service Intermountain Research Station, Logan, UT, 1996.
+
 Tholin, A.L. and Keifer, C.J., "Hydrology of Urban Runoff," with
 discussions, *Transactions* *ASCE*, Paper No. 3061, Vol. 125, 1960, pp.
 1308-1355.
@@ -743,6 +776,10 @@ York, 2001.
 Yen, B.C. and Chow, V.T., "A Study of Surface Runoff Due to Moving
 RainÂ­storms," Hydraulic Engineering Series Report No. 17, Dept. of Civil
 EngineerÂ­ing, University of Illinois, Urbana, June 1968.
+
+You, J., *Snow Hydrology: The Parameterization of Subgrid Processes
+within a Physically Based Snow Energy and Mass Balance Model*, Ph.D.
+dissertation, Utah State University, Logan, UT, 2004.
 
 Zhang, T., "Influence of the Seasonal Snow Cover on the Ground Thermal
 Regime: An Overview", *Reviews of Geophysics*, Vol. 43, 2005,

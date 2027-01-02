@@ -540,7 +540,7 @@ Computed shortwave uses the Bristow–Campbell parameters in [UEB_OPTIONS]. Forc
 ### Section: [UEB_OPTIONS] {#engine_manual_sect_UEB_OPTIONS}
 
 Purpose:
-Sets shared Utah Energy Balance snow parameters and computed-radiation coefficients. These rows do not by themselves select UEB; use SNOWMELT_MODEL in [TEMPERATURE] or a per-pack model in [SNOWPACKS].
+Sets shared Utah Energy Balance snow parameters and computed-radiation coefficients. These rows do not by themselves select UEB; use SNOWMELT_MODEL in [TEMPERATURE] or a per-pack model in [SNOWPACKS]. The snow model is David Tarboton's Utah Energy Balance model (Utah State University, MIT License), translated from its Fortran sources; the hydrology reference manual's Chapter 6, §6.9, gives its formulation, provenance, the engine's departures from the reference code and the meaning of every key below.
 
 Formats:
 ```
@@ -2547,9 +2547,9 @@ surface of @ref hydraulics_ref_ch9_two_dimensional — its mesh, coupling to the
 network, boundary conditions, per-cell infiltration and evaporation, the
 aquifer beneath it, and surface quality — and the six `[GW_*]` sections carry
 the groundwater-transport grammar, which this release parses, validates and
-writes back but does not solve. Every row grammar below follows the parser;
-where the design notes in `plans/2D_INPUT_FORMAT_SPEC.md` and the parser
-disagree, the parser wins and the entry says so.
+writes back but does not solve. Every row grammar below follows the parser,
+which is the source of truth; where an entry notes that the original design
+notes said otherwise, the parser's behaviour is the one described.
 
 ### Section: [2D_OPTIONS] {#engine_manual_sect_2D_OPTIONS}
 
@@ -3460,7 +3460,7 @@ Keyword pairs, in any order after the five positional columns:
 | PSI_B | >= 0 (ft or m) | 0.20 | Air-entry pressure head of the Brooks-Corey law. |
 | LAMBDA | > 0 | 0.40 | Pore-size distribution index of the Brooks-Corey law. |
 | N | > 1 | 1.6 | Shape parameter n of the van Genuchten law (m = 1 - 1/n). |
-| L | number | 0.5 | Mualem tortuosity exponent of the van Genuchten law. |
+| L | number | 0.5 | Mualem tortuosity exponent of the van Genuchten law; it also sets the exponent 2/(2+L) of the `RUSSO` retention curve, the default law. |
 | C_LOSS | >= 0 (in/hr or mm/hr) | 0 | Deep-loss coefficient: the percolation rate out of the aquifer bottom at full saturation, scaled by the saturated fraction of the column. |
 | HG0 | >= 0 (ft or m) | unset | Initial saturated thickness above the aquifer bottom, clamped to Zs. Unset leaves the water table at the aquifer bottom. |
 | SOIL_CHAR | RUSSO / GARDNER / BROOKS_COREY / VAN_GENUCHTEN | from [2D_AQUIFER_OPTIONS] | Soil-characteristic law of these cells. |

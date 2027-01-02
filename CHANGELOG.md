@@ -26,6 +26,31 @@ retroactive.
 
 ## [6.0.0-alpha.4] — 2026-12-31
 
+- **Corrected the licence notices of the UEB translation and the portable math kernels.**
+  `src/engine/hydrology/surface/UebReference.cpp` is a translation of David Tarboton's Utah
+  Energy Balance Fortran sources (Copyright Utah State University, MIT License since
+  2022-08-14), not public-domain work as its header said. The header, `NOTICE`, the README, the
+  release notes and a new §6.9 of the hydrology reference manual carry the copyright and
+  permission notice, the model's lineage and citations, and the engine's deliberate departures
+  from the reference code. `src/engine/math/PortableMathKernels.hpp` names musl libc (MIT
+  License) and Sun Microsystems' fdlibm as the sources of its `cbrt`, `hypot`, `sin` and `cos`,
+  with both notices in full; `NOTICE` lists them. No code changed.
+- **Attribution and validation statements corrected in the manuals and release notes (#490,
+  #491).** Misattributed or misstated equations and methods now name their sources: the
+  local-inertial θ scheme (de Almeida et al. 2012), integral porosity (Sanders et al. 2008), the
+  head-equalisation cap (the project's own, not Rubinato et al. Eq. 10), Qu and Duffy Eq. 22,
+  the flux-corrected transport limiter (Zalesak 1979 with Leonard's ULTIMATE clamp), Brunt's
+  emissivity and the cloud factor with QUAL2K's coefficients, the Preissmann slot surface area
+  (T_s·L/2) and the effect of the shock parameter, the Vasconcelos et al. (2006) head law and the
+  project's own −30 ft floor, and the bed-conductance convention (HTSComponent's full thickness,
+  twice QUAL2K's path). "Validated" is replaced by what was compared and how well. Every
+  run-time comparison is removed from the manuals and release notes; the benchmark scripts stay
+  in tree for anyone who wants to measure. Known issues added for thin sheets on meshes not
+  aligned with the slope and for the reported sheet velocity under `DIFFUSIVE_WAVE` and
+  `LOCAL_INERTIAL`. The `CLOSURE CLOSED_FORM` rising-table figure is now given against saturated
+  conductivity and soil law, reproduced by `tests/benchmarks/scripts/gw_closed_form_peak.py` with
+  its decks and results under `docs/validation/gw_closed_form/`; `docs/validation/README.md`
+  sets the layout for reproducible comparisons.
 - **A coupled node's exchange with the 2D surface no longer depends on the 2D substep (#357).**
   The junction exchange law was evaluated after the cells of each 2D substep had moved, so a spill
   read the cell that receives it one substep of outflow low, and a drain read its cell one substep

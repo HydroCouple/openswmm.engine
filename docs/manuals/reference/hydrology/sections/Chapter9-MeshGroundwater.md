@@ -168,8 +168,10 @@ the cap. The shared and independent clocks integrate the relaxation exactly (§9
 would take any rate; the RK2 profile steps it explicitly under \f$0.9/C\f$, and with a cap
 of \f$10^4\f$ a near-saturated column there took about \f$10^4\f$ times the old law's steps.
 
-**Before 2026-11-29** the rate was Qu and Duffy's equation 22 for Gardner,
-\f$K_s/\bigl((\theta_s-\theta_r)\,L\,(1 - e^{-\alpha L})\bigr)\f$, and for the other
+**Before 2026-11-29** the rate was, for Gardner, a misreading of Qu and Duffy's
+(2007) equation 22 as \f$K_s/\bigl((\theta_s-\theta_r)\,L\,(1 - e^{-\alpha L})\bigr)\f$
+— their equation 22 has the difference \f$\alpha L - (1 - e^{-\alpha L})\f$ where
+this had a product — and for the other
 laws the conductivity at the column's mean suction over the saturation integral,
 \f$K(\psi = L/2)/\sigma(L)\f$ — the engine's own generalisation (the retired
 equation 9-5). Against the engine's Richards column (closure B, the reference),
@@ -183,8 +185,13 @@ than rest the new rate is within a factor of 1.8 of the column for Brooks–Core
 and van Genuchten and 2 to 14 times slower for Gardner and Russo (was 3 to 64),
 whose Richards columns refill as a wetting front from the table within a minute —
 a front one linear rate cannot follow. Equation 22's equilibrium is kept exactly;
-its rate is not. Every CLOSED_FORM result changes, under both clocks; the ladder
-and its numbers are in the local plan `GW2D_CLOSED_FORM_RATE_TWO_WAY_2026-11-29.md`.
+its rate is not. Every CLOSED_FORM result changes, under both clocks. The
+ladder that produced these figures is a working study of the project
+(`GW2D_CLOSED_FORM_RATE_TWO_WAY_2026-11-29.md`), not distributed with the
+engine and not reproduced by a committed script; the committed test
+(`test_2d_aquifer.cpp`, the relaxation cases) checks only that rain on a
+closed-form column reaches the table and that the column then moves back
+toward equilibrium.
 
 **Columns thinner than 1 mm.** Below 1 mm the rate coefficient keeps its 1 mm
 value, but residual water and equilibrium storage use the actual thickness,
@@ -204,28 +211,55 @@ a wetting front or capillary rise matters, closure B — which integrates the re
 Richards flux and needs none of this — is the answer. The caveat concerns the
 recharge closure only.
 
-**A table rising under a column at rest: an accepted limitation (2026-11-30).**
-This is where the closed form departs most from the Richards column. A saturated
-inflow of \f$2 \times 10^{-6}\f$ m/s for 600 s under a 2 m column at rest (the
-ladder's soils, three hours) raises the closed-form table to a peak of 3.9, 7.8
-and 9.1 mm for Gardner, Russo and van Genuchten, against 4.3, 8.9 and 12.6 mm in
-the 32-layer column: 9, 12 and 28 % lower. The closed-form table reaches 90 % of
-its final change 1.2, 1.3 and 1.8 times later (480, 440 and 350 s against 410,
-345 and 195 s). The soil just above the table is near saturation (the capillary
-fringe), so a little water raises the Richards column's table far and fast
-(Gillham, 1984). The bulk store has no fringe: its yield is
+**A table rising under a column at rest: an accepted limitation (2026-11-30,
+remeasured 2027-01-01).** This is where the closed form departs most from the
+Richards column, and the size of the departure depends on the saturated
+conductivity. A saturated inflow of about \f$2 \times 10^{-6}\f$ m/s for 600 s
+into the table under a 2 m column at rest (θs 0.45, θr 0.10, α 2 m⁻¹; three
+hours) gives these peak rises of the closed-form table against a 32-layer
+`SIGMA` column, the reference (decks, script and results in
+`docs/validation/gw_closed_form/`):
+
+| \f$K_s\f$ (m/s) | `GARDNER` | `RUSSO` | `VAN_GENUCHTEN` |
+|---|---|---|---|
+| \f$10^{-3}\f$ | −7 % | +59 % | +54 % |
+| \f$10^{-4}\f$ | −41 % | −49 % | −59 % |
+| \f$10^{-5}\f$ | −73 % | −81 % | −81 % |
+| \f$10^{-6}\f$ | −85 % | −91 % | −89 % |
+
+The soil just above the table is near saturation (the capillary fringe), so a
+little water raises the Richards column's table far and fast (Gillham, 1984),
+and the slower the column the longer the raised table stands before the column
+takes the water up: at \f$10^{-6}\f$ m/s the 32-layer table rises 30, 168 and
+85 mm for the three laws against 4, 15 and 9 mm in the closed form, whose peak
+barely depends on \f$K_s\f$. The bulk store has no fringe: its yield is
 \f$\theta_s - \theta_{bot}\f$, set by the bulk mean through the handover pairing
 of §9.4.2. No choice of rate closes the gap. `ENSLAVED`, the closed form at an
-infinite rate, rises less still (3.5, 6.7 and 5.9 mm) and settles later, so a
-faster rate moves the closed form away from the column in both peak and timing,
-and a slower one raises the peak only by slowing the settling. The fringe's
-yield is a property of the profile, which only a resolved column carries. Where
-a rising table's peak or timing matters, set `CLOSURE SIGMA` on those cells; on
-the 19 602-cell aquifer bench deck at one thread `SIGMA` ran in 49.8 s against
-13.9 s for `CLOSED_FORM`. Lowering the AUTO cut at \f$\alpha L = 5\f$ (§9.4.1)
-would move every cell near the cut to `SIGMA` at that cost, and a closed form
-with a second, fringe store beside the bulk store would need a new state
-variable, a checkpoint layout change and its own derivation; neither is built.
+infinite rate, rises less still, so a faster rate moves the closed form away
+from the column in both peak and timing, and a slower one raises the peak only
+by slowing the settling. The fringe's yield is a property of the profile, which
+only a resolved column carries. At \f$10^{-3}\f$ m/s the Russo and van
+Genuchten columns are fast enough to take the water up as it arrives, so the
+reference shows no overshoot (a monotone rise) and the closed form's peak is
+then the higher one; the final rise after three hours agrees within 10 % across
+the closures at that conductivity. The default eight-layer `SIGMA` column is
+itself 2 to 8 % below the 32-layer one at \f$10^{-3}\f$ and \f$10^{-4}\f$ m/s
+for Gardner and Russo (22 % for van Genuchten at \f$10^{-4}\f$), 21 to 26 %
+below at \f$10^{-5}\f$ and 22 to 53 % below at \f$10^{-6}\f$, so at low
+conductivity the layer count matters as well as the closure. After the pulse,
+several layered Russo and van Genuchten runs at \f$10^{-5}\f$ and \f$10^{-6}\f$
+m/s end the three hours below their starting table (by up to 5 mm with 32
+layers and up to 73 mm with 8), the lower layers saturated by the passing table
+having yet to drain back; a column at rest with no pulse does not move under any
+closure. Where a rising table's peak or timing matters and \f$K_s\f$ is below
+about \f$10^{-4}\f$ m/s, set `CLOSURE SIGMA` on those cells, with more layers
+than the default where the peak itself is the quantity of interest; the column
+costs several times the closed form's time. Lowering the AUTO cut at
+\f$\alpha L = 5\f$ (§9.4.1) would move every cell near the cut to `SIGMA` at
+that cost, and a closed form with a second, fringe store beside the bulk store
+would need a new state variable, a checkpoint layout change and its own
+derivation; neither is built. The table was fed from below; rain from above was
+not measured.
 
 **The dimensionless group** read by the closure selection is \f$\alpha L\f$,
 the column thickness in capillary lengths; for Brooks–Corey the law's own
@@ -1068,7 +1102,7 @@ has been validated.
 | Soil characteristic | `BROOKS_COREY` | Air-entry branch, closed-form equilibrium storage; recharge by (9-3) with the rate (9-4), the saturated foot exact | \status{Implemented} |
 | Soil characteristic | `VAN_GENUCHTEN` | Rosetta/UNSODA parameters, quadrature equilibrium; recharge by (9-3) with the rate (9-4) | \status{Implemented} |
 | Closure | `AUTO` | Per-cell selection from \f$\alpha L\f$ at 1 and 5 | \status{Implemented} |
-| Closure | `CLOSED_FORM` | Bulk \f$h_u\f$ with quasi-steady recharge and the handover term; a table rising under a column at rest peaks 9 to 28 % lower than in the Richards column and settles up to 1.8 times later (§9.3, accepted) | \status{Implemented} |
+| Closure | `CLOSED_FORM` | Bulk \f$h_u\f$ with quasi-steady recharge and the handover term; a table rising under a column at rest departs from the 32-layer Richards column's peak by 7 to 59 % at \f$K_s = 10^{-3}\f$ m/s and is 41 to 59 % lower at \f$10^{-4}\f$ m/s and 73 to 91 % lower at \f$10^{-5}\f$ m/s and below (§9.3, accepted; use `SIGMA` below about \f$10^{-4}\f$ m/s where the peak matters) | \status{Implemented} |
 | Closure | `ENSLAVED` | \f$h_u\f$ algebraic in \f$h_g\f$; bracketed volume solve | \status{Implemented} |
 | Closure | `SIGMA` | Explicit ALE σ column, first-order upwind | \status{Implemented} |
 | Closure | `SIGMA` with MUSCL reconstruction | Recorded follow-up in the column's contract | \status{Planned} |
@@ -1172,7 +1206,8 @@ UNSODA, and \f$K_c, d_C\f$ from a MODFLOW River package of the same area.
 The design records are `plans/TWO_ZONE_GROUNDWATER_FV_INTEGRATION_PLAN.md`
 (manuscript summary, the four feedbacks) and
 `plans/TWO_ZONE_GROUNDWATER_EXPLICIT_LTS_PLAN_2026-08-15.md` (the explicit
-formulation, the σ column, the LTS guarantees). Where this chapter and those
+formulation, the σ column, the LTS guarantees), working documents of the
+project that are not distributed with the engine. Where this chapter and those
 documents differ, the chapter follows the code, and the differences are named
 where they arise: the specific yield \f$\theta_s - \theta_{bot}\f$ in place of
 \f$\theta_s\f$ (§9.4.4), the closure thresholds without the

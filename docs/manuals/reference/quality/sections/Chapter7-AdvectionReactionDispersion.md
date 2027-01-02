@@ -73,9 +73,10 @@ than divided by, and its mass is held rather than discarded.
 Face fluxes are computed with a **flux-limited high-resolution scheme**. A
 first-order upwind flux is computed for stability, a higher-order correction
 is computed for accuracy, and the correction is limited so that the result
-introduces no new extrema — the flux-corrected transport idea, applied here in
-the form Leonard describes for conservative advection schemes
-(Leonard, 1991). Without limiting, a second-order scheme produces oscillations
+introduces no new extrema — the flux-corrected transport of Boris and Book
+(1973) in the multidimensional form of Zalesak (1979), after the face values
+have been clamped to Leonard's (1991) ULTIMATE bounds. Without limiting, a
+second-order scheme produces oscillations
 ahead of and behind a sharp front, which for a concentration means values
 below zero.
 
@@ -144,8 +145,9 @@ tube (Taylor, 1953) and Elder's extension to open-channel shear:
 
 \f[D = 0.011\,\frac{u^2 B^2}{Y\,u_*}, \qquad u_* = \sqrt{g Y S}\f]
 
-with \f$B\f$ the surface width, \f$Y\f$ the mean depth, \f$S\f$ the
-friction slope and \f$u_*\f$ the shear velocity. The coefficient is
+with \f$B\f$ the mean width (flow area over depth), \f$Y\f$ the mean
+depth, \f$S\f$ the conduit's bed slope and \f$u_*\f$ the shear velocity,
+the inputs QUAL2K uses (Chapra et al., 2008). The coefficient is
 recomputed each step from the current hydraulics, so it responds to a
 rising limb rather than describing one design condition.
 

@@ -1,7 +1,29 @@
-// SPDX-License-Identifier: LicenseRef-Public-Domain
-// Utah Energy Balance model, Tarboton, Luce, You, Chowdhury and Jackson.
-// The upstream authors place these US-government-funded sources in the public domain.
-// Double-precision translation of official snowdgt.f (1997-04-24) and snowdgtv22.f.
+// SPDX-License-Identifier: Apache-2.0 AND MIT
+//
+// Utah Energy Balance (UEB) snow model: Tarboton, Luce, You, Chowdhury and Jackson
+// (Tarboton and Luce 1996; You 2004), Utah State University.
+// Copyright (c) David Tarboton, Utah State University. Licensed under the MIT License:
+// https://github.com/dtarb/UEBFortran/blob/master/LICENSE ("Copyright (c) 2022 David
+// Tarboton"; the Fortran source headers read "Copyright (C) 2012 David Tarboton, Utah State
+// University"). UEB was distributed under the GPL until 2022-08-14, when its author relicensed
+// it under the MIT License (https://hydrology.usu.edu/dtarb/snow/snow.html).
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+// and associated documentation files (the "Software"), to deal in the Software without
+// restriction, including without limitation the rights to use, copy, modify, merge, publish,
+// distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+// Software is furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all copies or
+// substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+// BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+// NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+// DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+//
+// Double-precision translation of snowdgt.f (1997-04-24) and snowdgtv22.f (UEB 2.2, 2005).
 // Sources: https://hydrology.usu.edu/dtarb/snow/{snow,UEB22}.zip
 // Archive SHA256: 6254b2015a88f23583b40ec1332a5fee266d5514ec0cb9be66f51526f6b3b8e1
 //                 500c21d72696ad15d1ae289ed3aad3613afe210df3790397b28abb74c54f404b
@@ -12,14 +34,17 @@
 // duration-weighted 24h means, corrected
 // water*latent-heat and rate*duration terms in two v2.2 fallback branches, and no
 // unbooked 10 C bare-soil energy cap. Reference tests isolate these corrections.
+// The C++ adapter and the OpenSWMM modifications are Copyright 2026 Caleb Buahin and licensed
+// under the Apache License, Version 2.0 (see LICENSE); the third-party notice is in NOTICE.
 
 /**
  * @file      UebReference.cpp
  * @brief     C++ adapter and translated Utah Energy Balance reference snow routines.
  *
  * @author    Caleb Buahin <caleb.buahin@gmail.com> (C++ adapter and OpenSWMM modifications)
- * @copyright Copyright (c) 2026 Caleb Buahin. C++ adapter and OpenSWMM modifications only.
- * @license   LicenseRef-Public-Domain (upstream); Apache-2.0 (OpenSWMM adapter).
+ * @copyright Copyright (c) 2026 Caleb Buahin (C++ adapter and OpenSWMM modifications).
+ *            Portions Copyright (c) David Tarboton, Utah State University (UEB, MIT License).
+ * @license   Apache-2.0 (OpenSWMM adapter and modifications); MIT (translated UEB routines).
  */
 
 #include "UebReference.hpp"

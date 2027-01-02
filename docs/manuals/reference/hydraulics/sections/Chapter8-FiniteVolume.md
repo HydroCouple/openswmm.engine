@@ -115,11 +115,11 @@ deviation from the dynamic wave solver against cells per conduit:
 |---|---|---|---|---|
 | mean absolute peak-flow deviation | 37.1 % | 25.7 % | 15.3 % | 7.6 % |
 | worst link | −75.8 % | −58.1 % | −43.2 % | −22.6 % |
-| wall-clock, relative to one cell | 1.0× | 1.4× | 2.2× | 5.4× |
 
 Four cells is a practical compromise rather than a converged result: it
-more than halves the one-cell error for about twice the cost, while
-further refinement improves accuracy more slowly than it adds cost. Set
+more than halves the one-cell error at a modest cost, while further
+refinement improves accuracy more slowly than it adds cells and
+substeps. Set
 `FV_CELL_LENGTH`, or raise `FV_MIN_CELLS`, whenever peak flows or
 in-conduit profiles matter.
 
@@ -380,9 +380,10 @@ sweep by a positive `SURCHARGE_DEPTH` (a bolted cover); virtual
 junctions are sealed by construction (§8.6.2). Sub-atmospheric heads
 reach the `.out` file **only** under `REPORT_SIGNED_HEADS YES` —
 without it the physics is computed but invisible, the HEAD field
-flooring at the invert. The validated configuration for the
-sub-atmospheric class is the explicit scheme with forward-Euler time
-integration or the implicit acoustic solve (see the scoring below);
+flooring at the invert. The configurations compared with the laboratory
+record for the sub-atmospheric class are the explicit scheme with
+forward-Euler time integration and the implicit acoustic solve (see the
+scoring below);
 `FV_TIME_INTEGRATION RK2` alters the stability landscape in both
 directions and is not a safe default with TPA (see the known
 limitation).
@@ -397,7 +398,9 @@ signs of \f$\Delta A\f$:
 | \f[h(A) = y_{full} + \frac{A - A_{crown}}{T_{slot}}, \qquad h_{s} = h - y_{full} \text{ of either sign}\f] | | (8-34) | |
 | \f[I_{1}(h) = I_{1,crown} + A_{crown}\,\left( h - y_{full} \right)\f] | | (8-35) | |
 
-Equation (8-35) is the paper's Eq. (12b): the pressurized first moment
+Equation (8-35) follows from the paper's head law, their Eq. (8) (their
+Eq. (12b) is the pressure integral of a pressurized cell): the
+pressurized first moment
 drops the \f$\tfrac{1}{2}T_{slot}(h - y_{full})^{2}\f$ term the SLOT
 closure keeps — that term is the slot's own numerical storage pressure,
 not part of the physical decomposition. Free-surface cells evaluate the
@@ -423,8 +426,8 @@ rule. Its transitions, applied once per substep outside the flux loops:
 - **Column separation** exits unconditionally when \f$h_s\f$ falls below
   −30 ft — about one atmosphere of water column, past which the column
   separates and a vapor cavity forms. Cavity dynamics are two-phase and
-  out of scope (the paper's own limitation); the floor bounds the
-  representable vacuum instead.
+  out of scope of the paper and of this solver; the floor is this
+  project's choice and bounds the representable vacuum.
 - **Every transition refreshes the cell's derived state from the new
   regime's closure at its current area.** The stored depth belongs to
   the old regime: without the refresh, a cell that exits deep in vacuum
@@ -481,8 +484,10 @@ the implicit path under-tracking the explicit vacuum at a crest; the
 scoring against the digitized laboratory record (§8.4.6) does not
 reproduce that gap — the two land within a millimetre of each other at
 the crest minimum (0.1040 m implicit against 0.1035 m explicit, NSE
-0.996 for both on the 14.1 m pressure trace) — so both are validated
-configurations for the sub-atmospheric class.
+0.996 for both on the 14.1 m pressure trace) — so both reproduce that
+one pressure trace. Neither has been compared with a second
+sub-atmospheric record, and the implicit solve leaves out entrance and
+exit losses in pressurized reaches.
 
 **Hot start.** The regime flags are cleared on cold start *and* on
 restore from a hot start file. A restored run whose reach was
@@ -540,7 +545,7 @@ of a healthy trace — inspect the reported extrema.
 
 **The Euler filling divergence itself has been removed.** It was pinned
 in-tree for months as a known issue; on 2026-09-12 the slot/free-surface
-wave-speed bound of §8.5.3 closed it. Davis's symmetric estimate had
+bore bound of §8.5.3 closed it. Davis's symmetric estimate had
 carried the acoustic celerity into the wave entering the *free-surface*
 side of a pressurization front; bounding that wave by the
 Rankine–Hugoniot bore speed instead removes the temporal mode outright.
@@ -601,8 +606,8 @@ both solvers bottom out above the crest invert because a slot has no
 representation of head below the crown (§8.11); the dynamic-wave TPA
 port holds its latch but is bounded by the node invert (Chapter 3
 §3.3.11). The explicit slot C1, which the 2026-08-31 round recorded as
-a loud failure at t = 0, completes on this engine after the slot
-wave-speed bound of §8.5.3 landed and, with the pressurized seeding of
+a loud failure at t = 0, completes on this engine after the slot/free-surface
+bore bound of §8.5.3 landed and, with the pressurized seeding of
 §8.4.6's water-hammer paragraph, scores 0.69 — while oscillating about
 the record and never going below atmospheric.
 
@@ -802,6 +807,21 @@ the computed front speed correct (Toro, 2001). When both sides are dry
 the flux is identically zero. No entropy fix is applied: the Davis
 estimates already bound the full wave fan, so a sonic rarefaction
 cannot collapse onto a single-state flux.
+
+**The slot/free-surface bore bound.** One adjustment is made to (8-21)
+at an interior face where one side stands in the Preissmann slot (or is
+TPA-flagged) and the other does not. The Davis estimate carries the
+slot's acoustic celerity into both waves, but no signal enters the
+free-surface side at the slot speed: the wave that crosses into it is
+the filling or emptying bore, whose speed is the Rankine–Hugoniot jump
+\f$\Delta Q/\Delta A\f$ across the face. The signal speed on the
+free-surface side is therefore replaced by that jump speed, kept between
+the side's own \f$v \mp c\f$ and the Davis bound, so that the HLL
+diffusion term at a pressurized entrance scales with the bore speed
+rather than with the acoustic celerity. The ghost state of a vented
+junction is excluded from the adjustment, which acts only at interior
+slot/free faces (`waveSpeeds` in `FvKernels.hpp`). §8.4.5 and §8.4.6
+record the filling divergence this bound removed.
 
 Figure 8-3 sketches the fan the estimates bound, for a wet–wet face and
 for a dry right cell.
@@ -1867,7 +1887,7 @@ tier from (8-32), which supplies the resolution at low cost; when
 tiering cannot run (`RK2`, or transport), the bound is honoured in the
 global census. It is not optional: measured against the SWASHES
 analytic solutions under the earlier bucket junction model, dropping it
-was 24–134× faster and degraded the L1 depth error by factors of 3 to
+made the runs far cheaper and degraded the L1 depth error by factors of 3 to
 49 on the frictional and transcritical cases (the `FV_NODE_DT NONE`
 switch that produced those numbers is retired; asking for it warns and
 is ignored).
@@ -2113,9 +2133,8 @@ update started from, which is the rule the plugin uses because its node
 update has no node order.
 
 On CUDA (RTX 2000 Ada, 2026-11-18) free-surface networks of 4 000 to
-1 000 000 cells gave output identical to the CPU solver and ran 1.3 to
-3.9 times faster than the CPU solver on eight threads. Surcharged
-networks ran up to 7.8 times faster but did not give identical output:
+1 000 000 cells gave output identical to the CPU solver. Surcharged
+networks did not give identical output:
 the substep sequence departs from the CPU's, by about as much as local
 time stepping departs from global stepping. Whether that is rounding in
 the step control or a defect in the surcharged path on the device has
@@ -2127,17 +2146,16 @@ item outside it, so a client can say both before a run.
 
 ## 8.10 Choosing between dynamic wave and finite volume
 
-Measured on 2026-08-20 against commit `962fd48c`, on the EPA reference
-site drainage model (`Example1.inp`, 30 h, 5 s routing step) and on
-generated uniform and graded reaches. Reproduce with
-`tests/benchmarks/scripts/fv_perf_baseline.py`; the full tables, the
-per-phase split and the `.out` hashes are in
-`plans/FV1D_PERF_BASELINE_2026-08-20.md`.
+Measured against commit `962fd48c` on the EPA reference site drainage
+model (`Example1.inp`, 30 h, 5 s routing step) and on generated uniform
+and graded reaches. `tests/benchmarks/scripts/fv_perf_baseline.py`
+reproduces the runs and reports continuity, substep counts and run
+times for whoever wants to measure the cost on their own machine; this
+manual reports no timings.
 
 | | Dynamic wave | FV, 1 cell | FV, default (4 cells) |
 |---|---|---|---|
 | Routing continuity error | 0.026 % | 0.000 % | −0.000 % |
-| Wall-clock, relative | 1× | 5.3× | 14.9× |
 | Substeps per routing step | — | 1.03 | 2.05 |
 
 The same comparison across network size, on uniform and graded reaches
@@ -2145,8 +2163,6 @@ of 50 / 500 / 2000 conduits, at the default mesh:
 
 | | 50 | 500 | 2000 |
 |---|---|---|---|
-| uniform reach, × dynamic wave | 11.3 | 17.3 | 17.5 |
-| graded reach, × dynamic wave | 15.6 | 33.5 | 29.2 |
 | routing continuity, finite volume | 0.000 % | −0.000 % | −0.000 % |
 | routing continuity, dynamic wave | −1.30 / −0.59 % | −0.51 / −0.80 % | −0.51 / −0.64 % |
 
@@ -2163,27 +2179,20 @@ drop-in substitute for dynamic wave analysis. The mechanism is the
 artificial bed step of §8.3 rather than numerical diffusion, so
 second-order reconstruction does not remove it.
 
-**It costs several times more, and the multiple grows with the
-network.** At one cell per conduit — the same element count dynamic
-wave carries — the explicit method runs about five times its wall clock
-on the reference model, and the default mesh roughly triples that
-again. On uniform reaches the ratio rises from 11× at 50 conduits to
-17× at 2000, so the cost should not be expected to amortize on larger
+**It costs more, and the multiple grows with the network.** The
+explicit method takes several substeps per routing step where the
+implicit solver takes one, and the default mesh carries four times the
+elements, so its run time is a multiple of dynamic wave's that grows
+with network size and should not be expected to amortize on larger
 models. Select the method for its conservation and shock-capturing
 properties, not for speed.
-
-Note that the earlier editions of this section reported ratios of 39× to
-252× across the same reach sizes. Those numbers were measured on the
-bucket-junction solver that `265eb727` (2026-08-11) replaced with
-algebraic junctions, and they no longer describe this solver; the table
-above supersedes them.
 
 Practical guidance:
 
 - **Use dynamic wave analysis** for routine design storms, continuous
-  simulation, and planning work. It is faster, it is the validated
-  default, and the phenomena the finite-volume method resolves better
-  are not what drives those results.
+  simulation, and planning work. It is the default, checked against
+  EPA SWMM 5 on the parity corpus, and the phenomena the finite-volume
+  method resolves better are not what drives those results.
 - **Use finite-volume routing** when volume conservation must be exact,
   when a pressurization front's arrival time matters, when steep sewers
   cross the critical condition, or when in-conduit profiles are the

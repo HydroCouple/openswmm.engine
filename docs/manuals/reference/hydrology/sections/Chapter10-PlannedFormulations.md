@@ -12,8 +12,9 @@ says it should — so that a plan file cited in a commit, a warning met in a
 report, or a limitation stated in an earlier chapter can be followed to its
 record. *Planned* means designed and not built, whatever the plan's own
 optimism; *Experimental* means in the code and usable, with the gap named.
-Every section names its plan of record by path; the plans are not part of the
-manual, and the code is the source of truth where they disagree. The
+Every section names its plan of record by path; the plans are the project's
+working design records, not part of the manual and not distributed with the
+engine, and the code is the source of truth where they disagree. The
 hydraulic half of the same record is
 @ref hydraulics_ref_ch10_planned "Hydraulics Chapter 10".
 
@@ -237,7 +238,7 @@ B and the Russo and Gardner laws, a publishable crossover measurement that
 confirms or adjusts the `AUTO` thresholds and sets the `C_GW` and `C_COL`
 defaults. The finite-volume plan's acceptance for the ladder is recharge
 volume over the storm, peak groundwater outflow timing and magnitude,
-wall-clock per simulated day, and the \f$L^2\f$ error against a
+run time per simulated day, and the \f$L^2\f$ error against a
 one-dimensional Richards reference on a single prism.
 
 **Current state.** None of them has run. No test under `tests/` mentions

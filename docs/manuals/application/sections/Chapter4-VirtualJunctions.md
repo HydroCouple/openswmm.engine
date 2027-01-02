@@ -102,8 +102,9 @@ water it was given. The finite-volume run's is 0.000 % and EXTRAN's is
 not the virtual junctions — and the error is large enough that no
 calibration of the deck would rescue it.
 
-**The cost.** 102 seconds against 29 and 9, for a 387-conduit model over
-24 hours. The finite-volume router pays for resolving the pressurisation
+**The cost.** The finite-volume run is by far the slowest of the three on
+this 387-conduit model over 24 hours, and the virtual-junction run is the
+slower of the two dynamic-wave runs. The finite-volume router pays for resolving the pressurisation
 front in the pocket reach; local time stepping is what keeps that from
 being far worse, since the trunk's short survey segments would otherwise
 put the whole model on the shortest cell's clock

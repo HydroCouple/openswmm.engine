@@ -12,8 +12,10 @@ commit, a retired option key met in an old model, or a limitation stated
 in an earlier chapter can be followed to its record. *Planned* means
 designed and not built, whatever the plan's own optimism; *Retired* means
 explored or shipped and withdrawn, with the measurement that withdrew it.
-Every section names its plan of record by path; the plans are not part of
-the manual, and the code is the source of truth where they disagree.
+Every section names its plan of record by path; the plans are the
+project's working design records, not part of the manual and not
+distributed with the engine, and the code is the source of truth where
+they disagree.
 
 | Section | Formulation | Plan of record | Status |
 |---|---|---|---|
@@ -38,8 +40,8 @@ about 15 ns — but the solvers spend their time in the *inverse*
 direction: Newton on \f$A(S)\f$ costs 45 to 300 forward lookups, and the
 finite-volume depth inversion of §8.4.3 must use a derivative-free Brent
 search because the tabulated width is not the derivative of the tabulated
-area. On a transect-heavy dynamic-wave deck the irregular chain measured
-56 % of the routing wall clock.
+area. On a transect-heavy dynamic-wave deck the irregular chain was the
+largest share of the routing time.
 
 The first study (`plans/CHEBYSHEV_XSECT_FEASIBILITY_2026-08-21.md`) fitted
 global Chebyshev series to the table interpolant against the 1e-8 parity

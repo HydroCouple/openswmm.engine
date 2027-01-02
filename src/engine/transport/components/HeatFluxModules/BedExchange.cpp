@@ -18,6 +18,11 @@
  * @file      BedExchange.cpp
  * @brief     Plan H6b — implementation. See BedExchange.hpp for the derivation.
  *
+ * @details The bed-conduction grouping α·ρ_s·c_s·A/Y_bed ("the reference" in the comments
+ *          below) follows the author's HTSComponent hyporheic transient-storage temperature
+ *          model (https://github.com/HydroCouple/HTSComponent, element.cpp, LGPL-3.0),
+ *          reimplemented here by its author under Apache-2.0; no code is copied.
+ *
  * @author    Caleb Buahin <caleb.buahin@gmail.com>
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
  * @license   Apache-2.0

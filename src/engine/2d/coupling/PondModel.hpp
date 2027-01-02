@@ -129,7 +129,9 @@ OPENSWMM_POND_HD double depthForVolume(double v, double a_eq, double band) {
 }
 
 /**
- * @brief Head-equalisation cap on one exchange (the generalised Rubinato Eq. 10 limiter). The 1D
+ * @brief Head-equalisation cap on one exchange. The cap is this project's own: Rubinato et al.
+ * (2017) Eq. 10, Q_e = max(−Σh_i·A_i/Δt, Q_e), bounds the drain of the surface cells by the water
+ * they hold, a different limit. The 1D
  * head is frozen for the coupling window T while the 2D cell is re-evaluated every substep
  * against its live head, so the only head an exchange can carry past the other within the window
  * is the 1D node's: |Q| ≤ |Δh|·A1/T. (The first form also charged the coupling cell for the

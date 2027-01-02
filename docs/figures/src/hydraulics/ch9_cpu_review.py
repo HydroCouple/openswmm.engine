@@ -1,10 +1,7 @@
-"""CPU review diagrams and measured accuracy/cost chart; no engine execution.
+"""CPU review diagrams; no engine execution.
 
-The two diagrams are schematic. The chart uses the committed phase-12
-measurements copied into data/2d_cpu_review.json with source provenance.
+Both diagrams are schematic.
 """
-from pathlib import Path
-import json
 import numpy as np
 REQUIRES = ()
 
@@ -47,23 +44,8 @@ def pipeline():
     ax.set_title('CPU transport locality and conditional fusion',loc='left',fontsize=12,pad=8)
     fig.tight_layout(pad=.65);return fig
 
-def accuracy():
-    import matplotlib.pyplot as plt
-    data=json.loads((Path(__file__).resolve().parents[2]/'data/2d_cpu_review.json').read_text());s=data['timings'];checks=data['accuracy'];labels=['Radial\ntriangles','Radial\nquads','Planar\ntriangles','Planar\nquads'];x=np.arange(4)
-    fig,axs=plt.subplots(1,2,figsize=(9.4,3.8))
-    ratios=[r['median_cpu_ratio'] for r in s];ax=axs[0];ax.bar(x,ratios,color='#317eb0',width=.6)
-    for i,r in enumerate(s):ax.scatter([i-.12,i,i+.12],r['paired_cpu_ratios'],s=15,color='#162f43',zorder=3)
-    ax.axhline(1,color='#777777',ls='--',lw=1);ax.text(3.45,1.025,'reference = 1',ha='right',fontsize=8);ax.set_ylim(0,1.13);ax.set_ylabel('CPU time / reference');ax.set_title('(a) CPU cost: median and measured pairs',fontsize=10,loc='left')
-    ax=axs[1]
-    for v,offset,color,label in [('baseline',-.18,'#a7b8c5','Earlier, 128 divisions'),('selected',.18,'#317eb0','Final, 96 divisions')]:
-        vals=[100*next(a['relative_l1'] for a in checks if (a['case'],a['quad'],a['variant'])==(r['case'],r['quad'],v))for r in s];ax.bar(x+offset,vals,width=.34,color=color,label=label)
-    ax.set_ylabel('Endpoint relative depth L1 (%)');ax.set_title('(b) Smaller final mesh, lower depth error',fontsize=10,loc='left');ax.legend(fontsize=8,frameon=False)
-    for ax in axs:ax.set_xticks(x,labels,fontsize=8);ax.spines[['top','right']].set_visible(False);ax.grid(axis='y',alpha=.18);ax.set_axisbelow(True)
-    fig.text(.5,.02,'Three Thacker periods • One CPU thread • Phase-7 reference vs final • Different resolutions',ha='center',fontsize=8)
-    fig.tight_layout(rect=(0,.06,1,1),pad=.8,w_pad=2);return fig
-
 def build(sink):
-    for name,draw in [('hydraulics_ch9_reconstruction',reconstruction),('eng_2d_cpu_pipeline',pipeline),('hydraulics_ch9_accuracy_cost',accuracy)]:
+    for name,draw in [('hydraulics_ch9_reconstruction',reconstruction),('eng_2d_cpu_pipeline',pipeline)]:
         if name in sink.expected:
             sink.save(draw(),name)
             svg = sink.svg_dir / (name + ".svg")

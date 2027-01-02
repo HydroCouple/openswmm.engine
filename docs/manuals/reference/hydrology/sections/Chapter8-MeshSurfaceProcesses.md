@@ -481,7 +481,8 @@ on drying cells. The C API's `*_get_cum_bulk` reports the former.
 | Results file | `src/engine/2d/output/Default2DOutputPlugin.cpp` (`Mesh2_face_rainfall`, `_rain_cum`, `_infil_rate`, `_infil_cum`); group masks in `src/engine/2d/data/Report2DVars.hpp` |
 
 The design record is `plans/TWO_ZONE_GROUNDWATER_EXPLICIT_LTS_PLAN_2026-08-15.md`
-§5.5 (decisions D-I1 to D-I6). Two of its statements are superseded and this
+§5.5 (decisions D-I1 to D-I6), a working document of the project that is not
+distributed with the engine. Two of its statements are superseded and this
 chapter follows the code: D-I4's "`LOST` is the only destination accepted" was
 amended when `SUBCATCH_AQUIFER` and `AQUIFER_2D` landed (§8.4; `AQUIFER_2D`
 has since been retired), and the

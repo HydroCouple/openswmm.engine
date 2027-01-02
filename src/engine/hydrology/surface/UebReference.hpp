@@ -4,9 +4,15 @@
  * @file      UebReference.hpp
  * @brief     C++ adapter and translated Utah Energy Balance reference snow routines.
  *
+ * @details The routines declared here are translated from David Tarboton's Utah Energy
+ *          Balance (UEB) snow model, Utah State University, MIT License; the copyright and
+ *          permission notice, the source archives and the adapter's changes are recorded at
+ *          the top of UebReference.cpp and in NOTICE.
+ *
  * @author    Caleb Buahin <caleb.buahin@gmail.com>
- * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
- * @license   Apache-2.0
+ * @copyright Copyright (c) 2026 Caleb Buahin (C++ adapter and OpenSWMM modifications).
+ *            Portions Copyright (c) David Tarboton, Utah State University (UEB, MIT License).
+ * @license   Apache-2.0 (adapter); MIT (translated UEB routines)
  */
 
 #pragma once

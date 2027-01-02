@@ -32,19 +32,19 @@ Many fixes in this release change results. Rerun a model before comparing it wit
 - **Second-order runs** use `ORDER2_TIME_SCHEME HANCOCK` unless the model names another scheme.
 - **Open edges of a `FULL_SWE` mesh.** A stage held at the water's own level no longer drives a current along the edge, and levels behind a changing stage no longer depend on the time step. Results change for `FULL_SWE` models with stage, flow, normal-flow or rating-curve edges ([#472](https://github.com/HydroCouple/openswmm.engine/issues/472)).
 - **Partly closed edges.** With `FULL_SWE`, a `[2D_EDGE_CONVEYANCE]` factor below 1 no longer pulls still water toward the edge, and a factor of 0 now acts as a wall ([#473](https://github.com/HydroCouple/openswmm.engine/issues/473)).
-- **Thin water on slopes.** With `FULL_SWE`, thin sheets of water now flow at the rate Manning's equation gives. Before, they could run 1.3 to 1.5 times too fast on smooth ground, and hundreds of times too fast on very rough ground. All `FULL_SWE` results change, most where water is thin on a slope. In one urban test, 29 of 7,643 cells changed peak depth by more than 0.1 m, and the run took about 10% more work ([#477](https://github.com/HydroCouple/openswmm.engine/issues/477)).
-- **Very rough ground.** With `FULL_SWE`, a patch of very rough cells (Manning's n of 1 or more) now holds water back as the other two equations do. Before, water crossed it at the speed of a frictionless wave: under steady rain a block with n = 10 held 13 mm of water where it now holds 35 to 40 mm. `FULL_SWE` results change where water is thin over rough ground; analytic test cases are unchanged to three figures. A time step costs 6 to 16% more at first order and 4 to 8% more at second order ([#481](https://github.com/HydroCouple/openswmm.engine/issues/481)).
+- **Thin water on slopes.** With `FULL_SWE`, thin sheets of water now flow at the rate Manning's equation gives. Before, they could run 1.3 to 1.5 times too fast on smooth ground, and hundreds of times too fast on very rough ground. All `FULL_SWE` results change, most where water is thin on a slope. In one urban test, 29 of 7,643 cells changed peak depth by more than 0.1 m, and the run took slightly more work ([#477](https://github.com/HydroCouple/openswmm.engine/issues/477)).
+- **Very rough ground.** With `FULL_SWE`, a patch of very rough cells (Manning's n of 1 or more) now holds water back as the other two equations do. Before, water crossed it at the speed of a frictionless wave: under steady rain a block with n = 10 held 13 mm of water where it now holds 35 to 40 mm. `FULL_SWE` results change where water is thin over rough ground; analytic test cases are unchanged to three figures. A time step costs a little more ([#481](https://github.com/HydroCouple/openswmm.engine/issues/481)).
 - **`FACE_RECONSTRUCTION VFR_FACE` with `FULL_SWE`** now logs a warning, because `FULL_SWE` never used that option.
 - **Exchange with the pipes.** `COUPLING_EQUALIZE`, on by default, now caps every junction's exchange and allows for the flow its pipes carry away. A storage node below its rim is sized by its own surface area; it was sized as a 1.17 m² shaft and took in a small fraction of what its inlet passes.
 - **Flow between the pipes and the 2D surface.** Under dynamic wave routing, the water that a manhole spills onto the surface no longer depends on `ROUTING_STEP`. On a laboratory manhole case, a manhole refilled by its pipes spilled 0.24 m³ at 0.5 s and 1.11 m³ at 0.05 s; it now spills 1.07 m³ at every step. The exchange is now computed from the surface at the start of each 2D step, for junctions, storage nodes and outfalls alike. This changes every coupled 2D model, most where the exchange is large for the size of the cell: by up to 8% in the laboratory cases ([#357](https://github.com/HydroCouple/openswmm.engine/issues/357)).
-- **Thin sheets with `DIFFUSIVE_WAVE`.** A thin sheet on a steep slope now flows at the rate Manning's equation gives, whatever the routing step. Such runs take shorter steps.
+- **Thin sheets with `DIFFUSIVE_WAVE`.** A thin sheet on a steep slope now flows at the rate Manning's equation gives, whatever the routing step, on square cells aligned with the slope (see Known issues for other meshes). Such runs take shorter steps.
 - **`AMR DYNAMIC`** (off by default). Still water now stays still when cells join over an uneven bed, because a coarse cell takes the mean bed of the cells it covers. With `CELL_CLOSURE VFR`, wet cells join only where the bed is planar.
 - **Manholes, grates and curb inlets with a surcharge depth** stay sealed until the head lifts the lid.
 - **Groundwater with the default soil law.** `SOIL_CHAR RUSSO` used a conductivity that was too high in soil above the water table, 4 times at a suction of 1 m with the default `Alpha`. It now follows Russo (1988). Results change for every 2D groundwater model that uses it.
 - **Groundwater columns fed by a manhole or other node.** With `CLOSURE SIGMA`, inflow through the node's bed is no longer limited by the room in the top soil layer. In a 12-hour Bellinge storm, about 3% more net water entered the aquifer.
-- **2D models with a turbulence model, Coriolis or wall drag.** Results change slightly, because the solver no longer halves and repeats steps that miss the wave limit by a rounding error. In a 30-hour valley flood with either turbulence model, Coriolis or wall drag, 99.9% of depths stayed within 4 mm and peak depths within 6 mm. The largest change, 80 mm, was at one cell while its depth was changing quickly. With `TURBULENCE_MODEL SMAGORINSKY` or `MIXING_LENGTH`, the mixing work drops by about half or more. Separately, each step's mixing now costs about a third of what it did on a 3,000-cell channel, and about half in a valley that floods and drains, with the same results ([#475](https://github.com/HydroCouple/openswmm.engine/issues/475)).
+- **2D models with a turbulence model, Coriolis or wall drag.** Results change slightly, because the solver no longer halves and repeats steps that miss the wave limit by a rounding error. In a 30-hour valley flood with either turbulence model, Coriolis or wall drag, 99.9% of depths stayed within 4 mm and peak depths within 6 mm. The largest change, 80 mm, was at one cell while its depth was changing quickly. With `TURBULENCE_MODEL SMAGORINSKY` or `MIXING_LENGTH`, the mixing work drops substantially. Separately, each step's mixing now costs less, with the same results ([#475](https://github.com/HydroCouple/openswmm.engine/issues/475)).
 - **Long 2D groundwater runs.** Runs with `CLOSURE SIGMA` could stop with "SIGMA table/column water settlement did not converge" over a tiny rounding difference. They now continue. The same error could stop a run beside a surcharged manhole in clay or clay loam, when the water table came within about 2 cm of the ground under dry soil. That is fixed too ([#484](https://github.com/HydroCouple/openswmm.engine/issues/484)).
-- **Groundwater near the surface.** With `CLOSURE SIGMA` and equal soil layers, the default, runs no longer slow to a crawl when the water table comes within 0.2 m of the ground. On a 392-cell test model, four hours around a rain peak take 16 seconds of processor time instead of 101. Water tables changed by at most 0.5 mm.
+- **Groundwater near the surface.** With `CLOSURE SIGMA` and equal soil layers, the default, runs no longer slow to a crawl when the water table comes within 0.2 m of the ground. Water tables changed by at most 0.5 mm.
 
 **Dynamic wave models**
 
@@ -71,7 +71,7 @@ In an `.h5` project, commits and switches take longer than in a `.gpkg`, because
 - **Roofs onto the mesh.** A subcatchment can drain straight to 2D cells, chosen by the run or by you.
 - **Particle tracking** over saved 2D results.
 - **Clearer outfall report.** The 2D Outfall Tailwater Summary marks an outfall that has no pipe as "discharge only": it delivers its inflow onto the surface and never takes its tailwater from it.
-- **Large meshes** open faster and in less memory: a mesh of 10 million cells opens in about 3.3 s of processor time instead of 8.9 s.
+- **Large meshes** open faster and in less memory.
 - **Compressed results.** `OUTPUT_COMPRESSION` works again in the packaged engine.
 
 ### GPU acceleration in the packages
@@ -94,11 +94,11 @@ Two more accurate soil columns are available with `CLOSURE SIGMA`. `SIGMA_LAYERS
 
 In five test columns, infiltration came within 1.3% (graded, 20 layers) and 1.0% (moving, 8 layers) of an independent fine Richards solution; equal layers were off by 26% too low to 73% too high. In four draining columns, the water table's total fall was within 1.8% (graded) and 1.0% (moving) of a 128-layer solution at the end. Part of the way through, the table could be off by up to 0.5 m (graded) or 0.25 m (moving). These are single columns, not a guarantee for a whole model. Expect results to change when you switch: in a 12-hour Bellinge storm, net infiltration fell by 28% with moving layers.
 
-`GW_SOLVER IMPLICIT`, also experimental and off by default, steps every groundwater cell together. In a 12-hour Bellinge storm with moving layers, it needed 1.5 times fewer processor cycles than separate cell clocks. It refuses models with aquifer boundaries, groundwater sources, groundwater quality, ground heat or LID bed exchange. Leave `GW_MAX_STEP` at its default of 300 s: longer steps can be wrong where a manhole fills and empties within one step.
+`GW_SOLVER IMPLICIT`, also experimental and off by default, steps every groundwater cell together. In a 12-hour Bellinge storm with moving layers, it needed less processor time than separate cell clocks. It refuses models with aquifer boundaries, groundwater sources, groundwater quality, ground heat or LID bed exchange. Leave `GW_MAX_STEP` at its default of 300 s: longer steps can be wrong where a manhole fills and empties within one step.
 
 With `GW_CLOCK INDEPENDENT`, a tight or nearly drained cell no longer sets the pace of the whole 2D surface. This can shift results slightly, and checkpoints saved with that option, or with graded or moving layers, by earlier builds are refused.
 
-Also under `GW_CLOCK INDEPENDENT`, groundwater cells in fast soil with small cells no longer fall to half-second updates when their stable step is shorter than about a minute. A test of a mound in sand runs 16 times faster, slightly faster than under `GW_CLOCK SHARED` ([#485](https://github.com/HydroCouple/openswmm.engine/issues/485)).
+Also under `GW_CLOCK INDEPENDENT`, groundwater cells in fast soil with small cells no longer fall to half-second updates when their stable step is shorter than about a minute. A test of a mound in sand runs much faster, and no slower than under `GW_CLOCK SHARED` ([#485](https://github.com/HydroCouple/openswmm.engine/issues/485)).
 
 ### HydroCouple components (experimental)
 
@@ -137,7 +137,7 @@ The components run on the CPU only and support a limited set of model features w
 
 ## License change
 
-The engine moved from the MIT license to the **Apache License 2.0**. If you redistribute it, check your attribution and `NOTICE` handling.
+The engine moved from the MIT license to the **Apache License 2.0**. If you redistribute it, check your attribution and `NOTICE` handling. `NOTICE` now lists the third-party code compiled into the engine: the Utah Energy Balance snow model (David Tarboton, Utah State University, MIT License) behind `SNOWMELT_MODEL UEB`, and the portable `cbrt`, `hypot`, `sin` and `cos` of the 2D kernels, adapted from musl libc (MIT License) and Sun's fdlibm. Earlier builds described the snow model's sources as public domain; that was wrong.
 
 ## Known issues
 
@@ -155,21 +155,25 @@ The engine moved from the MIT license to the **Apache License 2.0**. If you redi
 
 - With rain on the mesh, the default `H_MOVE` (3 mm) keeps a cell still until its water is about 4 mm deep. On small or smooth surfaces the runoff is then held and released late. Lower `H_MOVE` for such models ([#351](https://github.com/HydroCouple/openswmm.engine/issues/351)).
 - Under `LOCAL_INERTIAL`, a thin sheet on a steep slope runs a few percent too deep at long routing steps: 8% at 10 s for a 10 mm sheet on 4 m cells at 5%. `FULL_SWE` and `DIFFUSIVE_WAVE` are not affected.
-- The latest changes to the shared GPU solver, including the faster turbulence step, have not yet been run on a CUDA device.
+- The latest changes to the shared GPU solver, including the reworked turbulence step, have not yet been run on a CUDA device.
+- Under `DIFFUSIVE_WAVE` and `LOCAL_INERTIAL`, a thin sheet on a mesh not aligned with the slope runs too fast. On squares rotated 45° from the slope `DIFFUSIVE_WAVE` gives 1.19 times Manning's discharge; on split triangles both equations give 1.06 to 1.46 times, with part of the flow carried sideways. `FULL_SWE` is not affected. Until this is fixed, align the cells of such meshes with the main slope.
+- Under `DIFFUSIVE_WAVE` and `LOCAL_INERTIAL`, the velocity reported for a thin sheet is too low where the bed slopes: about a third of the discharge over the depth at a 1% slope and a tenth at 5%, for a 1 cm sheet on 4 m cells. The discharge itself is right. `FULL_SWE` reports the velocity correctly.
 
 **Groundwater on the 2D mesh (experimental)**
 
 - With `CLOSURE SIGMA` and the default 8 soil layers, 2D groundwater infiltration can be wrong. In our test columns it ranged from 26% too low to 73% too high against a reference solution. Drainage from the soil was up to 28% too low or 15% too high. In a small model with a surcharged manhole, 20% (clay loam) to 30% (clay) too little water passed between the manhole and the ground, compared with finer runs. Using more layers does not reliably correct it, so treat infiltration, drainage and recharge volumes as provisional. The new `SIGMA_LAYERS GRADED` and `MOVING` are more accurate, but are off by default.
-- The experimental `GW_CLOCK INDEPENDENT` is not always faster than the default clock. In a 30-day test on a 392-cell model it took about 1.4 times the processor time. Its water tables stayed within 29 mm of the default clock's at every report, and within 3 mm at the end.
+- The experimental `GW_CLOCK INDEPENDENT` is not always faster than the default clock. In a 30-day test on a 392-cell model it took more processor time than the default. Its water tables stayed within 29 mm of the default clock's at every report, and within 3 mm at the end.
 - `SIGMA_LAYERS MOVING` with the default `GW_SOLVER CLOCK` can be too slow to use on small cells in sand. In the one such case tested, `GW_SOLVER IMPLICIT` ran in seconds, but it does not support every groundwater feature.
 - `SIGMA_LAYERS MOVING` with `GW_SOLVER CLOCK` can make the water table jump where groundwater moves quickly between cells. In a test of a spreading mound in loam, the table was up to 0.54 m off. `GW_SOLVER IMPLICIT` stayed within 5 cm.
 - With `SIGMA_LAYERS MOVING`, soil takes in 6 to 10% too little water when groundwater steps are only 1 to 5 seconds long.
-- With `CLOSURE CLOSED_FORM`, a water table rising under still soil peaks lower than the full Richards solution.
+- With `CLOSURE CLOSED_FORM`, a water table rising under still soil peaks far from the full Richards solution, and the gap grows as the saturated conductivity falls. Against a 32-layer `SIGMA` column the peak is 7 % low (Gardner) to 59 % high (Russo, van Genuchten) at Ks = 1e-3 m/s, 41 to 59 % low at 1e-4 m/s, and 73 to 91 % low at 1e-5 m/s and below. Below about 1e-4 m/s use `CLOSURE SIGMA` on the cells where the peak or its timing matters; the default eight layers are themselves 2 to 53 % below 32 layers over the same range. Decks and results: `docs/validation/gw_closed_form/`.
 
 ## Acknowledgements
 
 Thanks to everyone who tested the alphas and filed the issues behind this release.
 
 **[@jojo0094](https://github.com/jojo0094)** contributed to the 2D solver throughout this release. Their reports led to the changes for [#411](https://github.com/HydroCouple/openswmm.engine/issues/411), [#472](https://github.com/HydroCouple/openswmm.engine/issues/472), [#473](https://github.com/HydroCouple/openswmm.engine/issues/473), [#474](https://github.com/HydroCouple/openswmm.engine/issues/474), [#475](https://github.com/HydroCouple/openswmm.engine/issues/475), [#477](https://github.com/HydroCouple/openswmm.engine/issues/477) and [#489](https://github.com/HydroCouple/openswmm.engine/issues/489), most of them with a small model that shows the problem and its cause traced in the code. They proposed the fix for [#489](https://github.com/HydroCouple/openswmm.engine/issues/489), and they reran many of the fixes on a CUDA device.
+
+The energy-balance snow model is a translation of David Tarboton's Utah Energy Balance model (Utah State University), used under its MIT License; the portable math kernels adapt code from musl libc (Rich Felker and contributors) and from Sun Microsystems' fdlibm. Their notices are in `NOTICE`.
 
 [AUTHORS.md](https://github.com/HydroCouple/openswmm.engine/blob/v6.0.0-alpha.4/AUTHORS.md) lists everyone whose work is in the engine.

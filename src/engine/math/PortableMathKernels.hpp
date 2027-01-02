@@ -1,8 +1,10 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0 AND MIT AND SunPro
 //
-// Copyright 2026 Caleb Buahin
+// Copyright 2026 Caleb Buahin (OpenSWMM adaptation)
+// Portions Copyright © 2005-2020 Rich Felker, et al. (musl libc)
+// Portions Copyright (C) 1993 by Sun Microsystems, Inc. (fdlibm, via FreeBSD msun)
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
+// The OpenSWMM adaptation is licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
 //
@@ -14,22 +16,39 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //
-// The cbrt, hypot, sin and cos algorithms below are adapted from musl libc (src/math/cbrt.c, which
-// derives from FreeBSD's s_cbrt.c; src/math/hypot.c; src/math/sin.c, cos.c, __sin.c, __cos.c and
-// __rem_pio2.c, which derive from FreeBSD's and Sun's fdlibm):
+// The cbrt, hypot, sin and cos algorithms below are adapted from musl libc
+// (https://musl.libc.org): src/math/cbrt.c (origin FreeBSD msun s_cbrt.c, Sun Microsystems,
+// optimized by Bruce D. Evans), src/math/hypot.c (Rich Felker), src/math/sin.c and cos.c (origin
+// FreeBSD s_sin.c and s_cos.c, Sun), src/math/__sin.c and __cos.c (origin FreeBSD k_sin.c and
+// k_cos.c, Sun) and src/math/__rem_pio2.c (origin FreeBSD e_rem_pio2.c, Sun, optimized by Bruce
+// D. Evans). musl's COPYRIGHT file licenses musl as a whole under the following MIT License:
 //
-//   Copyright © 2005-2020 Rich Felker, et al. Permission is hereby granted, free of charge, to any
-//   person obtaining a copy of this software and associated documentation files (the
-//   "Software"), to deal in the Software without restriction, including without limitation the
-//   rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the
-//   Software, and to permit persons to whom the Software is furnished to do so, subject to the
-//   following conditions: The above copyright notice and this permission notice shall be included
-//   in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED "AS IS",
-//   WITHOUT WARRANTY OF ANY KIND.
+//   Copyright © 2005-2020 Rich Felker, et al.
 //
-//   Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved. Developed at SunPro, a Sun
-//   Microsystems, Inc. business. Permission to use, copy, modify, and distribute this software is
-//   freely granted, provided that this notice is preserved.
+//   Permission is hereby granted, free of charge, to any person obtaining a copy of this
+//   software and associated documentation files (the "Software"), to deal in the Software
+//   without restriction, including without limitation the rights to use, copy, modify, merge,
+//   publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons
+//   to whom the Software is furnished to do so, subject to the following conditions:
+//
+//   The above copyright notice and this permission notice shall be included in all copies or
+//   substantial portions of the Software.
+//
+//   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+//   INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+//   PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE
+//   FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+//   OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+//   DEALINGS IN THE SOFTWARE.
+//
+// The files of Sun origin named above carry this notice (the k_*.c and e_rem_pio2.c files read
+// "SunSoft" for "SunPro"), which is preserved here:
+//
+//   Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+//   Developed at SunPro, a Sun Microsystems, Inc. business.
+//   Permission to use, copy, modify, and distribute this
+//   software is freely granted, provided that this notice
+//   is preserved.
 
 /**
  * @file      PortableMathKernels.hpp
@@ -51,9 +70,11 @@
  *   callers (the Coriolis rotation, about 1e-4 rad per step, and the latitude, at most π/2) never
  *   come near.
  *
- * @author    Caleb Buahin <caleb.buahin@gmail.com>
- * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
- * @license   Apache-2.0
+ * @author    Caleb Buahin <caleb.buahin@gmail.com> (OpenSWMM adaptation)
+ * @copyright Copyright (c) 2026 Caleb Buahin (OpenSWMM adaptation). Portions Copyright (c)
+ *            2005-2020 Rich Felker, et al. (musl libc, MIT License) and Copyright (C) 1993 Sun
+ *            Microsystems, Inc. (fdlibm); see the notices above and in NOTICE.
+ * @license   Apache-2.0 (adaptation); MIT and the Sun fdlibm notice (adapted algorithms)
  */
 
 #pragma once

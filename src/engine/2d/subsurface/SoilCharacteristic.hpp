@@ -67,15 +67,19 @@
  * fringe, where the linearized capacity vanishes) reach, and for the shared quadrature and the
  * per-thread memo that keep the rate's cost at the old law's.
  *
- * Before 2026-11-29 the rate was Qu & Duffy's eq. 22 for Gardner, `Ks/((θ_s−θ_r)L(1 − e^(−αL)))`,
- * and `K(L/2)/u*(L)` on the saturation scale for the other laws — the engine's own guess. Against
+ * Before 2026-11-29 the rate was, for Gardner, a misreading of Qu & Duffy's eq. 22 as
+ * `Ks/((θ_s−θ_r)L(1 − e^(−αL)))` — their eq. 22 has the difference αL − (1 − e^(−αL)) where this
+ * had a product — and `K(L/2)/u*(L)` on the saturation scale for the other laws — the engine's own
+ * guess. (Qu & Duffy write eq. 20 with depth positive downward and eq. 22 with elevation positive
+ * upward on the same page, so the exponent's sign follows the convention in use; the sign error
+ * fixed on 2026-11-18 came from mixing the two.) Against
  * the engine's Richards column (the SIGMA closure, the reference) both relaxed far too slowly on
  * the closure ladder (plans/workplans/GW2D_CLOSED_FORM_RATE_TWO_WAY_2026-11-29.md §6): for a
  * column wetter than rest or wetted at the top the old rates reached 90 % of the table's change
  * 2–19x later than the column over the AUTO range (αL < 5), the new one 0.8–1.7x; for a column
  * drier than rest the new rate is within 1.8x for Brooks–Corey and van Genuchten and 2–14x slow
  * for Gardner and Russo, whose Richards columns refill as a wetting front from the table within
- * a minute (was 3–64x). Gardner's eq. 22 is 3.2x below the linearized rate at αL = 4. Eq. 22's
+ * a minute (was 3–64x). The misread form is 3.2x below the linearized rate at αL = 4. Eq. 22's
  * equilibrium is kept exactly; its rate is not.
  *
  * @warning The rate is a derivation for small departures from rest with a uniform excess, not a

@@ -90,7 +90,8 @@ double backLongwave(double t_water_c, double emiss_water) noexcept;
 
 /// Brunt atmospheric emissivity [-]. `e_a_kpa` is converted to Pa inside.
 ///
-/// H6a: `cloud_factor` is Bolz's `1 + k_lw C²` from
+/// H6a: `cloud_factor` is the quadratic cloud factor `1 + k_lw C²` (Bolz's
+/// 1949 form; k_lw = 0.17 is the TVA (1972) coefficient as QUAL2K uses it) from
 /// `SolarRadiation::cloudLongwaveFactor`. It DEFAULTS TO 1.0 and the
 /// default is not decorative — every H3 gate calls the two-argument form,
 /// so the clear-sky value is unchanged by construction rather than by

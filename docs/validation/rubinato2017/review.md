@@ -82,6 +82,8 @@ The shaft variant changes the storage representation and the numerical area floo
 
 One case per scenario was selected by the largest 0.5 s window drift. Reducing the routing step stabilises those windows but changes discharge materially. Some apparent coarse-step agreement with measurements is therefore unreliable. This two-step sensitivity is not a time-convergence study; the full steady matrix above remains a 0.5 s diagnostic. Signed rates here are positive to the surface.
 
+**Added 2027-01-01.** The S3 and S4 shaft rows at 0.5 s are limited by the `COUPLING_EQUALIZE` cap, not set by the exchange law: a `STORAGE` manhole at or above its rim has no link response in the cap, so Δh·A/Δt sets the spill. The alpha 4 reviewer measured S3_1 at 1.65 L/s with the cap on, 4.05 L/s with it off and 4.01 L/s at a 0.1 s step, against 1.73 L/s in the laboratory; the same manhole as a `JUNCTION` gives 4.05 L/s at every setting. Where the cap does not act, the law with the `RUBINATO2017` coefficients gives 1.6 to 2.5 times the laboratory spill. Rubinato et al.'s own model also over-predicts the spill in the paper's unsteady figures, so the published coefficients may be the source; this is an open question. The S3/S4 rows will be reported with the cap off and at 0.1 s once a coupled storage node is given the junction's link response in the cap.
+
 
 <!-- pagebreak -->
 

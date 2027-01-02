@@ -28,6 +28,24 @@ step refinement changes representative rates materially. The original
 junction reconstruction also has large continuity errors. No measured
 transient series has been replayed. The report keeps these failures visible.
 
+**The S3 and S4 rows at the 0.5 s step are cap-limited (noted 2027-01-01).**
+Five of the eight rows within the band are S3 or S4 rows, and their agreement
+comes from the `COUPLING_EQUALIZE` cap rather than from the exchange law: a
+`STORAGE` manhole at or above its rim has no link response in the cap (the
+equalize block of `src/engine/hydraulics/DynamicWave.cpp` sets the rate for
+junctions only, and a storage node has its own area below the rim only), so
+the cap Δh·A/Δt sets the spill. The alpha 4 reviewer measured S3_1 at 1.65 L/s
+with the cap on, 4.05 L/s with it off and 4.01 L/s at a 0.1 s step (laboratory
+1.73 L/s); the same manhole as a `JUNCTION` gives 4.05 L/s at every setting,
+and S3_4, S3_8, S4_1 and S4_6 behave the same way. Where the cap does not act,
+the law with the `RUBINATO2017` coefficients gives 1.6 to 2.5 times the
+laboratory spill. The paper's own unsteady model also over-predicts the spill
+in its figures, so the published coefficients rather than the engine's law may
+be the source; that is an open question, not a validation. The tables as run at
+the release tip are in [`results_3f1c85ab/`](results_3f1c85ab/README.md); the
+S3/S4 rows will be rerun with the cap off and at 0.1 s once the storage-node
+cap fix lands.
+
 The hydraulic reference manual now includes the exchange formulation and a
 comparison page with report/data downloads. SWMMVis T11 and the bundled
 Welcome-page example use the same inputs. These source changes are ready

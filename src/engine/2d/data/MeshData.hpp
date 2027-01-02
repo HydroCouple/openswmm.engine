@@ -123,8 +123,8 @@ struct MeshData {
     /// docs/2dModelStrategy.md.
     ///
     /// Cross-reference: this is the edge transmissivity ψ in the
-    /// Integral-Porosity Shallow-Water literature (Sanders 2008;
-    /// Bruwier et al. 2017).
+    /// Integral-Porosity Shallow-Water literature (Sanders, Schubert and
+    /// Gallegos 2008; Bruwier et al. 2017).
     std::vector<double> edge_conveyance;
     /// Change epoch of `edge_conveyance` (P4, WebGPU prep): every writer of the factors bumps it
     /// after writing, so a device backend rescans the edges only when a factor could have moved

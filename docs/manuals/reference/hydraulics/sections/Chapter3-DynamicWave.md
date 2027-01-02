@@ -852,7 +852,8 @@ While a conduit's slot is active, its effective geometry is overridden
 as follows: the flow area becomes *A*<sub>full</sub> + *A*<sub>s</sub> (at the midpoint,
 and at whichever ends stand above the crown), the top width becomes
 *T*<sub>s</sub>, and the surface area the conduit contributes to a surcharged end
-node is \f$T_{s}L/4\f$ — the value Equation 3-21 produces for a uniform
+node is \f$T_{s}L/2\f$ — half the slot's plan area to each end, the
+value Equation 3-21 produces for a uniform
 width *T*<sub>s</sub>. The hydraulic radius remains at its full-conduit value so
 that, as with the static slot, the slot contributes storage but not
 friction. Because the slot supplies a genuine surface area at every
@@ -872,9 +873,12 @@ to the gravity-wave celerity of its cross-section:
 |---|---|---|---|
 | \f[\widehat{P}_{0} = \max\left( \frac{c_{pT}}{\alpha_{s}c_{g}},\ 1 \right), \qquad c_{g} = \sqrt{g\frac{A_{full}}{W_{max}}}\f] | | (3-39) | |
 
-where *α*<sub>s</sub> is a user-supplied surcharge shock parameter. Larger
-values of *α*<sub>s</sub> start the slot celerity closer to the gravity-wave
-celerity, easing the transition at the mixed-flow interface. While the
+where *α*<sub>s</sub> is a user-supplied surcharge shock parameter. The slot
+therefore opens with the celerity \f$\alpha_s c_g\f$: *α*<sub>s</sub> = 1 starts
+it at the gravity-wave celerity of the open section, the gentlest
+transition at the mixed-flow interface, and larger values lower
+\f$\widehat{P}_0\f$ toward 1, a narrower initial slot whose celerity starts
+further above *c*<sub>g</sub> and nearer the target *c*<sub>pT</sub>. While the
 conduit remains surcharged, a provisional Preissmann number decays
 exponentially toward 1:
 
@@ -1099,7 +1103,7 @@ for `BASIC` and 0.141 % for ordinary junctions. The keyword is still
 accepted, issues a warning, and is treated as `BASIC`. Models that need
 genuine momentum transport through a subdivided reach should use the
 finite-volume solver, which on the same benchmark is roughly 60× more
-accurate and 2.6× faster.
+accurate.
 
 Pairs in a sag or peak orientation (both conduits pointing into,
 or out of, the node) receive the zero-storage continuity treatment but
@@ -1277,9 +1281,10 @@ to the node-link scheme. (Its natural home is the finite-volume solver,
 where the full shock-capturing formulation is available as
 `FV_PRESSURE_CLOSURE TPA` —
 @ref hydraulics_ref_ch8_finite_volume "Chapter 8".) It is
-\status{Experimental}: default-off, validated on the Vasconcelos et al.
-(2006) laboratory cases, with the high-celerity filling divergence of
-§8.4.5 still open.
+\status{Experimental}: default-off, compared with the Vasconcelos et al.
+(2006) laboratory cases (the bore arrives 1.3 s late with a pressure
+spike on E2, and E3 scores NSE 0.57), with the high-celerity filling
+divergence of §8.4.5 still open.
 
 **Requirements.** The method needs a **closed conduit with a defined
 full depth**: an open cross-section, or one whose \f$Y_{full}\f$ is
@@ -1320,7 +1325,7 @@ conduit to free-surface geometry: the flow area follows the signed slot
 line \f$A_{full} + w_{tpa}(Y - Y_{full})\f$ — "shrinkage" of the section
 under negative gauge pressure — the top width stays \f$w_{tpa}\f$, the
 hydraulic radius stays at its full-conduit value (the slot carries no
-wetted perimeter), and each end contributes \f$w_{tpa}L/4\f$ of surface
+wetted perimeter), and each end contributes \f$w_{tpa}L/2\f$ of surface
 area to node continuity. Momentum needs no new terms: the solver
 already differences node heads, and a sub-crown head at a sealed node
 is simply a head — the latch's only job is preventing the geometry

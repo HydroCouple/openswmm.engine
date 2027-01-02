@@ -24,7 +24,8 @@
  *          head below: the weir is drowned once the sewer head reaches the
  *          crest, since a manhole full to its rim passes no free nappe
  *          (Rubinato et al. 2017 measured their h_p = Z_crest row as a
- *          submerged weir, a third of the free rate), and it is free once the
+ *          submerged weir, about a fifth of the free rate: 0.22 measured,
+ *          0.20 by their Eq. 1 with their coefficients), and it is free once the
  *          sewer head stands ε below the crest. Up to the crest the submerged
  *          forms take the crest as their downstream level, h2 − z, and over
  *          the ε/4 above it they ease onto the sewer head through the C¹ clip

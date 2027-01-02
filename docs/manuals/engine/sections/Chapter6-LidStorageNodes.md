@@ -419,6 +419,8 @@ authored retention materials, but inactive numerical settings revert to the
 defaults after a file roundtrip.
 
 The input/API/GUI milestone is part of the surface–subsurface program; it
-does not implement UEB or aquifer-owned infiltration/ET. See
-`plans/LID_RICHARDS_1D_IMPLEMENTATION_2026-10-05.md` for equations, validation
-and limitations.
+does not implement UEB or aquifer-owned infiltration/ET. The equations, the
+validation runs and the limitations are recorded in the implementation plan
+(`LID_RICHARDS_1D_IMPLEMENTATION_2026-10-05.md`), a working document of the
+project that is not distributed with the engine; this chapter documents the
+input grammar and the behaviour the code has.

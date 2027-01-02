@@ -134,7 +134,7 @@ If you use it in your work, please cite the version you used. GitHub's **Cite th
 
 ## License
 
-Apache License, Version 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE). Original EPA SWMM material is in the public domain under 17 USC § 105 and is not subject to the Apache license grant.
+Apache License, Version 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE). Original EPA SWMM material is in the public domain under 17 USC § 105 and is not subject to the Apache license grant. Third-party code compiled into the engine — the Utah Energy Balance snow model (David Tarboton, Utah State University, MIT) and the portable `cbrt`, `hypot`, `sin` and `cos` adapted from musl libc (MIT) and Sun's fdlibm — keeps its own notices, reproduced in [NOTICE](NOTICE).
 
 ## Acknowledgements
 

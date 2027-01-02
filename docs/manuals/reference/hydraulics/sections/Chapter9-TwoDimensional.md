@@ -235,8 +235,9 @@ shows both effects measured against closed-form solutions.
 The practical justification is that urban flood flows are dominated by
 gravity and friction. Bates et al. (2010) and de Almeida and Bates
 (2013) delimit the regime: the local-inertial approximation is accurate
-for subcritical flows over gentle slopes at Froude numbers below about
-0.5, and degrades progressively as \f$Fr \to 1\f$. Flow that is
+for subcritical flows over gentle slopes and degrades progressively as
+\f$Fr \to 1\f$. The Froude number of about 0.5 this manual uses as the
+working limit is its own guide, not a figure from either paper. Flow that is
 persistently supercritical, or where the momentum flux through a
 contraction sets the answer, is outside it.
 
@@ -283,9 +284,9 @@ Courant number of one half on triangles and quadrilaterals, so
 `CFL_NUMBER` is reduced to 0.5 with a notice when set higher, and the
 Courant length is the isoperimetric \f$2A/P\f$ rather than the
 operator-derived \f$L_{char}\f$ of (9-4); the \f$\beta\f$ share of (9-15)
-remains as a backstop rather than the guarantee. Measured on the SWASHES
-strips of §9.10 the closure runs at roughly two to three times the
-wall-clock of the default. Two further switches belong to it:
+remains as a backstop rather than the guarantee. On the SWASHES strips
+of §9.10 the closure costs noticeably more than the default. Two
+further switches belong to it:
 `RECONSTRUCTION_ORDER 2` adds coupled MUSCL reconstruction of
 \f$(\eta,h,u,v)\f$: a weighted least-squares fit of the surface (and,
 away from shorelines, the velocity) to the connected wet neighbors, with
@@ -2095,7 +2096,15 @@ equilateral triangle running at Manning's velocity
 this is shorter than the diffusion bound. Engines before 6.0.0-alpha.4
 applied the diffusion bound alone; a longer step then had the share clip
 the flow, and a thin sheet ran slower than Manning's law by an amount
-set by the step. The slope census is refreshed at every rebuild and every
+set by the step. With both bounds a sheet on square cells aligned with
+the slope runs at Manning's rate whatever the step. On cells turned
+against the slope, or on triangles, it still runs too fast in this
+release, because the face law takes the square root of the face-normal
+slope where Manning's law needs the full slope magnitude: 1.19 times
+Manning's discharge on squares at 45° to the slope, 1.06 to 1.46 times on
+split triangles, with part of the flow carried sideways. `LOCAL_INERTIAL`
+shares the triangle error through its two-point face slope; `FULL_SWE`
+is not affected. The slope census is refreshed at every rebuild and every
 \f$\Delta t_0\f$ re-minimization. Because the bound scales as \f$L^{2}\f$
 while (9-17) scales as \f$L\f$, a fine cell at a coupling point is
 punished far more severely under this closure, and the tier spread of
@@ -2404,7 +2413,8 @@ The free/submerged transition is smoothed over the band of sewer heads from
 ε below the crest to the crest, ε the regularization head below (`H_EPS`): a
 manhole full to its rim passes no free nappe, so the weir is drowned once the
 sewer head reaches the crest (Rubinato et al. measured their h_p = Z_crest row
-as a submerged weir, a third of the free rate) and free once that head stands
+as a submerged weir, about a fifth of the free rate: 0.22 measured, 0.20 by
+their Eq. 1) and free once that head stands
 ε lower. Up to the crest the submerged forms take the crest as their
 downstream level, and over the ε/4 above it they ease onto the sewer head
 through a C¹ clip, so the drain never rises with the sewer head nor falls with
@@ -2755,7 +2765,7 @@ fill-and-spill coupling free of the batch-delay ringing that a longer
 exchange interval produces at weir and culvert ponds.
 
 `COUPLING_SYNC` batches the 2D advance over a longer span (clamped to
-between one routing step and 60 s). It is a wall-clock lever for large
+between one routing step and 60 s). It is a run-time lever for large
 meshes, where per-routing-step advances degenerate into the tail
 handling of §9.5.6, and it should be understood as trading accuracy for
 speed: the held-exchange error grows with the span.
@@ -3369,31 +3379,27 @@ FULL_SWE, FLAT/VFR storage and a wet Bellinge interval. Those results
 were carried forward after verifying source and evidence hashes, rather
 than counted as newly executed tests.
 
-For accuracy per CPU cost, the reference is the phase-7 reconstruction
-at 128 divisions and the final implementation at 96 divisions, over
-three Thacker periods, one CPU thread and second-order reconstruction.
-The final mesh has 43.75% fewer cells. Both endpoint and time-mean depth
-errors improve in all four cases:
+For depth accuracy against mesh size, the reference is the phase-7
+reconstruction at 128 divisions and the final implementation at 96
+divisions, over three Thacker periods, one CPU thread and second-order
+reconstruction. The final mesh has 43.75% fewer cells. Both endpoint and
+time-mean depth errors improve in all four cases:
 
-| Bowl / mesh | Reference endpoint depth L1 | Final endpoint depth L1 | Median paired CPU reduction |
-|---|---:|---:|---:|
-| Radial / triangles | 3.88% | 2.97% | 61.1% |
-| Radial / quadrilaterals | 7.29% | 4.90% | 60.1% |
-| Planar / triangles | 7.84% | 6.30% | 59.9% |
-| Planar / quadrilaterals | 10.70% | 9.51% | 60.9% |
+| Bowl / mesh | Reference endpoint depth L1 | Final endpoint depth L1 |
+|---|---:|---:|
+| Radial / triangles | 3.88% | 2.97% |
+| Radial / quadrilaterals | 7.29% | 4.90% |
+| Planar / triangles | 7.84% | 6.30% |
+| Planar / quadrilaterals | 10.70% | 9.51% |
 
 The depth error is the area-weighted absolute depth error divided by the
 area-weighted exact depth. A separate history run computes the arithmetic
 mean of the sampled relative errors. All eight comparison runs keep
 nonnegative depth, with maximum absolute relative volume error
-\f$1.34\times10^{-14}\f$. Three randomized timing pairs after one discarded
-warm-up pair per case provide the CPU ratios; history diagnostics are
-excluded from the timing executable. This is a depth-accuracy comparison,
-not equal velocity error, same-grid speedup or a general convergence order.
-
-![Figure 9-11](figures/png/hydraulics_ch9_accuracy_cost.png)
-
-*Figure 9-11 Final CPU cost and depth error relative to the earlier reconstruction, at different mesh resolutions. Points are measured pairs; bars are paired medians.*
+\f$1.34\times10^{-14}\f$. The final implementation also took less
+processor time in every paired run, as the smaller mesh leads one to
+expect; this manual reports no timings. This is a depth-accuracy
+comparison, not equal velocity error or a general convergence order.
 
 The wet Bellinge control uses 25,600 loaded cells, a cold-start ten-minute
 storm interval, VFR storage and second-order FULL_SWE. It advances 2,728
