@@ -5327,13 +5327,17 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
     // damp it.
     const bool slot_sealed = slotSealed(ctx, ui);
 
-    // COUPLING_EQUALIZE sizes its cap with a coupled junction's head response to a held inflow
+    // COUPLING_EQUALIZE sizes its cap with a coupled node's head response to a held inflow
     // (NodeData::equalize_area): the area and the Σdq/dh weight the update below divides by, with
     // the sealed-junction fade of its SEMI_IMPLICIT branch, which the EXPLICIT surcharge branch
     // reaches by its own blend. Only the links count, as in the stiff-node step of the EXPLICIT
-    // branch: the exchange is the inflow being sized. Below its rim such a junction is the
-    // links' ends and MIN_SURFAREA, and the links carry away most of what it receives.
-    if (!is_storage && ui < ctx.coupled_node.size() && ctx.coupled_node[ui]) {
+    // branch: the exchange is the inflow being sized. Below its rim a junction is the links'
+    // ends and MIN_SURFAREA, and the links carry away most of what it receives; a storage node
+    // (or a junction with a physical chamber) has its own surface besides, which surf_area holds
+    // for it. Until 2027-01-01 a storage node published no response at all, so at or above its
+    // rim, where the router's own-area term stops, the cap fell back to MIN_SURFAREA and
+    // Δh·A/Δt set its spill (issue #491: the Rubinato S3/S4 shaft rows at a 0.5 s step).
+    if (ui < ctx.coupled_node.size() && ctx.coupled_node[ui]) {
         const double k_links = std::max(0.0, xnode_.sumdqdh[ui] - xnode_.coupling_dqdh[ui]);
         double area = surf_area;
         double theta = 0.5;

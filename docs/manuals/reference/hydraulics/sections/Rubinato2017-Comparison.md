@@ -110,26 +110,38 @@ plugins require GPU ABI 9. See @ref hydraulics_ref_ch9_two_dimensional §9.5.1
 for the retention equation. Further experimental work should resolve the
 boundary/head reconstruction and spatial delivery before coefficient fitting.
 
-## Absolute steady agreement — 21 October archive
+## Absolute steady agreement
 
 The following ranges use all rows of each scenario. Bias is
 \f$100(|Q_{model}|/Q_e-1)\f$. The bare paper equations use measured heads;
 the two reconstructions evolve the surface and node heads. The routed runs
 use `WEIR_ORIFICE`, `STENCIL_WET_MEAN`, `RUBINATO2017`, a 0.5 s routing
-step, and a 300 s dry-start simulation. Rates are measured over 240-300 s.
+step, and a 300 s dry-start simulation (900 s for the shaft). Rates are
+measured over 240-300 s (300-900 s for the shaft).
 
 | Scenario / rows | Paper-equation bias (%) | Junction bias (%) | Shaft bias (%) |
 |---|---|---|---|
-| S1 / 15 | +8.3 to +17.7 | +4.4 to +9.2 | +4.4 to +9.2 |
-| S2 / 5 | -23.3 to -17.3 | -48.1 to +214.6 | -54.4 to +214.3 |
-| S3 / 8 | +58.5 to +144.6 | +57.3 to +144.1 | -32.5 to -3.6 |
-| S4 / 8 | +84.1 to +208.3 | +65.0 to +154.4 | -14.7 to +15.7 |
+| S1 / 15 | +8.3 to +17.7 | +8.2 to +19.4 | +8.2 to +19.4 |
+| S2 / 5 | -23.3 to -17.3 | -39.7 to -34.6 | -39.7 to -34.6 |
+| S3 / 8 | +58.5 to +144.6 | +53.1 to +134.1 | +53.1 to +134.1 |
+| S4 / 8 | +84.1 to +208.3 | +59.2 to +141.6 | +59.2 to +141.6 |
 
-Only **8/36** physical-shaft rates meet the illustrative band
-\f$|Q_{model}-Q_e|\leq\xi_f+0.02Q_e\f$. None of the 36 bare
-zero-intercept paper-equation values meets that band. This band is a fit
-diagnostic, not a statistical confidence interval or an engine verification
-tolerance.
+The junction and shaft columns are the engine of 2027-01-01 at a 0.5 s routing
+step (`docs/validation/rubinato2017/results_2027-01-01_storage_cap/`). None of
+the 36 rates in either column meets the illustrative band
+\f$|Q_{model}-Q_e|\leq\xi_f+0.02Q_e\f$, and none of the 36 bare
+zero-intercept paper-equation values does. The 2026 review's engine met it on
+8 of 36 shaft rows, and the alpha 4 release tip on 2, both S3/S4 rows whose
+spill the `COUPLING_EQUALIZE` cap set rather than the exchange law: a
+`STORAGE` manhole published no link response to the cap until 2027-01-01, so
+at or above its rim the cap Δh·A/Δt limited the spill at coarse routing steps
+(S3_1: 1.65 L/s with the cap on against 4.05 L/s with it off or at a 0.1 s
+step). With the cap fixed the shaft rows equal the junction rows. The law with
+the published coefficients over-predicts the S3 and S4 spills by 1.5 to 2.4
+times; the paper's own unsteady model also over-predicts them in its figures,
+so the coefficients rather than the engine's law may be the source, an open
+question. This band is a fit diagnostic, not a statistical confidence interval
+or an engine verification tolerance.
 
 ![Experimental versus simulated steady exchange](figures/png/hydraulics_ch9_rubinato_parity.png)
 

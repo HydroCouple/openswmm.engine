@@ -60,6 +60,7 @@ struct Result {
     double speed = 0.0; ///< largest cell speed, all cells and steps (m/s)
     std::vector<double> depth, area;  ///< final depth (m) and area (m2) per cell
     std::vector<double> depth_before; ///< depth one engine step before the end (m)
+    std::vector<double> vx, vy;       ///< reported cell velocity at the end (m/s)
     double step = 0.0;                ///< length of that last engine step (s)
     double out = 0.0;                 ///< boundary outflow volume (m3)
 };
@@ -141,6 +142,8 @@ Result run(const Deck& d) {
         }
     }
     r.step = (now - before) * 86400.0; // elapsed time is in days
+    r.vx = vx;
+    r.vy = vy;
     EXPECT_EQ(swmm_2d_get_mass_balance(e, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
                                        nullptr, nullptr, &r.out, nullptr),
               SWMM_OK);
@@ -254,6 +257,40 @@ double sheetFlowOverManning(const std::string& name, const std::string& scheme, 
     const double flow = lost / r.step / (d.dx * d.ny); // m2/s
     const double h = 0.5 * (r.depth[half - 1] + r.depth[half]);
     return flow / (std::pow(h, 5.0 / 3.0) * std::sqrt(kSlope) / n);
+}
+
+/// A uniform 1 cm sheet on a plane of the given slope falling toward +x, 4 m cells. Returns the
+/// reported velocity of the two cells either side of the middle section at the end, as a
+/// multiple of Manning's velocity of the depth there.
+double sheetVelocityOverManning(const std::string& name, const std::string& scheme, double slope) {
+    constexpr double depth = 0.01, n = 0.03;
+    Deck d;
+    d.name = name;
+    d.scheme = scheme;
+    d.nx = 60;
+    d.ny = 2;
+    d.dx = 4.0;
+    d.bed = [&d, slope](double x, double) { return slope * (d.dx * d.nx - x); };
+    d.roughness = [](int) { return n; };
+    d.cells_extra = " " + std::to_string(depth);
+    d.sections = "[2D_BOUNDARY_CONDITIONS]\n";
+    for (int j = 0; j < d.ny; ++j)
+        d.sections += std::to_string((d.nx - 1) * d.ny + j) + " 0 NORMAL_FLOW " +
+                      std::to_string(slope) + "\n";
+    const Result r = run(d);
+    EXPECT_TRUE(r.ran) << r.error;
+    if (!r.ran)
+        return -1.0;
+    const auto half = static_cast<std::size_t>(d.nx / 2 * d.ny);
+    double speed = 0.0, h = 0.0;
+    for (std::size_t c = half - static_cast<std::size_t>(d.ny);
+         c < half + static_cast<std::size_t>(d.ny); ++c) {
+        speed += std::hypot(r.vx[c], r.vy[c]);
+        h += r.depth[c];
+    }
+    speed /= 2.0 * d.ny;
+    h /= 2.0 * d.ny;
+    return speed / (std::pow(h, 2.0 / 3.0) * std::sqrt(slope) / n);
 }
 
 /// A uniform sheet on a plane that falls at an angle to the grid lines (degrees from +x toward
@@ -436,6 +473,26 @@ TEST(SweSheet, KokkosOpenMpRunsTheDiffusiveWaveSheetAtItsManningFlow) {
     ::testing::Test::RecordProperty("omp_dw_sheet_max10_n003", std::to_string(ratio));
     EXPECT_GT(ratio, 0.9);
     EXPECT_LT(ratio, 1.1);
+}
+
+// Issue #491: the reported velocity of a sheet under DIFFUSIVE_WAVE and LOCAL_INERTIAL is fitted
+// to the face discharges over a face depth. That depth was read at the edge-midpoint bed, half
+// a cell's fall below the upslope centroid the flux law used, so a 1 cm sheet on 4 m cells
+// reported a third of its velocity at 1 % and a tenth at 5 %. The fit reads the flux law's face
+// depth now and the reported velocity is the discharge over the depth.
+TEST(SweSheet, ReportedSheetVelocityIsTheDischargeOverTheDepth) {
+    Backend cpu("cpu");
+    for (const char* momentum : {"FULL_SWE", "LOCAL_INERTIAL", "DIFFUSIVE_WAVE"})
+        for (const double slope : {0.01, 0.05}) {
+            const std::string name = std::string("cpu_sheet_velocity_") + momentum + "_s" +
+                                     std::to_string(static_cast<int>(100 * slope + 0.5));
+            SCOPED_TRACE(name);
+            const double ratio = sheetVelocityOverManning(
+                name, std::string("MOMENTUM_EQUATION ") + momentum + "\nLTS_TIERS 1\n", slope);
+            ::testing::Test::RecordProperty(name, std::to_string(ratio));
+            EXPECT_GT(ratio, 0.9);
+            EXPECT_LT(ratio, 1.1);
+        }
 }
 
 // The Manning flow of a sheet does not depend on how the cell edges lie to the slope.

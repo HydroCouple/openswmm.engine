@@ -26,6 +26,24 @@ retroactive.
 
 ## [6.0.0-alpha.4] — 2026-12-31
 
+- **A coupled storage node's spill no longer depends on the `COUPLING_EQUALIZE` cap (#491).**
+  The cap sizes a node's exchange by its head response to a held inflow, but a `STORAGE` node
+  published no link response, so at or above its rim the cap fell back to `MIN_SURFAREA` and
+  Δh·A/Δt set the spill at coarse routing steps. On the reconstructed Rubinato et al. (2017)
+  rows with the manhole as a physical shaft at a 0.5 s step, S3_1 spilled 1.65 L/s with the cap
+  on against 4.05 L/s with it off or at a 0.1 s step; it now spills 4.05 L/s at every setting,
+  and the five rows the reviewer named agree with the cap off to four figures and with the 0.1 s
+  step within 1.2 % (`RubinatoModel.PhysicalShaftSpillDoesNotDependOnTheCap`). The rerun tables
+  are under `docs/validation/rubinato2017/`; the S3 and S4 shaft rows leave the measurement
+  band, because the law with the published coefficients gives 1.6 to 2.5 times the laboratory
+  spill, which that package records as an open question.
+- **The velocity reported for a thin sheet under `DIFFUSIVE_WAVE` and `LOCAL_INERTIAL` is the
+  discharge over the depth (#491).** The least-squares fit read its face depth at the
+  edge-midpoint bed, half a cell's fall below the upslope centroid the flux law uses, so a 1 cm
+  sheet on 4 m cells reported a third of its velocity at a 1 % slope and a tenth at 5 %. The fit
+  now reads the flux law's face depth, on the CPU and the Kokkos backends
+  (`SweSheet.ReportedSheetVelocityIsTheDischargeOverTheDepth`). Discharges and depths are
+  unchanged; `FULL_SWE` reports cell momentum and was not affected.
 - **Corrected the licence notices of the UEB translation and the portable math kernels.**
   `src/engine/hydrology/surface/UebReference.cpp` is a translation of David Tarboton's Utah
   Energy Balance Fortran sources (Copyright Utah State University, MIT License since

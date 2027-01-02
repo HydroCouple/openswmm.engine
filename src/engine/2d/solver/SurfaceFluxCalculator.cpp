@@ -420,8 +420,12 @@ void computeFaceVelocity(const MeshData& mesh, SurfaceStateData& state,
             double eta = state.head[i];
             double hf = depth;
             if (j >= 0) {
+                // The face depth the flux law read (InertialEdges::zface, MEAN faces): the
+                // higher of the two centroid beds. The edge-midpoint bed stood below the upslope
+                // centroid by half a cell's fall, so a 1 cm sheet on 4 m cells reported a third
+                // of its velocity at 1 % and a tenth at 5 % (#491).
                 eta = std::max(eta, state.head[j]);
-                hf = inertial::faceFlowDepth(eta, eta, mesh.edge_mz(idx));
+                hf = inertial::faceFlowDepth(eta, eta, std::max(mesh.tri_cz[i], mesh.tri_cz[j]));
             } else if (state.boundary &&
                        static_cast<BoundaryType>(state.boundary->edge_bc_type[idx]) ==
                            BoundaryType::SPECIFIED_STAGE) {

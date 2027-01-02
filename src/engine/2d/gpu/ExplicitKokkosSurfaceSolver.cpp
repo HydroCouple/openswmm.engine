@@ -6269,7 +6269,11 @@ void ExplicitKokkosSurfaceSolver::buildStatisticsArrays(const MeshData& mesh,
             const std::size_t s = static_cast<std::size_t>(MeshData::slot(c, k));
             nbr[s] = mesh.cell_neighbour(c, k);
             len[s] = mesh.edge_length[s];
-            mz[s] = mesh.edge_mz(s);
+            // Interior faces read the flux law's face bed, the higher centroid bed (#491);
+            // boundary slots keep the edge bed, which the kernel does not read.
+            mz[s] = nbr[s] >= 0
+                        ? std::max(mesh.tri_cz[i], mesh.tri_cz[static_cast<std::size_t>(nbr[s])])
+                        : mesh.edge_mz(s);
             conv[s] = s < mesh.edge_conveyance.size() ? mesh.edge_conveyance[s] : 1.0;
             vnx[s] = mesh.edge_nx[s];
             vny[s] = mesh.edge_ny[s];

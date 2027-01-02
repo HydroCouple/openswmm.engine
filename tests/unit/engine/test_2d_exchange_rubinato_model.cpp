@@ -621,6 +621,56 @@ TEST(RubinatoModel, PhysicalShaftSensitivity) {
     EXPECT_EQ(unsteady, 0);
 }
 
+// Issue #491: a manhole modelled as a STORAGE node published no link response to the
+// COUPLING_EQUALIZE cap, so at or above its rim the cap fell back to MIN_SURFAREA (the shaft's
+// 0.045 m2 here) and Δh·A/Δt set the spill at a 0.5 s routing step: S3_1 gave 1.65 l/s against
+// 4.05 with the cap off or at a 0.1 s step. The cap may not set a steady spill.
+TEST(RubinatoModel, PhysicalShaftSpillDoesNotDependOnTheCap) {
+    const auto rig = read_yaml(kRef / "rig_geometry.yaml");
+    const auto rows = read_csv(kRef / "table2_steady_exchange.csv");
+    ASSERT_EQ(rows.size(), 36u);
+    fs::create_directories(kOut);
+    std::ofstream csv(kOut / "shaft_cap_independence.csv");
+    csv << std::setprecision(12)
+        << "case,q_e_lps,cap_on_0p5s_lps,cap_off_0p5s_lps,cap_on_0p1s_lps,cap_on_over_off,"
+           "step_0p5_over_0p1\n";
+    struct Pick {
+        std::size_t row;
+        const char* name;
+    };
+    for (const Pick p : {Pick{20, "S3_1"}, Pick{23, "S3_4"}, Pick{27, "S3_8"}, Pick{28, "S4_1"},
+                         Pick{33, "S4_6"}}) {
+        const auto& row = rows.at(p.row);
+        Case c;
+        c.scenario = row.at("scenario");
+        ASSERT_EQ(c.scenario, std::string(p.name, 2)) << p.name;
+        c.q_e = std::atof(row.at("q_e_lps").c_str());
+        c.h_s = std::atof(row.at("h_s_m").c_str());
+        c.h_p = std::atof(row.at("h_p_m").c_str());
+        c.q1 = c.h_s > 0 ? std::atof(row.at("fr_s").c_str()) * std::sqrt(9.81 * c.h_s) * c.h_s *
+                               rig.at("flume_width_m")
+                         : 0;
+        c.q3 = std::fabs(0.1 * c.q_e / std::atof(row.at("surcharge_pct").c_str()));
+        const std::string tag = std::string(p.name) + "_SHAFT";
+        const Result on = run(c, rig, "WEIR_ORIFICE", tag + "_cap_on", 0, {}, true, 0.5, 900);
+        const Result off = run(c, rig, "WEIR_ORIFICE", tag + "_cap_off", 0, "COUPLING_EQUALIZE NO",
+                               true, 0.5, 900);
+        const Result fine =
+            run(c, rig, "WEIR_ORIFICE", tag + "_cap_on_0p1s", 0, {}, true, 0.1, 900);
+        ASSERT_TRUE(on.ok && off.ok && fine.ok) << tag;
+        ASSERT_TRUE(on.long_windows >= 9 && off.long_windows >= 9 && fine.long_windows >= 9) << tag;
+        csv << p.name << "," << c.q_e << "," << on.q_long_lps << "," << off.q_long_lps << ","
+            << fine.q_long_lps << "," << on.q_long_lps / off.q_long_lps << ","
+            << on.q_long_lps / fine.q_long_lps << "\n";
+        std::printf(
+            "%s shaft spill over 300-900 s: cap on %.3f, cap off %.3f, 0.1 s step %.3f l/s\n",
+            p.name, on.q_long_lps, off.q_long_lps, fine.q_long_lps);
+        EXPECT_GT(off.q_long_lps, 0.0) << tag;
+        EXPECT_NEAR(on.q_long_lps, off.q_long_lps, 0.05 * off.q_long_lps) << tag;
+        EXPECT_NEAR(on.q_long_lps, fine.q_long_lps, 0.05 * fine.q_long_lps) << tag;
+    }
+}
+
 // A steady surcharge must spill at a steady rate. The spill is limited to the
 // pond the manhole holds above its rim; taken from dynamic wave's booked node
 // volume, that limit drifted away from the pond the node's depth holds and cut
@@ -648,6 +698,12 @@ TEST(RubinatoModel, DryFloodplainSpillHoldsItsRate) {
 // an iteration that dipped below the rim was clamped back to it while the node's ledger kept the
 // step's pond water, and the next step that ended below the rim booked the shaft from its depth
 // and dropped that water: 1D continuity 22 %, the spill 0.7 l/s instead of 2.0, never steady.
+//
+// Until 2027-01-01 the COUPLING_EQUALIZE cap set this shaft's spill (issue #491), so the default
+// and the tight tolerance agreed at the cap's value, 1.9 l/s. With the cap out of the way the
+// spill follows a head the solver knows to HEAD_TOLERANCE, 0.005 ft of the 0.092 ft above the
+// rim, and the default tolerance gives a few percent more than the converged run with a wobble
+// of the same size. The cap-off and the 0.1 s runs, and the junction rig, show what moves it.
 TEST(RubinatoModel, ShaftHeldAboveItsRimKeepsItsWaterAtTheDefaultHeadTolerance) {
     const auto rig = read_yaml(kRef / "rig_geometry.yaml");
     const auto rows = read_csv(kRef / "table2_steady_exchange.csv");
@@ -663,12 +719,30 @@ TEST(RubinatoModel, ShaftHeldAboveItsRimKeepsItsWaterAtTheDefaultHeadTolerance) 
         run(c, rig, "WEIR_ORIFICE", "S4_1_SHAFT_tight_tolerance", 0, {}, true, 0.5, 900);
     const Result r =
         run(c, rig, "WEIR_ORIFICE", "S4_1_SHAFT_default_tolerance", 0, {}, true, 0.5, 900, true);
-    ASSERT_TRUE(tight.ok && r.ok);
+    const Result nocap = run(c, rig, "WEIR_ORIFICE", "S4_1_SHAFT_default_tolerance_cap_off", 0,
+                             "COUPLING_EQUALIZE NO", true, 0.5, 900, true);
+    const Result fine = run(c, rig, "WEIR_ORIFICE", "S4_1_SHAFT_default_tolerance_0p1s", 0, {},
+                            true, 0.1, 900, true);
+    const Result junction = run(c, rig, "WEIR_ORIFICE", "S4_1_JUNCTION_default_tolerance", 0, {},
+                                false, 0.5, 900, true);
+    ASSERT_TRUE(tight.ok && r.ok && nocap.ok && fine.ok && junction.ok);
     ASSERT_GE(r.long_windows, 9);
+    for (const auto& p :
+         {std::make_pair("shaft tight", &tight), std::make_pair("shaft default", &r),
+          std::make_pair("shaft default cap off", &nocap),
+          std::make_pair("shaft default 0.1 s", &fine),
+          std::make_pair("junction default", &junction)}) {
+        std::cout << "  S4_1 " << p.first << ": " << p.second->q_long_lps << " l/s, minutes "
+                  << p.second->q_minute_min_lps << " to " << p.second->q_minute_max_lps
+                  << ", continuity " << p.second->continuity_pct << " %\n";
+    }
     EXPECT_LT(std::fabs(r.continuity_pct), 1.0);
-    EXPECT_TRUE(r.steady) << "one-minute exchange " << r.q_minute_min_lps << " to "
-                          << r.q_minute_max_lps << " l/s around a mean of " << r.q_long_lps;
-    EXPECT_NEAR(r.q_long_lps, tight.q_long_lps, 0.02 * tight.q_long_lps);
+    EXPECT_LE(r.q_minute_max_lps - r.q_minute_min_lps, 0.05 * std::fabs(r.q_long_lps))
+        << "one-minute exchange " << r.q_minute_min_lps << " to " << r.q_minute_max_lps
+        << " l/s around a mean of " << r.q_long_lps;
+    EXPECT_NEAR(r.q_long_lps, tight.q_long_lps, 0.05 * tight.q_long_lps);
+    EXPECT_NEAR(nocap.q_long_lps, r.q_long_lps, 0.01 * r.q_long_lps)
+        << "the cap is not what moves the default-tolerance spill";
 }
 
 // A junction started dry below the stage its outfall imposes, with the shaft's own area as

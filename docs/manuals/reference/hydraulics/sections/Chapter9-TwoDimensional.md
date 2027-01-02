@@ -2494,13 +2494,19 @@ A_1 = \max\left(A_{min},\; A_{pond},\; A_{stor},\; A_n + \theta\,T\,K\right),
 its rim, \f$A_{stor}\f$ a storage node's own surface area at its current depth
 while it is below its rim (zero for any other node; engines before
 6.0.0-alpha.4 left it out, and capped a storage node below its rim as a tank of
-area \f$A_{min}\f$ whatever its size), and the last term the junction's own response as the dynamic wave
-solver last computed it: \f$A_n\f$ the surface area it gives the node,
+area \f$A_{min}\f$ whatever its size), and the last term the node's own response as the dynamic wave
+solver last computed it: \f$A_n\f$ the surface area it gives the node (a
+storage node's own surface, a junction's \f$A_{min}\f$ or slot area),
 \f$K\f$ the flow its links carry away per unit of head (the exchange's own
 sensitivity \f$\partial Q_c/\partial h\f$ taken out), and \f$\theta\f$
 the solver's time weighting, 1/2 with a free surface and rising to 1 as the
-junction surcharges. The last term is zero on a storage node, under a routing
-method other than dynamic wave, and before the first routing step.
+junction surcharges. The last term is zero under a routing method other than
+dynamic wave and before the first routing step. Storage nodes carry it since
+2027-01-01: before, a storage node at or above its rim, where \f$A_{stor}\f$
+stops, fell back to \f$A_{min}\f$, and at coarse routing steps the cap rather
+than the exchange law set the spill of a manhole modelled as a `STORAGE`
+node (the S3 and S4 rows of the @ref hydraulics_ref_rubinato2017 "Rubinato
+comparison" at a 0.5 s step).
 
 Without the last term a manhole below its rim is sized as a closed tank of
 area \f$A_{min}\f$, although water entering it leaves through its pipes. The

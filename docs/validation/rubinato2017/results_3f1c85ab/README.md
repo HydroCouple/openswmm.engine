@@ -21,7 +21,8 @@ working directory):
 ```
 
 Ratios of computed to measured exchange in the shaft table at 0.5 s: S1 1.08 to 1.19,
-S2 0.60 to 0.65, S3 0.90 to 0.95, S4 1.01 to 1.09. The S3 and S4 rows at this step are
+S2 0.60 to 0.65, S3 0.90 to 0.95, S4 1.01 to 1.09. The S3 and S4 rows at this step were
 limited by the `COUPLING_EQUALIZE` cap, not set by the exchange law (see the package
-README); they will be rerun with the cap off and at 0.1 s once the storage-node cap
-fix lands, and that table committed beside this one.
+README). The tables after the storage-node cap fix, and the five rows the reviewer
+named with the cap on, off and at a 0.1 s step before and after it, are in
+`../results_2027-01-01_storage_cap/`.

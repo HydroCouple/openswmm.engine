@@ -359,16 +359,17 @@ struct NodeData {
     std::vector<double> coupling_queue;
 
     /**
-     * @brief Head response of a 2D-coupled junction to a held inflow, for COUPLING_EQUALIZE.
+     * @brief Head response of a 2D-coupled node to a held inflow, for COUPLING_EQUALIZE.
      *
-     * @details The dynamic wave node update moves a junction's head by Q·T / (A + θ·T·K) for an
-     *          inflow Q held over T: A is the surface area the update divides by, K the
-     *          connected links' Σdq/dh (without the 2D exchange's own sensitivity) and θ runs
-     *          from ½ at a free surface to 1 at a sealed, surcharged junction. equalize_area
-     *          (ft²) is A and equalize_rate (ft²/s) is θ·K, as of the last iteration of the last
-     *          routing step. SurfaceRouter2D::publishEqualizeAreas sizes the cap with them.
-     *          Zero on every other node and until the first dynamic wave step, where the cap
-     *          keeps its pond-area floor.
+     * @details The dynamic wave node update moves a node's head by Q·T / (A + θ·T·K) for an
+     *          inflow Q held over T: A is the surface area the update divides by (a storage
+     *          node's own surface, a junction's MIN_SURFAREA or slot area), K the connected
+     *          links' Σdq/dh (without the 2D exchange's own sensitivity) and θ runs from ½ at a
+     *          free surface to 1 at a sealed, surcharged junction. equalize_area (ft²) is A and
+     *          equalize_rate (ft²/s) is θ·K, as of the last iteration of the last routing step.
+     *          SurfaceRouter2D::publishEqualizeAreas sizes the cap with them. Zero on every
+     *          uncoupled node and until the first dynamic wave step, where the cap keeps its
+     *          pond-area floor. Storage nodes publish it since 2027-01-01 (issue #491).
      */
     std::vector<double> equalize_area;
     std::vector<double> equalize_rate;

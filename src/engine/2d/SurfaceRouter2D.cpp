@@ -2392,7 +2392,8 @@ void SurfaceRouter2D::publishSpillVolumes(const SimulationContext& ctx, double w
             i < ctx.coupled_spill_supply.size()
                 ? ctx.coupled_spill_supply[i]
                 : ctx.nodes.inflow[i] - ctx.nodes.outflow[i] - ctx.nodes.coupling_inflow[i];
-        // A storage node publishes no link response (NodeData::equalize_rate is zero there).
+        // Every coupled node publishes its link response (NodeData::equalize_rate); a storage
+        // node's was zero until 2027-01-01.
         node_spill_volume_[i] += window * std::max(0.0, supply + x * ctx.nodes.equalize_rate[i]);
     }
 }
@@ -2491,8 +2492,10 @@ void SurfaceRouter2D::publishEqualizeAreas(const SimulationContext& ctx, double 
             (i < ctx.coupled_pond_area.size())
                 ? pond::area(x, ctx.coupled_pond_area[i], ctx.coupled_pond_band[i])
                 : (x > 0.0 ? ctx.nodes.ponded_area[i] : 0.0);
-        // The junction's own response to a held inflow (NodeData::equalize_area): zero on a
-        // storage node and before the first dynamic wave step, which keep the floor above.
+        // The node's own response to a held inflow (NodeData::equalize_area): zero before the
+        // first dynamic wave step, which keeps the floor above. A storage node publishes it
+        // since 2027-01-01; before, at or above its rim the cap fell back to the floor and set
+        // the spill of a manhole modelled as a STORAGE node (#491, the Rubinato S3/S4 rows).
         const double response_ft2 =
             ctx.nodes.equalize_area[i] + window * ctx.nodes.equalize_rate[i];
         // A storage node below its rim rises over its own surface. Until 2026-12-31 it kept
