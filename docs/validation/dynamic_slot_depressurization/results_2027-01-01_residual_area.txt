@@ -1,0 +1,25 @@
+# After the fix of 2027-01-01 (the commit that added this file).
+# python3 run_methods.py <openswmm CLI>
+EXTRAN        default   step 1 s  routing continuity   -0.017 %
+SLOT          default   step 1 s  routing continuity   -0.017 %
+TPA           default   step 1 s  routing continuity    0.003 %
+DYNAMIC_SLOT  default   step 1 s  routing continuity    0.081 %
+DYNAMIC_SLOT  r300      step 1 s  routing continuity    0.086 %
+DYNAMIC_SLOT  r300_a2   step 1 s  routing continuity    0.084 %
+DYNAMIC_SLOT  r3600_a2  step 1 s  routing continuity    0.087 %
+EXTRAN        default   step 5 s  routing continuity   -0.071 %
+SLOT          default   step 5 s  routing continuity   -0.059 %
+TPA           default   step 5 s  routing continuity   -0.043 %
+DYNAMIC_SLOT  default   step 5 s  routing continuity    0.000 %
+DYNAMIC_SLOT  r300      step 5 s  routing continuity    0.003 %
+DYNAMIC_SLOT  r300_a2   step 5 s  routing continuity    0.006 %
+DYNAMIC_SLOT  r3600_a2  step 5 s  routing continuity    0.007 %
+
+# python3 volume_ledger.py <openswmm CLI>   (running imbalance, m3, 1 s step; positive = water gained)
+                         before crown     0:35     1:30     6:00
+EXTRAN default                   -2.3     -2.5     -2.5     -6.2
+SLOT default                    -11.1      6.7      6.7      2.1
+DYNAMIC_SLOT default            -13.8     -7.5     -7.5    -13.2
+DYNAMIC_SLOT r300               -13.8     -8.5     -8.5    -14.0
+DYNAMIC_SLOT r300_a2            -13.8     -8.6     -8.6    -13.7
+DYNAMIC_SLOT r3600_a2           -13.8     -9.1     -9.1    -14.1

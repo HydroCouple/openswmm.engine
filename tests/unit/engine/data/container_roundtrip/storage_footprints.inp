@@ -1,0 +1,60 @@
+[TITLE]
+Container round-trip fixture: storage footprints in [Polygons] (EPA SWMM 5.2.4's ";;Storage Node"
+block), with no subcatchment. ST1's footprint is closed, ST2's open; both must come back from
+a GeoPackage and an HDF5 container.
+
+[OPTIONS]
+FLOW_UNITS           CMS
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+END_DATE             01/01/2020
+END_TIME             01:00:00
+REPORT_STEP          00:15:00
+WET_STEP             00:05:00
+DRY_STEP             01:00:00
+ROUTING_STEP         0:00:05
+
+[JUNCTIONS]
+;;Name  Elevation  MaxDepth  InitDepth  SurDepth  Aponded
+J1      12         2         0          0         0
+
+[OUTFALLS]
+;;Name  Elevation  Type  Stage  Gated
+O1      8          FREE        NO
+
+[STORAGE]
+;;Name  Elev  MaxDepth  InitDepth  Shape       Curve/Params
+ST1     10    3         0          FUNCTIONAL  500  0  0
+ST2     9.5   3         0          FUNCTIONAL  200  0  0
+
+[CONDUITS]
+;;Name  From  To   Length  Roughness  InOffset  OutOffset
+C1      J1    ST1  50      0.013      0         0
+C2      ST1   ST2  50      0.013      0         0
+C3      ST2   O1   50      0.013      0         0
+
+[XSECTIONS]
+;;Link  Shape     Geom1
+C1      CIRCULAR  0.5
+C2      CIRCULAR  0.5
+C3      CIRCULAR  0.5
+
+[COORDINATES]
+J1  50   50
+O1  380  25
+ST1 222.5 18.75
+ST2 305  27.5
+
+[Polygons]
+;;Storage Node   X-Coord            Y-Coord
+;;-------------- ------------------ ------------------
+ST1              200                0
+ST1              240                0
+ST1              250                30
+ST1              220                50
+ST1              200                0
+ST2              290                10
+ST2              320                10
+ST2              320                45
+ST2              290                45

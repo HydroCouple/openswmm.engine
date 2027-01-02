@@ -1,0 +1,13 @@
+{
+  "command": "tests/benchmarks/scripts/gw_closed_form_peak.py /Users/calebbuahin/Documents/Projects/cbuahin_github/openswmm.engine-worktrees/corinne-review-135-2026-12-31/build/bin/Release/openswmm tests/output/gw_closed_form_2027-01-01/full --engine-commit 3f1c85ab --copy-decks docs/validation/gw_closed_form/decks",
+  "engine_cli": "/Users/calebbuahin/Documents/Projects/cbuahin_github/openswmm.engine-worktrees/corinne-review-135-2026-12-31/build/bin/Release/openswmm",
+  "engine_library": {
+    "path": "/Users/calebbuahin/Documents/Projects/cbuahin_github/openswmm.engine-worktrees/corinne-review-135-2026-12-31/build/bin/Release/libopenswmm.engine.6.0.0.dylib",
+    "sha256": "be0d4b2ba0efad3bd25a1edcd73410dc03308398eadd2b0faabccc8a6768f5d7"
+  },
+  "engine_commit": "3f1c85ab",
+  "pulse_s": 600.0,
+  "bed_kc_mm_hr": 6.6,
+  "bed_dc_m": 1.5,
+  "runs": 36
+}

@@ -1,0 +1,110 @@
+[TITLE]
+P9b sweep deck (benchmarks #10): [TEMPERATURE] own keys, [UEB_OPTIONS], [SNOWPACKS] UEB, [2D_SNOW*]
+;; Templates: tests/benchmarks/generated/soa_review_2026-10/soa_ueb_mesh.inp (base deck)
+;;            tests/unit/engine/test_snow.cpp (DegreeDayBoundaryAndReciprocalUebSoilContactOwnTheirEnergyOnce: [2D_SNOW] CELL rows)
+;;            tests/unit/engine/test_heat_solar_radiation.cpp (SnowInputOptionsRoundTripAndInvalidEditsAreAtomic: [UEB_OPTIONS])
+;;            src/engine/hydrology/surface/MeshSnowConfig.cpp (setMeshSnowOption: [2D_SNOW_OPTIONS] has no test string)
+
+[OPTIONS]
+FLOW_UNITS CMS
+FLOW_ROUTING DYNWAVE
+START_DATE 01/01/2026
+END_DATE 01/01/2026
+START_TIME 00:00
+END_TIME 01:00
+WET_STEP 00:05
+DRY_STEP 00:05
+ROUTING_STEP 30
+REPORT_STEP 00:05
+IGNORE_QUALITY YES
+
+[TEMPERATURE]
+TIMESERIES air
+SNOWMELT 1.11111111111111 .5 .6 0 45 0
+SNOWMELT_MODEL UEB
+SITE 45 -120 -8 1000
+SHORTWAVE TIMESERIES sw
+LONGWAVE TIMESERIES lw
+
+[UEB_OPTIONS]
+;;Key        Value
+SURFACE_TEMP EQUILIBRIUM
+PRECIP_SPLIT DIVT
+Z0           0.005
+ZM           2
+KS           0.02
+KSAT         200
+LC           0.02
+DE           0.1
+RHO_S        200
+RHO_G        1700
+CG           2.09
+LAMBDA_S     0.33
+LAMBDA_G     6.5
+OMEGA_LF     0.0654
+R            1
+FSTAB        1
+TR           3
+TB           -1
+ABG          0.25
+ALPHA_VO     0.85
+ALPHA_IRO    0.65
+EPSILON      0.99
+DNEWS        0.002
+R3           0.03
+CV           0.2
+CIR          0.5
+BC_A         0.8
+BC_C         2.4
+BC_MONTHLY   1   8
+BC_MONTHLY   7   12
+
+[RAINGAGES]
+RG INTENSITY 1:00 1.4 TIMESERIES rain
+
+[TIMESERIES]
+air 01/01/2026 00:00 8
+air 01/01/2026 02:00 8
+rain 01/01/2026 00:00 1
+rain 01/01/2026 02:00 1
+sw 01/01/2026 00:00 600
+sw 01/01/2026 02:00 600
+lw 01/01/2026 00:00 400
+lw 01/01/2026 02:00 400
+
+[SNOWPACKS]
+SP PERVIOUS 1 2 0 .1 10 0 0
+SP UEB 0.5 1.0 20 0.1 0 MODEL UEB
+SP2 PERVIOUS 1 2 0 .1 20 0 0
+
+[2D_OPTIONS]
+MAX_TIMESTEP 30
+REPORT_2D NO
+INFILTRATION NO
+EVAPORATION NO
+
+[2D_SNOW_OPTIONS]
+;;Key       Value
+SNOWMELT    YES
+SNOW_STEP   00:30
+
+[2D_SNOW_DEFAULTS]
+* SNOWPACK SP QG 20
+
+[2D_SNOW]
+;;CELL n  SNOWPACK name  FC  F  QG  AEP  SLOPE  ASPECT
+CELL 1 SNOWPACK SP  FC 0.5 F 1.0 QG 20 AEP 0.1 SLOPE 10 ASPECT 180
+CELL 2 SNOWPACK SP2 FC 0.2 F 0.8 QG 10 AEP 0.2 SLOPE 5 ASPECT 90
+
+[2D_VERTICES]
+0 0 0
+10 0 0
+0 10 0
+10 10 0
+
+[2D_TRIANGLES]
+0 1 2 .03
+1 3 2 .03
+
+[JUNCTIONS]
+J1 -2 3

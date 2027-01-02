@@ -1,0 +1,53 @@
+[TITLE]
+Drowned flap-gated side-flow weir: outfall stage 1 ft above the crown, inflow rising and falling (#248)
+
+[OPTIONS]
+FLOW_UNITS           CFS
+FLOW_ROUTING         DYNWAVE
+LINK_OFFSETS         DEPTH
+START_DATE           01/01/2026
+START_TIME           00:00:00
+END_DATE             01/01/2026
+END_TIME             01:30:00
+REPORT_START_DATE    01/01/2026
+REPORT_START_TIME    00:00:00
+ROUTING_STEP         2
+REPORT_STEP          00:01:00
+WET_STEP             00:05:00
+DRY_STEP             00:05:00
+VARIABLE_STEP        0
+MAX_TRIALS           50
+HEAD_TOLERANCE       1e-8
+THREADS              1
+
+[STORAGE]
+;;Name  Elev  MaxDepth  InitDepth  Shape       CurveParams
+J1      0.0   10.0      3.0        FUNCTIONAL  0  0  1000  0  0
+
+[OUTFALLS]
+;;Name  Elev  Type   StageData  Gated
+O1      0.0   FIXED  3.0        NO
+
+[WEIRS]
+;;Name  From  To  Type        Offset  Cd    Gated  EndCon  Cd2  Surcharge
+L1      J1    O1  SIDEFLOW    0.0     3.3   YES    0       0    YES
+
+[XSECTIONS]
+;;Link  Shape      G1   G2   G3  G4
+L1      RECT_OPEN  2.0  4.0  0   0
+
+[INFLOWS]
+;;Node  Constituent  Timeseries  Type  Mfactor  Sfactor
+J1      FLOW         QIN         FLOW  1.0      1.0
+
+[TIMESERIES]
+QIN  0:00  0.0
+QIN  0:40  22.0
+QIN  1:20  0.0
+
+[REPORT]
+INPUT      NO
+CONTINUITY YES
+FLOWSTATS  YES
+NODES      ALL
+LINKS      ALL

@@ -112,6 +112,13 @@ when you need :class:`TimeSeries` or :class:`Curve` specifically.
   SWMM DateTime float).
 * ``.add_point(x, y)`` / ``.clear()`` / ``len(ts)`` — common point-table
   operations.
+* ``.quantity`` says what the values are, as a :class:`SeriesQuantity`
+  derived from the series' uses: ``RAINFALL``, ``RAIN_DEPTH``, ``FLOW``,
+  ``LENGTH``, ``EVAPORATION``, ``TEMPERATURE``, ``FLOW_PER_LENGTH``,
+  ``NO_PROJECT_UNIT`` for values that do not follow the flow units (a
+  concentration, a control-rule value), ``MIXED`` when its uses disagree and
+  ``UNUSED`` when nothing refers to it. A flow-units change converts a
+  series by its quantity and leaves a ``MIXED`` or ``UNUSED`` one unchanged.
 
 ----
 
@@ -121,6 +128,11 @@ when you need :class:`TimeSeries` or :class:`Curve` specifically.
 * ``.points`` returns a ``float64`` ``(n_points, 2)`` numpy array.
 * ``.add_point(x, y)`` / ``.lookup(x)`` / ``.clear()`` — common point-table
   operations.
+* ``.vertices`` / ``.add_vertex(x, y, bulge=0.0)`` / ``.set_vertices(rows)``
+  — the rows of an ``XPOLYGON`` curve, the boundary of a POLYGON
+  cross-section, each an ``(x, y, bulge)``
+  triple; the bulge bows the edge to the next vertex into a circular arc
+  (see :doc:`xsect_geometry`).
 
 ----
 
@@ -148,3 +160,13 @@ See also
 * :doc:`inflows` — DWF uses pattern ids; external inflows use time
   series ids.
 * :doc:`datetime` — how the time axis works.
+
+Relative-time metadata
+======================
+
+``timeseries.relative_info`` returns ``(leading_row_count, anchor)``. The anchor
+is a SWMM OADate in days. Stored point times remain absolute; subtract the
+anchor to recover the authored elapsed days. After rebuilding points, use
+``set_relative_info(count, anchor)`` to restore time-only INP serialization.
+A count of zero marks every row as explicitly dated. This operation changes
+metadata, not the stored point values.

@@ -1,0 +1,66 @@
+[TITLE]
+#279 (SWMM 5 Lean finding 10): a chunk that straddles a gage record boundary.
+A 20-minute gage rains 1.2 in/hr from 00:00 to 00:40 (0.8 in) on 100 acres; the 900 s chunk from
+00:30 to 00:45 took the rate at its start for all 15 minutes. By hand 1.0 x 0.8 x 100 / 12 = 6.667 acre-ft.
+
+[OPTIONS]
+FLOW_UNITS           CFS
+INFILTRATION         HORTON
+FLOW_ROUTING         KINWAVE
+START_DATE           01/01/2026
+START_TIME           00:00:00
+REPORT_START_DATE    01/01/2026
+REPORT_START_TIME    00:00:00
+END_DATE             01/01/2026
+END_TIME             08:00:00
+SWEEP_START          01/01
+SWEEP_END            12/31
+DRY_DAYS             0
+REPORT_STEP          00:15:00
+WET_STEP             00:15:00
+DRY_STEP             01:00:00
+ROUTING_STEP         60
+ALLOW_PONDING        NO
+SKIP_STEADY_STATE    NO
+
+[RAINGAGES]
+;;Name  Format     Interval  SCF  Source
+RG1     INTENSITY  0:20      1.0  TIMESERIES TS1
+
+[HYDROGRAPHS]
+;;Hydrograph  Rain Gage/Month  Response  R    T     K    Dmax  Drecov  Dinit
+UH1           RG1
+UH1           All              Short     0.3  0.25  1    0     0       0
+UH1           All              Medium    0.3  0.5   1    0     0       0
+UH1           All              Long      0.4  1.0   1    0     0       0
+
+[JUNCTIONS]
+;;Name  Elev  MaxDepth  InitDepth  SurDepth  Aponded
+J1      10    10        0          0         0
+
+[OUTFALLS]
+;;Name  Elev  Type  Gated
+OUT1    0     FREE  NO
+
+[CONDUITS]
+;;Name  FromNode  ToNode  Length  Roughness  InOffset  OutOffset  InitFlow  MaxFlow
+C1      J1        OUT1    400     0.013      0         0          0         0
+
+[XSECTIONS]
+;;Link  Shape     Geom1  Geom2  Geom3  Geom4  Barrels
+C1      CIRCULAR  6      0      0      0      1
+
+[RDII]
+;;Node  UnitHydrograph  SewerArea
+J1      UH1             100
+
+[TIMESERIES]
+;;Name  Date        Time   Value
+TS1     01/01/2026  00:00  1.2
+TS1     01/01/2026  00:20  1.2
+TS1     01/01/2026  00:40  0
+
+[REPORT]
+INPUT  NO
+NODES  ALL
+LINKS  ALL

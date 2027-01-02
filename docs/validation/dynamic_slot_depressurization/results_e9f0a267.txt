@@ -1,0 +1,25 @@
+# Before the fix. Build of commit 3f1c85ab, whose src/engine/hydraulics is identical to e9f0a267's.
+# python3 run_methods.py <openswmm CLI>
+EXTRAN        default   step 1 s  routing continuity   -0.017 %
+SLOT          default   step 1 s  routing continuity   -0.017 %
+TPA           default   step 1 s  routing continuity    0.003 %
+DYNAMIC_SLOT  default   step 1 s  routing continuity    0.008 %
+DYNAMIC_SLOT  r300      step 1 s  routing continuity    0.070 %
+DYNAMIC_SLOT  r300_a2   step 1 s  routing continuity    0.132 %
+DYNAMIC_SLOT  r3600_a2  step 1 s  routing continuity    0.229 %
+EXTRAN        default   step 5 s  routing continuity   -0.071 %
+SLOT          default   step 5 s  routing continuity   -0.059 %
+TPA           default   step 5 s  routing continuity   -0.043 %
+DYNAMIC_SLOT  default   step 5 s  routing continuity   -0.040 %
+DYNAMIC_SLOT  r300      step 5 s  routing continuity    0.024 %
+DYNAMIC_SLOT  r300_a2   step 5 s  routing continuity    0.087 %
+DYNAMIC_SLOT  r3600_a2  step 5 s  routing continuity    0.210 %
+
+# python3 volume_ledger.py <openswmm CLI>   (running imbalance, m3, 1 s step; positive = water gained)
+                         before crown     0:35     1:30     6:00
+EXTRAN default                   -2.3     -2.5     -2.5     -6.2
+SLOT default                    -11.1      6.7      6.7      2.1
+DYNAMIC_SLOT default            -13.8     11.1     11.1     -1.3
+DYNAMIC_SLOT r300               -13.8     12.9     12.9    -11.4
+DYNAMIC_SLOT r300_a2            -13.8     18.0     18.0    -21.4
+DYNAMIC_SLOT r3600_a2           -13.8     20.5     20.5    -37.1

@@ -1,0 +1,65 @@
+[TITLE]
+Container round-trip fixture: two rain gages read one standard rain file with
+two stations that report the same minutes (the Bellinge layout). GA uses
+millimetres, a start date and a scale factor; GB uses inches and no start date.
+
+[OPTIONS]
+FLOW_UNITS           CMS
+INFILTRATION         HORTON
+FLOW_ROUTING         KINWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+END_DATE             01/01/2020
+END_TIME             02:00:00
+REPORT_START_DATE    01/01/2020
+REPORT_START_TIME    00:00:00
+REPORT_STEP          00:05:00
+WET_STEP             00:01:00
+DRY_STEP             00:05:00
+ROUTING_STEP         0:00:30
+
+[RAINGAGES]
+;;Name  Format  Interval  SCF  Source
+GA      VOLUME  0:05      1.0  FILE "two_station_rain.dat" ST_A MM 01/01/2020 2.5
+GB      VOLUME  0:05      1.0  FILE "two_station_rain.dat" ST_B IN
+
+[SUBCATCHMENTS]
+;;Name  RainGage  Outlet  Area  %Imperv  Width  %Slope  CurbLen
+SA      GA        J1      1.0   50.0     100.0  1.0     0
+SB      GB        J1      1.0   50.0     100.0  1.0     0
+
+[SUBAREAS]
+;;Subcatch  N-Imperv  N-Perv  S-Imperv  S-Perv  %ZeroImp  RouteTo
+SA          0.01      0.10    0.05      0.05    25        OUTLET
+SB          0.01      0.10    0.05      0.05    25        OUTLET
+
+[INFILTRATION]
+;;Subcatch  MaxRate  MinRate  Decay  DryTime  MaxInfil
+SA          3.0      0.5      4.0    7        0
+SB          3.0      0.5      4.0    7        0
+
+[JUNCTIONS]
+;;Name  Elev  MaxDepth  InitDepth  SurDepth  Aponded
+J1      10.0  2.0       0          0         0
+
+[OUTFALLS]
+;;Name  Elev  Type
+O1      9.0   FREE
+
+[CONDUITS]
+;;Name  From  To  Length  Roughness  InOffset  OutOffset
+C1      J1    O1  100.0   0.013      0         0
+
+[XSECTIONS]
+;;Link  Shape     Geom1  Geom2  Geom3  Geom4  Barrels
+C1      CIRCULAR  0.5    0      0      0      1
+
+[COORDINATES]
+;;Node  X      Y
+J1      100.0  100.0
+O1      200.0  100.0
+
+[SYMBOLS]
+;;Gage  X     Y
+GA      50.0  150.0
+GB      50.0  50.0

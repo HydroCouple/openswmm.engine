@@ -24,7 +24,9 @@ def convert_text(text, report, name):
     def ml(m):
         return "\\f[" + m.group(1) + "\\f]"
 
-    text = re.sub(r"\$\$((?:[^$]*\n)+[^$]*?)\$\$", ml, text)
+    # A block is "$$", text with no "$" that holds at least one newline, "$$". Naming the first
+    # newline once keeps the match linear; a repeated "[^$]*\n" group backtracks exponentially.
+    text = re.sub(r"\$\$([^$\n]*\n[^$]*)\$\$", ml, text)
     out_lines = []
     in_fence = False
     in_pre = False

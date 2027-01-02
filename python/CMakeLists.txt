@@ -57,31 +57,25 @@ if(NOT DEFINED CACHE{VCPKG_MANIFEST_DIR})
 endif()
 
 # ============================================================================
-# Base wheel stays CPU-only / portable.
+# Kokkos (the "gpu" feature) is here for the plugins some wheels carry: CUDA on
+# Linux x86_64 and Windows, and the Metal-enabled one on macOS 26 arm64
+# (openswmm/CMakeLists.txt). No wheel carries the plain OpenMP plugin: the
+# engine's own CPU solver is OpenMP-threaded and measured faster.
 #
-# As of the GPU-default-on change, the engine vcpkg.json lists "gpu" in
-# default-features (pulling Kokkos) and OPENSWMM_BUILD_GPU_PLUGIN
-# defaults ON. That is right for source/dev/C++-release builds, but the published
-# `openswmm` wheel must remain Kokkos-free and portable: OpenMP acceleration is
-# shipped separately via the `openswmm-gpu-omp` companion wheel (see
-# packages/gpu-omp/ and the discovery shim in openswmm/__init__.py).
-#
-# So, unless the builder explicitly overrides them, opt the wheel out of the gpu
-# feature here — BEFORE project() loads the vcpkg toolchain, which reads these.
-# A developer who wants a GPU-enabled local build passes the trio explicitly
-# (e.g. CMAKE_ARGS="-DVCPKG_MANIFEST_NO_DEFAULT_FEATURES=ON
-#  -DVCPKG_MANIFEST_FEATURES=2d;gpu -DOPENSWMM_BUILD_GPU_PLUGIN=ON").
+# The features are still pinned explicitly rather than left to
+# default-features, so the wheel's dependency set is stated here and does not
+# silently follow a future edit of vcpkg.json.
 # ============================================================================
 if(NOT DEFINED CACHE{VCPKG_MANIFEST_NO_DEFAULT_FEATURES})
     set(VCPKG_MANIFEST_NO_DEFAULT_FEATURES ON CACHE BOOL
-        "Base wheel opts out of vcpkg default-features (excludes gpu/Kokkos)" FORCE)
+        "Wheel states its vcpkg features explicitly instead of following default-features" FORCE)
 endif()
 if(NOT DEFINED CACHE{VCPKG_MANIFEST_FEATURES})
-    # 2d → HDF5 for the CF-1.11/UGRID output of the explicit marcher (the only
-    #      2D integrator since the D2 retirement — no SUNDIALS, no hypre).
-    #      Keeps the wheel CPU-only/Kokkos-free.
-    set(VCPKG_MANIFEST_FEATURES "2d" CACHE STRING
-        "Explicit vcpkg features for the CPU-only base wheel (2d)" FORCE)
+    # 2d  → HDF5 for the CF-1.11/UGRID output of the explicit marcher (the only
+    #       2D integrator since the D2 retirement — no SUNDIALS, no hypre).
+    # gpu → Kokkos, for the surface-solver plugin configured below.
+    set(VCPKG_MANIFEST_FEATURES "2d;gpu" CACHE STRING
+        "Explicit vcpkg features for the base wheel (2d, gpu)" FORCE)
 endif()
 
 # Auto-load vcpkg toolchain when VCPKG_ROOT is set in the environment.
@@ -125,6 +119,35 @@ if(OPENSWMM_ENGINE_INSTALL_PREFIX)
     add_library(openswmm::common         ALIAS OpenSWMMEngine::openswmm_common)
     add_library(openswmm::plugin_sdk     ALIAS OpenSWMMEngine::openswmm_plugin_sdk)
 
+    set(OPENSWMM_ENGINE_ABI_MANIFEST
+        "${OPENSWMM_ENGINE_INSTALL_PREFIX}/share/openswmm/engine-abi.json")
+    if(NOT EXISTS "${OPENSWMM_ENGINE_ABI_MANIFEST}")
+        message(FATAL_ERROR "The pre-built engine has no engine-owned ABI manifest. Rebuild and install the matching engine before compiling these bindings.")
+    endif()
+
+    # A prebuilt engine carries its compiled feature set on the imported
+    # target. Mirror those features when deciding which optional Python
+    # extensions to build; otherwise a 2D engine wheel silently omits the
+    # 2D wrappers simply because the parent project's cache options were not
+    # evaluated in this standalone package build.
+    get_target_property(_openswmm_engine_definitions
+        OpenSWMMEngine::openswmm_engine INTERFACE_COMPILE_DEFINITIONS)
+    if(NOT DEFINED OPENSWMM_BUILD_2D)
+        if("OPENSWMM_HAS_2D=1" IN_LIST _openswmm_engine_definitions)
+            set(OPENSWMM_BUILD_2D ON)
+        else()
+            set(OPENSWMM_BUILD_2D OFF)
+        endif()
+    endif()
+    if(NOT DEFINED OPENSWMM_WITH_GEOPACKAGE)
+        if("OPENSWMM_HAS_GEOPACKAGE=1" IN_LIST _openswmm_engine_definitions)
+            set(OPENSWMM_WITH_GEOPACKAGE ON)
+        else()
+            set(OPENSWMM_WITH_GEOPACKAGE OFF)
+        endif()
+    endif()
+    unset(_openswmm_engine_definitions)
+
     if(NOT DEFINED LIBRARY_VERSION)
         set(LIBRARY_VERSION   "${PROJECT_VERSION}")
         set(LIBRARY_SOVERSION "${PROJECT_VERSION_MAJOR}")
@@ -139,10 +162,37 @@ else()
     set(OPENSWMM_BUILD_REGRESSION_TESTS  OFF CACHE BOOL "" FORCE)
     set(OPENSWMM_BUILD_BENCHMARKS        OFF CACHE BOOL "" FORCE)
     set(OPENSWMM_BUILD_PYTHON            OFF CACHE BOOL "" FORCE)
-    # Base wheel is CPU-only (companion-out): never build the Kokkos GPU plugin
-    # into the engine here. Pairs with the vcpkg gpu-feature opt-out above.
+    # Configure the Kokkos surface plugin. Pairs with the "gpu" vcpkg feature
+    # selected above; openswmm/CMakeLists.txt decides whether the wheel has it.
     if(NOT DEFINED CACHE{OPENSWMM_BUILD_GPU_PLUGIN})
-        set(OPENSWMM_BUILD_GPU_PLUGIN    OFF CACHE BOOL "" FORCE)
+        set(OPENSWMM_BUILD_GPU_PLUGIN    ON CACHE BOOL "" FORCE)
+    endif()
+    # The plugin is dlopen()ed by path, so it has to land inside the import
+    # package rather than at the engine's installed-tree default of lib/ (or
+    # bin/ on Windows) — src/engine/2d/gpu/CMakeLists.txt exposes this cache
+    # variable for exactly this purpose.
+    #
+    # openswmm/engine specifically: it is where openswmm_engine and its bundled
+    # runtime dependencies (libomp included) already install, so the plugin sits
+    # beside the one libomp copy the wheel carries — the arrangement the macOS
+    # @rpath rewrite in the engine's plugin CMake assumes — and the factory's
+    # engine-directory search finds it with no environment variable at all.
+    if(NOT DEFINED CACHE{OPENSWMM_GPU_PLUGIN_INSTALL_DESTINATION})
+        set(OPENSWMM_GPU_PLUGIN_INSTALL_DESTINATION "openswmm/engine"
+            CACHE STRING "" FORCE)
+    endif()
+    # A wheel build has one GPU backend. The release wheels for Linux x86_64 and
+    # Windows also carry the CUDA plugin: scripts/build_wheel_cuda_plugin.py
+    # builds it from this project in a second build tree and stages it in the
+    # directory this environment variable names, and openswmm/CMakeLists.txt
+    # installs the staged files beside the engine. cibuildwheel sets the variable
+    # for every Linux container of a run, and only the container that built the
+    # plugin has the directory, so a directory that does not exist adds nothing;
+    # the release workflow checks the wheels that must carry the plugin.
+    if(NOT OPENSWMM_GPU_EXTRA_PLUGIN_DIR
+       AND IS_DIRECTORY "$ENV{OPENSWMM_WHEEL_GPU_PLUGIN_DIR}")
+        set(OPENSWMM_GPU_EXTRA_PLUGIN_DIR "$ENV{OPENSWMM_WHEEL_GPU_PLUGIN_DIR}"
+            CACHE PATH "" FORCE)
     endif()
 
     # Disable WINDOWS_EXPORT_ALL_SYMBOLS: the cmake -E __create_def step
@@ -154,6 +204,25 @@ else()
         "${CMAKE_BINARY_DIR}/parent_build"
         EXCLUDE_FROM_ALL
     )
+endif()
+
+# ============================================================================
+# 1a. External engine: bindings for a host process that loads the engine
+#
+# An application that embeds Python and links the engine itself (SWMMVis) needs
+# bindings that use its engine image. The extensions already reference the
+# engine by install name (@rpath/libopenswmm.engine.6.dylib, the SONAME, the
+# DLL's module name), which the loader matches to the image the host loaded;
+# this build ships no engine and no legacy library beside them. Build the wheel
+# with python/scripts/build_external_engine_wheel.py: it runs no repair tool
+# (delocate, auditwheel and delvewheel copy the engine in under a new name,
+# which loads a second engine) and stamps a local version naming the ABI.
+# ============================================================================
+option(OPENSWMM_EXTERNAL_ENGINE
+    "Use the engine the host process loads; ship no engine or legacy library" OFF)
+if(OPENSWMM_EXTERNAL_ENGINE AND NOT OPENSWMM_USE_PREBUILT_ENGINE)
+    message(FATAL_ERROR "OPENSWMM_EXTERNAL_ENGINE builds against a pre-built engine: "
+        "set OPENSWMM_ENGINE_INSTALL_PREFIX to the engine install the host uses.")
 endif()
 
 # ============================================================================

@@ -1,0 +1,25 @@
+[TITLE]
+Issue #219: USE HOTSTART files whose header does not match this model are refused.
+;;test_warning_error_parity.cpp appends [FILES] USE HOTSTART "<case>.hsf" to a copy of this deck.
+;;The .hsf files beside it were written by openswmm-legacy 5.3.0 with SAVE HOTSTART from the
+;;decks in sources/, each differing from this one in one header field.
+
+[OPTIONS]
+FLOW_UNITS           CFS
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+END_DATE             01/01/2020
+END_TIME             01:00:00
+
+[JUNCTIONS]
+J1   10   5   1   0   0
+
+[OUTFALLS]
+O1   8   FREE   NO
+
+[CONDUITS]
+C1   J1   O1   100   0.013   0   0   0.5   0
+
+[XSECTIONS]
+C1   CIRCULAR   1   0   0   0   1

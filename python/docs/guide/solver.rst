@@ -14,8 +14,10 @@ Running a simulation — Solver
 The :class:`Solver` class is the entry point. It owns the SWMM engine
 handle, parses the input file, drives the simulation forward in time,
 and writes report and binary-output files. Every domain accessor —
-nodes, links, subcatchments, gages, controls, output, etc. — hangs off
+nodes, links, subcatchments, gages, controls, etc. — hangs off
 the Solver as a lazy attribute (``solver.nodes``, ``solver.links``, …).
+After ``end()``, ``solver.open_results()`` opens independent saved-result
+readers with named fields; see :doc:`results` for 1D/2D output access.
 
 ----
 
@@ -149,6 +151,20 @@ human-readable message strings. A strict open that succeeds leaves
 ``open_errors`` empty. Lenient open is intended for inspection and
 editing only — running a model still needs a fresh, strict open.
 
+:attr:`Solver.open_error_locations` says where each error was read: one
+:class:`InputError` ``(message, section, line)`` per entry of
+``open_errors``, in the same order, with the ``[SECTION]`` name (without
+brackets) and the 1-based line of the ``.inp`` file, as legacy SWMM reports
+them ("at line N of [SECTION] section"). An error not tied to a row, or of a
+model not read from an ``.inp`` file, has ``section == ""`` and
+``line == 0``. An editor can open the file at that row:
+
+.. code-block:: python
+
+    for err in s.open_error_locations:
+        if err.line:
+            print(f"{inp}:{err.line} [{err.section}] {err.message}")
+
 ----
 
 Typed property surface
@@ -189,8 +205,8 @@ Every value that has a natural Python type now returns it:
      - CRS string from ``[OPTIONS]`` (or raises :class:`CRSError`).
    * - :attr:`is_between_events`
      - ``bool``
-     - ``True`` when the current time falls outside any ``[EVENTS]``
-       window.
+     - ``True`` when the model has at least one ``[EVENTS]`` window. It
+       does not look at the simulation clock.
    * - :attr:`steady_state_skip`
      - ``bool``
      - Read/write; toggles ``SKIP_STEADY_STATE``.
@@ -353,6 +369,54 @@ first access and cached:
 
 ----
 
+Who runs the model
+==================
+
+:meth:`Solver.set_run_actor` names who starts the run, before
+:meth:`start`: the person, an optional script or AI-agent session acting for
+them, and the application. A GeoPackage results file records them with the
+run, and the run's PROV document (see :doc:`geopackage`) is associated with
+them.
+
+.. code-block:: python
+
+    solver.set_run_actor("Ada Modeler", agent_session="nightly-batch", app="my-tool 1.0")
+    solver.start()
+
+----
+
+Stopping a run
+==============
+
+:meth:`Solver.request_cancel` asks a running simulation to stop at its next
+step. The next :meth:`step`, :meth:`stride` or :meth:`advance_to` raises
+:class:`EngineError` with ``code_enum == ErrorCode.CANCELLED`` before
+advancing and clears the request. The engine stays ``RUNNING``, so
+:meth:`end` finalizes the accepted steps, :meth:`report` writes their
+summary, and stepping may even resume. It is the one solver call that may be made
+from another thread while this thread is inside a step, which is what a
+stop button or a timeout needs:
+
+.. code-block:: python
+
+    import threading
+
+    timer = threading.Timer(30.0, solver.request_cancel)   # give up after 30 s
+    timer.start()
+    try:
+        for _ in solver.steps():
+            pass
+    except EngineError as exc:
+        if exc.code_enum is not ErrorCode.CANCELLED:
+            raise
+        print("stopped early at", solver.current_datetime)
+    finally:
+        timer.cancel()
+    solver.end()
+    solver.report()
+
+----
+
 Callbacks
 =========
 
@@ -390,7 +454,47 @@ Convenience module-level helpers
         print(f"{frac:.0%}")
     run_with_callback("model.inp", callback=progress)
 
-Both raise :class:`EngineError` on failure.
+Both raise :class:`EngineError` on failure. Both release the GIL while the
+engine runs, so other Python threads keep going; the callback reacquires
+it. A callback that returns ``False`` cancels the run: it stops at the next
+step, the results so far are finalized and written, and :class:`EngineError`
+with ``ErrorCode.CANCELLED`` is raised.
+
+Compute backends and GPU devices
+--------------------------------
+
+:func:`backend_info` asks, without a model, whether a compute backend can
+run on this machine for a solver; :func:`gpu_devices` lists the devices a
+GPU backend's plugin sees. :func:`gpu_set_device` chooses the device the
+process's device backends (CUDA, HIP, SYCL) run on; the choice belongs to
+the process, not to a model, and the ``OPENSWMM_GPU_DEVICE`` environment
+variable overrides it. :func:`capabilities` publishes all of this as JSON
+types.
+
+.. code-block:: python
+
+    from openswmm.engine import (BackendSolver, backend_info, gpu_devices,
+                                 gpu_set_device, gpu_device, gpu_active_device)
+
+    info = backend_info(BackendSolver.FV_NETWORK, "CUDA")   # BackendInfo record
+    if not info.usable:
+        print("no CUDA:", info.reason)
+    for dev in gpu_devices("CUDA"):                        # GpuDevice records
+        print(dev.index, dev.name, dev.mem_bytes, dev.usable or dev.reason)
+    gpu_set_device(1)          # before the first run; -1 for each backend's first device
+    gpu_device()               # what the process asks for
+    gpu_active_device("CUDA")  # what a run actually started on; -1 before any run
+
+----
+
+``[PLUGINS]`` rows
+==================
+
+:meth:`Solver.plugins_count`, :meth:`plugin_get`, :meth:`plugin_set` and
+:meth:`plugin_remove` read and edit the ``[PLUGINS]`` rows of the opened
+model, the same four calls :class:`ModelBuilder` offers while authoring.
+``plugin_set`` adds a row or replaces the args of the row with the same
+path or id; ``plugin_remove`` does nothing when no row matches.
 
 ----
 
@@ -402,3 +506,12 @@ See also
 * :doc:`datetime` — SWMM DateTime ↔ Python ``datetime`` conversion.
 * :doc:`nodes`, :doc:`links`, :doc:`subcatchments`, :doc:`output_reader` —
   the most-used domain accessors.
+
+Compatibility output
+====================
+
+``solver.write_compat(path, InpProfile.FULL)`` writes native OpenSWMM input.
+``InpProfile.SWMM5`` targets the OpenSWMM legacy engine, while
+``InpProfile.SWMM5_STOCK`` targets stock EPA SWMM 5 input. Compatibility profiles
+may substitute or omit unsupported features. Inspect ``solver.open_warnings``
+after writing for conversion diagnostics. The live model is not modified.

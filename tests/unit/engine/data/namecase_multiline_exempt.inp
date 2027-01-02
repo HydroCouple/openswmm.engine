@@ -54,6 +54,6 @@ STORMTS         2:00   0.0
 [PATTERNS]
 ;;Name  Type    Multipliers
 DWFpat  HOURLY  1.0 1.0 1.0 1.0 1.0 1.0
-dwfpat  HOURLY  1.0 1.0 1.0 1.0 1.0 1.0
-DWFPAT  HOURLY  1.0 1.0 1.0 1.0 1.0 1.0
-DWFPAT  HOURLY  1.0 1.0 1.0 1.0 1.0 1.0
+dwfpat          1.0 1.0 1.0 1.0 1.0 1.0
+DWFPAT          1.0 1.0 1.0 1.0 1.0 1.0
+DWFPAT          1.0 1.0 1.0 1.0 1.0 1.0

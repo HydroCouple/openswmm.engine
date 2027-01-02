@@ -1,0 +1,43 @@
+[TITLE]
+Legacy link_validate refuses a force main with no roughness (ERROR 119) and a pump whose startup depth equals its shutoff depth (ERROR 122)
+
+[OPTIONS]
+FLOW_UNITS           CFS
+INFILTRATION         HORTON
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2007
+START_TIME           00:00:00
+REPORT_START_DATE    01/01/2007
+REPORT_START_TIME    00:00:00
+END_DATE             01/01/2007
+END_TIME             01:00:00
+REPORT_STEP          00:15:00
+WET_STEP             00:15:00
+DRY_STEP             00:15:00
+ROUTING_STEP         0:00:30
+
+[JUNCTIONS]
+;;Name           Elevation  MaxDepth   InitDepth  SurDepth   Aponded
+J1               10.0       10.0       0          0          0
+J2               5.0        10.0       0          0          0
+
+[OUTFALLS]
+;;Name           Elevation  Type       Stage Data       Gated
+O1               0.0        FREE                        NO
+
+[CONDUITS]
+;;Name           FromNode         ToNode           Length     Roughness  InOffset   OutOffset  InitFlow   MaxFlow
+FM1              J1               J2               400        0.013      0          0          0          0
+
+[PUMPS]
+;;Name           FromNode         ToNode           Curve            Status   Startup  Shutoff
+P1               J2               O1               PC1              ON       2.0      2.0
+
+[XSECTIONS]
+;;Link           Shape        Geom1            Geom2      Geom3      Geom4      Barrels
+FM1              FORCE_MAIN   1.0              0          0          0          1
+
+[CURVES]
+;;Name           Type       X-Value    Y-Value
+PC1              PUMP3      0          2
+PC1                         2          1

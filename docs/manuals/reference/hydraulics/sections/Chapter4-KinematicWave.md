@@ -101,7 +101,7 @@ in Figure 4-2. A weighted Wendroff implicit finite difference scheme
 
 \f[\frac{(1 - \theta)\left( A_{1}^{t + \Delta t} - A_{1}^{t} \right) + \theta\left( A_{2}^{t + \Delta t} - A_{2}^{t} \right)}{\Delta t} + \frac{(1 - \phi)\left( Q_{2}^{t} - Q_{1}^{t} \right) + \phi\left( Q_{2}^{t + \Delta t} - Q_{1}^{t + \Delta t} \right)}{L} = 0\f]   (4-7)
 
-![](hydraulics/media/media/image20.png "image20")
+![](hydraulics/media/media/hydraulics-image20.png "image20")
 
 **Figure 4-2 Space-time grid for kinematic wave analysis**
 
@@ -119,6 +119,16 @@ weather runoff or dry weather sanitary flow. The area
 \f$A_{1}^{t + \Delta t}\f$ associated with this flow can be found by
 evaluating the inverse of the section factor at the value of
 \f$\frac{Q_{1}^{t + \Delta t}}{\beta}\f$.
+
+A conduit takes in no more than its full flow *Q*<sub>full</sub>. When the flow
+arriving at its upstream end is larger, \f$Q_{1}^{t + \Delta t}\f$ is set to
+*Q*<sub>full</sub> and \f$A_{1}^{t + \Delta t}\f$ to *A*<sub>full</sub>, and the
+excess stays at the upstream node, where it floods or ponds as described in
+Section 4.3.6. In OpenSWMM this capped inflow is also the one used in C2
+(Equation 4-10). EPA SWMM 5.2.4 capped the inflow only after solving Equation
+4-8, so the conduit passed the excess on while the node flooded it too, and
+water was counted twice: about −2 % routing continuity on SWMM5 Lean finding
+28's deck, whose egg conduit cannot carry the flow of the pipe above it.
 
 The Manning equation 4-6 can be substituted into Equation 4-7 which
 after some rearrangement results in the following nonlinear equation
@@ -441,7 +451,7 @@ should be considered the more accurate one, with its greater reduction
 in peak flow due to the storage effect provided by the additional
 inertia and pressure terms included in the dynamic wave formulation.
 
-![](hydraulics/media/media/image21.png "image21")
+![](hydraulics/media/media/hydraulics-image21.png "image21")
 
 **Figure 4-3 Outflow hydrograph for example conduit**
 

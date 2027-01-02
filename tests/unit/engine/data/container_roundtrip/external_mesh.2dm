@@ -1,0 +1,20 @@
+[2D_VERTICES]
+;; X   Y   Z
+0     0     10
+10    0     10
+10    10    10.5
+0     10    10.5
+
+[2D_TRIANGLES]
+;; V1 V2 V3 MANNINGS_N
+0  1  2  0.035
+0  2  3  0.035
+
+[2D_INFILTRATION_OPTIONS]
+INFIL_STEP   00:02:00
+
+[2D_INFILTRATION_DEFAULTS]
+*        CONSTANT   1.0   -     -     -    -    LOST
+
+[2D_INFILTRATION]
+2        CURVE_NUMBER  85    -    7.0   LOST

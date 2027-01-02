@@ -1,6 +1,6 @@
- /*! 
- * \file messages.txt
- * \brief Header file for SWMM output API error and warning messages.
+ /*
+ * messages.txt
+ * Header file for SWMM output API error and warning messages (included by swmm_output.c).
  * \author Michael Tryby (US EPA - ORD/NRMRL)
  * \date Created: 2017-10-20
  * \date Last edited: 2024-10-23

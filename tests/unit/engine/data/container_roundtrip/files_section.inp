@@ -1,0 +1,34 @@
+[TITLE]
+Container round trip: [FILES] inputs (USE HOTSTART, USE INFLOWS) are carried in the container;
+its outputs (SAVE HOTSTART, SAVE OUTFLOWS) keep their names. The hot start is the matching
+file of ../hotstart_compat/, written for this network.
+
+[OPTIONS]
+FLOW_UNITS           CFS
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+END_DATE             01/01/2020
+END_TIME             01:00:00
+
+[FILES]
+USE HOTSTART "../hotstart_compat/matching.hsf"
+SAVE HOTSTART "files_section_state.hsf"
+USE INFLOWS "files_section_inflows.txt"
+SAVE OUTFLOWS "files_section_outflows.txt"
+
+[JUNCTIONS]
+J1   10   5   1   0   0
+
+[OUTFALLS]
+O1   8   FREE   NO
+
+[CONDUITS]
+C1   J1   O1   100   0.013   0   0   0.5   0
+
+[XSECTIONS]
+C1   CIRCULAR   1   0   0   0   1
+
+[COORDINATES]
+J1   0     0
+O1   100   0

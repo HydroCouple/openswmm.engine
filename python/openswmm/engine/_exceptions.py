@@ -1,9 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Copyright 2026 Caleb Buahin
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """
 Exception hierarchy for :mod:`openswmm.engine`.
 
 :author: Caleb Buahin
 :copyright: Copyright (c) 2026 Caleb Buahin
-:license: MIT
+:license: Apache-2.0
 
 Every non-zero return from the C API is mapped to an exception subclass
 that **also** inherits from a standard Python exception, so callers can
@@ -45,6 +61,8 @@ __all__ = [
     "NumericalError",
     "CRSError",
     "DependencyError",
+    "GeometryError",
+    "GeoPackageError",
     "ElementNotFoundError",
     "StaleObjectError",
     "raise_for_code",
@@ -140,6 +158,23 @@ class DependencyError(EngineError, RuntimeError):
     (``SWMM_ERR_DEPENDENCY``)."""
 
 
+class GeometryError(EngineError, ValueError):
+    """Cross-section geometry is invalid, or cannot be changed in the current
+    state (``SWMM_ERR_GEOMETRY``).
+
+    Raised by :meth:`XSection.set_polygon` when the boundary is not a simple
+    closed chain or does not compile, and when a mid-run change is attempted
+    under a routing model other than FV; by :meth:`XSection.polygon` when the
+    link carries no polygon boundary.
+    """
+
+
+class GeoPackageError(EngineError, RuntimeError):
+    """A GeoPackage operation failed: opening the file, a query or a write
+    (``SWMM_ERR_IO``). The GeoPackage C API reports failures without a code;
+    the message carries the library's reason."""
+
+
 class ElementNotFoundError(BadIndexError, KeyError):
     """A string element ID was not found in a collection.
 
@@ -199,6 +234,7 @@ _CODE_TO_EXCEPTION: dict[int, type[EngineError]] = {
     ErrorCode.CRS:         CRSError,
     ErrorCode.NUMERICAL:   NumericalError,
     ErrorCode.DEPENDENCY:  DependencyError,
+    ErrorCode.GEOMETRY:    GeometryError,
     ErrorCode.INTERNAL:    EngineError,
 }
 

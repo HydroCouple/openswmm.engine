@@ -1,0 +1,58 @@
+[TITLE]
+Container round trip: one subcatchment with two [LID_USAGE] rows of the same LID control,
+which the .inp grammar accepts. The second row writes a report file, which a container
+names relative to itself as the .inp writer does.
+
+[OPTIONS]
+FLOW_UNITS           CMS
+INFILTRATION         HORTON
+FLOW_ROUTING         KINWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+END_DATE             01/01/2020
+END_TIME             02:00:00
+WET_STEP             00:05:00
+DRY_STEP             00:05:00
+ROUTING_STEP         0:00:30
+
+[RAINGAGES]
+G1      INTENSITY  0:05  1.0  TIMESERIES  RAIN
+
+[SUBCATCHMENTS]
+S1      G1   J1   1.0   50   100   1   0
+
+[SUBAREAS]
+S1      0.01  0.1   0.05  0.05  25  OUTLET
+
+[INFILTRATION]
+S1      3.0   0.5   4.0   7   0
+
+[LID_CONTROLS]
+BC      BC
+BC      SURFACE  150  0.0  0.1  1.0  5
+BC      SOIL     450  0.5  0.2  0.1  0.5  10  3.5
+BC      STORAGE  300  0.75  0.5  0
+
+[LID_USAGE]
+S1      BC   1   100   10   0   20   0
+S1      BC   2   50    5    0   10   0   repeated_lid_s1.txt
+
+[JUNCTIONS]
+J1      100  2  0  0  0
+
+[OUTFALLS]
+O1      98   FREE  NO
+
+[CONDUITS]
+C1      J1   O1   100   0.013   0   0   0   0
+
+[XSECTIONS]
+C1      CIRCULAR   0.5   0   0   0   1
+
+[TIMESERIES]
+RAIN    0:00   10
+RAIN    1:00   0
+
+[COORDINATES]
+J1   0    0
+O1   100  0

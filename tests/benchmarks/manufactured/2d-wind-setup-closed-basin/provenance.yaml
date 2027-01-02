@@ -1,0 +1,61 @@
+benchmark: 2d-wind-setup-closed-basin
+type: manufactured
+verification_class: analytical
+description: >
+  Steady wind setup in a closed flat 10 km x 1 km basin, 2.00 m deep, under a uniform
+  10 or 20 m/s westerly. The exact hydrostatic balance g*H*dH/dx = k (volume fixed) is
+  compared with the 2D surface marcher under FULL_SWE (orders 1 and 2) and LOCAL_INERTIAL.
+
+swmm_target: src/engine/2d/solver/ExplicitInertialSolver.cpp (wind stress source, windRamp)
+
+reference_generator:
+  type: analytical_formula
+  script: tests/benchmarks/manufactured/2d-wind-setup-closed-basin/scripts/exact.py
+  language: python3
+  dependencies: [numpy]
+  notes: >
+    Closed form H^2 = C + 2kx/g with C found by bisection on the basin volume.
+    make_deck.py writes the deck; check.py (h5py, numpy) reads the .2d.h5 output.
+
+source:
+  - author: Wu, J.
+    year: 1982
+    title: "Wind-stress coefficients over sea surface from breeze to hurricane"
+    journal: Journal of Geophysical Research
+    volume: 87
+    issue: C12
+    pages: 9704-9706
+    doi: 10.1029/JC087iC12p09704
+    notes: Drag law used to compute k.
+
+problem:
+  name: closed-basin-wind-setup
+  governing_equations: 2D depth-averaged shallow water at rest with surface stress
+  analytical_solution: "H^2 = C + 2*k*x/g, mean(eta) = 0"
+  coordinate: "x downwind from the western wall"
+
+parameters:
+  L_m: 10000.0
+  W_m: 1000.0
+  h0_m: 2.0
+  dx_m: 250.0
+  n_cells: 320
+  manning_n: 0.02
+  wind_speeds_mps: [10.0, 20.0]
+  wind_from_deg: 270.0
+  rho_air: 1.225
+  rho_water: 1025.0
+  duration_days: 3
+  exact_rise_walls_m: {u10: 0.0884, u20: 0.5147}
+  exact_rise_centroids_m: {u10: 0.0862, u20: 0.5016}
+
+metrics:
+  rise_rel_error:
+    description: "|rise_model - rise_exact_centroids| / rise_exact_centroids"
+    threshold: 0.005
+  max_head_error_m:
+    description: max over cells of |eta_model - eta_exact(x_centroid)|, last 12 h mean
+    threshold: 1.0e-3
+  residual_mean_speed_li_mps:
+    description: LOCAL_INERTIAL mean cell speed over the last 12 h, EXACT start
+    threshold: 1.0e-4

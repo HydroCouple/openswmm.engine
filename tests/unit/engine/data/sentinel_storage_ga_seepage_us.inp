@@ -1,0 +1,40 @@
+[TITLE]
+;; #280: the pond of sentinel_storage_ga_seepage_si.inp in US units (10763.91 ft2, 1.64042 ft deep,
+;; Psi 12.59843 in, Ksat 0.03937 in/h, IMD 0.3). C1 sits above the water.
+
+[OPTIONS]
+FLOW_UNITS           CFS
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2024
+START_TIME           00:00:00
+REPORT_START_DATE    01/01/2024
+REPORT_START_TIME    00:00:00
+END_DATE             01/02/2024
+END_TIME             00:00:00
+REPORT_STEP          01:00:00
+WET_STEP             00:05:00
+DRY_STEP             00:05:00
+ROUTING_STEP         10
+VARIABLE_STEP        0
+MIN_SURFAREA         12.566
+MAX_TRIALS           8
+HEAD_TOLERANCE       0.0015
+
+[STORAGE]
+;;Name  Elev  MaxDepth  InitDepth  Shape       A1  A2  A0    Ysur  Fevap  Psi  Ksat  IMD
+S1      328.0840   16.4042         1.64042        FUNCTIONAL  0   0   10763.910  0     0      12.59843  0.039370   0.3
+
+[OUTFALLS]
+O1      328.0840   FREE  NO
+
+[CONDUITS]
+;;Name  From  To  Length  Roughness  InOffset  OutOffset
+C1      S1    O1  328.084     0.013      13.1234         0
+
+[XSECTIONS]
+C1      CIRCULAR  1.64042  0  0  0  1
+
+[REPORT]
+INPUT      NO
+NODES      ALL
+LINKS      ALL

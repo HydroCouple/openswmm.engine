@@ -1,0 +1,58 @@
+[TITLE]
+#277 (SWMM 5 Lean finding 15): an equality time premise whose target falls
+between two rule evaluations must fire at the nearer evaluation. RULE_STEP is
+5 min and the target 6 min; the routing step is 1 min, so a window of half a
+routing step never sees 0:06:00 (the evaluations are at 0:05:00 and 0:10:00).
+
+[OPTIONS]
+FLOW_UNITS           CFS
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2026
+START_TIME           00:00:00
+REPORT_START_DATE    01/01/2026
+REPORT_START_TIME    00:00:00
+END_DATE             01/01/2026
+END_TIME             01:00:00
+REPORT_STEP          00:05:00
+ROUTING_STEP         60
+RULE_STEP            00:05:00
+VARIABLE_STEP        0
+INERTIAL_DAMPING     PARTIAL
+NORMAL_FLOW_LIMITED  BOTH
+FORCE_MAIN_EQUATION  H-W
+
+[STORAGE]
+;;Name  Elev  MaxDepth  InitDepth  Shape       CurveCoeff  Exponent  Constant
+STOR1   90    10        2          FUNCTIONAL  0           0         1000
+
+[OUTFALLS]
+;;Name  Elev  Type  Gated
+OUT1    80    FREE  NO
+
+[PUMPS]
+;;Name  FromNode  ToNode  PumpCurve  Status  Startup  Shutoff
+P1      STOR1     OUT1    PC1        ON      0        0
+
+[INFLOWS]
+;;Node  Constituent  TimeSeries  Type  Mfactor  Sfactor  Baseline
+STOR1   FLOW         TS1         FLOW  1.0      1.0
+
+[CURVES]
+;;Name   Type   X     Y
+PC1      PUMP2  0     0
+PC1             2     4
+PC1             10    8
+
+[TIMESERIES]
+;;Name  Date  Time  Value
+TS1           0     5
+TS1           26    5
+
+[CONTROLS]
+RULE SIXMIN
+IF SIMULATION TIME = 0:06:00
+THEN PUMP P1 STATUS = OFF
+
+[REPORT]
+INPUT     NO
+CONTROLS  YES

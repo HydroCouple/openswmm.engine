@@ -1,0 +1,43 @@
+[TITLE]
+;;A 1D model carrying a [2D_OPTIONS] block: every engine build parses, keeps and re-saves it (#318).
+;;The block sets the keys a GeoPackage keeps in its model supplement, plus two table keys.
+
+[OPTIONS]
+FLOW_UNITS           CMS
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+END_DATE             01/01/2020
+END_TIME             00:30:00
+REPORT_STEP          00:05:00
+ROUTING_STEP         0:00:05
+
+[JUNCTIONS]
+J1      4          2         0          0         0
+
+[OUTFALLS]
+O1      3          FREE        NO
+
+[CONDUITS]
+C1      J1    O1  100     0.013      0         0
+
+[XSECTIONS]
+C1      CIRCULAR   1.0    0      0      0      1
+
+[2D_OPTIONS]
+MAX_TIMESTEP            2.5
+DRY_DEPTH               0.002
+DISPERSION              0.25
+FRONT_REBUILD           YES
+LAZY_SOURCE_LANDING     REBUILD
+INFIL_MEMORY            OFFER
+THETA_REFERENCE_STEP    30
+INTEGRATOR              EXPLICIT
+HEAT_MODEL              TRANSPORT_ONLY
+HEAT_SURFACE_EXCHANGE   NO
+HEAT_RADIATIVE_EXCHANGE YES
+BED_HEAT_MODEL          LOCAL_STORAGE
+
+[COORDINATES]
+J1      0       0
+O1      100     0

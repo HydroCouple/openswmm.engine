@@ -13,9 +13,9 @@
 
 .. currentmodule:: openswmm.engine
 
-The 2-D surface-routing module overlays a triangular mesh on the 1-D
-drainage network and advances the shallow-water surface state with a
-CVODE solver, exchanging flow with 1-D nodes at coupling points. The
+The 2-D surface-routing module overlays a mesh of triangles and quads on the
+1-D drainage network and advances the shallow-water surface state with an
+explicit solver, exchanging flow with 1-D nodes at coupling points. The
 :class:`~openswmm.engine._2d.Surface2D` view hangs off the Solver as a
 lazy attribute and addresses the live mesh:
 
@@ -26,10 +26,14 @@ lazy attribute and addresses the live mesh:
     with Solver("mesh_model.inp") as s:
         if HAS_2D and s.surface2d.is_active:
             surf = s.surface2d          # → Surface2D
-            surf.n_triangles            # mesh size
-            surf.get_depth(0)           # state at triangle 0
+            surf.n_cells                # triangles and quads
+            surf.get_depth(0)           # state at native cell 0
 
-Reference: ``openswmm_2d.h``.
+Reference: ``openswmm_2d.h``. See :doc:`runtime_coupling` for post-start
+water, heat/species sources, direct boundary setters and exact exchange times.
+Saved 2D HDF5 output is available independently through ``Results`` and
+``Output2DReader``; see :doc:`results` for mesh geometry, recorded fields,
+species, layered groundwater and diagnostic groups.
 
 ----
 
@@ -47,7 +51,7 @@ Quickstart
 
         # Drive the whole mesh with steady rain that survives every step.
         surf.force_rainfall_uniform(
-            30.0,                                  # mm/hr
+            30.0 * 0.001 / 3600.0,                 # 30 mm/hr converted to m/s
             mode=SurfaceForcingMode.OVERRIDE,
             persist=ForcingPersist.PERSIST,
         )
@@ -55,7 +59,7 @@ Quickstart
         for _ in s.steps():
             pass
 
-        depths = surf.get_depths()                 # numpy (n_triangles,)
+        depths = surf.get_depths()                 # numpy (n_cells,)
         mb = surf.get_mass_balance()
         print("continuity error:", mb["continuity_error"])
 
@@ -82,6 +86,10 @@ zero-based.
      - Scalar ``(x, y, z)`` for one vertex.
    * - ``set_vertex_z(idx, z)``
      - Set a vertex ground elevation.
+   * - ``set_vertex_z_bulk(z)``
+     - Set **every** vertex ground elevation in one call (one mesh rescan
+       instead of one per vertex; GIL released). ``len(z)`` must equal
+       ``n_vertices``.
    * - ``get_triangle_vertices(idx)``
      - ``(v0, v1, v2)`` vertex indices.
    * - ``get_triangle_area(idx)``
@@ -96,6 +104,40 @@ zero-based.
      - ``[2D_VERTICES]`` TAG column; ``""`` clears it.
    * - ``get_triangle_neighbours(idx)``
      - ``(n0, n1, n2)`` neighbour triangle indices (``-1`` at a boundary).
+
+Refinement
+----------
+
+A ``[2D_REFINEMENT]`` section records how the cells were derived from a
+coarser base mesh by red-green refinement: *base* rows of three vertex ids
+and *split* rows of a node and its three edge midpoints. The surface view
+reads and rewrites it, and checks it against the cells the way
+``initialize()`` does:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 38 62
+
+   * - Member
+     - What it does
+   * - ``refinement_rows()``
+     - ``(base, split)`` int32 arrays, ``(n_base, 3)`` and ``(n_split, 4)``;
+       both empty without a tree.
+   * - ``set_refinement(base, split)``
+     - Replace the rows; an empty ``base`` clears the tree.
+   * - ``refinement_check()``
+     - ``(valid, why)``: attaches the rows and compares their closure to the
+       cells; ``why`` is empty when valid.
+
+A mesher builds the tree with :class:`RefinementForest`, a standalone
+object that needs no engine: construct it from the base mesh's
+``(x, y, z)`` and triangles, ``refine(nodes)`` the leaves that need it
+(``terrain_error(node)`` helps choose them), set the elevations of the new
+vertices (``set_vertex_z``, ``set_vertex_z_bulk``), then take ``closure()`` (a :class:`ForestClosure`
+of the leaf cells' coordinates and vertex ids), ``rows()`` for
+``set_refinement``, or ``section()`` for the ``[2D_REFINEMENT]`` text.
+``leaves()``, ``node(i)`` (a :class:`ForestNode`), ``vertices()`` and the
+``vertex_count`` / ``node_count`` / ``leaf_count`` properties read it back.
 
 Coupling to 1-D nodes
 ---------------------
@@ -206,6 +248,11 @@ uses the 2-D-specific enums:
      - Rainfall on one triangle.
    * - ``force_rainfall_uniform(value, *, mode, persist)``
      - Rainfall on every triangle.
+   * - ``force_rainfall_bulk(values, cells=None, *, mode, persist)``
+     - One rate per triangle, or per listed triangle, in one call.
+   * - ``force_wind_bulk(u10, v10, cells=None, *, mode, persist)``
+     - 10 m wind per cell, or per listed cell, in one call. Needs
+       ``[2D_OPTIONS] WIND_STRESS YES``.
    * - ``force_evap(idx, value, *, mode, persist)``
      - Evaporation on one triangle.
    * - ``force_evap_uniform(value, *, mode, persist)``
@@ -214,6 +261,36 @@ uses the 2-D-specific enums:
      - Coupling flux on one triangle.
    * - ``force_clear_all()``
      - Remove every 2-D forcing.
+
+----
+
+Roof runoff to cells
+--------------------
+
+A building is a hole in the mesh, and its roof a subcatchment that drains to the
+cells around the hole (``[2D_SUBCATCHMENT_CELL_MAP]``). Set the delivery before
+the solver initializes:
+
+.. code-block:: python
+
+    mesh = solver.surface2d
+    mesh.set_subcatch_cells("ROOF1")                       # cells around its hole
+    mesh.set_subcatch_cells("ROOF2", [415, 416], [0.6, 0.4])
+    mesh.get_subcatch_cells("ROOF2")                       # [(415, 0.6), (416, 0.4)]
+
+``Surface2D.hole_cells()`` previews the cells an outline would get.
+
+Rainfall by region
+------------------
+
+``surface2d.rainfall_tags`` maps a region tag of the mesh to a rain gage and a
+factor (``[2D_RAINFALL]``). Triangles whose tag has no row follow
+``RAINFALL_MODE``. Set the rows before the solver initializes:
+
+.. code-block:: python
+
+    tags = solver.surface2d.rainfall_tags
+    tags["URBAN"] = Rainfall2DRow(gage=1, factor=0.8)
 
 ----
 
@@ -307,12 +384,17 @@ type is a :class:`SurfaceBoundaryType`: ``WALL`` (closed), ``NORMAL_FLOW``,
      - Cumulative flux across the edge.
    * - ``get_edge_bc_flow`` (runtime)
      - Instantaneous flow across the edge.
-   * - ``set_edge_bc_tseries_name``
-     - Name the timeseries driving a SPECIFIED_STAGE edge.
-   * - ``set_edge_bc_flow_tseries_name``
-     - Name the timeseries driving a SPECIFIED_FLOW edge.
-   * - ``set_edge_bc_rating_curve_name``
-     - Name the rating curve driving a RATING_CURVE edge.
+   * - ``get_edge_bc_tseries_name`` / ``set_edge_bc_tseries_name``
+     - Name the timeseries driving a SPECIFIED_STAGE edge; the getter
+       returns ``""`` when the slot is clear.
+   * - ``get_edge_bc_flow_tseries_name`` /
+       ``set_edge_bc_flow_tseries_name``
+     - Name the timeseries driving a SPECIFIED_FLOW edge; ``""`` when
+       clear.
+   * - ``get_edge_bc_rating_curve_name`` /
+       ``set_edge_bc_rating_curve_name``
+     - Name the rating curve driving a RATING_CURVE edge; ``""`` when
+       clear.
 
 Edge conveyance
 ---------------

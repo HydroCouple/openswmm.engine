@@ -80,6 +80,10 @@ Brater, E.F., "Steps Toward a Better Understanding of Urban Runoff
 Processes", *Water Resources Research*, Vol. 4, No. 2, April, 1968, pp.
 335-347.
 
+Bristow, K.L. and G.S. Campbell, "On the Relationship between Incoming
+Solar Radiation and Daily Maximum and Minimum Temperature",
+*Agricultural and Forest Meteorology*, Vol. 31, 1984, pp. 159-166.
+
 Brooks, R.H., and A.T. Corey, "Hydraulic properties of porous media",
 Hydrology Paper No. 3, Colorado State Univ., Ft. Collins, CO, 1964.
 
@@ -161,6 +165,11 @@ District, Denver, CO.
 
 (http://www.udfcd.org/downloads/down_critmanual_volI.htm).
 
+Dickinson, R.E., A. Henderson-Sellers and P.J. Kennedy,
+*Biosphere-Atmosphere Transfer Scheme (BATS) Version 1e as Coupled to
+the NCAR Community Climate Model*, NCAR Technical Note NCAR/TN-387+STR,
+National Center for Atmospheric Research, Boulder, CO, 1993.
+
 DiGiano, F.A., D.D. Adrian, and P.A. Mangarella, Eds., "Short Course
 Proceddings -- Applications of Stormwater Management Models, 1976",
 EPA-600/2-77-065 (NTIS PB-265321), U.S. Environmental Protection Agency,
@@ -224,6 +233,9 @@ Giguere, P.R. and Riek, G.C., "Infiltration/Inflow Modeling for the East
 Bay (Oakland-Berkeley Area) I/I Study." Proceedings of the 1983
 International Symposium on Urban Hydrology, Hydraulics and Sediment
 Control. University of Kentucky, July 25-28, 1983, Lexington, KY, 1983.
+
+Gillham, R.W., "The Capillary Fringe and Its Effect on Water-Table
+Response", *Journal of Hydrology*, Vol. 67, pp. 307-324, 1984.
 
 GironÃ¡s, J., L.A. Roesner, and J. Davis, "Storm Water Management Model
 Applications Manual", EPA/600/R-09/077, U.S. Environmental Protection
@@ -351,6 +363,9 @@ Jensen, M.E., Burman, R.D. and R.G. Allen, eds., *Evapotranspiration and
 Irrigation Water Requirements*, ASCE Manuals and Reports on Engineering
 Practice No. 70, American Society of Civil Engineers, Reston, VA, 1990.
 
+Kane, D.L. and J. Stein, "Water Movement into Seasonally Frozen Soils",
+*Water Resources Research*, Vol. 19, No. 6, 1983, pp. 1547-1557.
+
 Kidd, C.H.R., "A Calibrated Model for the Simulation of the Inlet
 Hydrograph for Fully Sewered Catchments," in *Urban Storm Drainage*,
 Proceedings InternaÂ­tional Conference on Urban Storm Drainage, University
@@ -369,6 +384,15 @@ Kluitenberg, E., "Determination of Impervious Area and Directly
 Connected Impervious Area", Supplemental Report, Rouge River National
 Wet Weather Demonstration Project, August 1994
 (http://www.rougeriver.com/pdfs/modeling/RPO-MOD-SR35.pdf).
+
+Koren, V., J. Schaake, K. Mitchell, Q.-Y. Duan, F. Chen and J.M. Baker,
+"A Parameterization of Snowpack and Frozen Ground Intended for NCEP Weather
+and Climate Models", *Journal of Geophysical Research*, Vol. 104, No. D16,
+1999, pp. 19569-19585.
+
+Kurylyk, B.L. and K. Watanabe, "The Mathematical Representation of
+Freezing and Thawing Processes in Variably-Saturated, Non-Deformable
+Soils", *Advances in Water Resources*, Vol. 60, 2013, pp. 160-177.
 
 Lai, F-h., "Review of Sewer Design Criteria and RDII Prediction
 Methods", EPA/600/R-08/010,
@@ -407,6 +431,18 @@ Model," *Journal of Hydrology*, Vol. 201, 1997, pp. 272-288.
 
 List, R.J., ed., *Smithsonian Meteorological Tables*, Smithsonian
 Institution, Washington, DC, Sixth Revised Edition, 1966.
+
+Luce, C.H. and D.G. Tarboton, "The Application of Depletion Curves for
+Parameterization of Subgrid Variability of Snow", *Hydrological
+Processes*, Vol. 18, No. 8, 2004, pp. 1409-1422.
+
+Luce, C.H. and D.G. Tarboton, "Evaluation of Alternative Formulae for
+Calculation of Surface Temperature in Snowmelt Models Using Frequency
+Analysis of Temperature Observations", *Hydrology and Earth System
+Sciences*, Vol. 14, 2010, pp. 535-543.
+
+Lundin, L.-C., "Hydraulic Properties in an Operational Model of Frozen
+Soil", *Journal of Hydrology*, Vol. 118, 1990.
 
 Maidment, D.R., ed., *Handbook of Hydrology*, McGraw-Hill, New York,
 1993.
@@ -496,6 +532,10 @@ Natural Resource Conservation Service (NRCS), "Time of Concentration",
 *National Engineering Handbook*, Part 630, Chapter 15, U.S. Dept. of
 Agriculture, Washington, DC, May, 2010.
 
+Niu, G.-Y. and Z.-L. Yang, "Effects of Frozen Soil on Snowmelt Runoff and
+Soil Water Storage at a Continental Scale", *Journal of Hydrometeorology*,
+Vol. 7, 2006, pp. 937-952.
+
 Overton, D.E. and Meadows, M.E., *Stormwater Modeling*, Academic Press,
 New York, 1976.
 
@@ -543,6 +583,10 @@ Management Model Study Â­ Volume III, User's Manual," Research Report No.
 62, Canada-Ontario Research Program, Environmental Protection Service,
 Environment CanÂ­ada, Ottawa, Ontario, 1977.
 
+Qu, Y. and C.J. Duffy, "A Semidiscrete Finite Volume Formulation for
+Multiprocess Watershed Simulation", *Water Resources Research*, Vol. 43,
+W08419, 2007, doi:10.1029/2006WR005752.
+
 Rawls, W.J., P. Yates and L. Asmussen, *Calibration of Selected
 Infiltration Equations for the Georgia Coastal Plain*, Report ARS-S-113,
 U.S. Department of Agriculture, Agricultural Research Service,
@@ -581,7 +625,7 @@ Water Resources Association*, Vol. 45, No. 1, February 2007, pp.
 198--209.
 
 Saxton, K.E. and W.J. Rawls, "Soil Water Characteristic Estimates by
-Texture and Organic Matter for Hydrologic Solutions",*Soil Science
+Texture and Organic Matter for Hydrologic Solutions", *Soil Science
 American Journal*. 70:1569-1578. 2006.
 
 Schroeder, P. R., Aziz, N. M., Lloyd, C. M. and Zappi, P. A., \"The
@@ -631,9 +675,24 @@ Southerland, R.C., "Methods for Estimating Effective Impervious Cover"
 Article 32 in *The Practice of Watershed Protection*, Center for
 Watershed Protection, Ellicott City, MD, 2000.
 
+Sturm, M., J. Holmgren, M. König and K. Morris, "The Thermal Conductivity
+of Seasonal Snow", *Journal of Glaciology*, Vol. 43, No. 143, 1997, pp.
+26-41.
+
 Surkan, A.J., "Simulation of Storm Velocity Effects of Flow from
 Distributed Channel Networks," *Water Resources Research*, Vol. 10, No.
 6, December 1974, pp. 1149-1160.
+
+Tarboton, D.G., T.G. Chowdhury and T.H. Jackson, "A Spatially
+Distributed Energy Balance Snowmelt Model", in *Biogeochemistry of
+Seasonally Snow-Covered Catchments*, K.A. Tonnessen, M.W. Williams and
+M. Tranter, eds., IAHS Publication No. 228, IAHS Press, Wallingford,
+UK, 1995, pp. 141-155.
+
+Tarboton, D.G. and C.H. Luce, *Utah Energy Balance Snow Accumulation
+and Melt Model (UEB): Computer Model Technical Description and Users
+Guide*, Utah Water Research Laboratory, Utah State University, and USDA
+Forest Service Intermountain Research Station, Logan, UT, 1996.
 
 Tholin, A.L. and Keifer, C.J., "Hydrology of Urban Runoff," with
 discussions, *Transactions* *ASCE*, Paper No. 3061, Vol. 125, 1960, pp.
@@ -685,6 +744,10 @@ No. 17, American Society of Agronomy, Madison, WI, 1974.
 Viessman, W., Jr. and G.L. Lewis, *Introduction to Hydrology*,
 Prentice-Hall, Upper Saddle River, NJ, Fifth Edition, 2003.
 
+Voller, V. and M. Cross, "Accurate Solutions of Moving Boundary Problems
+Using the Enthalpy Method", *International Journal of Heat and Mass
+Transfer*, Vol. 24, No. 3, 1981, pp. 545-556.
+
 Wanielista, M.P., *Stormwater Management - Quantity and Quality*, Ann
 Arbor SciÂ­ence Publishers, Ann Arbor, MI, 1978.
 
@@ -693,8 +756,8 @@ Hydraulics and Hydrology*, B.C. Yen, ed., Proc. Second International
 Conference on Urban Storm Drainage, Urbana, IL, Water Resources
 Publications, Littleton, CO, June 1981, pp. 452-459.
 
-WesterstrÃ¶m, G., 1984. *"Snowmelt runoff from PorsÃ¶n residential area.
-LuleÃ¥, Sweden*." 3rd International Conference on Urban Storm Drainage,
+WesterstrÃ¶m, G., 1984. "Snowmelt runoff from PorsÃ¶n residential area.
+LuleÃ¥, Sweden." 3rd International Conference on Urban Storm Drainage,
 Gothenburg, Sweden, pp. 315--323.
 
 Wright, L.T., Heaney, J.P., and N. Weinstein, "Modeling of Low Impact
@@ -714,5 +777,10 @@ Yen, B.C. and Chow, V.T., "A Study of Surface Runoff Due to Moving
 RainÂ­storms," Hydraulic Engineering Series Report No. 17, Dept. of Civil
 EngineerÂ­ing, University of Illinois, Urbana, June 1968.
 
+You, J., *Snow Hydrology: The Parameterization of Subgrid Processes
+within a Physically Based Snow Energy and Mass Balance Model*, Ph.D.
+dissertation, Utah State University, Logan, UT, 2004.
 
-
+Zhang, T., "Influence of the Seasonal Snow Cover on the Ground Thermal
+Regime: An Overview", *Reviews of Geophysics*, Vol. 43, 2005,
+doi:10.1029/2004RG000157.

@@ -1,8 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Copyright 2026 Caleb Buahin
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Tests for XSectionGeometry, Links.get_xsect_info and the XSectShape enum.
 
 :author: Caleb Buahin
 :copyright: Copyright (c) 2026 Caleb Buahin
-:license: MIT
+:license: Apache-2.0
 """
 
 import math
@@ -16,11 +32,15 @@ except ImportError as _exc:  # pragma: no cover - environment dependent
     raise unittest.SkipTest(f"requires compiled engine: {_exc}")
 
 from openswmm.engine import (  # noqa: E402
+    BoundaryCheck,
+    BoundaryCode,
     CrossSection,
     Links,
     XSectionGeometry,
     XSectShape,
+    boundary_error_name,
     shape_name,
+    validate_boundary,
 )
 
 from tests.engine._solver_cases import EngineSolverCase  # noqa: E402
@@ -52,8 +72,8 @@ class TestShapeEnumParity(unittest.TestCase):
             )
 
     def test_enum_covers_every_engine_shape(self):
-        self.assertEqual(len(list(XSectShape)), 26)
-        self.assertEqual([m.value for m in XSectShape], list(range(26)))
+        self.assertEqual(len(list(XSectShape)), 27)
+        self.assertEqual([m.value for m in XSectShape], list(range(27)))
 
     def test_the_previously_broken_members_have_their_corrected_values(self):
         # Explicitly pinned: these are the three that silently mismapped.
@@ -63,7 +83,7 @@ class TestShapeEnumParity(unittest.TestCase):
 
     def test_shape_name_rejects_invalid_codes(self):
         with self.assertRaises(ValueError):
-            shape_name(26)
+            shape_name(27)
         with self.assertRaises(ValueError):
             shape_name(-1)
 
@@ -123,8 +143,12 @@ class TestStandaloneShapes(unittest.TestCase):
         self.assertEqual(xs.critical_depth(5.0), 0.0)
 
     def test_every_self_contained_shape_constructs(self):
+        # The shapes whose geometry lives outside the five geom fields — a
+        # transect, a shape curve, a street definition, an XPOLYGON boundary.
+        # The standalone constructor has no access to any of them, which is
+        # why the engine's own is_tabulated() rejects exactly this set.
         tabulated = {XSectShape.IRREGULAR, XSectShape.CUSTOM,
-                     XSectShape.STREET_XSECT}
+                     XSectShape.STREET_XSECT, XSectShape.POLYGON}
         for member in XSectShape:
             if member in tabulated:
                 continue
@@ -365,6 +389,91 @@ class TestTabulatedShapes(unittest.TestCase):
 # ===========================================================================
 # NumPy batch
 # ===========================================================================
+
+class TestPolygonBoundary(unittest.TestCase):
+    """POLYGON sections built and judged without a model.
+
+    The compiled section is accurate to about 1e-9 relative, not exact, so the
+    comparisons against the closed forms carry a 1e-6 tolerance.
+    """
+
+    # Four quarter arcs tracing a circle of radius 2: bulge = tan(sweep / 4).
+    CIRCLE_X = [0.0, 2.0, 0.0, -2.0]
+    CIRCLE_Y = [0.0, 2.0, 4.0, 2.0]
+    QUARTER_ARC = math.tan(math.pi / 8.0)
+    BOWTIE_X = [0.0, 2.0, 0.0, 2.0]
+    BOWTIE_Y = [0.0, 2.0, 2.0, 0.0]
+
+    def test_from_boundary_builds_the_circle_the_arcs_trace(self):
+        xs = XSectionGeometry.from_boundary(
+            self.CIRCLE_X, self.CIRCLE_Y, [self.QUARTER_ARC] * 4, units="US")
+        self.assertEqual(xs.shape, XSectShape.POLYGON)
+        self.assertAlmostEqual(xs.full_depth, 4.0, places=9)
+        self.assertAlmostEqual(xs.full_area, 4.0 * math.pi, delta=1e-6)
+        self.assertAlmostEqual(xs.max_width, 4.0, delta=1e-6)
+        # Half full: a semicircle of radius 2.
+        self.assertAlmostEqual(float(xs.area(2.0)), 2.0 * math.pi, delta=1e-6)
+        self.assertAlmostEqual(float(xs.width(2.0)), 4.0, delta=1e-6)
+
+    def test_from_boundary_scale_and_open_flag(self):
+        # A 16 x 16 U at half scale is an 8 x 8 open channel.
+        xs = XSectionGeometry.from_boundary(
+            [-8.0, -8.0, 8.0, 8.0], [16.0, 0.0, 0.0, 16.0],
+            scale=0.5, is_open=True, units="US")
+        self.assertEqual(xs.shape, XSectShape.POLYGON)
+        self.assertAlmostEqual(xs.full_depth, 8.0, places=9)
+        self.assertAlmostEqual(xs.max_width, 8.0, delta=1e-6)
+        self.assertAlmostEqual(xs.full_area, 64.0, delta=1e-6)
+        self.assertAlmostEqual(float(xs.area(2.0)), 16.0, delta=1e-6)
+
+    def test_from_boundary_validates_input(self):
+        with self.assertRaises(ValueError):          # fewer than 3 vertices
+            XSectionGeometry.from_boundary([0.0, 1.0], [0.0, 1.0], units="US")
+        with self.assertRaises(ValueError):          # x and y disagree
+            XSectionGeometry.from_boundary([0.0, 1.0, 1.0], [0.0, 1.0], units="US")
+        with self.assertRaises(ValueError):          # scale must be positive
+            XSectionGeometry.from_boundary(self.CIRCLE_X, self.CIRCLE_Y, scale=0.0, units="US")
+        with self.assertRaises(ValueError) as ctx:   # the engine's verdict, named
+            XSectionGeometry.from_boundary(self.BOWTIE_X, self.BOWTIE_Y, units="US")
+        self.assertIn("SELF_INTERSECTING", str(ctx.exception))
+
+    def test_validate_boundary_names_the_code_and_the_offending_element(self):
+        ok = validate_boundary(self.CIRCLE_X, self.CIRCLE_Y, [self.QUARTER_ARC] * 4)
+        self.assertIsInstance(ok, BoundaryCheck)
+        self.assertTrue(ok)
+        self.assertEqual(ok.code, BoundaryCode.OK)
+        self.assertEqual((ok.element, ok.partner), (-1, -1))
+        self.assertGreater(ok.pieces_used, 0)
+        self.assertEqual(ok.pieces_max, 24)
+        self.assertIn("pieces", ok.describe())
+
+        bowtie = validate_boundary(self.BOWTIE_X, self.BOWTIE_Y)
+        self.assertFalse(bowtie)
+        self.assertEqual(bowtie.code, BoundaryCode.SELF_INTERSECTING)
+        self.assertEqual((bowtie.element, bowtie.partner), (0, 2))
+        self.assertEqual(bowtie.pieces_used, 0)
+        self.assertEqual(bowtie.describe(), "SELF_INTERSECTING: chords 0 and 2 cross")
+
+        nan = validate_boundary([0.0, math.nan, 2.0], [0.0, 2.0, 0.0])
+        self.assertEqual((nan.code, nan.element), (BoundaryCode.NON_FINITE, 1))
+
+        bulge = validate_boundary(self.CIRCLE_X, self.CIRCLE_Y, [0.0, 0.0, 1.5, 0.0])
+        self.assertEqual((bulge.code, bulge.element), (BoundaryCode.BULGE_TOO_LARGE, 2))
+
+        self.assertEqual(validate_boundary([0.0, 1.0], [0.0, 1.0]).code,
+                         BoundaryCode.TOO_FEW_POINTS)
+        self.assertEqual(validate_boundary([0.0, 1.0, 2.0], [0.0, 0.0, 0.0]).code,
+                         BoundaryCode.ZERO_AREA)
+        with self.assertRaises(ValueError):          # one bulge per vertex
+            validate_boundary(self.CIRCLE_X, self.CIRCLE_Y, [0.0])
+
+    def test_boundary_error_names_match_the_enum(self):
+        for code in BoundaryCode:
+            self.assertEqual(boundary_error_name(code), code.name)
+            self.assertEqual(boundary_error_name(int(code)), code.name)
+        with self.assertRaises(ValueError):
+            boundary_error_name(len(BoundaryCode))
+
 
 class TestBatch(unittest.TestCase):
 

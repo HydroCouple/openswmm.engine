@@ -141,7 +141,7 @@ changes with time during the simulation. Melt, after routing through the
 remaining snow pack, is combined with rainfall to form the spatially
 weighted "effective rainfall" for overland flow routing.
 
-![](hydrology/media/media/image37.png "image37")
+![](hydrology/media/media/hydrology-image37.png "image37")
 <p><span id="_Toc426447698"
 class="anchor"></span><strong>Figure 6-1 Typical gage catch deficiency
 correction (Anderson, 2006, p. 8).</strong></p>
@@ -475,7 +475,7 @@ where
 No special allowance is made for leap year. However, the correct date
 (and day number) is maintained.
 
-![Cmelt](hydrology/media/media/image38.png){width="5.427083333333333in"
+![Cmelt](hydrology/media/media/hydrology-image38.png){width="5.427083333333333in"
 height="2.8125in"}
 
 **Figure 6-3 Seasonal variation of melt coefficients.**
@@ -590,7 +590,7 @@ is shown in Figure 6-4. For values of the ratio *AWESI = WSNOW / SI*
 greater than *1.0*, *ASC = 1.0*, that is, the area is *100* percent snow
 covered.
 
-![](hydrology/media/media/image40.png "ii_06")
+![Figure 6-4 Typical areal depletion curve for natural area and temporary curve for new snow](figures/png/hydrology_ch6_areal_depletion_curve.png)
 <p><span id="_Toc426447701"
 class="anchor"></span><strong>Figure 6-4 Typical areal depletion curve
 for natural area (Anderson, 1973, p. 3-15) and temporary curve for new
@@ -662,10 +662,14 @@ situation when there is new snow needs to be discussed, starting from
 both zero and non-zero initial cover. The SWMM procedure again follows
 Anderson's NWS method (1973).
 
-![](hydrology/media/media/image41.png "ii_07")
+![Figure 6-5 Effect of snow cover on areal depletion curves](figures/png/hydrology_ch6_adc_melt_progression.png)
 <p><span id="_Toc426447702"
 class="anchor"></span><strong>Figure 6-5 Effect of snow cover on areal
-depletion curves.</strong></p>
+depletion curves: (a) five curves A to E, (b) the definition sketch,
+(c)–(g) the pack under each curve at AWESI = 1.0, 0.8, 0.6 and 0.3, with
+its cover ASC and actual depth WS in multiples of SI (synthetic; ASC from
+the engine's ten-point curve interpolation, curve B being the natural-area
+curve of Figure 6-4).</strong></p>
 
 When there is new snow and *WSNOW* is already greater than or equal to
 *SI*, *ASC* remains unchanged at *1.0*. However, when there is new snow
@@ -730,13 +734,17 @@ fraction, *FWFRAC*, of the variable snow depth, *WSNOW*, at each time
 step. This volume (depth) must be filled before runoff from the snow
 pack occurs. The program maintains the depth of free water, *FW*, inches
 of water, for use in these computations. When
-*[Figure image not available in this format]*, the snow pack is fully ripe. The
+*FW* = *FWFRAC* × *WSNOW*, the snow pack is fully ripe. The
 procedure is sketched in Figure 6-6.
 
-![](hydrology/media/media/image43.png "ii_08")
+![Figure 6-6 Schematic of liquid water routing through snow pack](figures/png/hydrology_ch6_snowpack_free_water.png)
 <p><span id="_Toc426447703"
 class="anchor"></span><strong>Figure 6-6 Schematic of liquid water
-routing through snow pack.</strong></p>
+routing through snow pack: (a) the pack and its free water; (b) melt
+entering and runoff leaving one pack, in in/hr; (c) its free water FW
+against the capacity FWFRAC × WSNOW, in inches (synthetic; a prescribed
+melt routed with the engine's free-water steps, WSNOW = 1 in at the start,
+FWFRAC = 0.10, no rain).</strong></p>
 
 The inclusion of the free water holding capacity via this simple
 reservoir-type routing delays and somewhat attenuates the appearance of
@@ -1111,3 +1119,190 @@ illustrative snowmelt example.</strong></p>
 
 
 
+## 6.9 Energy-Balance Snowmelt: the Utah Energy Balance Model
+
+### 6.9.1 Scope and selection
+
+The degree-day method of §6.3 rests on an index of air temperature and on
+melt coefficients that must be calibrated. `SNOWMELT_MODEL UEB` in the
+[TEMPERATURE] section, or a `UEB` row for a named pack in [SNOWPACKS],
+replaces the melt equations of §6.3.2, the heat-exchange rule of §6.3.3
+and the cold-content bookkeeping with a single-layer energy and mass
+balance of the snowpack: the Utah Energy Balance model (UEB) of
+Tarboton, Chowdhury and Jackson (1995) and Tarboton and Luce (1996),
+with the subgrid and surface-temperature developments of You (2004).
+Snow redistribution (§6.2.4), the effect of snow on infiltration
+(§6.2.5) and the net-runoff accounting of §6.5 are unchanged: UEB
+supplies the melt, rain-on-snow and sublimation of each pack, and the
+rest of the chapter takes over from there. The same point model runs on
+the cells of a 2D mesh ([2D_SNOW_OPTIONS], [2D_SNOW]), one state per
+cell.
+
+### 6.9.2 Formulation
+
+UEB treats the snowpack, together with a thermally active layer of soil
+of depth \f$D_e\f$ beneath it, as one body with two prognostic states:
+the energy content \f$U\f$ (kJ/m²) relative to ice at 0 °C, and the
+water equivalent \f$W\f$ (m). A third state, the dimensionless snow
+surface age \f$\tau\f$, drives the albedo. The states obey
+
+\f[\frac{dU}{dt} = Q_{sn} + Q_{li} - Q_{le} + Q_p + Q_g + Q_h + Q_e - Q_m, \qquad
+\frac{dW}{dt} = P_r + P_s - M_r - E\f]
+
+with net shortwave \f$Q_{sn}\f$, incoming and outgoing longwave
+\f$Q_{li}\f$ and \f$Q_{le}\f$, the heat advected by precipitation
+\f$Q_p\f$, ground heat \f$Q_g\f$, the sensible and latent turbulent
+fluxes \f$Q_h\f$ and \f$Q_e\f$, and the heat \f$Q_m\f$ carried away by
+meltwater; \f$P_r\f$ and \f$P_s\f$ are rain and snowfall, \f$M_r\f$ the
+meltwater outflow and \f$E\f$ sublimation. The sign of \f$U\f$ tells the
+pack's condition. Negative, the pack is below freezing and its
+temperature follows from \f$U\f$ and the heat capacities of the snow and
+the active soil. Positive, the pack is at 0 °C and \f$U\f$ is the latent
+heat of its liquid content, which drains once it exceeds the
+liquid-holding capacity \f$L_c W\f$, at a rate set by the saturated
+hydraulic conductivity \f$K_{sat}\f$ of snow (Tarboton and Luce, 1996).
+Precipitation is partitioned linearly between all snow at the
+temperature \f$T_b\f$ and all rain at \f$T_r\f$.
+
+The turbulent fluxes use a bulk aerodynamic exchange coefficient formed
+from the measurement height \f$z\f$ and the roughness \f$z_0\f$ and
+corrected for atmospheric stability through the bulk Richardson number;
+the parameter \f$f_{stab}\f$ blends between no correction (0) and the
+full correction (1). Albedo follows the snow-age scheme of the
+Biosphere–Atmosphere Transfer Scheme (Dickinson, Henderson-Sellers and
+Kennedy, 1993) in a visible and a near-infrared band: the age \f$\tau\f$
+grows with surface temperature and with a dust and soot term \f$r_3\f$,
+and is reset by fresh snowfall; where the pack is thinner than the
+extinction depth \f$A_{ep}\f$ the bare-ground albedo shows through.
+Forest cover \f$F_c\f$ reduces the radiation reaching and leaving the
+pack by the factor \f$1 - F_c\f$ and the turbulent exchange coefficient
+by \f$1 - 0.8F_c\f$; there is no canopy energy balance.
+
+The surface temperature, which the longwave, turbulent and conductive
+fluxes need, is where the two formulations the engine carries differ:
+
+- `SURFACE_TEMP EQUILIBRIUM` is the 1997 release of UEB (Tarboton and
+  Luce, 1996): the surface temperature is the root of the surface energy
+  balance, with conduction between the surface and the pack represented
+  by a bulk exchange coefficient \f$K_s\f$.
+- `SURFACE_TEMP MODIFIED_FORCE_RESTORE`, the default, is UEB 2.2 (2005):
+  the surface temperature follows the modified force-restore
+  approximation of You (2004) and Luce and Tarboton (2010), which adds
+  to the diurnal force-restore term a low-frequency term, of angular
+  frequency \f$\omega_{lf}\f$ and amplitude factor \f$r\f$, driven by the
+  preceding 24 hours of surface and pack temperature, and which tracks
+  the depth of refreezing in a melting pack. It carries the snow and
+  soil thermal conductivities \f$\lambda_s\f$ and \f$\lambda_g\f$ that
+  the 1997 formulation does not need.
+
+A pack's areal extent follows the areal depletion curve of §6.4, applied
+with the subgrid accounting of UEB 2.2 (You, 2004; Luce and Tarboton,
+2004): fresh snowfall acts over the whole area while melt, refreezing
+rain and condensation act over the covered fraction, and when the
+covered fraction changes the point state is remapped so that the pack's
+bulk temperature (below freezing) or liquid fraction (at 0 °C) is
+preserved. The energy that the remapping represents is booked
+separately from the physical fluxes.
+
+### 6.9.3 Provenance and licence
+
+The engine's UEB kernel (`src/engine/hydrology/surface/UebReference.cpp`)
+is a double-precision translation, made with `f2c`, of David Tarboton's
+Fortran sources: `snowdgt.f` of 1997-04-24 for the equilibrium
+formulation, and `snowdgtv22.f` with `SnowLSub.f` (UEB 2.2, 2005) for
+the modified force-restore formulation and the subgrid accounting. The
+archives and their SHA-256 digests are recorded at the top of that file.
+UEB is Copyright David Tarboton, Utah State University. It was released
+under the GNU General Public License and relicensed under the MIT
+License on 2022-08-14 (https://github.com/dtarb/UEBFortran). The
+translated routines are distributed under that licence, whose copyright
+and permission notice is reproduced in the file header and in the
+engine's `NOTICE`; the C++ adapter and the modifications listed next are
+the engine's own, under the Apache License 2.0. An earlier statement in
+the file that the sources were in the public domain was wrong and has
+been withdrawn.
+
+### 6.9.4 Departures from the reference code
+
+The adapter replaces the Fortran input and output with diagnostics, the
+`STOP` on a negative melt with an exception, and the common-block
+scratch with thread-local storage, so that packs advance in parallel.
+It advances a pack over the snow interval in sub-steps no longer than an
+hour, halving a sub-step whose result the reference kernel flags, and
+books only accepted sub-steps. Beyond that, the engine departs from the
+reference code in the following deliberate ways, each isolated by a unit
+test:
+
+- **Configurable ageing and albedo.** The dust and soot term \f$r_3\f$
+  (`R3`), the band age coefficients (`CV`, `CIR`) and the new-snow reset
+  depth (`DNEWS`) are parameters. The reference code fixes \f$r_3\f$ at
+  0.3 and the coefficients at 0.2 and 0.5; the engine's defaults keep
+  the coefficients and set \f$r_3\f$ to 0.03, and the reference test
+  restores 0.3 for its comparison. In the equilibrium formulation the
+  reset depth keeps the reference's fixed 0.01 m.
+- **Prescribed precipitation split.** `PRECIP_SPLIT DIVT` replaces
+  UEB's linear partition between \f$T_b\f$ and \f$T_r\f$ with the
+  degree-day method's dividing temperature (§6.2.2), so that a model
+  can change melt formulation without changing its snowfall.
+- **Duration-weighted 24-hour means.** The preceding-day mean surface
+  and pack temperatures of the force-restore formulation are weighted
+  by the actual duration of each sample rather than counted as equal
+  hourly samples, so that snow intervals other than one hour, and
+  sub-steps within an interval, are treated consistently.
+- **Two corrected terms in UEB 2.2 fallback branches.** Two branches of
+  the reference that are taken only when its surface-temperature
+  iteration does not converge mix a water depth with a latent heat, and
+  a rate with a duration, in dimensionally inconsistent products; the
+  translation uses the consistent terms.
+- **No unbooked bare-soil energy cap.** The reference caps the energy
+  content of a snow-free surface at the value of soil at 10 °C without
+  booking the discarded energy; the engine leaves the energy balance
+  closed.
+
+Everything else, including the units of the reference code (kJ, m,
+hours), is the reference's.
+
+### 6.9.5 Parameters
+
+The [UEB_OPTIONS] keys map to the symbols of Tarboton and Luce (1996)
+and of UEB 2.2 as follows; the [SNOWPACKS] `UEB` row supplies the site
+values. Units are those of the reference code in both US and SI
+projects (engine manual, Chapter 2).
+
+| Key | Symbol | Meaning |
+|---|---|---|
+| `Z0` | \f$z_0\f$ | Aerodynamic roughness of the snow surface (m) |
+| `ZM` | \f$z\f$ | Measurement height of air temperature, humidity and wind (m) |
+| `KS` | \f$K_s\f$ | Bulk exchange coefficient between surface and pack, equilibrium formulation (m/h) |
+| `KSAT` | \f$K_{sat}\f$ | Saturated hydraulic conductivity of snow (m/h) |
+| `LC` | \f$L_c\f$ | Liquid-holding capacity of snow, as a fraction of \f$W\f$ |
+| `DE` | \f$D_e\f$ | Thermally active soil depth (m) |
+| `RHO_S`, `RHO_G` | \f$\rho_s\f$, \f$\rho_g\f$ | Snow and soil density (kg/m³) |
+| `CG` | \f$C_g\f$ | Soil heat capacity (kJ/(kg K)) |
+| `LAMBDA_S`, `LAMBDA_G` | \f$\lambda_s\f$, \f$\lambda_g\f$ | Snow and soil thermal conductivity (kJ/(m K h)), force-restore formulation |
+| `OMEGA_LF`, `R` | \f$\omega_{lf}\f$, \f$r\f$ | Low-frequency angular frequency (1/h) and amplitude factor of the modified force-restore term |
+| `FSTAB` | \f$f_{stab}\f$ | Stability-correction blend, 0 to 1 |
+| `TR`, `TB` | \f$T_r\f$, \f$T_b\f$ | All-rain and all-snow temperatures (°C) |
+| `ABG`, `ALPHA_VO`, `ALPHA_IRO` | \f$\alpha_{bg}\f$, \f$\alpha_{v0}\f$, \f$\alpha_{ir0}\f$ | Bare-ground albedo and fresh-snow albedo in the visible and near-infrared bands |
+| `EPSILON` | \f$\varepsilon_s\f$ | Snow emissivity |
+| `DNEWS`, `R3`, `CV`, `CIR` | \f$d_{new}\f$, \f$r_3\f$, \f$C_v\f$, \f$C_{ir}\f$ | Snow-age reset depth (m of water equivalent), dust and soot term and band age coefficients of the albedo scheme |
+| `BC_A`, `BC_C`, `BC_MONTHLY` | | Bristow and Campbell (1984) coefficients for shortwave radiation computed from the daily temperature range, used under `SHORTWAVE COMPUTED` |
+| [SNOWPACKS] `Fc`, `F`, `Qg`, `Aep`, `U0` | \f$F_c\f$, \f$F\f$, \f$Q_g\f$, \f$A_{ep}\f$, \f$U_0\f$ | Forest cover fraction, drift multiplier on snowfall, ground heat flux (W/m²), albedo extinction depth (m) and initial energy content (kJ/m²) of a named pack |
+
+### 6.9.6 Verification
+
+The translation is checked against the reference code directly. A unit
+test (`tests/unit/engine/test_snow.cpp`,
+`MatchesIndependentDoublePrecisionFortranReference`) drives 72 hourly
+intervals of synthetic weather through both formulations and compares
+the final energy content, water equivalent and age with values produced
+by the Fortran sources compiled with gfortran in double precision, to
+10⁻⁸ kJ/m² and 10⁻¹² m, with the reference's ageing coefficient restored
+for the comparison. Further tests close the water and energy balance
+over a season under both formulations, check that the depletion
+accounting conserves water and books the remapping energy separately,
+and check that the sub-stepping publishes only accepted intervals. The
+departures of §6.9.4 have tests of their own. The repository holds no
+comparison of the engine's UEB against field observations; UEB's own
+evaluation against observations is in Tarboton et al. (1995), Tarboton
+and Luce (1996) and You (2004).

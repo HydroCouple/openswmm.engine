@@ -1,0 +1,62 @@
+[TITLE]
+Issue #29 (EPA SWMM #157): [POLLUTANTS] Cinflow, the default concentration of direct FLOW inflows.
+;;Three junctions each receive a 2 cfs direct inflow and drain to their own outfall.
+;;TSS has Cinflow 100: JA has no TSS row (default applies), JB has a CONCEN 50 row and JC a
+;;MASS 0 row (each displaces the default). Cl has Cinflow 0 and no rows. The Mwt column (12th)
+;;carries 1 so that Cinflow is the 13th token in both engines.
+;;Shared by test_pollut_inflow_concen.cpp (6.0) and test_solver_pollut_inflow_concen.cpp (5.3.0).
+
+[OPTIONS]
+FLOW_UNITS           CFS
+INFILTRATION         HORTON
+FLOW_ROUTING         KINWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+REPORT_START_DATE    01/01/2020
+REPORT_START_TIME    00:00:00
+END_DATE             01/01/2020
+END_TIME             06:00:00
+REPORT_STEP          00:05:00
+WET_STEP             00:05:00
+DRY_STEP             00:05:00
+ROUTING_STEP         60
+THREADS              1
+
+[POLLUTANTS]
+;;Name  Units  Crain  Cgw  Crdii  Kdecay  SnowOnly  CoPollut  CoFrac  Cdwf  Cinit  Mwt  Cinflow
+TSS     MG/L   0      0    0      0       NO        *         0       0     0      1    100
+Cl      MG/L   0      0    0      0       NO        *         0       0     0      1    0
+
+[JUNCTIONS]
+JA   10   5   0   0   0
+JB   10   5   0   0   0
+JC   10   5   0   0   0
+
+[OUTFALLS]
+OA   0   FREE   NO
+OB   0   FREE   NO
+OC   0   FREE   NO
+
+[CONDUITS]
+CA   JA   OA   400   0.01   0   0   0   0
+CB   JB   OB   400   0.01   0   0   0   0
+CC   JC   OC   400   0.01   0   0   0   0
+
+[XSECTIONS]
+CA   CIRCULAR   2   0   0   0   1
+CB   CIRCULAR   2   0   0   0   1
+CC   CIRCULAR   2   0   0   0   1
+
+[INFLOWS]
+;;Node  Constituent  TimeSeries  Type    Mfactor  Sfactor  Baseline
+JA      FLOW         ""          FLOW    1        1        2.0
+JB      FLOW         ""          FLOW    1        1        2.0
+JB      TSS          ""          CONCEN  1        1        50.0
+JC      FLOW         ""          FLOW    1        1        2.0
+JC      TSS          ""          MASS    1        1        0.0
+
+[REPORT]
+INPUT         NO
+SUBCATCHMENTS NONE
+NODES         ALL
+LINKS         ALL

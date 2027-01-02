@@ -14,6 +14,9 @@ and supports the context-manager protocol.
 
 Reference: ``openswmm_output.h``.
 
+For named fields, object collections and saved 2D HDF5 results, see
+:doc:`results`. ``OutputReader`` remains the direct binary-file interface.
+
 ----
 
 Quickstart
@@ -37,6 +40,26 @@ Quickstart
 
         # Time axis as datetime64[s] — plug straight into matplotlib.
         ax.plot(out.period_times, depths)
+
+----
+
+Optional series
+===============
+
+A model whose ``[REPORT]`` has ``SERIES RDII`` or ``SERIES LANDUSES`` writes extra series after the
+usual ones. :meth:`OutputReader.report_series` lists them as :class:`ReportSeries` records:
+
+.. code-block:: python
+
+    with OutputReader("model.out") as out:
+        if out.has_node_variable(OutNodeVar.RDII_INFLOW):
+            rdii = out.node_series("J1", OutNodeVar.RDII_INFLOW)
+        for k, s in enumerate(out.report_series()):
+            if s.object_type == "COVERAGE" and s.variable == "washoff:TSS":
+                ax.plot(out.period_times, out.report_series_values(k), label=s.sub_id)
+
+The file names them when its run ends, so a live reader lists none until then; during a run,
+:meth:`Statistics.report_series` and :meth:`Statistics.report_series_values` give the engine's own.
 
 ----
 
@@ -99,6 +122,10 @@ Metadata properties
    * - ``node_ids`` / ``link_ids`` / ``subcatchment_ids``
      - ``list[str]``
      - Ordered by integer index.
+   * - ``pollutant_ids`` / ``pollutant_units``
+     - ``list[str]`` / ``list[str | None]``
+     - Species-column names and unit labels. Reserved age/temperature columns
+       use hours/degrees C; unknown concentration codes have no unit label.
    * - ``error_code``
      - ``int``
      - SWMM error code in the footer; ``0`` is a clean run.
@@ -209,8 +236,8 @@ understands without further conversion:
 See also
 ========
 
-* :doc:`solver` — :attr:`Solver.out` is the runtime equivalent for the
-  same data while the engine is still open.
+* :doc:`solver` — runtime state and ``solver.open_results()`` after ``end()``.
+* :doc:`results` — named result fields and independent 2D HDF5 reading.
 * :doc:`nodes`, :doc:`links` — engine-side wrappers cover the same
   variables for the active run.
 * :doc:`datetime` — SWMM DateTime ↔ Python ``datetime`` rules.

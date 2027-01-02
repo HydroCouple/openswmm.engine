@@ -22,6 +22,7 @@ class Pollutant:
     init_conc: float
     rdii_conc: float
     dwf_conc: float
+    inflow_conc: float
     snow_only: bool
     co_pollutant: Optional[Tuple["Pollutant", float]]
 
@@ -33,6 +34,7 @@ class Pollutant:
 
 
 class Pollutants:
+    def rename(self, key: _Key, new_id: str) -> None: ...
     def __init__(self, solver: Solver) -> None: ...
     def __len__(self) -> int: ...
     def __iter__(self) -> Iterator[Pollutant]: ...

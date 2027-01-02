@@ -1,0 +1,67 @@
+[TITLE]
+Issue #20 (EPA SWMM #173): the link pollutant load is the net mass carried in the link's direction.
+;;TSS at 100 mg/L enters the dead-end junction J2 for the first hour and J1 for the second, so
+;;conduit C1 (J1 -> J2) first carries 2 cfs backwards to J1 and the outfall, then fills J2
+;;forwards, then drains it backwards again. SWMM 5 summed |Q| C dt and reported all of it as
+;;load carried by C1; the net load from J1 to J2 is negative.
+;;Shared by test_link_load_reversal.cpp (6.0) and test_solver_link_load_reversal.cpp (5.3.0).
+
+[OPTIONS]
+FLOW_UNITS           CFS
+INFILTRATION         HORTON
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+REPORT_START_DATE    01/01/2020
+REPORT_START_TIME    00:00:00
+END_DATE             01/01/2020
+END_TIME             03:00:00
+REPORT_STEP          00:00:05
+WET_STEP             00:05:00
+DRY_STEP             01:00:00
+ROUTING_STEP         0:00:05
+THREADS              1
+
+[JUNCTIONS]
+;;Name   Elev  MaxDepth  InitDepth  SurDepth  Aponded
+J1       0     10        0          0         0
+J2       0     10        0          0         0
+
+[OUTFALLS]
+O1       -1    FREE                 NO
+
+[CONDUITS]
+;;Name   From  To   Length  Roughness  InOff  OutOff  InitFlow  MaxFlow
+C0       J1    O1   200     0.013      0      0       0         0
+C1       J1    J2   200     0.013      0      0       0         0
+
+[XSECTIONS]
+C0       CIRCULAR   2   0   0   0   1
+C1       CIRCULAR   2   0   0   0   1
+
+[POLLUTANTS]
+;;Name   Units  Crain  Cgw  Crdii  Kdecay  SnowOnly  CoPollut  CoFrac  Cdwf  Cinit
+TSS      MG/L   0.0    0.0  0.0    0.0     NO        *         0.0     0.0   0.0
+
+[INFLOWS]
+;;Node   Constituent  Series  Type    Mfactor  Sfactor
+J2       FLOW         Qj2     FLOW    1.0      1.0
+J2       TSS          Cin     CONCEN  1.0      1.0
+J1       FLOW         Qj1     FLOW    1.0      1.0
+J1       TSS          Cin     CONCEN  1.0      1.0
+
+[TIMESERIES]
+;;Name   Time   Value   (an external inflow series is read as zero past its last point)
+Qj2      0:00   2.0
+Qj2      1:00   0.0
+Qj1      0:00   0.0
+Qj1      1:00   2.0
+Qj1      2:00   0.0
+Cin      0:00   100.0
+Cin      3:00   100.0
+
+[REPORT]
+INPUT         NO
+SUBCATCHMENTS NONE
+NODES         NONE
+LINKS         C1
