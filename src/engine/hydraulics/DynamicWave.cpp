@@ -285,8 +285,24 @@ static double slotStepWidth(const XSectParams& xs, double y, double y_old, doubl
 // the conservation property the original DPS formulation was designed for.
 // ============================================================================
 
+double DWSolver::bookedMeanArea(const LinkData& links, std::size_t uj, std::size_t uci, double a1,
+                                double a2) const {
+    if (surcharge_method != SurchargeMethod::DYNAMIC_SLOT || is_open_[uj])
+        return 0.5 * (a1 + a2);
+    const double af = links.xsect_a_full[uj];
+    return 0.5 * (std::min(a1, af) + std::min(a2, af)) + dps_As_iter_[uci];
+}
+
 void DWSolver::applyDPSGeometry(SimulationContext& ctx) {
     auto& links = ctx.links;
+    std::fill(dps_node_slope_.begin(), dps_node_slope_.end(), 0.0);
+    auto add_slope = [&](std::size_t uj, std::size_t uci) {
+        const double gain = dps_link_slope_[uci] * tile_barrels_d_[uci];
+        if (surf_area1_[uj] > 0.0)
+            dps_node_slope_[static_cast<std::size_t>(links.node1[uj])] += gain;
+        if (surf_area2_[uj] > 0.0)
+            dps_node_slope_[static_cast<std::size_t>(links.node2[uj])] += gain;
+    };
 
     for (int ci = 0; ci < n_conduits_; ++ci) {
         int j = conduit_idx_[static_cast<std::size_t>(ci)];
@@ -295,6 +311,11 @@ void DWSolver::applyDPSGeometry(SimulationContext& ctx) {
 
         if (is_open_[uj])
             continue;
+        // A bypassed conduit keeps the geometry of its last pass; so does its slot.
+        if (bypassed_[uj]) {
+            add_slope(uj, uci);
+            continue;
+        }
 
         const double yf = links.xsect_y_full[uj];
         const double af = links.xsect_a_full[uj];
@@ -306,39 +327,95 @@ void DWSolver::applyDPSGeometry(SimulationContext& ctx) {
         const double y2 = depth2_[uj];
         const double yMid = depth_mid_[uj];
 
-        // hs_iter is purely geometric — it is what the latest node-depth
-        // solution implies for the surcharge head.  Clamped to ≥ 0 so that a
-        // pipe that has dropped back below crown delivers a non-negative hs
-        // for the increment computation; the As decrement comes from a
-        // negative dhs in that case, which the clamp below handles.
+        // The surcharge head the latest node-depth solution implies (hs_iter, clamped at the
+        // crown) against the state committed at the start of the step: hs_c, the head the last
+        // step ended at, and As_c, the area it held. Every Picard iterate evaluates the slot
+        // along the path from that one anchor, so the converged area is a function of the
+        // step's end state and not of the iterates that led to it (an iterate that overshoots
+        // and comes back changes nothing). The step's end is committed in updateDPSState.
+        //
+        // Rising, the path is Eq. 19 in its forward form dAs = T_s·dhs at the width the current
+        // Preissmann number gives, T_s = T_s_target·P² (T_s_target = g·A_C/c_pT² is cached at
+        // init): each increment is taken at the width in force when it arrives and past
+        // contributions are never rewritten, so a decaying P cannot squeeze stored water into
+        // a narrower slot (an energy source). Falling, the path runs straight to the origin,
+        // dAs = (As_c/hs_c)·dhs, so the area is gone exactly when the head reaches the crown.
+        //
+        // The falling rule is where this head-first form departs from Sharior et al. Because
+        // P decays toward 1 while a conduit stays surcharged, their relation is hysteretic:
+        // falling at the narrowed width the head reaches the crown while area remains, and
+        // their finite-volume solver then holds the head at the crown, treats the element as
+        // full but unpressurised, and lets the outflow drain the residual, which is conserved.
+        // A node-link solver cannot hold a head while its ledger moves: a pinning surface area
+        // at the crown makes the Picard iterates alternate across the crown and the step ends
+        // unconverged. Draining along the secant instead gives the conduit's ends the surface
+        // area (As_c/hs_c)·L/2 on the way down, wider than T_s, so the volume the nodes remove
+        // is the volume the conduit gives up and the head falls more slowly than at the slot
+        // width; the same water leaves over the same fall, the last of it at the crown instead
+        // of after it. Until 2027-01-01 the fall ran at T_s and updateDPSState cleared the
+        // residual the moment the mid depth fell below the crown, so its volume left the books
+        // (issue #490; docs/validation/dynamic_slot_depressurization).
         const double hs_iter = (yMid > yf) ? (yMid - yf) : 0.0;
-        const double hs_prev = dps_.hs_prev_iter[uci];
-        const double dhs = hs_iter - hs_prev;
-
-        // Dynamic slot top width — Eq. 19 inverted: T_s = g·A_C·P²/c_pT².
-        // T_s_target = g·A_C/c_pT² is cached at init so this is a single mul.
+        const double hs_c = dps_.hs_prev_iter[uci];
+        const double As_c = dps_.As[uci];
         const double P = dps_.P[uci];
         const double Ts = dps_.T_s_target[uci] * P * P;
-
-        // Path-dependent accumulation: dAs uses the *current* T_s but past
-        // contributions to As are not rewritten.  Eq. 14 is satisfied
-        // incrementally, not by re-deriving As from current area_mid.
-        double As_new = dps_.As[uci] + Ts * dhs;
+        double As_new, Tw;
+        if (hs_iter >= hs_c) {
+            As_new = As_c + Ts * (hs_iter - hs_c);
+            Tw = Ts;
+        } else if (hs_c > 0.0 && As_c > 0.0) {
+            Tw = As_c / hs_c;
+            As_new = Tw * hs_iter;
+        } else {
+            As_new = 0.0;
+            Tw = Ts;
+        }
         if (As_new < 0.0)
             As_new = 0.0;
 
         const bool slot_active = (hs_iter > 0.0) || (As_new > 0.0);
 
-        // Update persistent state.  hs is now the geometric surcharge head
-        // (consistent with depth_mid), not a derived diagnostic; hs_prev_iter
-        // tracks within-Picard iterates so dhs reflects each sub-step.
-        dps_.As[uci] = As_new;
+        // The iterate's state: hs is the geometric surcharge head (consistent with depth_mid);
+        // the area goes to the iterate array and is committed with the head at the end of the
+        // step. Before 2027-01-01 both were advanced every pass, so the path ran through the
+        // iterates.
+        dps_As_iter_[uci] = As_new;
         dps_.hs[uci] = hs_iter;
-        dps_.hs_prev_iter[uci] = hs_iter;
+
+        // The slot's surface area at each end is the chord of As over the step's own change of
+        // mid depth, (As_new - As_c)/(yMid - y_c), not the local width: the slot volume As·L
+        // changes by chord·L·(dy1 + dy2)/2, so the nodes remove exactly what the conduit gives
+        // up, also in the step that falls through the crown and hands over all that is left.
+        // y_c is the mid depth the step started from.
+        const double L = tile_links_length_[uci];
+        double y_c = yf + hs_c;
+        if (hs_c <= 0.0) {
+            const auto un1 = static_cast<std::size_t>(links.node1[uj]);
+            const auto un2 = static_cast<std::size_t>(links.node2[uj]);
+            y_c = std::min(yf, 0.5 * (std::max(ctx.nodes.old_depth[un1] - links.offset1[uj], 0.0) +
+                                      std::max(ctx.nodes.old_depth[un2] - links.offset2[uj], 0.0)));
+        }
+        const double dy_mid = yMid - y_c;
+        const double chord = std::fabs(dy_mid) > FUDGE ? (As_new - As_c) / dy_mid : Tw;
+        const double slot_surf_per_end = 0.5 * std::max(chord, 0.0) * L;
+        // In a step that rises through the crown the chord starts near zero and the local width
+        // is Ts. A sealed node's Newton step needs both: the chord for the volume it has
+        // stored, the local width for its slope. With the chord in both, the head overshot,
+        // came back below the crown and cycled.
+        dps_link_slope_[uci] = hs_iter > 0.0 ? 0.5 * std::max(Tw - chord, 0.0) * L : 0.0;
+        // An end below its crown that STEP C gave no area (a free or critical outlet, an offset
+        // above the node's head) has a depth its node does not set, so the node takes no share.
+        const bool tied1 = y1 > yf || surf_area1_[uj] > 0.0;
+        const bool tied2 = y2 > yf || surf_area2_[uj] > 0.0;
 
         if (!slot_active) {
-            // Below-crown — no slot override.  area_mid/width_mid from the
-            // batch XSect call apply unchanged.
+            // At or below the crown: the batch's section geometry stands, and a step that
+            // started surcharged still charges its nodes for the slot area it releases.
+            if (As_c > 0.0) {
+                surf_area1_[uj] += tied1 ? slot_surf_per_end : 0.0;
+                surf_area2_[uj] += tied2 ? slot_surf_per_end : 0.0;
+            }
             continue;
         }
 
@@ -358,18 +435,20 @@ void DWSolver::applyDPSGeometry(SimulationContext& ctx) {
         // width_mid AND the surf_area1/2 contributions that STEP C computed
         // from that ~0 width.  Without this the slot is decoupled from node
         // depth evolution and the reviewer's invariance argument is vacuous.
-        width_mid_[uj] = Ts;
+        // The width is the path's slope: T_s rising, the secant As_c/hs_c falling.
+        width_mid_[uj] = Tw;
 
-        // The slot volume grows by Ts·L·dyMid = Ts·L·(dy1 + dy2)/2, so each crowned end carries
-        // Ts·L/2 for the node updates to account for all of it; 0.25·Ts·L, "(w+w)·L/4", is
-        // w·L/2 and carried half (swmm6-lean S6-12). L is the length the conduit books its
-        // volume over, the input length (tile_links_length_, legacy dwflow.c:288), not the
+        // The conduit books L·(0.5·(A1 + A2) + As), the sections' areas capped at af
+        // (bookedMeanArea), so both ends carry the slot's share and an end still below its
+        // crown carries its own half section besides, w·L/2. L is the length the conduit books
+        // its volume over, the input length (tile_links_length_, legacy dwflow.c:288), not the
         // lengthened one (S6-13).
-        const double slot_surf_per_end = 0.5 * Ts * tile_links_length_[uci];
-        if (y1 > yf)
-            surf_area1_[uj] = slot_surf_per_end;
-        if (y2 > yf)
-            surf_area2_[uj] = slot_surf_per_end;
+        if (tied1)
+            surf_area1_[uj] = slot_surf_per_end + (y1 > yf ? 0.0 : 0.5 * width1_[uj] * L);
+        if (tied2)
+            surf_area2_[uj] =
+                slot_surf_per_end + (y2 > yf ? 0.0 : 0.5 * width2_[uj] * L * fasnh_[uj]);
+        add_slope(uj, uci);
 
         // Friction excludes slot — hydraulic radius stays at full-pipe value.
         hrad_mid_[uj] = rf;
@@ -590,6 +669,10 @@ void DWSolver::updateDPSState(SimulationContext& ctx, double dt) {
             continue;
 
         double yf = links.xsect_y_full[uj];
+        // Commit the step's end state: the last iterate's area and head are the anchor the
+        // next step's passes evaluate the slot from (applyDPSGeometry).
+        dps_.As[uci] = dps_As_iter_[uci];
+        dps_.hs_prev_iter[uci] = dps_.hs[uci];
         bool was_surcharged = dps_.surcharged[uci] != 0;
         bool now_surcharged = (depth_mid_[uj] > yf && dps_.As[uci] > 0.0);
 
@@ -604,14 +687,16 @@ void DWSolver::updateDPSState(SimulationContext& ctx, double dt) {
             dps_.P_hat[uci] =
                 (dps_.P_hat_0[uci] - 1.0) * std::exp(-10.0 * dt_surcharge / dps_config_.r) + 1.0;
         } else {
-            // Fully depressurized: reset to initial P (Eq. 23) and clear the
-            // accumulated slot state so the next surcharge episode starts from
-            // a clean baseline.  hs_prev_iter must be cleared too — otherwise
-            // the first iter of the next surcharge would see a phantom dhs.
+            // Unpressurised: the provisional Preissmann number returns to its initial value
+            // (Eq. 23) and the slot state is cleared, so the next surcharge episode starts
+            // from a clean baseline and its first pass sees no phantom increment. The falling
+            // path of applyDPSGeometry has drained the area by the time the head reaches the
+            // crown, so nothing is discarded here.
             dps_.P_hat[uci] = dps_.P_hat_0[uci];
             dps_.As[uci] = 0.0;
             dps_.hs[uci] = 0.0;
             dps_.hs_prev_iter[uci] = 0.0;
+            dps_As_iter_[uci] = 0.0;
         }
 
         dps_.surcharged[uci] = now_surcharged ? 1 : 0;
@@ -999,6 +1084,9 @@ void DWSolver::init(int n_nodes, int n_links, const XSectGroups& groups,
         dps_config_.c_pT_sq = dps_config_.c_pT * dps_config_.c_pT;
 
         dps_.resize(static_cast<std::size_t>(n_conduits_));
+        dps_As_iter_.assign(static_cast<std::size_t>(n_conduits_), 0.0);
+        dps_link_slope_.assign(static_cast<std::size_t>(n_conduits_), 0.0);
+        dps_node_slope_.assign(static_cast<std::size_t>(n_nodes_), 0.0);
         sim_time_ = 0.0;
 
         for (int ci = 0; ci < n_conduits_; ++ci) {
@@ -1136,6 +1224,7 @@ void DWSolver::seedOpeningVolumes(SimulationContext& ctx) {
                     dps_.As[uci] = ts * hs;
                     dps_.hs[uci] = hs;
                     dps_.hs_prev_iter[uci] = hs;
+                    dps_As_iter_[uci] = dps_.As[uci];
                     dps_area = af + dps_.As[uci];
                     area_mid_[uj] = dps_area;
                 }
@@ -2344,14 +2433,12 @@ double openingVolume(const SimulationContext& ctx, int link, double dps_area) {
     }
     const double wm = links.xsect_w_max[uj];
     // The end areas the first step books (computeDepthsAndWidths, applyDPSGeometry): the
-    // section's area below the crown; above it the full area plus the slot's, or the dynamic
-    // slot's accumulated area at the end that is surcharged.
+    // section's area below the crown; above it the full area plus the slot's. The dynamic slot's
+    // accumulated area is a function of the mid depth and is booked once (bookedMeanArea).
     const XSectParams xs = buildXSP(ctx, uj);
     auto end_area = [&](double d) {
         if (d < yf)
             return xsect::getAofY(xs, d);
-        if (dps_area > 0.0 && d > yf)
-            return dps_area;
         double a = af;
         // DWSolver::getSlotWidth is positive for every closed shape above its crown under SLOT.
         if (!open && d > yf && method == SurchargeMethod::SLOT)
@@ -2376,7 +2463,8 @@ double openingVolume(const SimulationContext& ctx, int link, double dps_area) {
     // legacy flowrout.c books the initial volume over link_getLength(): the routing length, as
     // the cold-start seeding in SWMMEngine does.
     const double len = CD.true_length[ucr] > 0.0 ? CD.true_length[ucr] : CD.length[ucr];
-    return 0.5 * (a1 + a2) * len * static_cast<double>(std::max(CD.barrels[ucr], 1));
+    const double slot = dps_area > 0.0 ? dps_area - af : 0.0;
+    return (0.5 * (a1 + a2) + slot) * len * static_cast<double>(std::max(CD.barrels[ucr], 1));
 }
 
 // Assign actual pipe inventory in proportion to its endpoint sections. This
@@ -3337,7 +3425,8 @@ void DWSolver::momentumKernels(SimulationContext& ctx, double dt, int step) {
             if (y2 < FUDGE)
                 a2 = chamberEndArea(ctx, static_cast<int>(uj), y2);
             // Wetting-depth geometry conditions momentum, never inventory.
-            links.volume[uj] = .5 * (a1 + a2) * tile_links_length_[uci] * tile_barrels_d_[uci];
+            links.volume[uj] = bookedMeanArea(links, uj, uci, a1, a2) * tile_links_length_[uci] *
+                               tile_barrels_d_[uci];
         }
 
         // UF reads neighboring flow/area in this loop. Its ordered path
@@ -3402,7 +3491,8 @@ void DWSolver::processDryLink(SimulationContext& ctx, double dt, std::size_t uj)
     // raw input length, NOT the routing-lengthened `Conduit[k].modLength`.
     // The lengthened length is used only in the momentum equation
     // (dq2/dq4/dq5/dqdh) per `dwflow.c:133`.
-    links.volume[uj] = area_mid_[uj] * tile_links_length_[uci] * barrels_d;
+    links.volume[uj] = bookedMeanArea(links, uj, uci, area1_[uj], area2_[uj]) *
+                       tile_links_length_[uci] * barrels_d;
 }
 
 // ============================================================================
@@ -3544,7 +3634,7 @@ void DWSolver::applyFlowLimits(SimulationContext& ctx, double dt, int step, std:
 
     // Update link depth and volume
     links.depth[uj] = std::min(depth_mid_[uj], yf);
-    double aMidAvg = (area1_[uj] + area2_[uj]) * 0.5;
+    double aMidAvg = bookedMeanArea(links, uj, uci, area1_[uj], area2_[uj]);
     // Volume uses RAW user-input length (matching legacy `dwflow.c:288`:
     // `Link[j].newVolume = aMid * link_getLength(j) * barrels`).
     // `link_getLength` returns the raw `Conduit[k].length`, not the
@@ -4507,11 +4597,12 @@ void DWSolver::computeAASkipFlags(const SimulationContext& ctx) {
         }
     }
 
-    // DYNAMIC_SLOT: skip AA for nodes incident to a conduit with active slot area
+    // DYNAMIC_SLOT: skip AA for nodes incident to a conduit with active slot area (the current
+    // iterate's; it equals the committed area until the step's first geometry pass)
     if (surcharge_method == SurchargeMethod::DYNAMIC_SLOT) {
         for (int ci = 0; ci < n_conduits_; ++ci) {
             auto uci = static_cast<std::size_t>(ci);
-            if (dps_.As[uci] > 0.0) {
+            if (dps_As_iter_[uci] > 0.0) {
                 int j = conduit_idx_[uci];
                 auto uj = static_cast<std::size_t>(j);
                 aa_skip_[static_cast<std::size_t>(links.node1[uj])] = 1;
@@ -4679,7 +4770,7 @@ void DWSolver::solveSlotSealedHeads(const SimulationContext& ctx, double dt) {
         if (!slotNewtonNode(ctx, ui))
             continue;
         const double as = std::max(xnode_.new_surf_area[ui], 0.0);
-        const double jac = as + 0.5 * dt * xnode_.sumdqdh[ui];
+        const double jac = as + slotSlope(ui) + 0.5 * dt * xnode_.sumdqdh[ui];
         if (!(as > 0.0 && jac > 0.0))
             continue;
         const double dQ = nodes.inflow[ui] - nodes.outflow[ui];
@@ -5429,7 +5520,7 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
             if (as > 0.0 && as + 0.5 * dt * xnode_.sumdqdh[ui] > 0.0) {
                 a_node = as;
                 dv_eff = dV;
-                denom = as + 0.5 * dt * xnode_.sumdqdh[ui];
+                denom = as + slotSlope(ui) + 0.5 * dt * xnode_.sumdqdh[ui];
             }
         }
 
@@ -5487,7 +5578,7 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
             bool newton_step = false;
             if (slot_sealed) {
                 const double as = std::max(xnode_.new_surf_area[ui], 0.0);
-                const double jac = as + 0.5 * dt * xnode_.sumdqdh[ui];
+                const double jac = as + slotSlope(ui) + 0.5 * dt * xnode_.sumdqdh[ui];
                 // A junction with no slot at all (only orifices, weirs, pumps or open
                 // channels) stores nothing above the crown, and taking its head to
                 // equilibrium lets it hand back water it never held: keep the stock rule.

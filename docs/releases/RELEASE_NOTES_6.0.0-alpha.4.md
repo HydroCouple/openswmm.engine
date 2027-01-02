@@ -50,6 +50,7 @@ Many fixes in this release change results. Rerun a model before comparing it wit
 **Dynamic wave models**
 
 - **Open `POLYGON` channels under `SURCHARGE_METHOD SLOT` or `TPA`** were given a slot above their banks, as a closed pipe is. They now keep a free surface, like the other open shapes.
+- **`SURCHARGE_METHOD DYNAMIC_SLOT` keeps its water when a pipe depressurizes.** The dynamic slot narrows while a pipe stays pressurized, so slot storage was left over when the head came back down to the crown, and it was discarded. On a 200 m pipe pressurized for an hour, that lost 12 m³ of 16,200 m³ at the default settings and 58 m³ at `DPS_DECAY_TIME 3600` with `DPS_ALPHA 2`; it is now 5 to 6 m³ at every setting. Results change for any pipe that surcharges under this method. Some models report a slightly larger continuity error than before (0.08% instead of 0.01% in that test at the default settings), because the old fault partly cancelled the error made while the pipe fills.
 
 **Models that ran before and now stop**
 

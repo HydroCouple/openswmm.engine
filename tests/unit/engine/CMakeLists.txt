@@ -292,6 +292,11 @@ add_gtest_unit(test_engine_report
 # OpenSWMM 6.0 takes openswmm-legacy's dynamic-wave variable steps; the [INFLOWS] Mfactor column
 # converts a MASS rate only (legacy inflow_readExtInflow).
 add_gtest_unit(test_engine_dw_variable_step_parity test_dw_variable_step_parity.cpp)
+# DYNAMIC_SLOT conserves the slot area left over when a conduit depressurises (issue #490).
+add_gtest_unit(test_engine_dynamic_slot_depressurization test_dynamic_slot_depressurization.cpp)
+target_compile_definitions(test_engine_dynamic_slot_depressurization PRIVATE
+    DYNAMIC_SLOT_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output/dynamic_slot_depressurization")
+
 add_gtest_unit(test_engine_slot_variable_step_surcharged test_slot_variable_step_surcharged.cpp)
 target_compile_definitions(test_engine_slot_variable_step_surcharged PRIVATE
     SLOT_VARSTEP_TEST_OUT_DIR="${CMAKE_CURRENT_BINARY_DIR}/slot_variable_step_surcharged_out"

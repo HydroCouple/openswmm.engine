@@ -96,15 +96,20 @@ struct DPSConfig {
 /// The head-first link-node formulation treats `hs` as a diagnostic of the
 /// node-head solution (`hs = max(depth_mid − y_full, 0)`) and accumulates
 /// `As` from `dAs = T_s · dhs` so the slot storage is path-dependent and
-/// invariant under P-only evolution.  `hs_prev_iter` records the last geometry-update head, so each Picard geometry
-/// pass accumulates only its increment `dhs = hs_iter - hs_prev_iter`; the
-/// anchor is advanced to hs_iter during that pass.
+/// invariant under P-only evolution. `As` and `hs_prev_iter` are the state
+/// committed at the end of the last routing step (updateDPSState). Every Picard
+/// geometry pass of the current step evaluates the slot along the path from that
+/// anchor to its own head: rising at `T_s`, falling along the secant to the
+/// origin so the area is gone exactly at the crown (the residual-area rule of
+/// Sharior et al. 2023 made head-first; issue #490), and writes its area to the
+/// solver's iterate array rather than here, so the converged area depends on the
+/// step's end state and not on the iterates that led to it.
 /// `T_s_target = g · A_C / c_pT²` is cached so the per-iter `T_s = T_s_target · P²`
 /// reduces to a single multiply.
 struct DPSLinkArrays {
     std::vector<double> As;           ///< Accumulated slot area (ft²)
     std::vector<double> hs;           ///< Current surcharge head (ft)
-    std::vector<double> hs_prev_iter; ///< hs at start of current timestep (ft)
+    std::vector<double> hs_prev_iter; ///< hs committed at the end of the last step (ft)
     std::vector<double> P;            ///< Current Preissmann Number (smoothed)
     std::vector<double> P_hat;        ///< Provisional Preissmann Number (before smoothing)
     std::vector<double> P_hat_0;      ///< Initial P for unpressurized conduit
@@ -1440,21 +1445,44 @@ private:
     // Dynamic Preissmann Slot (DPS) state and methods
     DPSConfig dps_config_;
     DPSLinkArrays dps_;     ///< Per-conduit DPS state (SoA) [n_conduits_]
+    /// The slot area of the current Picard iterate (ft²) [n_conduits_]: written by every
+    /// geometry pass from the committed state in dps_, committed to dps_.As by updateDPSState.
+    std::vector<double> dps_As_iter_;
+    /// Local slot width less the chord the nodes are charged, as surface area (ft²): per conduit
+    /// end [n_conduits_] and gathered per node [n_nodes_]. Nonzero in a step that rises through
+    /// the crown; added to the slope, never to the stored volume, of a sealed node's Newton step.
+    std::vector<double> dps_link_slope_, dps_node_slope_;
+    double slotSlope(std::size_t ui) const noexcept {
+        return ui < dps_node_slope_.size() ? dps_node_slope_[ui] : 0.0;
+    }
     double sim_time_ = 0.0; ///< Accumulated simulation time (seconds)
 
     /**
      * @brief Update path-dependent DPS slot area and override closed-conduit geometry.
      *
      * Requires current end/mid depths, initialized DPS arrays and group-computed geometry. For each
-     * closed valid section accumulates Ts*(hs_iter-hs_prev_iter) into nonnegative As, advances both hs
-     * and its anchor, then supplies slot-inclusive area, width, endpoint surface contributions and full
-     * friction radius. Internal DPS history changes each Picard call; ctx itself is only read. Run
+     * closed valid section evaluates the slot along the path from the state committed at the end
+     * of the last step: Ts*(hs_iter-hs_prev_iter) added to As when the head rises, As drained
+     * along the secant to the crown when it falls. Writes the iterate's area and head, then
+     * supplies slot-inclusive area, width, endpoint surface contributions and full friction
+     * radius. The committed state changes only in updateDPSState; ctx itself is only read. Run
      * serially behind the team geometry barrier.
      *
      * @param[in] ctx Matching resolved context; all solver conduit/node maps and geometry/history
      *     arrays are initialized.
      */
     void applyDPSGeometry(SimulationContext& ctx);
+
+    /**
+     * @brief Mean flow area a conduit books its stored volume with.
+     *
+     * The average of the end areas; under DYNAMIC_SLOT a closed conduit's ends are capped at the
+     * full area and the slot area of the current iterate is added once. That area follows the mid
+     * depth, so booking it per surcharged end made half of it appear or vanish as an end crossed
+     * its crown.
+     */
+    double bookedMeanArea(const LinkData& links, std::size_t uj, std::size_t uci, double a1,
+                          double a2) const;
 
     // -- TPA (SurchargeMethod::TPA, issue #156 Phase 5) ----------------------
     /// Constant slot width g·A_full/a² per conduit (ft), from tpa_celerity.
@@ -1512,10 +1540,11 @@ private:
     /**
      * @brief Advance DPS onset/decay history after the completed Picard loop.
      *
-     * Tracks surcharge when midpoint exceeds full depth and accumulated slot area is positive. Sets
-     * onset time, exponentially decays P_hat toward one using configured r, or resets area/head/anchor
-     * when depressurized. Then spatially smooths P. Called after execute even when the trial budget
-     * ended without convergence; no convergence test is performed here.
+     * Commits the last iterate's slot area and head as the anchor the next step's geometry passes
+     * start from. Tracks surcharge when midpoint exceeds full depth and accumulated slot area is
+     * positive. Sets onset time, exponentially decays P_hat toward one using configured r, or resets
+     * area/head/anchor when depressurized. Then spatially smooths P. Called after execute even when
+     * the trial budget ended without convergence; no convergence test is performed here.
      *
      * @param[in] ctx Matching context supplying current closed/open geometry; ctx is not modified.
      * @param[in] dt Positive routing interval in seconds, added to accumulated sim_time_.

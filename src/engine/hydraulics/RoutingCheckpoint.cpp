@@ -984,6 +984,7 @@ struct Router::RestartState {
 #undef MOVE
         r.dw_solver_.xnode_ = std::move(dw.xnode_);
         r.dw_solver_.dps_ = std::move(dw.dps_);
+        r.dw_solver_.dps_As_iter_ = r.dw_solver_.dps_.As; // passes restart from this state
         r.dw_solver_.rebuildPressureStepState(c, (elapsed - old_elapsed) / 1000.0);
         c.current_time = time;
         c.current_date = date;

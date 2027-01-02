@@ -843,18 +843,49 @@ the time it accumulates; previously stored contributions to *A*<sub>s</sub> are
 never rewritten as *P* subsequently decays. This path-dependent
 accumulation is what prevents the energy amplification ("slot
 squeezing") that occurs when a dynamic rectangular slot narrows around
-storage it has already accepted. If the head falls back below the crown
-while slot area remains, the surcharge head is held at zero and the
-remaining area drains through subsequent negative increments, providing
-the depressurization hysteresis of the original formulation.
+storage it has already accepted. Because *P* decays toward 1 while the
+conduit stays surcharged, the relation is hysteretic: falling at the
+narrowed width, the head would reach the crown while slot area remains.
+Sharior et al. (2023) then hold the surcharge head at zero, treat the
+conduit as full but unpressurized, and let the residual area drain through
+the following negative increments, so that it is conserved. A link-node
+solver cannot hold a head while its ledger moves, so the head-first form
+drains the area on the way down instead. When the head falls from the
+state \f$(h_{s,c}, A_{s,c})\f$ committed at the end of the previous step,
+the area follows the secant to the origin,
+\f$A_s = (A_{s,c}/h_{s,c})\,h_s\f$, and is gone exactly when the head
+reaches the crown. The width along that path, \f$A_{s,c}/h_{s,c}\f$, is
+the mean width the area was accumulated at and exceeds the current
+\f$T_s\f$, so the ends carry a larger surface area and the head falls more
+slowly than it would at the slot width: the same water leaves over the
+same fall, the last of it at the crown rather than after it. Every Picard
+iterate of a step evaluates the slot along the path from the committed
+state to its own head, so the converged area depends on where the step
+ends and not on the iterates that led there. Engines before 2027-01-01
+fell at \f$T_s\f$ and cleared the residual area the moment the mid depth
+dropped below the crown, so the volume it held left the books, and more
+of it the longer the decay time. In a test that pressurizes a 200 m pipe
+for an hour and lets it drain (16,200 m<sup>3</sup> routed at a 1 s step),
+the loss over the fall was 12 m<sup>3</sup> at the default settings and
+58 m<sup>3</sup> with a decay time of 3600 s and a shock parameter of 2. It
+is now 5 to 6 m<sup>3</sup> at every setting. The decks, scripts and
+results are in `docs/validation/dynamic_slot_depressurization`.
 
 While a conduit's slot is active, its effective geometry is overridden
 as follows: the flow area becomes *A*<sub>full</sub> + *A*<sub>s</sub> (at the midpoint,
-and at whichever ends stand above the crown), the top width becomes
-*T*<sub>s</sub>, and the surface area the conduit contributes to a surcharged end
-node is \f$T_{s}L/2\f$ — half the slot's plan area to each end, the
-value Equation 3-21 produces for a uniform
-width *T*<sub>s</sub>. The hydraulic radius remains at its full-conduit value so
+and at whichever ends stand above the crown), and the top width becomes
+*T*<sub>s</sub>, or the secant \f$A_{s,c}/h_{s,c}\f$ while the head falls.
+Because *A*<sub>s</sub> follows the depth at the midpoint, the conduit's
+stored volume counts it once, whichever ends are surcharged: the mean of
+the two end areas, each limited to *A*<sub>full</sub>, plus *A*<sub>s</sub>,
+times *L*. Each end node is charged half the slot's plan area,
+\f$T_{s}L/2\f$ — the value Equation 3-21 produces for a uniform width
+*T*<sub>s</sub> — with the width taken as the change in *A*<sub>s</sub> over
+the change in midpoint depth across the step, so that the volume the nodes
+remove is the volume the conduit gives up even in the step that crosses the
+crown. An end still below its crown adds its own free-surface area, and an
+end whose depth its node does not set, such as a free outfall, is charged
+nothing. The hydraulic radius remains at its full-conduit value so
 that, as with the static slot, the slot contributes storage but not
 friction. Because the slot supplies a genuine surface area at every
 depth, nodal heads continue to be updated with the ordinary
@@ -890,8 +921,9 @@ where *t*<sub>s</sub> is the time at which the conduit last became surcharged
 and *r* is a decay time scale; the factor of 10 places \f$\widehat{P}\f$
 within about 3 percent of 1 when *t* − *t*<sub>s</sub> = *r*. When a conduit
 fully depressurizes, its provisional Preissmann number is reset to
-\f$\widehat{P}_{0}\f$ and its accumulated slot state is cleared, so the
-next surcharge episode starts from a clean baseline.
+\f$\widehat{P}_{0}\f$ (Sharior et al. 2023, Eq. 23) and its slot state is
+cleared; the falling path has drained the area by then, so nothing is
+discarded, and the next surcharge episode starts from a clean baseline.
 
 To avoid sharp celerity gradients where conduits of different size or
 pressurization history meet, the provisional values are spatially

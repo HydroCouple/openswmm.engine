@@ -26,6 +26,27 @@ retroactive.
 
 ## [6.0.0-alpha.4] — 2026-12-31
 
+- **`SURCHARGE_METHOD DYNAMIC_SLOT` conserves the slot area left over on depressurisation
+  (#490).** The slot narrows while a conduit stays surcharged, so the head used to return to the
+  crown with slot area remaining, and `updateDPSState` cleared it: the volume left the books,
+  more of it the longer the decay time. Three changes:
+  - A falling head now takes the area down in proportion, so it is gone exactly at the crown.
+    Sharior et al. (2023) hold the head at the crown while the residual drains, which a
+    node-link solver cannot do. Every trial of a step starts from the state the last step
+    committed, not from the previous trial.
+  - The stored volume counts the slot area once. It was counted per surcharged end, so half of
+    it appeared or vanished as an end crossed its crown.
+  - The nodes are charged the area the conduit takes up or gives up over the step.
+
+  On a 200 m pipe pressurised for an hour (16,200 m³ routed, 1 s step) the loss over the fall was
+  12 m³ at the default settings and 58 m³ at `DPS_DECAY_TIME 3600` with `DPS_ALPHA 2`; it is now 5
+  to 6 m³ at every setting. Routing continuity there is 0.08 to 0.09 % at every setting, from
+  0.008 to 0.229 %: **at the default settings the figure rises, from 0.008 to 0.081 %**, because
+  the volume gained at the crossing used to hide the error of the free-surface filling before it.
+  At a 5 s step it is below 0.01 %, from as much as 0.210 %. Results change for any conduit that
+  surcharges under this method; the other surcharge methods are unchanged. Hydraulics reference
+  manual §3.3.9, `docs/validation/dynamic_slot_depressurization`, and
+  `test_engine_dynamic_slot_depressurization`.
 - **A coupled storage node's spill no longer depends on the `COUPLING_EQUALIZE` cap (#491).**
   The cap sizes a node's exchange by its head response to a held inflow, but a `STORAGE` node
   published no link response, so at or above its rim the cap fell back to `MIN_SURFAREA` and
